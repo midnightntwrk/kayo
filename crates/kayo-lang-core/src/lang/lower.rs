@@ -2963,6 +2963,7 @@ fn verify_named_type_ref(
             | "F64"
             | "Span"
             | "Cst"
+            | "SyntaxArena"
             | "Step"
             | "Tapes"
             | "State"
@@ -3147,7 +3148,7 @@ fn verify_type(
         }
         T::Struct(name, args) => match ctx.structs.get(name.as_str()) {
             Some(decl) => verify_type_args(name, decl, args, params, ctx),
-            None if matches!(name.as_str(), "Span" | "Cst") => {
+            None if matches!(name.as_str(), "Span" | "Cst" | "SyntaxArena") => {
                 args.iter().try_for_each(|t| verify_type(t, params, ctx))
             }
             None => Err(invalid(&format!("dangling struct type `{name}`"))),

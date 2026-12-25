@@ -129,6 +129,8 @@ pub enum GrammarOp {
     ParseBytes,
     /// `<G>_parse_cst`
     ParseCst,
+    /// `<G>_parse_arena`
+    ParseArena,
     /// `<G>_unparse`
     Unparse,
     /// `<G>_unparse_bytes`
@@ -150,6 +152,7 @@ impl GrammarOp {
             Self::ParseStr => "_parse_str",
             Self::ParseBytes => "_parse_bytes",
             Self::ParseCst => "_parse_cst",
+            Self::ParseArena => "_parse_arena",
             Self::Unparse => "_unparse",
             Self::UnparseBytes => "_unparse_bytes",
             Self::UnparseCst => "_unparse_cst",
@@ -166,6 +169,7 @@ impl GrammarOp {
             "_parse_str" => Some(Self::ParseStr),
             "_parse_bytes" => Some(Self::ParseBytes),
             "_parse_cst" => Some(Self::ParseCst),
+            "_parse_arena" => Some(Self::ParseArena),
             "_unparse" => Some(Self::Unparse),
             "_unparse_bytes" => Some(Self::UnparseBytes),
             "_unparse_cst" => Some(Self::UnparseCst),

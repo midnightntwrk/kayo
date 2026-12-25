@@ -1873,6 +1873,16 @@ fn encode_builtin_op(sink: &mut CanonSink, op: BuiltinOp) {
         BuiltinOp::IntShrSMasked(w) => encode_tagged_width(sink, 89, w),
         BuiltinOp::IntShrSSat(w) => encode_tagged_width(sink, 90, w),
         BuiltinOp::IntSext(w) => encode_tagged_width(sink, 91, w),
+        BuiltinOp::SyntaxArenaRoot => sink.write_tag(92),
+        BuiltinOp::SyntaxArenaNodeCount => sink.write_tag(93),
+        BuiltinOp::SyntaxArenaNodeKind => sink.write_tag(94),
+        BuiltinOp::SyntaxArenaNodeIsLeaf => sink.write_tag(95),
+        BuiltinOp::SyntaxArenaNodeSpan => sink.write_tag(96),
+        BuiltinOp::SyntaxArenaChildren => sink.write_tag(97),
+        BuiltinOp::SyntaxArenaChildCount => sink.write_tag(98),
+        BuiltinOp::SyntaxArenaChildAt => sink.write_tag(99),
+        BuiltinOp::SyntaxArenaLeafText => sink.write_tag(100),
+        BuiltinOp::SyntaxArenaSource => sink.write_tag(101),
     }
 }
 

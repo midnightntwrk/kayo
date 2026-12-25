@@ -4590,3 +4590,381 @@ pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
         );
     }
 }
+
+#[cfg(test)]
+mod syntax_arena_tests {
+    use std::collections::BTreeMap;
+
+    use kayo_budget::NormativeLimits;
+    use kayo_lang_eval::lang::tool_registry::{discover_project_tools, select_handler_for_effect};
+    use serde_json::json;
+
+    use super::super::compare::{CanonicalOutcome, CompareLeg, evaluate_core_leg_batch_with_hooks};
+    use super::super::tool_provider::{
+        ToolBackendSupport, ToolSandbox, call_tool_rule, rule_backend_support,
+    };
+    use crate::lang::elaborate_spec;
+
+    const TOY_LANG_TOOL_SRC: &str = r#"
+enum ToyExpr {
+    Num(Int),
+    Var(Str),
+    Add(ToyExpr, ToyExpr),
+}
+
+enum ToyStmt {
+    Let(Str, ToyExpr),
+}
+
+enum ToyProg {
+    Prog(List<ToyStmt>),
+}
+
+tokens ToyLex {
+    #[skip] LineComment = "//[^\n]*",
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+
+grammar ToyLang: ToyLex <-> ToyProg {
+    ToyProg {
+        stmts:ToyStmt* <-> ToyProg::Prog(stmts);
+    }
+    ToyStmt {
+        "let" name:Ident "=" rhs:ToyExpr ";" <-> ToyStmt::Let(name, rhs);
+    }
+    ToyExpr {
+        Num(n) <-> ToyExpr::Num(n);
+        Ident(s) <-> ToyExpr::Var(s);
+        a:ToyExpr "+" b:ToyExpr <-> ToyExpr::Add(a, b);
+        "(" e:ToyExpr ")" <-> e;
+        precedence {
+            left ToyExpr::Add;
+        }
+    }
+}
+
+pub struct IdentSpan {
+    name: Str,
+    start: U64,
+    end: U64,
+    line: U64,
+    col: U64,
+}
+
+pub effect IdentExtractor {
+    fn extract_tree(src: Str) -> Result<List<IdentSpan>, Str>;
+    fn extract_flat(src: Str) -> Result<List<IdentSpan>, Str>;
+}
+
+#[decreases(budget)]
+fn walk_dfs(
+    arena: SyntaxArena,
+    work: List<U64>,
+    budget: U64,
+    acc: List<IdentSpan>,
+) -> List<IdentSpan> {
+    if budget == 0 {
+        acc
+    } else {
+        match List::get(work, 0) {
+            Option::None => acc,
+            Option::Some(id) => {
+                let rest = List::drop(work, 1);
+                if SyntaxArena::node_is_leaf(arena, id) {
+                    let next_acc = if SyntaxArena::node_kind(arena, id) == "Ident" {
+                        let sp = SyntaxArena::node_span(arena, id);
+                        List::push(
+                            acc,
+                            new IdentSpan {
+                                name: SyntaxArena::leaf_text(arena, id),
+                                start: sp.start,
+                                end: sp.end,
+                                line: sp.line,
+                                col: sp.col,
+                            },
+                        )
+                    } else {
+                        acc
+                    };
+                    walk_dfs(arena, rest, budget - 1, next_acc)
+                } else {
+                    let kids = SyntaxArena::children(arena, id);
+                    let next_work = List::concat(kids, rest);
+                    walk_dfs(arena, next_work, budget - 1, acc)
+                }
+            }
+        }
+    }
+}
+
+#[decreases(total - idx)]
+fn scan_flat(
+    arena: SyntaxArena,
+    idx: U64,
+    total: U64,
+    acc: List<IdentSpan>,
+) -> List<IdentSpan> requires idx <= total {
+    if idx == total {
+        acc
+    } else {
+        let next_acc = if SyntaxArena::node_is_leaf(arena, idx)
+            && SyntaxArena::node_kind(arena, idx) == "Ident"
+        {
+            let sp = SyntaxArena::node_span(arena, idx);
+            List::push(
+                acc,
+                new IdentSpan {
+                    name: SyntaxArena::leaf_text(arena, idx),
+                    start: sp.start,
+                    end: sp.end,
+                    line: sp.line,
+                    col: sp.col,
+                },
+            )
+        } else {
+            acc
+        };
+        scan_flat(arena, idx + 1, total, next_acc)
+    }
+}
+
+fn do_extract_tree(src: Str) -> Result<List<IdentSpan>, Str> {
+    match ToyLang_parse_arena(src) {
+        Result::Err(msg) => Result::Err(msg),
+        Result::Ok(arena) => {
+            let root = SyntaxArena::root(arena);
+            let total = SyntaxArena::node_count(arena);
+            Result::Ok(walk_dfs(arena, [root], total + 1, []))
+        }
+    }
+}
+
+fn do_extract_flat(src: Str) -> Result<List<IdentSpan>, Str> {
+    match ToyLang_parse_arena(src) {
+        Result::Err(msg) => Result::Err(msg),
+        Result::Ok(arena) => {
+            let total = SyntaxArena::node_count(arena);
+            Result::Ok(scan_flat(arena, 0, total, []))
+        }
+    }
+}
+
+pub machine ToyLangWalker : IdentExtractor {
+    rule extract_tree = do_extract_tree;
+    rule extract_flat = do_extract_flat;
+}
+"#;
+
+    const WORLD1_STUB_SRC: &str = "fn stub(x: U64) -> U64 { x }\n";
+
+    fn write_toy_lang_tool_project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"toy-lang-arena-test\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\ntoy_walker = \"tools/toy_walker.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), WORLD1_STUB_SRC)
+            .expect("write src/main.kayo");
+        std::fs::write(dir.path().join("tools/toy_walker.kayo"), TOY_LANG_TOOL_SRC)
+            .expect("write tools/toy_walker.kayo");
+        dir
+    }
+
+    #[test]
+    fn syntax_arena_toy_lang_walker_core_native_wasm_parity() {
+        let dir = write_toy_lang_tool_project();
+        let discovered = discover_project_tools(dir.path(), Some("toy_walker")).expect("discover");
+        let handler = select_handler_for_effect(&discovered, "IdentExtractor", None)
+            .expect("select IdentExtractor handler");
+
+        for rule_name in ["extract_tree", "extract_flat"] {
+            let rule = handler
+                .info
+                .rules
+                .iter()
+                .find(|r| r.name == rule_name)
+                .expect("rule");
+            assert_eq!(
+                rule_backend_support(&handler.core, &handler.info, rule),
+                ToolBackendSupport {
+                    core: true,
+                    native: true,
+                    wasm: cfg!(feature = "wasm-hooks"),
+                },
+                "SyntaxArena walker `{rule_name}` must have zero span_of dependency"
+            );
+        }
+
+        let sample = "// header\nlet alpha = 1 + beta;\nlet gamma = (alpha + delta);\n";
+        let alpha1 = sample.find("alpha").expect("alpha1");
+        let beta = sample.find("beta").expect("beta");
+        let gamma = sample.find("gamma").expect("gamma");
+        let alpha2 = sample.rfind("alpha").expect("alpha2");
+        let delta = sample.find("delta").expect("delta");
+        let expected_ok = json!({
+            "Ok": [
+                { "name": "alpha", "start": alpha1, "end": alpha1 + 5, "line": 2, "col": 5 },
+                { "name": "beta",  "start": beta,   "end": beta + 4,   "line": 2, "col": 17 },
+                { "name": "gamma", "start": gamma,  "end": gamma + 5,  "line": 3, "col": 5 },
+                { "name": "alpha", "start": alpha2, "end": alpha2 + 5, "line": 3, "col": 14 },
+                { "name": "delta", "start": delta,  "end": delta + 5,  "line": 3, "col": 22 },
+            ]
+        });
+
+        for rule_name in ["extract_tree", "extract_flat"] {
+            let args = json!([sample]);
+            let core_out = call_tool_rule(
+                handler,
+                rule_name,
+                &args,
+                None,
+                ToolSandbox::Core,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("core call");
+            assert_eq!(core_out.backend, "core");
+            assert_eq!(core_out.result, expected_ok, "{rule_name} core mismatch");
+
+            let native_out = call_tool_rule(
+                handler,
+                rule_name,
+                &args,
+                None,
+                ToolSandbox::Native,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("native call");
+            assert_eq!(native_out.backend, "native");
+            assert_eq!(native_out.result, core_out.result, "{rule_name} native parity");
+
+            #[cfg(feature = "wasm-hooks")]
+            {
+                let wasm_out = call_tool_rule(
+                    handler,
+                    rule_name,
+                    &args,
+                    None,
+                    ToolSandbox::Wasm,
+                    NormativeLimits::DEFAULT,
+                )
+                .expect("strict wasm call");
+                assert_eq!(wasm_out.backend, "wasm");
+                assert_eq!(wasm_out.result, core_out.result, "{rule_name} wasm parity");
+            }
+        }
+
+        // Parse error parity across CoreEval, Native, and Wasm.
+        let bad_args = json!(["let = ;"]);
+        let bad_core = call_tool_rule(
+            handler,
+            "extract_tree",
+            &bad_args,
+            None,
+            ToolSandbox::Core,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("bad core");
+        assert_eq!(bad_core.result, json!({ "Err": "parse-error" }));
+
+        let bad_native = call_tool_rule(
+            handler,
+            "extract_tree",
+            &bad_args,
+            None,
+            ToolSandbox::Native,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("bad native");
+        assert_eq!(bad_native.backend, "native");
+        assert_eq!(bad_native.result, bad_core.result);
+
+        #[cfg(feature = "wasm-hooks")]
+        {
+            let bad_wasm = call_tool_rule(
+                handler,
+                "extract_tree",
+                &bad_args,
+                None,
+                ToolSandbox::Wasm,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("bad wasm");
+            assert_eq!(bad_wasm.backend, "wasm");
+            assert_eq!(bad_wasm.result, bad_core.result);
+        }
+    }
+
+    #[test]
+    fn syntax_arena_direct_value_and_o1_builtins_core_native_parity() {
+        let spec = r#"
+enum ToyExpr { Num(Int), Var(Str), Add(ToyExpr, ToyExpr) }
+tokens ToyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+grammar ToyG: ToyLex <-> ToyExpr {
+    ToyExpr {
+        Num(n) <-> ToyExpr::Num(n);
+        Ident(s) <-> ToyExpr::Var(s);
+        a:ToyExpr "+" b:ToyExpr <-> ToyExpr::Add(a, b);
+        precedence { left ToyExpr::Add; }
+    }
+}
+
+struct O1Check {
+    source: Str,
+    root_children: U64,
+    first_child: Option<U64>,
+    oob_kind: Str,
+    oob_leaf: Bool,
+    oob_span: Span,
+    root_leaf_text: Str,
+}
+
+fn check_o1(src: Str) -> Result<O1Check, Str> {
+    match ToyG_parse_arena(src) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(a) => {
+            let root = SyntaxArena::root(a);
+            let c0 = SyntaxArena::child_at(a, root, 0);
+            let oob_sp = SyntaxArena::node_span(a, 999999);
+            Result::Ok(new O1Check {
+                source: SyntaxArena::source(a),
+                root_children: SyntaxArena::child_count(a, root),
+                first_child: c0,
+                oob_kind: SyntaxArena::node_kind(a, 999999),
+                oob_leaf: SyntaxArena::node_is_leaf(a, 999999),
+                oob_span: oob_sp,
+                root_leaf_text: SyntaxArena::leaf_text(a, root),
+            })
+        }
+    }
+}
+
+test direct_arena { ToyG_parse_arena("foo + 42") }
+test direct_err { ToyG_parse_arena("+ +") }
+test o1_queries { check_o1("foo + 42") }
+"#;
+        let core = elaborate_spec(spec).expect("elaborate");
+        let tests: Vec<_> = core.tests.iter().collect();
+        let hooks = BTreeMap::new();
+        let core_outcomes =
+            evaluate_core_leg_batch_with_hooks(CompareLeg::CoreEval, &core, &tests, &hooks);
+        let native_outcomes =
+            evaluate_core_leg_batch_with_hooks(CompareLeg::Native, &core, &tests, &hooks);
+        assert!(
+            core_outcomes
+                .iter()
+                .all(|o| matches!(o, CanonicalOutcome::Finished { .. })),
+            "{core_outcomes:?}"
+        );
+        assert_eq!(native_outcomes, core_outcomes);
+    }
+}

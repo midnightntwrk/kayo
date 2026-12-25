@@ -256,7 +256,17 @@ fn builtin(op: B) -> Dump {
         | B::BytesToU256Be
         | B::BytesFromU256Be
         | B::U256ToHex
-        | B::U256FromHex => format!("{op:?}"),
+        | B::U256FromHex
+        | B::SyntaxArenaRoot
+        | B::SyntaxArenaNodeCount
+        | B::SyntaxArenaNodeKind
+        | B::SyntaxArenaNodeIsLeaf
+        | B::SyntaxArenaNodeSpan
+        | B::SyntaxArenaChildren
+        | B::SyntaxArenaChildCount
+        | B::SyntaxArenaChildAt
+        | B::SyntaxArenaLeafText
+        | B::SyntaxArenaSource => format!("{op:?}"),
     })
 }
 

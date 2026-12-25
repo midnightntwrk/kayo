@@ -1320,6 +1320,26 @@ pub(super) fn eval_call_expr(
                     }
                     _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
                 },
+                GrammarOp::ParseArena => match vals.as_slice() {
+                    [Val::Str(src)] => {
+                        if g.scanner_machine().is_some()
+                            || g.is_data_dependent()
+                            || matches!(
+                                g.source_kind,
+                                crate::lang::core_ir::GrammarSourceKind::Bytes
+                            )
+                        {
+                            return EvalFlow::Refused("parse-arena-unsupported-grammar".to_owned());
+                        }
+                        match crate::lang::syntax_tree::parse_grammar_flat_arena(g, src) {
+                            Ok(arena) => EvalFlow::Ok(Val::Ok(Box::new(
+                                crate::lang::syntax_tree::flat_syntax_arena_to_val(&arena),
+                            ))),
+                            Err(msg) => EvalFlow::Ok(Val::Err(Box::new(Val::str(msg)))),
+                        }
+                    }
+                    _ => EvalFlow::Refused("grammar-parse-non-str".to_owned()),
+                },
                 GrammarOp::UnparseCst => match vals.as_slice() {
                     [Val::Struct(sv)] if sv.name == "Cst" => {
                         let fields = &sv.fields;

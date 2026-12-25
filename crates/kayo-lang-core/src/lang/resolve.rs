@@ -642,6 +642,14 @@ impl<'a> Declarations<'a> {
         register("parse_bytes", T::Bytes, parsed);
         register("parse_cst", T::Str, T::Option(Box::new(cst.clone())));
         register(
+            "parse_arena",
+            T::Str,
+            T::Result(
+                Box::new(T::Named("SyntaxArena".into(), vec![])),
+                Box::new(T::Str),
+            ),
+        );
+        register(
             "unparse",
             ast.clone(),
             if bytes { T::Bytes } else { T::Str },
@@ -982,6 +990,7 @@ pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
     "_parse_str",
     "_parse_bytes",
     "_parse_cst",
+    "_parse_arena",
     "_unparse",
     "_unparse_bytes",
     "_unparse_cst",

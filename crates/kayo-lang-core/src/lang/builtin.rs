@@ -153,6 +153,26 @@ pub enum BuiltinOp {
     FloatCast(FloatWidth, FloatWidth),
     /// Read the source extent stored in a concrete syntax tree.
     SpanOf,
+    /// `SyntaxArena::root` — root node ID in a flat read-only CST arena.
+    SyntaxArenaRoot,
+    /// `SyntaxArena::node_count` — total node count in a flat read-only CST arena.
+    SyntaxArenaNodeCount,
+    /// `SyntaxArena::node_kind` — kind name of a node in a flat read-only CST arena.
+    SyntaxArenaNodeKind,
+    /// `SyntaxArena::node_is_leaf` — whether a node is a leaf token.
+    SyntaxArenaNodeIsLeaf,
+    /// `SyntaxArena::node_span` — trimmed source `Span` of a node.
+    SyntaxArenaNodeSpan,
+    /// `SyntaxArena::children` — ordered direct child node IDs of a node.
+    SyntaxArenaChildren,
+    /// `SyntaxArena::child_count` — direct child count of a node.
+    SyntaxArenaChildCount,
+    /// `SyntaxArena::child_at` — `O(1)` indexed direct child lookup.
+    SyntaxArenaChildAt,
+    /// `SyntaxArena::leaf_text` — raw non-trivia text slice of a leaf node.
+    SyntaxArenaLeafText,
+    /// `SyntaxArena::source` — backing source text of a flat read-only CST arena.
+    SyntaxArenaSource,
     /// `W::clz` count of leading zero bits.
     IntClz(IntWidth),
     /// `W::ctz` count of trailing zero bits.
@@ -231,6 +251,16 @@ impl BuiltinOp {
             ("Bytes", "from_u256_be") => Self::BytesFromU256Be,
             ("U256", "to_hex") => Self::U256ToHex,
             ("U256", "from_hex") => Self::U256FromHex,
+            ("SyntaxArena", "root") => Self::SyntaxArenaRoot,
+            ("SyntaxArena", "node_count") => Self::SyntaxArenaNodeCount,
+            ("SyntaxArena", "node_kind") => Self::SyntaxArenaNodeKind,
+            ("SyntaxArena", "node_is_leaf") => Self::SyntaxArenaNodeIsLeaf,
+            ("SyntaxArena", "node_span") => Self::SyntaxArenaNodeSpan,
+            ("SyntaxArena", "children") => Self::SyntaxArenaChildren,
+            ("SyntaxArena", "child_count") => Self::SyntaxArenaChildCount,
+            ("SyntaxArena", "child_at") => Self::SyntaxArenaChildAt,
+            ("SyntaxArena", "leaf_text") => Self::SyntaxArenaLeafText,
+            ("SyntaxArena", "source") => Self::SyntaxArenaSource,
 
             _ => {
                 if let Some(fw) = FloatWidth::from_namespace(ns) {
@@ -495,7 +525,17 @@ impl BuiltinOp {
             | Self::FloatIeeeGt(_)
             | Self::FloatIeeeGe(_)
             | Self::FloatCast(_, _)
-            | Self::SpanOf => None,
+            | Self::SpanOf
+            | Self::SyntaxArenaRoot
+            | Self::SyntaxArenaNodeCount
+            | Self::SyntaxArenaNodeKind
+            | Self::SyntaxArenaNodeIsLeaf
+            | Self::SyntaxArenaNodeSpan
+            | Self::SyntaxArenaChildren
+            | Self::SyntaxArenaChildCount
+            | Self::SyntaxArenaChildAt
+            | Self::SyntaxArenaLeafText
+            | Self::SyntaxArenaSource => None,
         }
     }
 }

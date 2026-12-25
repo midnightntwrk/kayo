@@ -319,11 +319,12 @@ pub(super) fn emit_grammar(
 ) {
     let name = &base.name;
     let ast = super::grammar::grammar_ast_rust_type(&base.ast_ty, ctx);
-    let operations: [(&str, &str, &str); 7] = [
+    let operations: [(&str, &str, &str); 8] = [
         ("lex", "String", "Vec<String>"),
         ("parse", "Vec<String>", &format!("Option<{ast}>")),
         ("parse_str", "String", &format!("Option<{ast}>")),
         ("parse_cst", "String", &format!("Option<Cst<{ast}>>")),
+        ("parse_arena", "String", "Result<SyntaxArena, String>"),
         ("unparse_cst", &format!("Cst<{ast}>"), "String"),
         ("unparse", &ast, "String"),
         ("highlight", "Vec<String>", "Vec<(String, String)>"),

@@ -815,6 +815,153 @@ impl SyntaxArena {
     }
 }
 
+/// Canonical kind label for a grammar terminal in a flat read-only [`kayo_native_rt::SyntaxArena`].
+#[must_use]
+pub fn cfg_term_kind_name(term: &crate::lang::grammar_lr::CfgTerm) -> &str {
+    match term {
+        crate::lang::grammar_lr::CfgTerm::Eof => "Eof",
+        crate::lang::grammar_lr::CfgTerm::Lit(_) => "Lit",
+        crate::lang::grammar_lr::CfgTerm::Tok(name) => name.as_str(),
+    }
+}
+
+/// Parses `src` with `g` into a flat read-only [`kayo_native_rt::SyntaxArena`] using the shared
+/// Van Wyk context-aware `LALR(1)` parser (exact parity with Native and Wasm codegen).
+///
+/// # Errors
+///
+/// Returns `"parse-error"` if `src` fails to lex or parse under `g`.
+pub fn parse_grammar_flat_arena(
+    g: &crate::lang::core_ir::CoreGrammar,
+    src: &str,
+) -> Result<kayo_native_rt::SyntaxArena, &'static str> {
+    use crate::lang::grammar_lr::{
+        LrAction, cached_lalr1_table, scan_next_token_context_aware,
+        try_skip_grammar_trivia_for_grammar,
+    };
+
+    let table = cached_lalr1_table(g);
+    let line_index = kayo_native_rt::LineIndex::new(src);
+    let mut arena = kayo_native_rt::SyntaxArena::new(src);
+    let start = try_skip_grammar_trivia_for_grammar(g, src, 0).map_err(|_| "parse-error")?;
+    let mut states: Vec<usize> = vec![0];
+    let mut node_stack: Vec<(u64, Option<(usize, usize)>)> = Vec::new();
+    let mut pos = start;
+
+    loop {
+        let Some(&st) = states.last() else {
+            return Err("parse-error");
+        };
+        let Some((tid, _tok_text, tok_start, next_pos)) =
+            scan_next_token_context_aware(g, &table, st, src, pos)
+        else {
+            return Err("parse-error");
+        };
+        let Some(&act) = table.actions.get(st).and_then(|row| row.get(&tid)) else {
+            return Err("parse-error");
+        };
+        match act {
+            LrAction::NonAssocError => return Err("parse-error"),
+            LrAction::Accept => {
+                let Some((root_id, _)) = node_stack.pop() else {
+                    return Err("parse-error");
+                };
+                arena.set_root(root_id);
+                return Ok(arena);
+            }
+            LrAction::Shift(next_st) => {
+                let kind = table.cfg.terms.get(tid).map_or("", cfg_term_kind_name);
+                let (line, col) = line_index.line_col(src, tok_start);
+                let nid = arena.push_leaf(kind, tok_start, next_pos, line, col);
+                states.push(next_st);
+                node_stack.push((nid, Some((tok_start, next_pos))));
+                pos = try_skip_grammar_trivia_for_grammar(g, src, next_pos)
+                    .map_err(|_| "parse-error")?;
+            }
+            LrAction::Reduce(prod_idx) => {
+                let Some(prod) = table.cfg.prods.get(prod_idx) else {
+                    return Err("parse-error");
+                };
+                let pop_n = prod.rhs.len();
+                if states.len() <= pop_n || node_stack.len() < pop_n {
+                    return Err("parse-error");
+                }
+                let ch_start = node_stack.len() - pop_n;
+                let mut child_ids = Vec::with_capacity(pop_n);
+                let mut first_span: Option<usize> = None;
+                let mut last_span: Option<usize> = None;
+                for (cid, sp) in node_stack.drain(ch_start..) {
+                    child_ids.push(cid);
+                    if let Some((s, e)) = sp {
+                        if first_span.is_none() {
+                            first_span = Some(s);
+                        }
+                        last_span = Some(e);
+                    }
+                }
+                states.truncate(states.len() - pop_n);
+                let (span_opt, s, e) = match (first_span, last_span) {
+                    (Some(s), Some(e)) => (Some((s, e)), s, e),
+                    _ => (None, pos, pos),
+                };
+                let (line, col) = line_index.line_col(src, s);
+                let lhs_kind = table
+                    .cfg
+                    .nonterms
+                    .get(prod.lhs)
+                    .map_or("", |nt| nt.name.as_str());
+                let nid = arena.push_node(lhs_kind, &child_ids, s, e, line, col);
+                let Some(&top_st) = states.last() else {
+                    return Err("parse-error");
+                };
+                let Some(&next_st) = table.gotos.get(top_st).and_then(|row| row.get(&prod.lhs))
+                else {
+                    return Err("parse-error");
+                };
+                states.push(next_st);
+                node_stack.push((nid, span_opt));
+            }
+        }
+    }
+}
+
+/// Converts a flat [`kayo_native_rt::SyntaxArena`] into its canonical `CoreEval` [`crate::lang::val::Val`]
+/// struct representation (exact structural/JSON/canonical parity with Native and Wasm).
+#[must_use]
+pub fn flat_syntax_arena_to_val(arena: &kayo_native_rt::SyntaxArena) -> crate::lang::val::Val {
+    use crate::lang::core_ir::IntWidth;
+    use crate::lang::val::{ListVal, Val};
+    use std::collections::BTreeMap;
+
+    let nodes: ListVal = arena
+        .nodes()
+        .iter()
+        .map(|n| {
+            let mut fields = BTreeMap::new();
+            fields.insert("child_len".to_owned(), Val::Int(IntWidth::U64, i128::from(n.child_len)));
+            fields.insert("child_start".to_owned(), Val::Int(IntWidth::U64, i128::from(n.child_start)));
+            fields.insert("col".to_owned(), Val::Int(IntWidth::U64, i128::from(n.col)));
+            fields.insert("end".to_owned(), Val::Int(IntWidth::U64, i128::from(n.end)));
+            fields.insert("is_leaf".to_owned(), Val::Bool(n.is_leaf));
+            fields.insert("kind".to_owned(), Val::str(n.kind.as_str()));
+            fields.insert("line".to_owned(), Val::Int(IntWidth::U64, i128::from(n.line)));
+            fields.insert("start".to_owned(), Val::Int(IntWidth::U64, i128::from(n.start)));
+            Val::structure("SyntaxArenaNode", fields)
+        })
+        .collect();
+    let children: ListVal = arena
+        .children_pool()
+        .iter()
+        .map(|&cid| Val::Int(IntWidth::U64, i128::from(cid)))
+        .collect();
+    let mut fields = BTreeMap::new();
+    fields.insert("children".to_owned(), Val::List(children));
+    fields.insert("nodes".to_owned(), Val::List(nodes));
+    fields.insert("root".to_owned(), Val::Int(IntWidth::U64, i128::from(arena.root())));
+    fields.insert("src".to_owned(), Val::str(arena.source()));
+    Val::structure("SyntaxArena", fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,5 +1061,30 @@ mod tests {
         assert_eq!(comments.last().copied(), Some("// c39999"));
         assert_eq!(cst.arena.comment_texts().len(), N);
         assert!(cst.arena.token(close).has_leading_comment());
+    }
+
+    #[test]
+    fn world1_digest_unchanged_without_parse_arena_calls() {
+        let base = r#"
+enum E { Num(Int), Add(E, E) }
+tokens Lex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar G: Lex <-> E {
+    E {
+        Num(n) <-> E::Num(n);
+        a:E "+" b:E <-> E::Add(a, b);
+        precedence { left E::Add; }
+    }
+}
+fn parse(s: Str) -> Option<E> { G_parse_str(s) }
+"#;
+        let with_w2_arena = format!(
+            "{base}\ntest arena_check {{ match G_parse_arena(\"1 + 2\") {{ Result::Ok(a) => SyntaxArena::node_count(a), Result::Err(_) => 0 }} }}\n"
+        );
+        let core_base = crate::lang::elaborate_spec(base).expect("base spec");
+        let core_w2 = crate::lang::elaborate_spec(&with_w2_arena).expect("w2 arena spec");
+        assert_eq!(core_base.semantic_digest, core_w2.semantic_digest);
     }
 }

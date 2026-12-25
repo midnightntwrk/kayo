@@ -267,6 +267,33 @@ fn emit_packed_tables(out: &mut String, g: &CoreGrammar, table: &LrTable, dfas: 
             .map(|(lo, hi, next)| format!("({lo}, {hi}, {next})")),
     );
     emit_static_slice(out, "DFA_ACCEPT", "bool", &dfas.accept);
+    emit_static_slice(
+        out,
+        "TERM_KINDS",
+        "&str",
+        table
+            .cfg
+            .terms
+            .iter()
+            .map(|t| format!("{:?}", crate::lang::syntax_tree::cfg_term_kind_name(t))),
+    );
+    emit_static_slice(
+        out,
+        "PROD_META",
+        "(u32, u32, &str)",
+        table.cfg.prods.iter().map(|p| {
+            let lhs_name = table
+                .cfg
+                .nonterms
+                .get(p.lhs)
+                .map_or("", |nt| nt.name.as_str());
+            format!(
+                "({}, {}, {lhs_name:?})",
+                table_index(p.lhs),
+                table_index(p.rhs.len())
+            )
+        }),
+    );
     out.push_str("}\n\n");
 }
 
@@ -312,6 +339,11 @@ pub(super) fn emit_wrappers(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let _ = writeln!(
         out,
         "pub fn {}_parse_cst(src: String) -> Option<Cst<{ast_rust}>> {{ __kayo_fn_{gname}_parse_cst(src).expect(\"kayo refusal\") }}",
+        rust_ident(gname)
+    );
+    let _ = writeln!(
+        out,
+        "pub fn {}_parse_arena(src: String) -> Result<SyntaxArena, String> {{ __kayo_fn_{gname}_parse_arena(src).expect(\"kayo refusal\") }}",
         rust_ident(gname)
     );
     let _ = writeln!(
@@ -1459,6 +1491,10 @@ fn emit_cst_and_unparse_fns(out: &mut String, g: &CoreGrammar, ctx: &TypeCtx) {
     let _ = writeln!(
         out,
         "#[allow(dead_code)]\nfn __kayo_fn_{gname}_unparse_cst(cst: Cst<{ast_rust}>) -> Result<String, &'static str> {{ Ok(cst.text) }}\n"
+    );
+    let _ = writeln!(
+        out,
+        "#[allow(dead_code)]\nfn __kayo_fn_{gname}_parse_arena(src: String) -> Result<Result<SyntaxArena, String>, &'static str> {{\n    let line_index = LineIndex::new(&src);\n    let mut arena = SyntaxArena::new(src.clone());\n    let Ok(start) = __kayo_skip_trivia_{gname}(&src, 0) else {{\n        return Ok(Err(String::from(\"parse-error\")));\n    }};\n    let mut states: Vec<usize> = vec![0];\n    let mut node_stack: Vec<(u64, Option<(usize, usize)>)> = Vec::new();\n    let mut pos = start;\n    loop {{\n        let Some(&st) = states.last() else {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }};\n        let Some((tid, next_pos, _)) = __kayo_scan_at_{gname}(st, &src, pos) else {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }};\n        let act = __kayo_lr_act_{gname}(st, tid);\n        if act == 0 || act == i32::MIN {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }}\n        if act == i32::MAX {{\n            let Some((root_id, _)) = node_stack.pop() else {{\n                return Ok(Err(String::from(\"parse-error\")));\n            }};\n            arena.set_root(root_id);\n            return Ok(Ok(arena));\n        }}\n        if act > 0 {{\n            let kind = __kayo_tables_{gname}::TERM_KINDS.get(tid).copied().unwrap_or(\"\");\n            let (line, col) = line_index.line_col(&src, pos);\n            let nid = arena.push_leaf(kind, pos, next_pos, line, col);\n            states.push((act - 1) as usize);\n            node_stack.push((nid, Some((pos, next_pos))));\n            let Ok(after) = __kayo_skip_trivia_{gname}(&src, next_pos) else {{\n                return Ok(Err(String::from(\"parse-error\")));\n            }};\n            pos = after;\n            continue;\n        }}\n        let prod_idx = (-act - 1) as usize;\n        let Some(&(lhs_nt, pop_n_u32, lhs_kind)) = __kayo_tables_{gname}::PROD_META.get(prod_idx) else {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }};\n        let pop_n = pop_n_u32 as usize;\n        if states.len() <= pop_n || node_stack.len() < pop_n {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }}\n        let ch_start = node_stack.len() - pop_n;\n        let mut child_ids: Vec<u64> = Vec::with_capacity(pop_n);\n        let mut first_span: Option<usize> = None;\n        let mut last_span: Option<usize> = None;\n        for (cid, sp) in node_stack.drain(ch_start..) {{\n            child_ids.push(cid);\n            if let Some((s, e)) = sp {{\n                if first_span.is_none() {{\n                    first_span = Some(s);\n                }}\n                last_span = Some(e);\n            }}\n        }}\n        states.truncate(states.len() - pop_n);\n        let (span_opt, s, e) = match (first_span, last_span) {{\n            (Some(s), Some(e)) => (Some((s, e)), s, e),\n            _ => (None, pos, pos),\n        }};\n        let (line, col) = line_index.line_col(&src, s);\n        let nid = arena.push_node(lhs_kind, &child_ids, s, e, line, col);\n        let Some(&top_st) = states.last() else {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }};\n        let Some(next_st) = __kayo_lr_goto_{gname}(top_st, lhs_nt as usize) else {{\n            return Ok(Err(String::from(\"parse-error\")));\n        }};\n        states.push(next_st);\n        node_stack.push((nid, span_opt));\n    }}\n}}\n"
     );
 
     // Emit one precedence-aware unparser helper per nonterminal in `g.nonterms`.

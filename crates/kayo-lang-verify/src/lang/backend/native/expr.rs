@@ -1273,6 +1273,16 @@ impl<'a> EmitCtx<'a> {
             | B::FloatIeeeGe(_)
             | B::FloatCast(_, _) => self.emit_float_qual_call(code, as_),
             B::SpanOf => None,
+            B::SyntaxArenaRoot
+            | B::SyntaxArenaNodeCount
+            | B::SyntaxArenaNodeKind
+            | B::SyntaxArenaNodeIsLeaf
+            | B::SyntaxArenaNodeSpan
+            | B::SyntaxArenaChildren
+            | B::SyntaxArenaChildCount
+            | B::SyntaxArenaChildAt
+            | B::SyntaxArenaLeafText
+            | B::SyntaxArenaSource => self.emit_syntax_arena_qual_call(code, as_),
             B::IntWrappingAdd(w)
             | B::IntWrappingSub(w)
             | B::IntWrappingMul(w)
@@ -1552,6 +1562,47 @@ impl<'a> EmitCtx<'a> {
                 "__kayo_str_unescape_lit({})",
                 self.emit_expr_borrow(&as_[0], Some(&TypeExpr::Str))
             ),
+            _ => return None,
+        };
+        Some(out)
+    }
+
+    fn emit_syntax_arena_qual_call(&mut self, op: B, as_: &[Expr]) -> Option<String> {
+        let arena_ty = TypeExpr::Named("SyntaxArena".to_owned(), Vec::new());
+        let arena = self.emit_expr_borrow(&as_[0], Some(&arena_ty));
+        let out = match op {
+            B::SyntaxArenaRoot => format!("({arena}).root()"),
+            B::SyntaxArenaNodeCount => format!("({arena}).node_count()"),
+            B::SyntaxArenaNodeKind => format!(
+                "String::from(({arena}).node_kind({}))",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaNodeIsLeaf => format!(
+                "({arena}).node_is_leaf({})",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaNodeSpan => format!(
+                "__kayo_arena_node_span({arena}, {})",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaChildren => format!(
+                "({arena}).children({})",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaChildCount => format!(
+                "({arena}).child_count({})",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaChildAt => format!(
+                "({arena}).child_at({}, {})",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64)),
+                self.emit_expr(&as_[2], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaLeafText => format!(
+                "String::from(({arena}).leaf_text({}))",
+                self.emit_expr(&as_[1], Some(&TypeExpr::U64))
+            ),
+            B::SyntaxArenaSource => format!("String::from(({arena}).source())"),
             _ => return None,
         };
         Some(out)
@@ -1962,6 +2013,7 @@ impl<'a> EmitCtx<'a> {
                 GrammarOp::ParseStr
                 | GrammarOp::ParseBytes
                 | GrammarOp::ParseCst
+                | GrammarOp::ParseArena
                 | GrammarOp::Unparse
                 | GrammarOp::UnparseBytes
                 | GrammarOp::UnparseCst

@@ -225,6 +225,30 @@ pub(crate) fn signature(ns: &str, op: &str, arity: usize) -> Option<Ty> {
         }
         ("U256", "to_hex") => sig!((Int(W::U256)) -> Str),
         ("U256", "from_hex") => sig!((Str) -> opt(Int(W::U256))),
+        ("SyntaxArena", "root") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> index),
+        ("SyntaxArena", "node_count") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> index),
+        ("SyntaxArena", "node_kind") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Str)
+        }
+        ("SyntaxArena", "node_is_leaf") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Bool)
+        }
+        ("SyntaxArena", "node_span") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Ty::Struct("Span".into(), vec![]))
+        }
+        ("SyntaxArena", "children") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index.clone()) -> list(index))
+        }
+        ("SyntaxArena", "child_count") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index.clone()) -> index)
+        }
+        ("SyntaxArena", "child_at") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index.clone(), index.clone()) -> opt(index))
+        }
+        ("SyntaxArena", "leaf_text") => {
+            sig!((Ty::Struct("SyntaxArena".into(), vec![]), index) -> Str)
+        }
+        ("SyntaxArena", "source") => sig!((Ty::Struct("SyntaxArena".into(), vec![])) -> Str),
         (_, "to_str") => sig!((Int(width(ns)?)) -> Str),
         _ => return numeric_signature(ns, op),
     })
@@ -1688,7 +1712,10 @@ impl<'a> TypeChecker<'a, '_> {
                 } else if let Some(r) = self.d.reprs.types.get(n) {
                     let own = r.params.iter().cloned().zip(ts.iter().map(sub)).collect();
                     self.subst(&r.source, &own)
-                } else if self.d.records.contains_key(n.as_str()) || n == "Span" {
+                } else if self.d.records.contains_key(n.as_str())
+                    || n == "Span"
+                    || n == "SyntaxArena"
+                {
                     Ty::Struct(n.clone(), args())
                 } else if self.d.params.contains_key(n.as_str()) {
                     Ty::Enum(n.clone(), args())
@@ -2336,6 +2363,12 @@ impl<'a> TypeChecker<'a, '_> {
                 if n == "Span" {
                     if !ts.is_empty() {
                         return Err(mismatch(sp, "`Span` takes no type arguments"));
+                    }
+                    return Ok(());
+                }
+                if n == "SyntaxArena" {
+                    if !ts.is_empty() {
+                        return Err(mismatch(sp, "`SyntaxArena` takes no type arguments"));
                     }
                     return Ok(());
                 }

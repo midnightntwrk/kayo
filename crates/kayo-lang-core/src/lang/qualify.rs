@@ -283,7 +283,7 @@ fn builtin_type_uses(
     keys: &[Vec<DeclKey>],
 ) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for builtin in ["Span", "Cst"] {
+    for builtin in ["Span", "Cst", "SyntaxArena"] {
         if !keys.iter().flatten().any(|k| k.1 == builtin) {
             continue;
         }

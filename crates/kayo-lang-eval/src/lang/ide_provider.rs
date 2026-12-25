@@ -1520,6 +1520,10 @@ impl CoreEvalIdeProvider {
             GrammarOp::ParseCst => {
                 CoreTy::Option(Box::new(CoreTy::Struct("Cst".to_owned(), vec![ast_ty])))
             }
+            GrammarOp::ParseArena => CoreTy::Result(
+                Box::new(CoreTy::Struct("SyntaxArena".to_owned(), Vec::new())),
+                Box::new(CoreTy::Str),
+            ),
             GrammarOp::Lex => CoreTy::List(Box::new(CoreTy::Str)),
             _ => {
                 return Err(IdeProviderError::Unsupported(format!(
@@ -1970,6 +1974,7 @@ fn parse_grammar_op_name<'a>(
     name: &str,
 ) -> Option<(&'a CoreGrammar, GrammarOp)> {
     for op in [
+        GrammarOp::ParseArena,
         GrammarOp::ParseCst,
         GrammarOp::ParseStr,
         GrammarOp::ParseBytes,

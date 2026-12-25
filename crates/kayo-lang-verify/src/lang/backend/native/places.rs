@@ -120,7 +120,17 @@ pub(super) const fn borrows_arg(op: B, index: usize) -> bool {
         | B::BytesGetOr
         | B::BytesSlice
         | B::BytesToU256Be
-        | B::U256FromHex => index == 0,
+        | B::U256FromHex
+        | B::SyntaxArenaRoot
+        | B::SyntaxArenaNodeCount
+        | B::SyntaxArenaNodeKind
+        | B::SyntaxArenaNodeIsLeaf
+        | B::SyntaxArenaNodeSpan
+        | B::SyntaxArenaChildren
+        | B::SyntaxArenaChildCount
+        | B::SyntaxArenaChildAt
+        | B::SyntaxArenaLeafText
+        | B::SyntaxArenaSource => index == 0,
         _ => false,
     }
 }
