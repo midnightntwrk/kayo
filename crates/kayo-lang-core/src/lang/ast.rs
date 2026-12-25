@@ -1226,6 +1226,10 @@ pub struct CrashClause {
     pub barrier: Vec<CrashRuleRef>,
     /// Optional `reboot = State;` typestate (`None` is the initial state of the implementation).
     pub reboot: Option<String>,
+    /// Deferred duplicate/missing-`persist` parse error enforced in `check.rs` so `parse_program`
+    /// stays bidirectionally equivalent to `syntax.kayo`.
+    #[serde(skip)]
+    pub parse_error: Option<(Span, String)>,
     /// Source span.
     pub span: Span,
 }

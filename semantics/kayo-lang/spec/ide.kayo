@@ -225,7 +225,11 @@ fn format_params(ps: List<KParam>) -> Str {
 }
 
 fn format_fn_sig(is_pub: Bool, fd: KFnDecl) -> Str {
-    let pub_pfx = if is_pub { "pub " } else { "" };
+    let pub_pfx = if is_pub {
+        "pub "
+    } else {
+        ""
+    };
     match fd {
         KFnDecl::Fn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
         KFnDecl::PartialFn(_, n, tps, ps, ret, _, _) => pub_pfx ++ "partial fn " ++ n ++ format_opt_tparams(tps) ++ "(" ++ format_params(ps) ++ ") -> " ++ format_type(ret),
@@ -238,7 +242,11 @@ fn decl_info_of_top_item(uri: Str, raw_item: KTopItem) -> Option<DeclInfo> {
     let raw_sp = span_of(raw_item);
     let (is_pub, item) = unwrap_pub_item(raw_item);
     let item_sp = pick_span(raw_sp, span_of(item));
-    let pub_pfx = if is_pub { "pub " } else { "" };
+    let pub_pfx = if is_pub {
+        "pub "
+    } else {
+        ""
+    };
     match item {
         KTopItem::Const(n, ty, _) => Option::Some(new DeclInfo {
             uri: uri,
@@ -667,8 +675,7 @@ fn diag_parsed_doc(uri: Str, prog: KProgram, ws: Workspace) -> List<IdeDiag> {
             let mtapes = build_all_machine_tapes(items, ws.env);
             let item_pass = List::fold(pub_items, (env0, ws.tape_groups, ws.token_groups, []), |acc, raw_item| {
                 let (cur_env, s_tapes, s_tokens, diags) = acc;
-                let (next_env, next_tapes, next_tokens, item_diags) =
-                    check_single_top_item(uri, raw_item, scope, cur_env, mtapes, s_tapes, s_tokens);
+                let (next_env, next_tapes, next_tokens, item_diags) = check_single_top_item(uri, raw_item, scope, cur_env, mtapes, s_tapes, s_tokens);
                 (next_env, next_tapes, next_tokens, List::concat(diags, item_diags))
             });
             let (env1, _, _, diags_items) = item_pass;

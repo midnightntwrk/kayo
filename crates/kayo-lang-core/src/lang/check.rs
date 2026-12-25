@@ -550,6 +550,18 @@ fn check_const_nat_bounds_i64(program: &Program) -> Result<(), LangError> {
     Ok(())
 }
 
+fn check_crash_parse_errors(program: &Program) -> Result<(), LangError> {
+    for item in &program.items {
+        if let TopItem::Refinement(r) = item
+            && let Some(crash) = &r.crash
+            && let Some((span, msg)) = &crash.parse_error
+        {
+            return Err(LangError::parse(*span, msg.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// `program` with every machine state set replaced by its machine, or `None` when it has none.
 fn without_state_sets(program: &Program) -> Option<Program> {
     fn erase(t: &mut TypeExpr) {
@@ -802,6 +814,7 @@ fn elaborate_checked(program: &Program, build_smt_plan: bool) -> Result<CoreProg
     let max_ast_depth = kayo_budget::HostBudgetLimits::default().ast_depth;
     super::ast::check_ast_depth(program, max_ast_depth)?;
     check_const_nat_bounds_i64(program)?;
+    check_crash_parse_errors(program)?;
     check_param_names(program)?;
     let mut desugared = super::desugar::desugar_program(program)?;
     let type_refs = super::const_index::resolve_const_indices(&mut desugared)?;

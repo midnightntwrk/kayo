@@ -620,6 +620,7 @@ impl CanonEncode for CrashClause {
             faults,
             barrier,
             reboot,
+            parse_error: _,
             span: _,
         } = self;
         sink.write_slice(persist);

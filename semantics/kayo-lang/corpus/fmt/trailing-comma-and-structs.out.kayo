@@ -64,6 +64,59 @@ fn two_states(c: Conn::{
     c
 }
 
+machine Disk {
+    tapes {
+        n: U8,
+    }
+
+    rule p(k: U8) {
+        n: _ => k,
+    }
+
+    rule f() -> List<U8> {
+        n: x => x,
+    } where {
+        [x]
+    }
+
+    rule b() {
+        n: x => x,
+    }
+}
+
+machine Wal {
+    tapes {
+        d: Disk,
+    }
+
+    states {
+        Open,
+    }
+}
+
+machine Kv {
+    tapes {
+        v: U8,
+    }
+}
+
+refinement WalCrash : Wal => Kv {
+    crash = {
+        persist = d.p;
+        faults = d.f;
+        barrier = {
+            d.b,
+        };
+        reboot = Open
+    };
+}
+
+refinement WalCrashSemi : Wal => Kv {
+    crash = {
+        persist = d.p;
+    };
+}
+
 test fmt_structs {
     let p = make_point();
     let e1 = make_env_trailing();

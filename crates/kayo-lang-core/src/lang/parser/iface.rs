@@ -387,6 +387,7 @@ impl Parser {
         let mut faults = None;
         let mut barrier = None;
         let mut reboot = None;
+        let mut parse_error: Option<(Span, String)> = None;
         while *self.peek_kind() != TokenKind::RBrace {
             let (field, fsp) = self.expect_ident()?;
             self.expect(&TokenKind::Eq, "`=`")?;
@@ -405,27 +406,27 @@ impl Parser {
                 }
             };
             if dup {
-                return Err(LangError::parse(
-                    fsp,
-                    format!("duplicate crash field `{field}`"),
-                ));
+                parse_error.get_or_insert_with(|| (fsp, format!("duplicate crash field `{field}`")));
             }
             if !self.eat(&TokenKind::Semi) {
                 break;
             }
         }
         let span = start.merge(self.expect(&TokenKind::RBrace, "`}`")?);
-        let Some(persist) = persist else {
-            return Err(LangError::parse(
-                span,
-                "missing crash field `persist`; expected `persist = tape.rule;`",
-            ));
-        };
+        if persist.is_none() {
+            parse_error.get_or_insert_with(|| {
+                (
+                    span,
+                    "missing crash field `persist`; expected `persist = tape.rule;`".to_owned(),
+                )
+            });
+        }
         Ok(CrashClause {
-            persist,
+            persist: persist.unwrap_or_default(),
             faults: faults.unwrap_or_default(),
             barrier: barrier.unwrap_or_default(),
             reboot,
+            parse_error,
             span,
         })
     }

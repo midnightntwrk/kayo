@@ -174,17 +174,27 @@ fn misjudged(cases: List<(Str, Bool, Str)>) -> List<Str> {
     })
 }
 
-test self_hosted_kayo_smoke {
-    (eval_kayo_source("fn add(a: U64, b: U64) -> U64 { a + b } test t { add(20, 22) }"), (eval_kayo_source("enum C { R, G } fn f(c: C) -> U8 { match c { C::R => 1 } } test t { f(C::R) }"), eval_kayo_source("test t { U256::checked_add(1, 2) }")))
-}
-
-test self_hosted_private_import {
-    (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a, b}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{b}; fn c() -> U8 { 3 }")]), check_kayo_source("pub law l: forall n: Int . n == n;"))))
-}
-
-test self_hosted_corrupted_elaboration {
+fn corrupted_elaboration_exprs() -> List<(Str, Bool, Str)> {
     let one = KExpr::IntLit(1);
     let list = KExpr::List([]);
+    [
+        ("literal", true, has_type(KExpr::Inst([KType::U8], one), KType::U8)),
+        ("bare-literal", false, has_type(one, KType::U8)),
+        ("literal-width", false, has_type(KExpr::Inst([KType::U8], one), KType::U16)),
+        ("literal-range", false, has_type(KExpr::Inst([KType::U8], KExpr::IntLit(256)), KType::U8)),
+        ("negative-literal", false, has_type(KExpr::Inst([KType::U8], KExpr::Neg(one)), KType::U8)),
+        ("literal-of-bool", false, has_type(KExpr::Inst([KType::Bool], one), KType::Bool)),
+        ("empty-list", true, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::U8)))),
+        ("empty-list-element", false, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::Bool)))),
+        ("extra-argument", false, has_type(KExpr::Inst([KType::U8, KType::U8], one), KType::U8)),
+        ("agrees", true, verdict(agrees(KExpr::Inst([KType::U8], one), one))),
+        ("agrees-value", false, verdict(agrees(KExpr::Inst([KType::U8], KExpr::IntLit(2)), one))),
+        ("agrees-form", false, verdict(agrees(KExpr::Inst([KType::U8], one), list))),
+        ("agrees-dropped-inst", false, verdict(agrees(one, KExpr::Inst([KType::U8], one)))),
+    ]
+}
+
+pub fn corrupted_elaboration_full() -> List<Str> {
     let programs = [
         ("type", true, elaboration("fn f(a: U8) -> U8 { id::<U8>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
         ("wrong-type", false, elaboration("fn f(a: U8) -> U8 { id::<Bool>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
@@ -220,20 +230,23 @@ test self_hosted_corrupted_elaboration {
         ("arm-types", false, elaboration("fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }", "fn f(c: Bool, a: U8) -> U8 { match c { true => a, _ => c } }")),
         ("operand-types", false, elaboration("fn f(a: U8, b: U16) -> U8 { a + b }", "fn f(a: U8, b: U16) -> U8 { a + b }")),
     ];
-    let exprs = [
-        ("literal", true, has_type(KExpr::Inst([KType::U8], one), KType::U8)),
-        ("bare-literal", false, has_type(one, KType::U8)),
-        ("literal-width", false, has_type(KExpr::Inst([KType::U8], one), KType::U16)),
-        ("literal-range", false, has_type(KExpr::Inst([KType::U8], KExpr::IntLit(256)), KType::U8)),
-        ("negative-literal", false, has_type(KExpr::Inst([KType::U8], KExpr::Neg(one)), KType::U8)),
-        ("literal-of-bool", false, has_type(KExpr::Inst([KType::Bool], one), KType::Bool)),
-        ("empty-list", true, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::U8)))),
-        ("empty-list-element", false, has_type(KExpr::Inst([KType::U8], list), KType::Generic("List", KTypeList::Single(KType::Bool)))),
-        ("extra-argument", false, has_type(KExpr::Inst([KType::U8, KType::U8], one), KType::U8)),
-        ("agrees", true, verdict(agrees(KExpr::Inst([KType::U8], one), one))),
-        ("agrees-value", false, verdict(agrees(KExpr::Inst([KType::U8], KExpr::IntLit(2)), one))),
-        ("agrees-form", false, verdict(agrees(KExpr::Inst([KType::U8], one), list))),
-        ("agrees-dropped-inst", false, verdict(agrees(one, KExpr::Inst([KType::U8], one)))),
+    misjudged(programs ++ corrupted_elaboration_exprs())
+}
+
+test self_hosted_kayo_smoke {
+    (eval_kayo_source("fn add(a: U64, b: U64) -> U64 { a + b } test t { add(20, 22) }"), (eval_kayo_source("enum C { R, G } fn f(c: C) -> U8 { match c { C::R => 1 } } test t { f(C::R) }"), eval_kayo_source("test t { U256::checked_add(1, 2) }")))
+}
+
+test self_hosted_private_import {
+    (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a, b}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "pub fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{a}; fn c() -> U8 { 3 }")]), (check_kayo_modules([("m", "fn a() -> U8 { 1 } fn b() -> U8 { 2 }"), ("main", "import m::{b}; fn c() -> U8 { 3 }")]), check_kayo_source("pub law l: forall n: Int . n == n;"))))
+}
+
+test self_hosted_corrupted_elaboration {
+    let programs = [
+        ("type", true, elaboration("fn f(a: U8) -> U8 { id::<U8>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("wrong-type", false, elaboration("fn f(a: U8) -> U8 { id::<Bool>(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("missing-inst", false, elaboration("fn f(a: U8) -> U8 { id(a) }", "fn f(a: U8) -> U8 { id(a) }")),
+        ("nat-form", true, elaboration("fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K + K> { wide::<2 + K>(w) }", "fn f<const K: Nat>(w: Word<K + 2>) -> Word<5 + K + K> { wide(w) }")),
     ];
-    misjudged(programs ++ exprs)
+    misjudged(programs ++ corrupted_elaboration_exprs())
 }

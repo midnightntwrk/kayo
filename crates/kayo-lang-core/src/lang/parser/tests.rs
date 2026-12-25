@@ -447,6 +447,18 @@ fn malformed_crash_clauses_are_refused() {
             "crash = { persist = d.p; reboot = S; reboot = S; };",
             "duplicate crash field `reboot`",
         ),
+    ] {
+        let src = format!("refinement R : A => B {{ {body} }}");
+        let prog = parse(&src);
+        let err = crate::lang::check::check_and_elaborate(&prog)
+            .expect_err("must be refused")
+            .to_string();
+        assert!(
+            err.contains(needle),
+            "`{body}`: expected `{needle}` in `{err}`"
+        );
+    }
+    for (body, needle) in [
         (
             "crash = { persist = d.p; map = m; };",
             "unknown crash field `map`",
