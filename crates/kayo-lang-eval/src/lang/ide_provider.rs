@@ -2,15 +2,17 @@
 //! `CoreEval`-backed [`kayo_lang_core::lang::ide_contract::IdeSemanticProvider`] and structural
 //! `struct` field projection into the fixed IDE contract.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
 use kayo_lang_core::lang::core_ir::{
-    BuiltinOp, CalleeTarget, CoreGrammar, CoreProgram, CoreTy, CovSite, DeclNamespace, Expr,
-    FloatWidth, GrammarOp, IntWidth, LawBody, MachineRef, Param, Pat, TestDecl, TypeExpr, VarId, VariantKind,
-    for_each_child,
+    BuiltinOp, CalleeTarget, CoreGrammar, CoreMachine, CoreProgram, CoreTy, CovSite, DeclKey,
+    DeclNamespace, Expr, FloatWidth, GrammarOp, IntWidth, LawBody, MachineRef, Param, Pat,
+    TestDecl, TypeExpr, VarId, VariantKind, for_each_child,
 };
+use kayo_lang_core::lang::slice::SliceProfile;
 use kayo_lang_core::lang::ide::{
     IdeDiagnostic, IdeHover, IdeRange, IdeSeverity, IdeSymbol, LineIndex, LineText,
 };
@@ -767,6 +769,229 @@ enum CallNode {
     Fn(String),
     Const(String),
     Law(String),
+    MachineRule(String, String),
+}
+
+/// Per-hook CST `span_of` reachability map for an `[ide]` manifest specification.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent [ide] hook roles (diag, symbols, refs, hover)"
+)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdeHookSpanOf {
+    /// Whether the configured `diag` hook transitively calls `span_of`.
+    pub diag: bool,
+    /// Whether the configured `symbols` hook transitively calls `span_of`.
+    pub symbols: bool,
+    /// Whether the configured `refs` hook transitively calls `span_of`.
+    pub refs: bool,
+    /// Whether the configured `hover` hook transitively calls `span_of`.
+    pub hover: bool,
+}
+
+impl IdeHookSpanOf {
+    /// Returns `true` iff any configured `[ide]` hook transitively calls `span_of`.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.diag || self.symbols || self.refs || self.hover
+    }
+
+    /// Returns `true` iff at least one `[ide]` hook is configured and every configured hook
+    /// transitively calls `span_of`.
+    #[must_use]
+    pub const fn all_configured_use_span_of(self, ide: &IdeManifestSpec) -> bool {
+        let mut any_configured = false;
+        if ide.diag.is_some() {
+            any_configured = true;
+            if !self.diag {
+                return false;
+            }
+        }
+        if ide.symbols.is_some() {
+            any_configured = true;
+            if !self.symbols {
+                return false;
+            }
+        }
+        if ide.refs.is_some() {
+            any_configured = true;
+            if !self.refs {
+                return false;
+            }
+        }
+        if ide.hover.is_some() {
+            any_configured = true;
+            if !self.hover {
+                return false;
+            }
+        }
+        any_configured
+    }
+
+    /// Converts per-hook `span_of` flags into a `BTreeMap<String, bool>` keyed by hook role.
+    #[must_use]
+    pub fn to_map(self) -> BTreeMap<String, bool> {
+        BTreeMap::from([
+            ("diag".to_owned(), self.diag),
+            ("symbols".to_owned(), self.symbols),
+            ("refs".to_owned(), self.refs),
+            ("hover".to_owned(), self.hover),
+        ])
+    }
+}
+
+struct SpanOfGraph<'a> {
+    core: &'a CoreProgram,
+    queries: BTreeMap<&'a str, &'a Expr>,
+    fns: BTreeMap<&'a str, &'a kayo_lang_core::lang::core_ir::FnDecl>,
+    consts: BTreeMap<&'a str, &'a Expr>,
+    laws: BTreeMap<&'a str, &'a Expr>,
+    machines: BTreeMap<&'a str, &'a CoreMachine>,
+}
+
+impl<'a> SpanOfGraph<'a> {
+    fn new(core: &'a CoreProgram) -> Self {
+        let queries = core
+            .queries
+            .iter()
+            .map(|q| (q.name.as_str(), &q.body))
+            .collect();
+        let fns = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+        let consts = core
+            .consts
+            .iter()
+            .map(|c| (c.name.as_str(), &c.value))
+            .collect();
+        let laws = core
+            .laws
+            .iter()
+            .map(|l| {
+                let body = match &l.body {
+                    LawBody::Expr(e)
+                    | LawBody::ForallVal { body: e, .. }
+                    | LawBody::Steps { body: e, .. }
+                    | LawBody::Runs { body: e, .. } => e,
+                };
+                (l.name.as_str(), body)
+            })
+            .collect();
+        let machines = core
+            .machines
+            .iter()
+            .map(|m| (m.name.as_str(), m))
+            .collect();
+        Self {
+            core,
+            queries,
+            fns,
+            consts,
+            laws,
+            machines,
+        }
+    }
+
+    fn node_uses_span_of(&self, start: CallNode) -> bool {
+        let mut visited: BTreeSet<CallNode> = BTreeSet::from([start.clone()]);
+        let mut worklist: Vec<CallNode> = vec![start];
+
+        while let Some(node) = worklist.pop() {
+            let found = match &node {
+                CallNode::Query(name) => self.queries.get(name.as_str()).is_some_and(|body| {
+                    scan_expr_for_span_of(body, &self.machines, &mut visited, &mut worklist)
+                }),
+                CallNode::Fn(name) => {
+                    if let Some((machine, rule)) = self.core.origins.fired_rule(name) {
+                        let next = CallNode::MachineRule(machine.to_owned(), rule.to_owned());
+                        if visited.insert(next.clone()) {
+                            worklist.push(next);
+                        }
+                    }
+                    self.fns.get(name.as_str()).is_some_and(|f| {
+                        scan_expr_for_span_of(&f.body, &self.machines, &mut visited, &mut worklist)
+                            || f.requires.as_ref().is_some_and(|req| {
+                                scan_expr_for_span_of(
+                                    req,
+                                    &self.machines,
+                                    &mut visited,
+                                    &mut worklist,
+                                )
+                            })
+                            || f.decreases.as_ref().is_some_and(|dec| {
+                                scan_expr_for_span_of(
+                                    dec,
+                                    &self.machines,
+                                    &mut visited,
+                                    &mut worklist,
+                                )
+                            })
+                    })
+                }
+                CallNode::Const(name) => self.consts.get(name.as_str()).is_some_and(|val| {
+                    scan_expr_for_span_of(val, &self.machines, &mut visited, &mut worklist)
+                }),
+                CallNode::Law(name) => self.laws.get(name.as_str()).is_some_and(|body| {
+                    scan_expr_for_span_of(body, &self.machines, &mut visited, &mut worklist)
+                }),
+                CallNode::MachineRule(machine, rule) => {
+                    self.machines.get(machine.as_str()).is_some_and(|m| {
+                        let mut rule_found = false;
+                        for r in &m.rules {
+                            if r.name == *rule || r.family() == *rule {
+                                r.for_each_expr(|e| {
+                                    if !rule_found
+                                        && scan_expr_for_span_of(
+                                            e,
+                                            &self.machines,
+                                            &mut visited,
+                                            &mut worklist,
+                                        )
+                                    {
+                                        rule_found = true;
+                                    }
+                                });
+                                if rule_found {
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    })
+                }
+            };
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn hook_uses_span_of(&self, raw: Option<&str>) -> bool {
+        let Some(raw) = raw else {
+            return false;
+        };
+        let Some(hook) = resolve_hook(self.core, raw) else {
+            return false;
+        };
+        let start = match hook.kind {
+            HookKind::Query => CallNode::Query(hook.canonical_name),
+            HookKind::Fn => CallNode::Fn(hook.canonical_name),
+        };
+        self.node_uses_span_of(start)
+    }
+}
+
+/// Computes per-hook [`IdeHookSpanOf`] reachability for each configured `[ide]` hook (`diag`,
+/// `symbols`, `refs`, `hover`), including transitive calls through `fn`, `query`, `const`, `law`,
+/// and `machine` rules.
+#[must_use]
+pub fn ide_hook_span_of_map(core: &CoreProgram, ide_spec: &IdeManifestSpec) -> IdeHookSpanOf {
+    let graph = SpanOfGraph::new(core);
+    IdeHookSpanOf {
+        diag: graph.hook_uses_span_of(ide_spec.diag.as_deref()),
+        symbols: graph.hook_uses_span_of(ide_spec.symbols.as_deref()),
+        refs: graph.hook_uses_span_of(ide_spec.refs.as_deref()),
+        hover: graph.hook_uses_span_of(ide_spec.hover.as_deref()),
+    }
 }
 
 /// Walks the call graph starting from configured `[ide]` hooks (`diag`, `symbols`, `refs`,
@@ -774,86 +999,162 @@ enum CallNode {
 /// [`CalleeTarget::Builtin`]`(`[`BuiltinOp::SpanOf`]`)`.
 #[must_use]
 pub fn ide_hooks_use_span_of(core: &CoreProgram, ide: &IdeManifestSpec) -> bool {
-    let mut worklist: Vec<CallNode> = Vec::new();
-    let mut visited: BTreeSet<CallNode> = BTreeSet::new();
+    ide_hook_span_of_map(core, ide).any()
+}
 
-    for raw in [
-        ide.diag.as_deref(),
-        ide.symbols.as_deref(),
-        ide.refs.as_deref(),
-        ide.hover.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
+/// Returns `true` iff the named function, query, or `Machine::rule` in `core` transitively calls
+/// [`CalleeTarget::Builtin`]`(`[`BuiltinOp::SpanOf`]`)`.
+#[must_use]
+pub fn fn_or_rule_uses_span_of(core: &CoreProgram, name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let graph = SpanOfGraph::new(core);
+    if let Some(hook) = resolve_hook(core, trimmed) {
+        let start = match hook.kind {
+            HookKind::Query => CallNode::Query(hook.canonical_name),
+            HookKind::Fn => CallNode::Fn(hook.canonical_name),
+        };
+        return graph.node_uses_span_of(start);
+    }
+    if let Some((machine_raw, rule_name)) = trimmed.rsplit_once("::")
+        && let Some(machine) = resolve_decl_in_list(
+            core,
+            DeclNamespace::Machine,
+            machine_raw.trim(),
+            &core.machines,
+            |m| m.name.as_str(),
+        )
     {
-        if let Some(hook) = resolve_hook(core, raw) {
-            let node = match hook.kind {
-                HookKind::Query => CallNode::Query(hook.canonical_name),
-                HookKind::Fn => CallNode::Fn(hook.canonical_name),
-            };
-            if visited.insert(node.clone()) {
-                worklist.push(node);
+        return graph.node_uses_span_of(CallNode::MachineRule(
+            machine.name.clone(),
+            rule_name.trim().to_owned(),
+        ));
+    }
+    false
+}
+
+fn expr_contains_span_of(expr: &Expr) -> bool {
+    if matches!(
+        expr,
+        Expr::Call {
+            target: CalleeTarget::Builtin(BuiltinOp::SpanOf),
+            ..
+        }
+    ) {
+        return true;
+    }
+    let mut found = false;
+    for_each_child(expr, &mut |child| {
+        if !found && expr_contains_span_of(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Returns `true` iff any expression anywhere in `core` directly calls `span_of`.
+#[must_use]
+pub fn program_contains_span_of(core: &CoreProgram) -> bool {
+    let mut found = false;
+    core.for_each_expr(|expr| {
+        if !found && expr_contains_span_of(expr) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Returns a Native/Wasm-compilable [`CoreProgram`] containing all non-`span_of` functions and
+/// queries of `core`. When `core` has no grammar/`Cst` or contains no `span_of` calls, returns
+/// `Cow::Borrowed(core)` without slicing.
+///
+/// # Errors
+///
+/// Returns an error string if slicing or resealing pure queries fails.
+pub fn slice_pure_for_native(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>, String> {
+    let has_cst = !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst");
+    if !has_cst || !program_contains_span_of(core) {
+        return Ok(Cow::Borrowed(core));
+    }
+    let graph = SpanOfGraph::new(core);
+    let mut roots: Vec<DeclKey> = Vec::new();
+    for f in &core.fns {
+        if !graph.node_uses_span_of(CallNode::Fn(f.name.clone())) {
+            roots.push((DeclNamespace::Value, f.name.clone()));
+        }
+    }
+    let pure_queries: Vec<_> = core
+        .queries
+        .iter()
+        .filter(|q| !graph.node_uses_span_of(CallNode::Query(q.name.clone())))
+        .cloned()
+        .collect();
+    if !pure_queries.is_empty() {
+        for s in &core.structs {
+            roots.push((DeclNamespace::Type, s.name.clone()));
+        }
+        for e in &core.enums {
+            roots.push((DeclNamespace::Type, e.name.clone()));
+        }
+        for g in &core.grammars {
+            roots.push((DeclNamespace::Grammar, g.name.clone()));
+        }
+        for c in &core.consts {
+            if !graph.node_uses_span_of(CallNode::Const(c.name.clone())) {
+                roots.push((DeclNamespace::Value, c.name.clone()));
+            }
+        }
+        for l in &core.laws {
+            if !graph.node_uses_span_of(CallNode::Law(l.name.clone())) {
+                roots.push((DeclNamespace::Law, l.name.clone()));
+            }
+        }
+        for m in &core.machines {
+            if m.rules
+                .iter()
+                .all(|r| !graph.node_uses_span_of(CallNode::MachineRule(m.name.clone(), r.name.clone())))
+            {
+                roots.push((DeclNamespace::Machine, m.name.clone()));
             }
         }
     }
-
-    let queries: BTreeMap<&str, &Expr> = core
-        .queries
-        .iter()
-        .map(|q| (q.name.as_str(), &q.body))
-        .collect();
-    let fns: BTreeMap<&str, &kayo_lang_core::lang::core_ir::FnDecl> =
-        core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    let consts: BTreeMap<&str, &Expr> = core
-        .consts
-        .iter()
-        .map(|c| (c.name.as_str(), &c.value))
-        .collect();
-    let laws: BTreeMap<&str, &Expr> = core
-        .laws
-        .iter()
-        .map(|l| {
-            let body = match &l.body {
-                LawBody::Expr(e)
-                | LawBody::ForallVal { body: e, .. }
-                | LawBody::Steps { body: e, .. }
-                | LawBody::Runs { body: e, .. } => e,
-            };
-            (l.name.as_str(), body)
+    let sliced = core
+        .try_slice(&roots, SliceProfile::Native)
+        .map_err(|e| e.to_string())?;
+    if pure_queries.is_empty() {
+        return Ok(Cow::Owned(sliced));
+    }
+    let with_queries = sliced
+        .try_reseal(|draft| {
+            draft.queries = pure_queries;
         })
-        .collect();
+        .map_err(|e| e.to_string())?;
+    Ok(Cow::Owned(with_queries))
+}
 
-    while let Some(node) = worklist.pop() {
-        let found = match &node {
-            CallNode::Query(name) => queries
-                .get(name.as_str())
-                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
-            CallNode::Fn(name) => fns.get(name.as_str()).is_some_and(|f| {
-                scan_expr_for_span_of(&f.body, &mut visited, &mut worklist)
-                    || f.requires
-                        .as_ref()
-                        .is_some_and(|req| scan_expr_for_span_of(req, &mut visited, &mut worklist))
-                    || f.decreases
-                        .as_ref()
-                        .is_some_and(|dec| scan_expr_for_span_of(dec, &mut visited, &mut worklist))
-            }),
-            CallNode::Const(name) => consts
-                .get(name.as_str())
-                .is_some_and(|val| scan_expr_for_span_of(val, &mut visited, &mut worklist)),
-            CallNode::Law(name) => laws
-                .get(name.as_str())
-                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
-        };
-        if found {
-            return true;
+fn enqueue_autonomous_machine_rules(
+    machine: &str,
+    machines: &BTreeMap<&str, &CoreMachine>,
+    visited: &mut BTreeSet<CallNode>,
+    worklist: &mut Vec<CallNode>,
+) {
+    if let Some(m) = machines.get(machine) {
+        for r in &m.rules {
+            if r.is_autonomous() {
+                let next = CallNode::MachineRule(m.name.clone(), r.name.clone());
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
         }
     }
-
-    false
 }
 
 fn scan_expr_for_span_of(
     expr: &Expr,
+    machines: &BTreeMap<&str, &CoreMachine>,
     visited: &mut BTreeSet<CallNode>,
     worklist: &mut Vec<CallNode>,
 ) -> bool {
@@ -892,11 +1193,38 @@ fn scan_expr_for_span_of(
                 worklist.push(next);
             }
         }
+        Expr::MachineRun {
+            machine,
+            handle_arms,
+            ..
+        } => {
+            enqueue_autonomous_machine_rules(machine, machines, visited, worklist);
+            for arm in handle_arms {
+                let next = CallNode::MachineRule(machine.clone(), arm.rule_name.clone());
+                if visited.insert(next.clone()) {
+                    worklist.push(next);
+                }
+            }
+        }
+        Expr::MethodCall {
+            base, method, args, ..
+        } => {
+            if let Some(machine) = base.ty().machine_name() {
+                if method == "resume" && args.is_empty() {
+                    enqueue_autonomous_machine_rules(machine, machines, visited, worklist);
+                } else {
+                    let next = CallNode::MachineRule(machine.to_owned(), method.clone());
+                    if visited.insert(next.clone()) {
+                        worklist.push(next);
+                    }
+                }
+            }
+        }
         _ => {}
     }
     let mut found = false;
     for_each_child(expr, &mut |child| {
-        if !found && scan_expr_for_span_of(child, visited, worklist) {
+        if !found && scan_expr_for_span_of(child, machines, visited, worklist) {
             found = true;
         }
     });
@@ -1545,29 +1873,20 @@ impl CoreEvalIdeProvider {
         let val = self.eval_synthetic_test(call, cancel, expected_gen)?;
         Ok(Some(val_to_json(&val)))
     }
-}
-
-impl IdeSemanticProvider for CoreEvalIdeProvider {
-    fn capabilities(&self) -> IdeCapabilities {
-        IdeCapabilities {
-            spec_name: self.spec_name.clone(),
-            world1_digest: self.world1_digest.clone(),
-            has_grammar: self.grammar.is_some(),
-            grammar_name: self.grammar.clone(),
-            extensions: self.ide.extensions.clone(),
-            has_diag: self.diag_hook.is_some(),
-            has_symbols: self.symbols_hook.is_some(),
-            has_refs: self.refs_hook.is_some(),
-            has_hover: self.hover_hook.is_some(),
-            law_count: self.core.laws.len(),
-            machine_count: self.core.machines.len(),
-        }
-    }
-
-    fn analyze(
+    /// Runs a selected subset of `[ide]` analyze hooks (`run_diag`, `run_symbols`, `run_refs`) on
+    /// `CoreEval`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdeProviderError`] on cancellation, spec refusal, budget exhaustion, or malformed
+    /// hook output.
+    pub fn analyze_selected(
         &self,
         docs: &BTreeMap<String, String>,
         focus_uri: Option<&str>,
+        run_diag: bool,
+        run_symbols: bool,
+        run_refs: bool,
         cancel: &CancelToken,
     ) -> Result<IdeSemanticOutput, IdeProviderError> {
         let expected_gen = cancel.snapshot_gen();
@@ -1577,18 +1896,27 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         let table = self.cached_doc_table(docs);
         let mut output = IdeSemanticOutput::default();
 
-        let diag_mode = self
-            .diag_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
-        let sym_mode = self
-            .symbols_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
-        let ref_mode = self
-            .refs_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
+        let diag_mode = if run_diag {
+            self.diag_hook
+                .as_ref()
+                .map(|h| (h, self.classify_analyze_input(h)))
+        } else {
+            None
+        };
+        let sym_mode = if run_symbols {
+            self.symbols_hook
+                .as_ref()
+                .map(|h| (h, self.classify_analyze_input(h)))
+        } else {
+            None
+        };
+        let ref_mode = if run_refs {
+            self.refs_hook
+                .as_ref()
+                .map(|h| (h, self.classify_analyze_input(h)))
+        } else {
+            None
+        };
 
         let ast_diag = diag_mode.filter(|(_, m)| m.is_grammar());
         let ast_sym = sym_mode.filter(|(_, m)| m.is_grammar());
@@ -1667,6 +1995,33 @@ impl IdeSemanticProvider for CoreEvalIdeProvider {
         }
 
         Ok(output)
+    }
+}
+
+impl IdeSemanticProvider for CoreEvalIdeProvider {
+    fn capabilities(&self) -> IdeCapabilities {
+        IdeCapabilities {
+            spec_name: self.spec_name.clone(),
+            world1_digest: self.world1_digest.clone(),
+            has_grammar: self.grammar.is_some(),
+            grammar_name: self.grammar.clone(),
+            extensions: self.ide.extensions.clone(),
+            has_diag: self.diag_hook.is_some(),
+            has_symbols: self.symbols_hook.is_some(),
+            has_refs: self.refs_hook.is_some(),
+            has_hover: self.hover_hook.is_some(),
+            law_count: self.core.laws.len(),
+            machine_count: self.core.machines.len(),
+        }
+    }
+
+    fn analyze(
+        &self,
+        docs: &BTreeMap<String, String>,
+        focus_uri: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        self.analyze_selected(docs, focus_uri, true, true, true, cancel)
     }
 
     fn hover(
@@ -3248,5 +3603,94 @@ pub fn tiny_hover(files: List<(Str, Str)>, uri: Str, offset: Int) -> Option<Tiny
             table.resolve_bytes(6, 11, None, Some("file:///focused.dsl"), None);
         assert_eq!(implicit_focused.start_line, 2);
         assert_eq!(implicit_focused.start_col, 1);
+    }
+
+    #[test]
+    fn ide_hook_span_of_map_and_machine_rule_call_node_detection() {
+        let src = r#"
+pub struct ByteSpan {
+    start: U64,
+    end: U64,
+}
+
+pub struct MiniDiag {
+    span: ByteSpan,
+    message: Str,
+}
+
+pub machine SpanWorker {
+    tapes { src: Str, count: U64 }
+    rule auto_span {
+        count: c => c + span_of(src).start
+    } where {
+        requires c == 0;
+    }
+    rule step_span(s: Str) {
+        count: c => c + span_of(s).end
+    }
+    rule step_pure(s: Str) {
+        count: c => c + Str::len(s)
+    }
+}
+
+pub query diag_via_run(s: Str) -> List<MiniDiag> {
+    let _t = SpanWorker::run({ src: s, count: 0 });
+    []
+}
+
+pub query sym_via_method_span(s: Str) -> List<MiniDiag> {
+    let _t = SpanWorker::init({ src: s, count: 0 }).step_span(s);
+    []
+}
+
+pub query refs_via_method_pure(s: Str) -> List<MiniDiag> {
+    let _t = SpanWorker::init({ src: s, count: 0 }).step_pure(s);
+    []
+}
+
+pub fn pure_hover(s: Str, off: U64) -> Option<Str> {
+    let _ = (s, off);
+    Option::None
+}
+"#;
+        let core = elaborate_spec(src).expect("elaborate machine rule span_of spec");
+        let ide = IdeManifestSpec {
+            diag: Some("diag_via_run".to_owned()),
+            symbols: Some("sym_via_method_span".to_owned()),
+            refs: Some("refs_via_method_pure".to_owned()),
+            hover: Some("pure_hover".to_owned()),
+            ..IdeManifestSpec::default()
+        };
+
+        let map = ide_hook_span_of_map(&core, &ide);
+        assert_eq!(
+            map,
+            IdeHookSpanOf {
+                diag: true,
+                symbols: true,
+                refs: false,
+                hover: false,
+            }
+        );
+        assert_eq!(
+            map.to_map(),
+            BTreeMap::from([
+                ("diag".to_owned(), true),
+                ("symbols".to_owned(), true),
+                ("refs".to_owned(), false),
+                ("hover".to_owned(), false),
+            ])
+        );
+        assert!(map.any());
+        assert!(!map.all_configured_use_span_of(&ide));
+        assert!(ide_hooks_use_span_of(&core, &ide));
+
+        assert!(fn_or_rule_uses_span_of(&core, "SpanWorker::auto_span"));
+        assert!(fn_or_rule_uses_span_of(&core, "SpanWorker::step_span"));
+        assert!(!fn_or_rule_uses_span_of(&core, "SpanWorker::step_pure"));
+        assert!(fn_or_rule_uses_span_of(&core, "diag_via_run"));
+        assert!(fn_or_rule_uses_span_of(&core, "sym_via_method_span"));
+        assert!(!fn_or_rule_uses_span_of(&core, "refs_via_method_pure"));
+        assert!(!fn_or_rule_uses_span_of(&core, "pure_hover"));
     }
 }

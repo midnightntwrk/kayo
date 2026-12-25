@@ -35,10 +35,11 @@ use kayo_lang_core::lang::ide_contract::{
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
 #[cfg(feature = "wasm-hooks")]
 use kayo_lang_core::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
-use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, ide_hooks_use_span_of};
+use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, IdeHookSpanOf, ide_hook_span_of_map};
 #[cfg(feature = "wasm-hooks")]
 use kayo_lang_eval::lang::ide_provider::{
-    DocLineTable, json_to_val_for_type, validate_array_or_null,
+    DocLineTable, fn_or_rule_uses_span_of, json_to_val_for_type, slice_pure_for_native,
+    validate_array_or_null,
 };
 use serde_json::Value as JsonValue;
 
@@ -84,7 +85,10 @@ pub struct WasmComponentIdeProvider {
     fallback: CoreEvalIdeProvider,
     core: Arc<CoreProgram>,
     ide: IdeManifestSpec,
-    uses_span_of: bool,
+    #[cfg(feature = "wasm-hooks")]
+    has_cst_source: bool,
+    hook_span_of: IdeHookSpanOf,
+    all_hooks_use_span_of: bool,
     strict_sandbox: bool,
     fuel_per_call: u64,
     max_memory_bytes: usize,
@@ -107,7 +111,8 @@ impl std::fmt::Debug for WasmComponentIdeProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WasmComponentIdeProvider")
             .field("world1_digest", &self.core.semantic_digest)
-            .field("uses_span_of", &self.uses_span_of)
+            .field("hook_span_of", &self.hook_span_of)
+            .field("uses_span_of", &self.all_hooks_use_span_of)
             .field("strict_sandbox", &self.strict_sandbox)
             .field("fuel_per_call", &self.fuel_per_call)
             .field("max_memory_bytes", &self.max_memory_bytes)
@@ -121,14 +126,19 @@ impl WasmComponentIdeProvider {
     /// `[ide]` manifest section.
     ///
     /// Component compilation is deferred until the first eligible invocation so specs whose
-    /// `[ide]` hooks rely on CST `span_of` incur zero Wasm build overhead.
+    /// `[ide]` hooks all rely on CST `span_of` incur zero Wasm build overhead.
     #[must_use]
     pub fn new(core: Arc<CoreProgram>, ide: Option<IdeManifestSpec>, spec_name: String) -> Self {
         let ide_spec = ide.clone().unwrap_or_default();
         let fallback = CoreEvalIdeProvider::new(Arc::clone(&core), ide, spec_name);
         let has_cst_source =
             !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst");
-        let uses_span_of = has_cst_source && ide_hooks_use_span_of(&core, &ide_spec);
+        let hook_span_of = if has_cst_source {
+            ide_hook_span_of_map(&core, &ide_spec)
+        } else {
+            IdeHookSpanOf::default()
+        };
+        let all_hooks_use_span_of = hook_span_of.all_configured_use_span_of(&ide_spec);
 
         #[cfg(feature = "wasm-hooks")]
         let grammar = ide_spec
@@ -155,7 +165,10 @@ impl WasmComponentIdeProvider {
             fallback,
             core,
             ide: ide_spec,
-            uses_span_of,
+            #[cfg(feature = "wasm-hooks")]
+            has_cst_source,
+            hook_span_of,
+            all_hooks_use_span_of,
             strict_sandbox: false,
             fuel_per_call: DEFAULT_IDE_WASM_FUEL_PER_CALL,
             max_memory_bytes: DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
@@ -177,9 +190,10 @@ impl WasmComponentIdeProvider {
 
     /// Configures strict fail-closed Wasm sandboxing.
     ///
-    /// When `strict` is `true`, hooks requiring host CST `span_of` or unsupported hook input
-    /// shapes are refused with [`IdeProviderError::SpecError`] instead of running unsandboxed on
-    /// host [`CoreEvalIdeProvider`].
+    /// When `strict` is `true`, calls invoking hooks or queries requiring host CST `span_of` or
+    /// unsupported hook input shapes are refused with [`IdeProviderError::SpecError`] instead of
+    /// running unsandboxed on host [`CoreEvalIdeProvider`]. Pure hooks and queries continue to
+    /// execute inside Wasmtime.
     #[must_use]
     pub const fn with_strict_sandbox(mut self, strict: bool) -> Self {
         self.strict_sandbox = strict;
@@ -213,11 +227,17 @@ impl WasmComponentIdeProvider {
         self.wasm_executions.load(Ordering::Acquire)
     }
 
-    /// Returns `true` when configured `[ide]` hooks rely on CST `span_of` and bypass Wasm
-    /// compilation in favor of [`CoreEvalIdeProvider`].
+    /// Returns per-hook CST `span_of` reachability flags for this provider's `[ide]` hooks.
+    #[must_use]
+    pub const fn hook_span_of(&self) -> IdeHookSpanOf {
+        self.hook_span_of
+    }
+
+    /// Returns `true` when all configured `[ide]` hooks rely on CST `span_of` and bypass Wasm
+    /// compilation completely in favor of [`CoreEvalIdeProvider`].
     #[must_use]
     pub const fn uses_span_of(&self) -> bool {
-        self.uses_span_of
+        self.all_hooks_use_span_of
     }
 
     /// Returns the underlying sealed [`CoreProgram`].
@@ -434,21 +454,145 @@ impl WasmComponentIdeProvider {
             .collect()
     }
 
-    fn refuse_or_fallback_span_of(&self) -> Result<(), IdeProviderError> {
-        if self.strict_sandbox {
-            Err(IdeProviderError::SpecError(
-                "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
-            ))
-        } else {
-            Ok(())
-        }
+    fn wasm_eligible_hook<'a>(
+        &self,
+        hook: Option<&'a ResolvedHook>,
+        uses_span_of: bool,
+    ) -> Option<&'a ResolvedHook> {
+        hook.filter(|h| {
+            !uses_span_of
+                && self.classify_analyze_input(h).is_direct()
+                && hook_is_wasm_entry(&self.core, h)
+        })
     }
 
-    fn analyze_hooks_are_direct(&self) -> bool {
-        [&self.diag_hook, &self.symbols_hook, &self.refs_hook]
-            .into_iter()
-            .flatten()
-            .all(|hook| self.classify_analyze_input(hook).is_direct())
+    fn check_strict_analyze_hook(
+        &self,
+        role: &str,
+        hook: Option<&ResolvedHook>,
+        uses_span_of: bool,
+        eligible: Option<&ResolvedHook>,
+    ) -> Result<(), IdeProviderError> {
+        if !self.strict_sandbox {
+            return Ok(());
+        }
+        if let Some(h) = hook
+            && eligible.is_none()
+        {
+            if uses_span_of {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses `{role}` hook `{}` that requires host CST `span_of`",
+                    h.canonical_name
+                )));
+            }
+            return Err(IdeProviderError::SpecError(format!(
+                "wasm strict sandbox refuses unsupported `{role}` hook input shape for `{}`",
+                h.canonical_name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Runs a selected subset of `[ide]` analyze hooks (`run_diag`, `run_symbols`, `run_refs`).
+    ///
+    /// In non-strict mode, pure direct hooks execute inside Wasmtime while only `span_of`-calling
+    /// or non-direct hooks fall back to [`CoreEvalIdeProvider`]. In strict sandbox mode, any
+    /// selected hook that requires host CST `span_of` or an unsupported input shape is refused
+    /// with [`IdeProviderError::SpecError`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdeProviderError`] on cancellation, strict sandbox refusal, compilation failure,
+    /// guest trap, budget exhaustion, or malformed hook output.
+    pub fn analyze_selected(
+        &self,
+        docs: &BTreeMap<String, String>,
+        focus_uri: Option<&str>,
+        run_diag: bool,
+        run_symbols: bool,
+        run_refs: bool,
+        cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        if cancel.is_cancelled() {
+            return Err(IdeProviderError::Cancelled);
+        }
+        let expected_gen = cancel.snapshot_gen();
+
+        let diag_hook = run_diag.then_some(self.diag_hook.as_ref()).flatten();
+        let sym_hook = run_symbols.then_some(self.symbols_hook.as_ref()).flatten();
+        let ref_hook = run_refs.then_some(self.refs_hook.as_ref()).flatten();
+
+        let diag_wasm = self.wasm_eligible_hook(diag_hook, self.hook_span_of.diag);
+        let sym_wasm = self.wasm_eligible_hook(sym_hook, self.hook_span_of.symbols);
+        let ref_wasm = self.wasm_eligible_hook(ref_hook, self.hook_span_of.refs);
+
+        self.check_strict_analyze_hook("diag", diag_hook, self.hook_span_of.diag, diag_wasm)?;
+        self.check_strict_analyze_hook("symbols", sym_hook, self.hook_span_of.symbols, sym_wasm)?;
+        self.check_strict_analyze_hook("refs", ref_hook, self.hook_span_of.refs, ref_wasm)?;
+
+        let fallback_diag = diag_hook.is_some() && diag_wasm.is_none();
+        let fallback_sym = sym_hook.is_some() && sym_wasm.is_none();
+        let fallback_ref = ref_hook.is_some() && ref_wasm.is_none();
+
+        if diag_wasm.is_none() && sym_wasm.is_none() && ref_wasm.is_none() {
+            if !fallback_diag && !fallback_sym && !fallback_ref {
+                return Ok(IdeSemanticOutput::default());
+            }
+            return self.fallback.analyze_selected(
+                docs,
+                focus_uri,
+                fallback_diag,
+                fallback_sym,
+                fallback_ref,
+                cancel,
+            );
+        }
+
+        let dispatcher = self
+            .warm_dispatcher()
+            .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
+        check_cancel(cancel, expected_gen)?;
+
+        let table = DocLineTable::from_docs(docs);
+        let run = |hook: Option<&ResolvedHook>, role: &str| match hook {
+            Some(hook) => self.run_analyze_hook(
+                dispatcher, hook, role, docs, focus_uri, cancel, expected_gen,
+            ),
+            None => Ok(Vec::new()),
+        };
+        let mut output = IdeSemanticOutput::default();
+        for (focus, value) in run(diag_wasm, "diag")? {
+            output
+                .diagnostics
+                .extend(table.project_diagnostics(&value, focus.as_deref()));
+        }
+        for (focus, value) in run(sym_wasm, "symbols")? {
+            output
+                .symbols
+                .extend(table.project_symbols(&value, focus.as_deref()));
+        }
+        for (focus, value) in run(ref_wasm, "refs")? {
+            output
+                .refs
+                .extend(table.project_refs(&value, focus.as_deref()));
+        }
+
+        if fallback_diag || fallback_sym || fallback_ref {
+            let fb = self.fallback.analyze_selected(
+                docs,
+                focus_uri,
+                fallback_diag,
+                fallback_sym,
+                fallback_ref,
+                cancel,
+            )?;
+            output.diagnostics.extend(fb.diagnostics);
+            output.symbols.extend(fb.symbols);
+            output.refs.extend(fb.refs);
+        }
+
+        check_cancel(cancel, expected_gen)?;
+        Ok(output)
     }
 }
 
@@ -464,55 +608,7 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
         focus_uri: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<IdeSemanticOutput, IdeProviderError> {
-        if cancel.is_cancelled() {
-            return Err(IdeProviderError::Cancelled);
-        }
-        let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
-            self.refuse_or_fallback_span_of()?;
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        }
-
-        if !self.analyze_hooks_are_direct() {
-            if self.strict_sandbox {
-                return Err(IdeProviderError::SpecError(
-                    "wasm strict sandbox refuses unsupported analyze hook input shape".to_owned(),
-                ));
-            }
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        }
-
-        let dispatcher = self
-            .warm_dispatcher()
-            .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
-        check_cancel(cancel, expected_gen)?;
-
-        let table = DocLineTable::from_docs(docs);
-        let run = |hook: &Option<ResolvedHook>, role: &str| match hook {
-            Some(hook) => self.run_analyze_hook(
-                dispatcher, hook, role, docs, focus_uri, cancel, expected_gen,
-            ),
-            None => Ok(Vec::new()),
-        };
-        let mut output = IdeSemanticOutput::default();
-        for (focus, value) in run(&self.diag_hook, "diag")? {
-            output
-                .diagnostics
-                .extend(table.project_diagnostics(&value, focus.as_deref()));
-        }
-        for (focus, value) in run(&self.symbols_hook, "symbols")? {
-            output
-                .symbols
-                .extend(table.project_symbols(&value, focus.as_deref()));
-        }
-        for (focus, value) in run(&self.refs_hook, "refs")? {
-            output
-                .refs
-                .extend(table.project_refs(&value, focus.as_deref()));
-        }
-
-        check_cancel(cancel, expected_gen)?;
-        Ok(output)
+        self.analyze_selected(docs, focus_uri, true, true, true, cancel)
     }
 
     fn hover(
@@ -527,10 +623,11 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
+        if self.hook_span_of.hover {
             if self.strict_sandbox {
                 return Err(IdeProviderError::SpecError(
-                    "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
+                    "wasm strict sandbox refuses `hover` hook that requires host CST `span_of`"
+                        .to_owned(),
                 ));
             }
             return self.fallback.hover(docs, uri, line, col, cancel);
@@ -550,6 +647,15 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             }
             return self.fallback.hover(docs, uri, line, col, cancel);
         };
+        if !hook_is_wasm_entry(&self.core, hook) {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses unsupported hover hook `{}`",
+                    hook.canonical_name
+                )));
+            }
+            return self.fallback.hover(docs, uri, line, col, cancel);
+        }
         let table = DocLineTable::from_docs(docs);
         let Some(byte_offset) = table.byte_offset(uri, line, col) else {
             return Ok(None);
@@ -588,14 +694,6 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
-            if self.strict_sandbox {
-                return Err(IdeProviderError::SpecError(
-                    "wasm strict sandbox refuses hooks that require host CST `span_of`".to_owned(),
-                ));
-            }
-            return self.fallback.eval_query(query_name, args, cancel);
-        }
 
         let trimmed = query_name.trim();
         let (effective_name, owned_args);
@@ -618,6 +716,15 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             }
             return self.fallback.eval_query(query_name, args, cancel);
         };
+        if self.has_cst_source && fn_or_rule_uses_span_of(&self.core, &hook.canonical_name) {
+            if self.strict_sandbox {
+                return Err(IdeProviderError::SpecError(format!(
+                    "wasm strict sandbox refuses query `{}` that requires host CST `span_of`",
+                    hook.canonical_name
+                )));
+            }
+            return self.fallback.eval_query(query_name, args, cancel);
+        }
         if hook.params.len() != effective_args.len() {
             if self.strict_sandbox {
                 return Err(IdeProviderError::SpecError(format!(
@@ -1188,7 +1295,8 @@ fn prepare_wasm_sources(
     core: &CoreProgram,
     ide: &IdeManifestSpec,
 ) -> Result<(String, String), String> {
-    let program = core.executable().map_err(|e| e.to_string())?;
+    let sliced = slice_pure_for_native(core)?;
+    let program = sliced.executable().map_err(|e| e.to_string())?;
     let program = lower_grammarless_span_of(program)?;
     let program = program.as_ref();
     super::backend::check_tier_a_explicit_grammars(program, "native", "NativeBackend")
@@ -4587,6 +4695,172 @@ pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
             [ComponentVal::Option(Some(Box::new(ComponentVal::String(
                 "closed-point".to_owned()
             ))))]
+        );
+    }
+
+    #[test]
+    fn wasm_ide_provider_mixed_backend_per_hook_routing_and_strict_sandbox_on_toy_lang_tools() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_lang_tools");
+        let handlers = kayo_lang_eval::lang::tool_registry::discover_project_tools(&dir, None)
+            .expect("discover toy_lang_tools");
+        let handler = kayo_lang_eval::lang::tool_registry::select_handler_for_effect(
+            &handlers, "IdeCore", None,
+        )
+        .expect("select ToyLangToolsIde");
+        let rule_fn = |name: &str| {
+            handler
+                .info
+                .rules
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.synthetic_fn.clone())
+                .unwrap_or_else(|| panic!("missing synthetic fn for `{name}`"))
+        };
+        let ide = IdeManifestSpec {
+            grammar: Some("ToyLang".to_owned()),
+            extensions: vec!["toy".to_owned()],
+            diag: Some(rule_fn("diag")),
+            symbols: Some(rule_fn("symbols")),
+            refs: Some(rule_fn("refs")),
+            hover: Some(rule_fn("hover")),
+        };
+        let core = Arc::clone(&handler.core);
+        let core_eval = CoreEvalIdeProvider::new(
+            Arc::clone(&core),
+            Some(ide.clone()),
+            "toy-lang-tools".to_owned(),
+        );
+        let native = NativeIdeProvider::new(
+            Arc::clone(&core),
+            Some(ide.clone()),
+            "toy-lang-tools".to_owned(),
+        );
+        let wasm = WasmComponentIdeProvider::new(
+            Arc::clone(&core),
+            Some(ide.clone()),
+            "toy-lang-tools".to_owned(),
+        );
+        let strict_wasm =
+            WasmComponentIdeProvider::new(core, Some(ide), "toy-lang-tools-strict".to_owned())
+                .with_strict_sandbox(true);
+
+        let expected_span_of = IdeHookSpanOf {
+            diag: true,
+            symbols: false,
+            refs: false,
+            hover: false,
+        };
+        assert_eq!(wasm.hook_span_of(), expected_span_of);
+        assert!(!wasm.uses_span_of());
+        assert_eq!(strict_wasm.hook_span_of(), expected_span_of);
+
+        let uri = "file:///sample.toy";
+        let src = "let x = 1;\nlet x = 2;\neval x + y;\n";
+        let docs = BTreeMap::from([(uri.to_owned(), src.to_owned())]);
+        let cancel = CancelToken::new();
+
+        // Non-strict Wasm executes symbols + refs inside Wasmtime while routing ONLY diag to CoreEval.
+        let expected_core = core_eval
+            .analyze(&docs, Some(uri), &cancel)
+            .expect("core_eval analyze");
+        let expected_native = native
+            .analyze(&docs, Some(uri), &cancel)
+            .expect("native analyze");
+        let actual_wasm = wasm
+            .analyze(&docs, Some(uri), &cancel)
+            .expect("wasm mixed analyze");
+        assert_eq!(actual_wasm, expected_core);
+        assert_eq!(actual_wasm, expected_native);
+        assert_eq!(
+            wasm.wasm_execution_count(),
+            2,
+            "symbols + refs must run in Wasmtime while only diag falls back to CoreEval"
+        );
+
+        let expected_hover = core_eval
+            .hover(&docs, uri, 1, 5, &cancel)
+            .expect("core_eval hover");
+        assert_eq!(
+            wasm.hover(&docs, uri, 1, 5, &cancel).expect("wasm hover"),
+            expected_hover
+        );
+        assert_eq!(wasm.wasm_execution_count(), 3);
+
+        // Strict Wasm sandbox refuses `diag` (which uses `span_of`), while succeeding on
+        // `symbols`, `refs`, and `hover` inside Wasmtime!
+        let strict_full_err = strict_wasm
+            .analyze(&docs, Some(uri), &cancel)
+            .expect_err("strict wasm analyze must refuse span_of diag");
+        assert!(
+            matches!(strict_full_err, IdeProviderError::SpecError(ref msg) if msg.contains("span_of")),
+            "expected span_of refusal, got: {strict_full_err:?}"
+        );
+        let strict_diag_err = strict_wasm
+            .analyze_selected(&docs, Some(uri), true, false, false, &cancel)
+            .expect_err("strict wasm analyze_selected(diag) must refuse span_of");
+        assert!(
+            matches!(strict_diag_err, IdeProviderError::SpecError(ref msg) if msg.contains("span_of")),
+            "expected span_of refusal, got: {strict_diag_err:?}"
+        );
+
+        let files_arg = json!([[uri, src]]);
+        let strict_diag_q_err = strict_wasm
+            .eval_query(&rule_fn("diag"), std::slice::from_ref(&files_arg), &cancel)
+            .expect_err("strict wasm eval_query(diag) must refuse span_of");
+        assert!(
+            matches!(strict_diag_q_err, IdeProviderError::SpecError(ref msg) if msg.contains("span_of")),
+            "expected span_of refusal, got: {strict_diag_q_err:?}"
+        );
+
+        let strict_pure = strict_wasm
+            .analyze_selected(&docs, Some(uri), false, true, true, &cancel)
+            .expect("strict wasm analyze_selected(symbols, refs) must succeed in Wasmtime");
+        assert!(strict_pure.diagnostics.is_empty());
+        assert_eq!(strict_pure.symbols, expected_core.symbols);
+        assert_eq!(strict_pure.refs, expected_core.refs);
+
+        let strict_hover = strict_wasm
+            .hover(&docs, uri, 1, 5, &cancel)
+            .expect("strict wasm hover must succeed in Wasmtime");
+        assert_eq!(strict_hover, expected_hover);
+
+        assert_eq!(
+            strict_wasm
+                .eval_query(&rule_fn("symbols"), std::slice::from_ref(&files_arg), &cancel)
+                .expect("strict wasm eval_query symbols"),
+            core_eval
+                .eval_query(&rule_fn("symbols"), std::slice::from_ref(&files_arg), &cancel)
+                .expect("core_eval eval_query symbols")
+        );
+        assert_eq!(
+            strict_wasm
+                .eval_query(&rule_fn("refs"), std::slice::from_ref(&files_arg), &cancel)
+                .expect("strict wasm eval_query refs"),
+            core_eval
+                .eval_query(&rule_fn("refs"), std::slice::from_ref(&files_arg), &cancel)
+                .expect("core_eval eval_query refs")
+        );
+        assert_eq!(
+            strict_wasm
+                .eval_query(
+                    &rule_fn("hover"),
+                    &[files_arg.clone(), json!(uri), json!(4)],
+                    &cancel
+                )
+                .expect("strict wasm eval_query hover"),
+            core_eval
+                .eval_query(
+                    &rule_fn("hover"),
+                    &[files_arg, json!(uri), json!(4)],
+                    &cancel
+                )
+                .expect("core_eval eval_query hover")
+        );
+        assert_eq!(
+            strict_wasm.wasm_execution_count(),
+            6,
+            "strict wasm must have executed symbols, refs, hover (both hook + eval_query) in Wasmtime"
         );
     }
 }

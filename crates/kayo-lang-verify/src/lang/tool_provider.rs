@@ -2,18 +2,16 @@
 //! Unified `kayo:tool-provider@0.1` multi-backend (`CoreEval` / Native / Wasm) dispatch and
 //! descriptor discovery for `[tools]` effect handler machines.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
-use kayo_lang_core::lang::core_ir::{
-    BuiltinOp, CalleeTarget, CoreProgram, DeclNamespace, Expr, FnDecl, LawBody, for_each_child,
-};
+use kayo_lang_core::lang::core_ir::{CoreProgram, DeclNamespace};
 use kayo_lang_core::lang::slice::SliceProfile;
 use kayo_lang_core::lang::span::{LangError, Span};
 use kayo_lang_core::lang::tool_contract::{EffectContractId, ToolHandlerInfo, ToolRuleInfo};
+use kayo_lang_eval::lang::ide_provider::{fn_or_rule_uses_span_of, program_contains_span_of};
 use kayo_lang_eval::lang::tool_registry::{
     DiscoveredToolHandler, call_stateful_tool_rule_core, call_tool_rule_json,
     discover_project_tools, json_args_to_vals, json_tapes_to_vals, val_to_json,
@@ -119,14 +117,6 @@ pub struct ToolHandlerDescriptorJson {
     pub rules: Vec<ToolRuleDescriptorJson>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum CallNode {
-    Fn(String),
-    Query(String),
-    Const(String),
-    Law(String),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeEligibility<'a> {
     Eligible(&'a str),
@@ -136,148 +126,11 @@ enum NativeEligibility<'a> {
     UnsupportedNativeRunner,
 }
 
-/// Returns `true` iff function `fn_name` in `core` transitively calls
-/// [`CalleeTarget::Builtin`]`(`[`BuiltinOp::SpanOf`]`)`.
+/// Returns `true` iff function, query, or `Machine::rule` `fn_name` in `core` transitively calls
+/// `span_of` (including through `machine` rules).
 #[must_use]
 pub fn fn_uses_span_of(core: &CoreProgram, fn_name: &str) -> bool {
-    let fns: BTreeMap<&str, &FnDecl> = core.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    if !fns.contains_key(fn_name) {
-        return false;
-    }
-    let queries: BTreeMap<&str, &Expr> = core
-        .queries
-        .iter()
-        .map(|q| (q.name.as_str(), &q.body))
-        .collect();
-    let consts: BTreeMap<&str, &Expr> = core
-        .consts
-        .iter()
-        .map(|c| (c.name.as_str(), &c.value))
-        .collect();
-    let laws: BTreeMap<&str, &Expr> = core
-        .laws
-        .iter()
-        .map(|l| {
-            let body = match &l.body {
-                LawBody::Expr(e)
-                | LawBody::ForallVal { body: e, .. }
-                | LawBody::Steps { body: e, .. }
-                | LawBody::Runs { body: e, .. } => e,
-            };
-            (l.name.as_str(), body)
-        })
-        .collect();
-
-    let start = CallNode::Fn(fn_name.to_owned());
-    let mut visited = BTreeSet::from([start.clone()]);
-    let mut worklist = vec![start];
-
-    while let Some(node) = worklist.pop() {
-        let found = match &node {
-            CallNode::Fn(name) => fns.get(name.as_str()).is_some_and(|f| {
-                scan_expr_for_span_of(&f.body, &mut visited, &mut worklist)
-                    || f.requires
-                        .as_ref()
-                        .is_some_and(|req| scan_expr_for_span_of(req, &mut visited, &mut worklist))
-                    || f.decreases
-                        .as_ref()
-                        .is_some_and(|dec| scan_expr_for_span_of(dec, &mut visited, &mut worklist))
-            }),
-            CallNode::Query(name) => queries
-                .get(name.as_str())
-                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
-            CallNode::Const(name) => consts
-                .get(name.as_str())
-                .is_some_and(|val| scan_expr_for_span_of(val, &mut visited, &mut worklist)),
-            CallNode::Law(name) => laws
-                .get(name.as_str())
-                .is_some_and(|body| scan_expr_for_span_of(body, &mut visited, &mut worklist)),
-        };
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
-fn scan_expr_for_span_of(
-    expr: &Expr,
-    visited: &mut BTreeSet<CallNode>,
-    worklist: &mut Vec<CallNode>,
-) -> bool {
-    match expr {
-        Expr::Call { target, .. } => match target {
-            CalleeTarget::Builtin(BuiltinOp::SpanOf) => return true,
-            CalleeTarget::Fn(callee) => {
-                let next = CallNode::Fn(callee.clone());
-                if visited.insert(next.clone()) {
-                    worklist.push(next);
-                }
-            }
-            CalleeTarget::Query(callee) => {
-                let next = CallNode::Query(callee.clone());
-                if visited.insert(next.clone()) {
-                    worklist.push(next);
-                }
-            }
-            CalleeTarget::Law(callee) => {
-                let next = CallNode::Law(callee.clone());
-                if visited.insert(next.clone()) {
-                    worklist.push(next);
-                }
-            }
-            CalleeTarget::Mapping { mapping, dir } => {
-                let next = CallNode::Fn(format!("{mapping}{}", dir.suffix()));
-                if visited.insert(next.clone()) {
-                    worklist.push(next);
-                }
-            }
-            CalleeTarget::Grammar { .. } | CalleeTarget::Builtin(_) => {}
-        },
-        Expr::Const(name, _) => {
-            let next = CallNode::Const(name.clone());
-            if visited.insert(next.clone()) {
-                worklist.push(next);
-            }
-        }
-        _ => {}
-    }
-    let mut found = false;
-    for_each_child(expr, &mut |child| {
-        if !found && scan_expr_for_span_of(child, visited, worklist) {
-            found = true;
-        }
-    });
-    found
-}
-
-fn expr_contains_span_of(expr: &Expr) -> bool {
-    if matches!(
-        expr,
-        Expr::Call {
-            target: CalleeTarget::Builtin(BuiltinOp::SpanOf),
-            ..
-        }
-    ) {
-        return true;
-    }
-    let mut found = false;
-    for_each_child(expr, &mut |child| {
-        if !found && expr_contains_span_of(child) {
-            found = true;
-        }
-    });
-    found
-}
-
-fn program_contains_span_of(core: &CoreProgram) -> bool {
-    let mut found = false;
-    core.for_each_expr(|expr| {
-        if !found && expr_contains_span_of(expr) {
-            found = true;
-        }
-    });
-    found
+    fn_or_rule_uses_span_of(core, fn_name)
 }
 
 fn check_native_eligibility<'a>(
@@ -291,7 +144,9 @@ fn check_native_eligibility<'a>(
     let Some(fn_name) = rule.synthetic_fn.as_deref() else {
         return NativeEligibility::MissingSyntheticFn;
     };
-    if fn_uses_span_of(core, fn_name) {
+    if fn_uses_span_of(core, fn_name)
+        || fn_or_rule_uses_span_of(core, &format!("{}::{}", handler.handler, rule.name))
+    {
         return NativeEligibility::UsesSpanOf;
     }
     if !supports_native_json_fn(core, fn_name) {
@@ -1070,6 +925,223 @@ pub machine World1Handler : World1Only {
         assert!(
             wasm_err.to_string().contains("span_of"),
             "expected span_of refusal, got: {wasm_err}"
+        );
+    }
+
+    #[test]
+    fn toy_lang_tools_reports_mixed_per_rule_backend_support_and_parity() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_lang_tools");
+        let discovered = discover_project_tools(&dir, None).expect("discover toy_lang_tools");
+        let handler = select_handler_for_effect(&discovered, "IdeCore", None)
+            .expect("select ToyLangToolsIde");
+        assert_eq!(handler.info.handler, "ToyLangToolsIde");
+
+        let support_for = |name: &str| {
+            let rule = handler
+                .info
+                .rules
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("missing rule `{name}`"));
+            rule_backend_support(&handler.core, &handler.info, rule)
+        };
+
+        assert_eq!(
+            support_for("diag"),
+            ToolBackendSupport {
+                core: true,
+                native: false,
+                wasm: false,
+            },
+            "diag still uses span_of and must stay CoreEval-only"
+        );
+        for pure_rule in ["symbols", "refs", "hover"] {
+            assert_eq!(
+                support_for(pure_rule),
+                ToolBackendSupport {
+                    core: true,
+                    native: true,
+                    wasm: cfg!(feature = "wasm-hooks"),
+                },
+                "`{pure_rule}` migrated to SyntaxArena must be native/wasm-eligible"
+            );
+        }
+
+        let uri = "file:///sample.toy";
+        let src = "let x = 1;\nlet x = 2;\neval x + y;\n";
+        let files_args = json!([[[uri, src]]]);
+        let hover_args = json!([[[uri, src]], uri, 4]);
+
+        // `diag` succeeds on Core and refuses strict Native/Wasm.
+        let diag_core = call_tool_rule(
+            handler,
+            "diag",
+            &files_args,
+            None,
+            ToolSandbox::Core,
+            NormativeLimits::DEFAULT,
+        )
+        .expect("diag core");
+        assert_eq!(diag_core.backend, "core");
+        assert_eq!(diag_core.result.as_array().map(Vec::len), Some(2));
+        assert!(
+            call_tool_rule(
+                handler,
+                "diag",
+                &files_args,
+                None,
+                ToolSandbox::Native,
+                NormativeLimits::DEFAULT,
+            )
+            .expect_err("strict native must refuse span_of diag")
+            .to_string()
+            .contains("span_of")
+        );
+        assert!(
+            call_tool_rule(
+                handler,
+                "diag",
+                &files_args,
+                None,
+                ToolSandbox::Wasm,
+                NormativeLimits::DEFAULT,
+            )
+            .expect_err("strict wasm must refuse span_of diag")
+            .to_string()
+            .contains("span_of")
+        );
+
+        // `symbols`, `refs`, and `hover` run identically across Core, Native, and Wasm.
+        for (rule_name, args) in [
+            ("symbols", &files_args),
+            ("refs", &files_args),
+            ("hover", &hover_args),
+        ] {
+            let core_out = call_tool_rule(
+                handler,
+                rule_name,
+                args,
+                None,
+                ToolSandbox::Core,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("core call");
+            let native_out = call_tool_rule(
+                handler,
+                rule_name,
+                args,
+                None,
+                ToolSandbox::Native,
+                NormativeLimits::DEFAULT,
+            )
+            .expect("native call");
+            assert_eq!(native_out.backend, "native");
+            assert_eq!(native_out.result, core_out.result, "{rule_name} native parity");
+
+            #[cfg(feature = "wasm-hooks")]
+            {
+                let wasm_out = call_tool_rule(
+                    handler,
+                    rule_name,
+                    args,
+                    None,
+                    ToolSandbox::Wasm,
+                    NormativeLimits::DEFAULT,
+                )
+                .expect("strict wasm call");
+                assert_eq!(wasm_out.backend, "wasm");
+                assert_eq!(wasm_out.result, core_out.result, "{rule_name} wasm parity");
+            }
+        }
+    }
+
+    #[test]
+    fn machine_rule_using_span_of_is_detected_by_fn_uses_span_of() {
+        let src = r#"
+pub effect MixedRules {
+    fn pure_rule(s: Str) -> U64;
+    fn inline_span(s: Str) -> U64;
+}
+
+pub machine HelperMachine {
+    tapes { acc: U64 }
+    rule touch_span(s: Str) -> U64 { acc: a => a + span_of(s).start } where { span_of(s).end }
+    rule touch_pure(s: Str) -> U64 { acc: a => a + Str::len(s) } where { Str::len(s) }
+}
+
+fn do_pure(s: Str) -> U64 { Str::len(s) }
+
+pub machine InlineSpanTool : MixedRules {
+    rule pure_rule = do_pure;
+    rule inline_span(s: Str) -> U64 { } where {
+        let sp = span_of(s);
+        sp.start + sp.end
+    }
+}
+"#;
+        let core = crate::lang::elaborate_spec(src).expect("elaborate machine rule span_of spec");
+        assert!(
+            fn_uses_span_of(&core, "HelperMachine::touch_span"),
+            "machine rule calling span_of must be detected via CallNode::MachineRule"
+        );
+        assert!(
+            !fn_uses_span_of(&core, "HelperMachine::touch_pure"),
+            "pure machine rule must not be flagged as using span_of"
+        );
+        assert!(
+            fn_uses_span_of(&core, "InlineSpanTool::inline_span"),
+            "inline stateless tool machine rule calling span_of must be detected"
+        );
+        assert!(
+            !fn_uses_span_of(&core, "InlineSpanTool::pure_rule"),
+            "pure tool rule must not be flagged as using span_of"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"mach-span-test\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nmixed = \"tools/mixed.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), "pub fn id(x: U64) -> U64 { x }\n")
+            .expect("write main.kayo");
+        std::fs::write(dir.path().join("tools/mixed.kayo"), src).expect("write mixed.kayo");
+
+        let discovered = discover_project_tools(dir.path(), Some("mixed")).expect("discover");
+        let handler = select_handler_for_effect(&discovered, "MixedRules", None)
+            .expect("select InlineSpanTool");
+        let span_rule = handler
+            .info
+            .rules
+            .iter()
+            .find(|r| r.name == "inline_span")
+            .expect("inline_span rule");
+        assert_eq!(
+            rule_backend_support(&handler.core, &handler.info, span_rule),
+            ToolBackendSupport {
+                core: true,
+                native: false,
+                wasm: false,
+            },
+            "machine rule calling span_of must never be marked native/wasm-eligible"
+        );
+        let pure_rule = handler
+            .info
+            .rules
+            .iter()
+            .find(|r| r.name == "pure_rule")
+            .expect("pure_rule");
+        assert_eq!(
+            rule_backend_support(&handler.core, &handler.info, pure_rule),
+            ToolBackendSupport {
+                core: true,
+                native: true,
+                wasm: cfg!(feature = "wasm-hooks"),
+            }
         );
     }
 }

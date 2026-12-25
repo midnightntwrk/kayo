@@ -17,9 +17,9 @@ use kayo_lang_core::lang::manifest::IdeManifestSpec;
 use kayo_lang_core::lang::u256::KayoU256;
 use kayo_lang_core::lang::val::{Val, mask_width};
 use kayo_lang_eval::lang::ide_provider::{
-    CoreEvalIdeProvider, DocLineTable, ide_hooks_use_span_of, json_to_val_for_type,
-    project_diagnostics_json, project_hover_json, project_refs_json, project_symbols_json,
-    validate_array_or_null,
+    CoreEvalIdeProvider, DocLineTable, IdeHookSpanOf, fn_or_rule_uses_span_of,
+    ide_hook_span_of_map, json_to_val_for_type, project_diagnostics_json, project_hover_json,
+    project_refs_json, project_symbols_json, slice_pure_for_native, validate_array_or_null,
 };
 use serde_json::Value as JsonValue;
 
@@ -33,7 +33,9 @@ pub struct NativeIdeProvider {
     fallback: CoreEvalIdeProvider,
     core: Arc<CoreProgram>,
     ide: IdeManifestSpec,
-    uses_span_of: bool,
+    has_cst_source: bool,
+    hook_span_of: IdeHookSpanOf,
+    all_hooks_use_span_of: bool,
     session: OnceLock<Result<NativeJsonSession, String>>,
     native_executions: AtomicU64,
     limits: NormativeLimits,
@@ -48,7 +50,8 @@ impl std::fmt::Debug for NativeIdeProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeIdeProvider")
             .field("world1_digest", &self.core.semantic_digest)
-            .field("uses_span_of", &self.uses_span_of)
+            .field("hook_span_of", &self.hook_span_of)
+            .field("uses_span_of", &self.all_hooks_use_span_of)
             .field("ran_natively", &self.ran_natively())
             .field("session_initialized", &self.session.get().is_some())
             .finish_non_exhaustive()
@@ -60,14 +63,19 @@ impl NativeIdeProvider {
     /// manifest section.
     ///
     /// Native compilation is deferred until the first eligible invocation so specs whose `[ide]`
-    /// hooks require CST `span_of` incur zero native codegen overhead.
+    /// hooks all require CST `span_of` incur zero native codegen overhead.
     #[must_use]
     pub fn new(core: Arc<CoreProgram>, ide: Option<IdeManifestSpec>, spec_name: String) -> Self {
         let ide_spec = ide.clone().unwrap_or_default();
         let fallback = CoreEvalIdeProvider::new(Arc::clone(&core), ide, spec_name);
         let has_cst_source =
             !core.grammars.is_empty() || core.structs.iter().any(|s| s.name == "Cst");
-        let uses_span_of = has_cst_source && ide_hooks_use_span_of(&core, &ide_spec);
+        let hook_span_of = if has_cst_source {
+            ide_hook_span_of_map(&core, &ide_spec)
+        } else {
+            IdeHookSpanOf::default()
+        };
+        let all_hooks_use_span_of = hook_span_of.all_configured_use_span_of(&ide_spec);
         let grammar = ide_spec
             .grammar
             .as_deref()
@@ -87,7 +95,9 @@ impl NativeIdeProvider {
             fallback,
             core,
             ide: ide_spec,
-            uses_span_of,
+            has_cst_source,
+            hook_span_of,
+            all_hooks_use_span_of,
             session: OnceLock::new(),
             native_executions: AtomicU64::new(0),
             limits: NormativeLimits::DEFAULT,
@@ -119,11 +129,17 @@ impl NativeIdeProvider {
         self.native_executions.load(Ordering::Acquire)
     }
 
-    /// Returns `true` when configured `[ide]` hooks require CST `span_of` and therefore bypass
-    /// native compilation in favor of [`CoreEvalIdeProvider`].
+    /// Returns per-hook CST `span_of` reachability flags for this provider's `[ide]` hooks.
+    #[must_use]
+    pub const fn hook_span_of(&self) -> IdeHookSpanOf {
+        self.hook_span_of
+    }
+
+    /// Returns `true` when all configured `[ide]` hooks require CST `span_of` and therefore
+    /// bypass native compilation completely in favor of [`CoreEvalIdeProvider`].
     #[must_use]
     pub const fn uses_span_of(&self) -> bool {
-        self.uses_span_of
+        self.all_hooks_use_span_of
     }
 
     /// Returns the underlying sealed [`CoreProgram`].
@@ -140,7 +156,10 @@ impl NativeIdeProvider {
 
     fn warm_session(&self) -> Result<&NativeJsonSession, IdeProviderError> {
         self.session
-            .get_or_init(|| NativeJsonSession::compile(&self.core))
+            .get_or_init(|| {
+                let target = slice_pure_for_native(&self.core)?;
+                NativeJsonSession::compile(target.as_ref())
+            })
             .as_ref()
             .map_err(|e| IdeProviderError::SpecError(format!("native sandbox unavailable: {e}")))
     }
@@ -343,6 +362,142 @@ impl NativeIdeProvider {
             _ => None,
         }
     }
+    fn plan_analyze_hook<'a>(
+        &self,
+        hook: Option<&'a ResolvedHook>,
+        enabled: bool,
+    ) -> Option<(&'a ResolvedHook, AnalyzeInputMode)> {
+        enabled
+            .then_some(hook)
+            .flatten()
+            .map(|h| (h, self.classify_analyze_input(h)))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "runs one native analyze hook and projects its validated JSON rows"
+    )]
+    fn run_and_project_native<T>(
+        &self,
+        session: &NativeJsonSession,
+        plan: Option<(&ResolvedHook, AnalyzeInputMode)>,
+        role: &str,
+        docs: &BTreeMap<String, String>,
+        focus_uri: Option<&str>,
+        cancel: &CancelToken,
+        expected_gen: u64,
+        out: &mut Vec<T>,
+        project: impl Fn(&JsonValue, Option<&str>) -> Vec<T>,
+    ) -> Result<bool, IdeProviderError> {
+        let Some((hook, mode)) = plan else {
+            return Ok(false);
+        };
+        let Some(rows) =
+            self.run_native_analyze_hook(session, hook, mode, docs, focus_uri, cancel, expected_gen)?
+        else {
+            return Ok(true);
+        };
+        for (proj_focus, value) in rows {
+            let _ = validate_array_or_null(&value, role)?;
+            out.extend(project(&value, proj_focus.as_deref()));
+        }
+        Ok(false)
+    }
+
+    /// Runs a selected subset of `[ide]` analyze hooks (`run_diag`, `run_symbols`, `run_refs`),
+    /// routing each eligible hook natively and falling back to [`CoreEvalIdeProvider`] only for
+    /// hooks requiring host CST `span_of` or unsupported input shapes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdeProviderError`] on cancellation, compilation failure, worker failure, budget
+    /// exhaustion, or malformed hook output.
+    pub fn analyze_selected(
+        &self,
+        docs: &BTreeMap<String, String>,
+        focus_uri: Option<&str>,
+        run_diag: bool,
+        run_symbols: bool,
+        run_refs: bool,
+        cancel: &CancelToken,
+    ) -> Result<IdeSemanticOutput, IdeProviderError> {
+        if cancel.is_cancelled() {
+            return Err(IdeProviderError::Cancelled);
+        }
+        let expected_gen = cancel.snapshot_gen();
+
+        let diag_plan = self.plan_analyze_hook(self.diag_hook.as_ref(), run_diag);
+        let sym_plan = self.plan_analyze_hook(self.symbols_hook.as_ref(), run_symbols);
+        let ref_plan = self.plan_analyze_hook(self.refs_hook.as_ref(), run_refs);
+
+        let diag_native = diag_plan.filter(|(_, m)| !self.hook_span_of.diag && m.is_direct());
+        let sym_native = sym_plan.filter(|(_, m)| !self.hook_span_of.symbols && m.is_direct());
+        let ref_native = ref_plan.filter(|(_, m)| !self.hook_span_of.refs && m.is_direct());
+
+        let mut fallback_diag = diag_plan.is_some() && diag_native.is_none();
+        let mut fallback_sym = sym_plan.is_some() && sym_native.is_none();
+        let mut fallback_ref = ref_plan.is_some() && ref_native.is_none();
+
+        if diag_native.is_none() && sym_native.is_none() && ref_native.is_none() {
+            if !fallback_diag && !fallback_sym && !fallback_ref {
+                return Ok(IdeSemanticOutput::default());
+            }
+            return self.fallback.analyze_selected(
+                docs,
+                focus_uri,
+                fallback_diag,
+                fallback_sym,
+                fallback_ref,
+                cancel,
+            );
+        }
+
+        let session = self.warm_session()?;
+        check_cancel(cancel, expected_gen)?;
+
+        let table = DocLineTable::from_docs(docs);
+        let single_doc = docs.len() <= 1;
+        let mut output = IdeSemanticOutput::default();
+
+        if self.run_and_project_native(
+            session, diag_native, "diag", docs, focus_uri, cancel, expected_gen,
+            &mut output.diagnostics,
+            |v, f| if single_doc { project_diagnostics_json(v, docs, f) } else { table.project_diagnostics(v, f) },
+        )? {
+            fallback_diag = true;
+        }
+        if self.run_and_project_native(
+            session, sym_native, "symbols", docs, focus_uri, cancel, expected_gen,
+            &mut output.symbols,
+            |v, f| if single_doc { project_symbols_json(v, docs, f) } else { table.project_symbols(v, f) },
+        )? {
+            fallback_sym = true;
+        }
+        if self.run_and_project_native(
+            session, ref_native, "refs", docs, focus_uri, cancel, expected_gen,
+            &mut output.refs,
+            |v, f| if single_doc { project_refs_json(v, docs, f) } else { table.project_refs(v, f) },
+        )? {
+            fallback_ref = true;
+        }
+
+        if fallback_diag || fallback_sym || fallback_ref {
+            let fb = self.fallback.analyze_selected(
+                docs,
+                focus_uri,
+                fallback_diag,
+                fallback_sym,
+                fallback_ref,
+                cancel,
+            )?;
+            output.diagnostics.extend(fb.diagnostics);
+            output.symbols.extend(fb.symbols);
+            output.refs.extend(fb.refs);
+        }
+
+        check_cancel(cancel, expected_gen)?;
+        Ok(output)
+    }
 }
 
 impl IdeSemanticProvider for NativeIdeProvider {
@@ -356,97 +511,7 @@ impl IdeSemanticProvider for NativeIdeProvider {
         focus_uri: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<IdeSemanticOutput, IdeProviderError> {
-        if cancel.is_cancelled() {
-            return Err(IdeProviderError::Cancelled);
-        }
-        let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        }
-
-        let diag_plan = self
-            .diag_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
-        let sym_plan = self
-            .symbols_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
-        let ref_plan = self
-            .refs_hook
-            .as_ref()
-            .map(|h| (h, self.classify_analyze_input(h)));
-
-        let all_direct = [diag_plan, sym_plan, ref_plan]
-            .into_iter()
-            .flatten()
-            .all(|(_, mode)| mode.is_direct());
-        if !all_direct {
-            return self.fallback.analyze(docs, focus_uri, cancel);
-        }
-
-        let session = self.warm_session()?;
-        check_cancel(cancel, expected_gen)?;
-
-        let table = DocLineTable::from_docs(docs);
-        let mut output = IdeSemanticOutput::default();
-
-        if let Some((hook, mode)) = diag_plan {
-            let Some(rows) = self.run_native_analyze_hook(
-                session, hook, mode, docs, focus_uri, cancel, expected_gen,
-            )?
-            else {
-                return self.fallback.analyze(docs, focus_uri, cancel);
-            };
-            for (proj_focus, value) in rows {
-                let _ = validate_array_or_null(&value, "diag")?;
-                let projected = if docs.len() <= 1 {
-                    project_diagnostics_json(&value, docs, proj_focus.as_deref())
-                } else {
-                    table.project_diagnostics(&value, proj_focus.as_deref())
-                };
-                output.diagnostics.extend(projected);
-            }
-        }
-
-        if let Some((hook, mode)) = sym_plan {
-            let Some(rows) = self.run_native_analyze_hook(
-                session, hook, mode, docs, focus_uri, cancel, expected_gen,
-            )?
-            else {
-                return self.fallback.analyze(docs, focus_uri, cancel);
-            };
-            for (proj_focus, value) in rows {
-                let _ = validate_array_or_null(&value, "symbols")?;
-                let projected = if docs.len() <= 1 {
-                    project_symbols_json(&value, docs, proj_focus.as_deref())
-                } else {
-                    table.project_symbols(&value, proj_focus.as_deref())
-                };
-                output.symbols.extend(projected);
-            }
-        }
-
-        if let Some((hook, mode)) = ref_plan {
-            let Some(rows) = self.run_native_analyze_hook(
-                session, hook, mode, docs, focus_uri, cancel, expected_gen,
-            )?
-            else {
-                return self.fallback.analyze(docs, focus_uri, cancel);
-            };
-            for (proj_focus, value) in rows {
-                let _ = validate_array_or_null(&value, "refs")?;
-                let projected = if docs.len() <= 1 {
-                    project_refs_json(&value, docs, proj_focus.as_deref())
-                } else {
-                    table.project_refs(&value, proj_focus.as_deref())
-                };
-                output.refs.extend(projected);
-            }
-        }
-
-        check_cancel(cancel, expected_gen)?;
-        Ok(output)
+        self.analyze_selected(docs, focus_uri, true, true, true, cancel)
     }
 
     fn hover(
@@ -461,7 +526,7 @@ impl IdeSemanticProvider for NativeIdeProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
+        if self.hook_span_of.hover {
             return self.fallback.hover(docs, uri, line, col, cancel);
         }
         let Some(hook) = &self.hover_hook else {
@@ -497,9 +562,6 @@ impl IdeSemanticProvider for NativeIdeProvider {
             return Err(IdeProviderError::Cancelled);
         }
         let expected_gen = cancel.snapshot_gen();
-        if self.uses_span_of {
-            return self.fallback.eval_query(query_name, args, cancel);
-        }
 
         let trimmed = query_name.trim();
         let (effective_name, owned_args);
@@ -517,6 +579,9 @@ impl IdeSemanticProvider for NativeIdeProvider {
         let Some(hook) = resolve_hook(&self.core, effective_name) else {
             return self.fallback.eval_query(query_name, args, cancel);
         };
+        if self.has_cst_source && fn_or_rule_uses_span_of(&self.core, &hook.canonical_name) {
+            return self.fallback.eval_query(query_name, args, cancel);
+        }
         if hook.params.len() != effective_args.len() {
             return self.fallback.eval_query(query_name, args, cancel);
         }
@@ -1336,5 +1401,119 @@ pub fn struct_refs(text: Str) -> BadSpan {
                 "expected SpecError mentioning `{role}`, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn native_ide_provider_mixed_backend_per_hook_routing_on_toy_lang_tools() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kayo-lang-eval/tests/fixtures/ide/toy_lang_tools");
+        let handlers = kayo_lang_eval::lang::tool_registry::discover_project_tools(&dir, None)
+            .expect("discover toy_lang_tools");
+        let handler = kayo_lang_eval::lang::tool_registry::select_handler_for_effect(
+            &handlers, "IdeCore", None,
+        )
+        .expect("select ToyLangToolsIde");
+        let rule_fn = |name: &str| {
+            handler
+                .info
+                .rules
+                .iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.synthetic_fn.clone())
+                .unwrap_or_else(|| panic!("missing synthetic fn for `{name}`"))
+        };
+        let ide = IdeManifestSpec {
+            grammar: Some("ToyLang".to_owned()),
+            extensions: vec!["toy".to_owned()],
+            diag: Some(rule_fn("diag")),
+            symbols: Some(rule_fn("symbols")),
+            refs: Some(rule_fn("refs")),
+            hover: Some(rule_fn("hover")),
+        };
+        let core = Arc::clone(&handler.core);
+        let core_eval =
+            CoreEvalIdeProvider::new(Arc::clone(&core), Some(ide.clone()), "toy-lang-tools".to_owned());
+        let native = NativeIdeProvider::new(core, Some(ide), "toy-lang-tools".to_owned());
+
+        assert_eq!(
+            native.hook_span_of(),
+            IdeHookSpanOf {
+                diag: true,
+                symbols: false,
+                refs: false,
+                hover: false,
+            }
+        );
+        assert!(
+            !native.uses_span_of(),
+            "mixed provider must not bypass native execution when symbols/refs/hover are pure"
+        );
+        assert!(!native.ran_natively());
+
+        let uri = "file:///sample.toy";
+        let src = "let x = 1;\nlet x = 2;\neval x + y;\n";
+        let docs = BTreeMap::from([(uri.to_owned(), src.to_owned())]);
+        let cancel = CancelToken::new();
+
+        let expected = core_eval
+            .analyze(&docs, Some(uri), &cancel)
+            .expect("core_eval analyze");
+        let actual = native
+            .analyze(&docs, Some(uri), &cancel)
+            .expect("native mixed analyze");
+        assert_eq!(actual, expected, "mixed Native + CoreEval analyze must match CoreEval");
+        assert_eq!(actual.diagnostics.len(), 2);
+        assert_eq!(actual.symbols.len(), 2);
+        assert_eq!(actual.refs.len(), 1);
+        assert_eq!(
+            native.native_execution_count(),
+            2,
+            "exactly symbols + refs must execute natively while diag routes to CoreEval"
+        );
+
+        let expected_hover_let = core_eval
+            .hover(&docs, uri, 1, 5, &cancel)
+            .expect("core_eval hover let");
+        let actual_hover_let = native
+            .hover(&docs, uri, 1, 5, &cancel)
+            .expect("native hover let");
+        assert_eq!(actual_hover_let, expected_hover_let);
+        assert_eq!(native.native_execution_count(), 3);
+
+        let expected_hover_eval = core_eval
+            .hover(&docs, uri, 3, 2, &cancel)
+            .expect("core_eval hover eval");
+        let actual_hover_eval = native
+            .hover(&docs, uri, 3, 2, &cancel)
+            .expect("native hover eval");
+        assert_eq!(actual_hover_eval, expected_hover_eval);
+        assert_eq!(native.native_execution_count(), 4);
+
+        let files_arg = json!([[uri, src]]);
+        let sym_q = native
+            .eval_query(&rule_fn("symbols"), std::slice::from_ref(&files_arg), &cancel)
+            .expect("native eval_query symbols");
+        assert_eq!(
+            sym_q,
+            core_eval
+                .eval_query(&rule_fn("symbols"), std::slice::from_ref(&files_arg), &cancel)
+                .expect("core_eval eval_query symbols")
+        );
+        assert_eq!(native.native_execution_count(), 5);
+
+        let diag_q = native
+            .eval_query(&rule_fn("diag"), std::slice::from_ref(&files_arg), &cancel)
+            .expect("fallback eval_query diag");
+        assert_eq!(
+            diag_q,
+            core_eval
+                .eval_query(&rule_fn("diag"), &[files_arg], &cancel)
+                .expect("core_eval eval_query diag")
+        );
+        assert_eq!(
+            native.native_execution_count(),
+            5,
+            "span_of diag eval_query must route to CoreEval without invoking native"
+        );
     }
 }

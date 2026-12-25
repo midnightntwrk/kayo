@@ -92,77 +92,167 @@ fn tool_diag(files: List<(Str, Str)>) -> List<IdeDiag> {
     })
 }
 
+#[decreases(budget)]
+fn collect_stmt_ids(
+    arena: SyntaxArena,
+    work: List<U64>,
+    budget: U64,
+    acc: List<U64>,
+) -> List<U64> {
+    if budget == 0 {
+        acc
+    } else {
+        match List::get(work, 0) {
+            Option::None => acc,
+            Option::Some(id) => {
+                let rest = List::drop(work, 1);
+                if SyntaxArena::node_is_leaf(arena, id) {
+                    collect_stmt_ids(arena, rest, budget - 1, acc)
+                } else if SyntaxArena::node_kind(arena, id) == "ToyStmt" {
+                    collect_stmt_ids(arena, rest, budget - 1, List::push(acc, id))
+                } else {
+                    let kids = SyntaxArena::children(arena, id);
+                    collect_stmt_ids(arena, List::concat(kids, rest), budget - 1, acc)
+                }
+            },
+        }
+    }
+}
+
+fn stmt_ids_of(arena: SyntaxArena) -> List<U64> {
+    let root = SyntaxArena::root(arena);
+    let total = SyntaxArena::node_count(arena);
+    collect_stmt_ids(arena, [root], total + 1, [])
+}
+
+#[decreases(budget)]
+fn collect_ident_ids(
+    arena: SyntaxArena,
+    work: List<U64>,
+    budget: U64,
+    acc: List<U64>,
+) -> List<U64> {
+    if budget == 0 {
+        acc
+    } else {
+        match List::get(work, 0) {
+            Option::None => acc,
+            Option::Some(id) => {
+                let rest = List::drop(work, 1);
+                if SyntaxArena::node_is_leaf(arena, id) {
+                    let next_acc = if SyntaxArena::node_kind(arena, id) == "Ident" {
+                        List::push(acc, id)
+                    } else {
+                        acc
+                    };
+                    collect_ident_ids(arena, rest, budget - 1, next_acc)
+                } else {
+                    let kids = SyntaxArena::children(arena, id);
+                    collect_ident_ids(arena, List::concat(kids, rest), budget - 1, acc)
+                }
+            },
+        }
+    }
+}
+
+fn stmt_kw(arena: SyntaxArena, stmt_id: U64) -> Str {
+    match SyntaxArena::child_at(arena, stmt_id, 0) {
+        Option::Some(kw_id) => SyntaxArena::leaf_text(arena, kw_id),
+        Option::None => "",
+    }
+}
+
 fn tool_symbols(files: List<(Str, Str)>) -> List<IdeSymbol> {
     List::fold(files, [], |acc, entry| {
         let (uri, src) = entry;
-        match ToyLang_parse_cst(src) {
-            Option::Some(cst) => match cst.ast {
-                ToyDoc::Program(stmts) => List::fold(stmts, acc, |s_acc, stmt| {
-                    let sp = span_of(stmt);
-                    match stmt {
-                        ToyStmt::Let(name, _) => List::push(s_acc, new IdeSymbol {
-                            name: name,
-                            kind: "variable",
-                            span: sp,
-                            uri: Option::Some(uri),
-                            detail: Option::Some("let binding"),
-                            selection_span: Option::Some(sp),
-                            container: Option::None,
-                        }),
-                        ToyStmt::Eval(_) => s_acc,
+        match ToyLang_parse_arena(src) {
+            Result::Ok(arena) => List::fold(stmt_ids_of(arena), acc, |s_acc, stmt_id| {
+                if stmt_kw(arena, stmt_id) == "let" {
+                    match SyntaxArena::child_at(arena, stmt_id, 1) {
+                        Option::Some(name_id) => {
+                            let sp = SyntaxArena::node_span(arena, stmt_id);
+                            List::push(s_acc, new IdeSymbol {
+                                name: SyntaxArena::leaf_text(arena, name_id),
+                                kind: "variable",
+                                span: sp,
+                                uri: Option::Some(uri),
+                                detail: Option::Some("let binding"),
+                                selection_span: Option::Some(sp),
+                                container: Option::None,
+                            })
+                        },
+                        Option::None => s_acc,
                     }
-                }),
-            },
-            Option::None => acc,
+                } else {
+                    s_acc
+                }
+            }),
+            Result::Err(_) => acc,
         }
     })
 }
 
-fn collect_refs_expr(expr: ToyExpr, defs: Map<Str, Span>, uri: Str) -> List<IdeRef> {
-    match expr {
-        ToyExpr::Num(_) => [],
-        ToyExpr::Var(name) => match Map::get(defs, name) {
-            Option::Some(def_sp) => [new IdeRef {
-                use_span: span_of(expr),
+fn collect_arena_refs_expr(
+    arena: SyntaxArena,
+    expr_id: U64,
+    defs: Map<Str, Span>,
+    uri: Str,
+) -> List<IdeRef> {
+    let total = SyntaxArena::node_count(arena);
+    let idents = collect_ident_ids(arena, [expr_id], total + 1, []);
+    List::fold(idents, [], |acc, ident_id| {
+        let name = SyntaxArena::leaf_text(arena, ident_id);
+        match Map::get(defs, name) {
+            Option::Some(def_sp) => List::push(acc, new IdeRef {
+                use_span: SyntaxArena::node_span(arena, ident_id),
                 def_span: def_sp,
                 use_uri: Option::Some(uri),
                 def_uri: Option::Some(uri),
                 name: Option::Some(name),
                 kind: Option::Some("var"),
-            }],
-            Option::None => [],
-        },
-        ToyExpr::Add(a, b) => List::concat(
-            collect_refs_expr(a, defs, uri),
-            collect_refs_expr(b, defs, uri),
-        ),
-    }
+            }),
+            Option::None => acc,
+        }
+    })
 }
 
 fn tool_refs(files: List<(Str, Str)>) -> List<IdeRef> {
     List::fold(files, [], |acc, entry| {
         let (uri, src) = entry;
-        match ToyLang_parse_cst(src) {
-            Option::Some(cst) => match cst.ast {
-                ToyDoc::Program(stmts) => {
-                    let state = List::fold(stmts, (Map::empty(), []), |st, stmt| {
-                        let (defs, refs) = st;
-                        let sp = span_of(stmt);
-                        match stmt {
-                            ToyStmt::Let(name, expr) => {
-                                let expr_refs = collect_refs_expr(expr, defs, uri);
-                                let next_defs = Map::insert(defs, name, sp);
-                                (next_defs, List::concat(refs, expr_refs))
+        match ToyLang_parse_arena(src) {
+            Result::Ok(arena) => {
+                let state = List::fold(stmt_ids_of(arena), (Map::empty(), []), |st, stmt_id| {
+                    let (defs, refs) = st;
+                    let sp = SyntaxArena::node_span(arena, stmt_id);
+                    if stmt_kw(arena, stmt_id) == "let" {
+                        let expr_refs = match SyntaxArena::child_at(arena, stmt_id, 3) {
+                            Option::Some(expr_id) => {
+                                collect_arena_refs_expr(arena, expr_id, defs, uri)
                             },
-                            ToyStmt::Eval(expr) => {
-                                (defs, List::concat(refs, collect_refs_expr(expr, defs, uri)))
+                            Option::None => [],
+                        };
+                        let next_defs = match SyntaxArena::child_at(arena, stmt_id, 1) {
+                            Option::Some(name_id) => Map::insert(
+                                defs,
+                                SyntaxArena::leaf_text(arena, name_id),
+                                sp,
+                            ),
+                            Option::None => defs,
+                        };
+                        (next_defs, List::concat(refs, expr_refs))
+                    } else {
+                        let expr_refs = match SyntaxArena::child_at(arena, stmt_id, 1) {
+                            Option::Some(expr_id) => {
+                                collect_arena_refs_expr(arena, expr_id, defs, uri)
                             },
-                        }
-                    });
-                    List::concat(acc, state.1)
-                },
+                            Option::None => [],
+                        };
+                        (defs, List::concat(refs, expr_refs))
+                    }
+                });
+                List::concat(acc, state.1)
             },
-            Option::None => acc,
+            Result::Err(_) => acc,
         }
     })
 }
@@ -183,37 +273,41 @@ fn find_file_source(files: List<(Str, Str)>, target_uri: Str) -> Option<Str> {
 
 fn tool_hover(files: List<(Str, Str)>, uri: Str, off: U64) -> Option<IdeHover> {
     match find_file_source(files, uri) {
-        Option::Some(src) => match ToyLang_parse_cst(src) {
-            Option::Some(cst) => {
+        Option::Some(src) => match ToyLang_parse_arena(src) {
+            Result::Ok(arena) => {
                 let line = line_at_offset(src, off);
-                match cst.ast {
-                    ToyDoc::Program(stmts) => List::fold(stmts, Option::None, |found, stmt| {
-                        match found {
-                            Option::Some(_) => found,
-                            Option::None => {
-                                let sp = span_of(stmt);
-                                if sp.line == line {
-                                    match stmt {
-                                        ToyStmt::Let(name, _) => Option::Some(new IdeHover {
-                                            markdown: "```toy\nlet " ++ name ++ "\n```",
+                List::fold(stmt_ids_of(arena), Option::None, |found, stmt_id| {
+                    match found {
+                        Option::Some(_) => found,
+                        Option::None => {
+                            let sp = SyntaxArena::node_span(arena, stmt_id);
+                            if sp.line == line {
+                                if stmt_kw(arena, stmt_id) == "let" {
+                                    match SyntaxArena::child_at(arena, stmt_id, 1) {
+                                        Option::Some(name_id) => Option::Some(new IdeHover {
+                                            markdown: "```toy\nlet "
+                                                ++ SyntaxArena::leaf_text(arena, name_id)
+                                                ++ "\n```",
                                             span: Option::Some(sp),
                                             uri: Option::Some(uri),
                                         }),
-                                        ToyStmt::Eval(_) => Option::Some(new IdeHover {
-                                            markdown: "```toy\neval <expr>\n```",
-                                            span: Option::Some(sp),
-                                            uri: Option::Some(uri),
-                                        }),
+                                        Option::None => Option::None,
                                     }
                                 } else {
-                                    Option::None
+                                    Option::Some(new IdeHover {
+                                        markdown: "```toy\neval <expr>\n```",
+                                        span: Option::Some(sp),
+                                        uri: Option::Some(uri),
+                                    })
                                 }
-                            },
-                        }
-                    }),
-                }
+                            } else {
+                                Option::None
+                            }
+                        },
+                    }
+                })
             },
-            Option::None => Option::None,
+            Result::Err(_) => Option::None,
         },
         Option::None => Option::None,
     }
