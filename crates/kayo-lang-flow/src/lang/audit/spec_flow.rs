@@ -866,11 +866,22 @@ fn audit_prepared_driver<'scope>(
                 (result, start.elapsed())
             })
         });
-    let run_self = move || {
+    let self_test_legs = self_test_legs_for_plan(opts, &eff);
+    let self_test_disabled = disabled.clone();
+    let mut run_self = Some(move || {
         let _timer = crate::lang::Profile::start("flow.self");
-        spec_self_tests(prepared, ledger, repo_root)
-    };
-    let self_tests = loaded.wasm_hooks.is_empty().then(|| scope.spawn(run_self));
+        spec_self_tests(
+            prepared,
+            &self_test_legs,
+            &self_test_disabled,
+            ledger,
+            repo_root,
+        )
+    });
+    let self_tests = loaded
+        .wasm_hooks
+        .is_empty()
+        .then(|| scope.spawn(run_self.take().expect("self-test closure")));
     let mut native = crate::lang::flow::NativeBatch::default();
     let timer = crate::lang::Profile::start("flow.spec");
     let flow_report = run_prepared(
@@ -1444,8 +1455,10 @@ fn audit_prepared_driver<'scope>(
         }
         subjects.push(row);
     }
-    case_entries
-        .extend(self_tests.map_or_else(run_self, |job| job.join().expect("self-test worker"))?);
+    case_entries.extend(self_tests.map_or_else(
+        || (run_self.take().expect("self-test closure"))(),
+        |job| job.join().expect("self-test worker"),
+    )?);
     let spec_root = crate::lang::flow::resolve_spec_root_dir(target, manifest);
 
     clock.record(|t| &mut t.flow_ms);
@@ -4297,8 +4310,22 @@ fn judge_self_test(
     }
 }
 
+fn self_test_legs_for_plan(opts: &AuditOptions, eff: &[CompareLeg]) -> Vec<CompareLeg> {
+    if opts.legs_source == super::LegsSource::Default {
+        CompareLeg::CANONICAL.to_vec()
+    } else {
+        let mut legs = eff.to_vec();
+        if !legs.contains(&CompareLeg::CoreEval) {
+            legs.insert(0, CompareLeg::CoreEval);
+        }
+        legs
+    }
+}
+
 fn spec_self_tests(
     prepared: &PreparedDriver<'_>,
+    selected: &[CompareLeg],
+    disabled: &NotRunReason,
     ledger: &ReviewLedger,
     root: Option<&Path>,
 ) -> Result<Vec<CaseAuditEntry>, LangError> {
@@ -4315,7 +4342,7 @@ fn spec_self_tests(
     );
     let outcomes = self_test_batches(
         base_core,
-        &CompareLeg::CANONICAL,
+        selected,
         &loaded.wasm_hooks,
         timeout,
         cache,
@@ -4328,16 +4355,23 @@ fn spec_self_tests(
         .map(|(idx, (test, (id, path, source)))| {
             let reference = &outcomes[&CompareLeg::CoreEval][idx];
             let (outcome_kind, outcome_summary) = describe_canonical_outcome(reference);
-            let legs: BTreeMap<_, _> = outcomes
-                .iter()
-                .map(|(&leg, batch)| {
-                    let out = &batch[idx];
-                    let verdict = judge_self_test(leg, reference, out);
-                    let output = describe_canonical_outcome(out).1;
-                    (
-                        leg.as_str().to_owned(),
-                        LegCell::from_verdict(&verdict, Some(output)),
-                    )
+            let legs: BTreeMap<_, _> = CompareLeg::CANONICAL
+                .into_iter()
+                .map(|leg| {
+                    let cell = if let Some(batch) = outcomes.get(&leg) {
+                        let out = &batch[idx];
+                        let verdict = judge_self_test(leg, reference, out);
+                        let output = describe_canonical_outcome(out).1;
+                        LegCell::from_verdict(&verdict, Some(output))
+                    } else {
+                        LegCell::from_verdict(
+                            &LegVerdict::NotRun {
+                                reason: disabled.clone(),
+                            },
+                            None,
+                        )
+                    };
+                    (leg.as_str().to_owned(), cell)
                 })
                 .collect();
             CaseAuditEntry {
@@ -5647,6 +5681,25 @@ expect = "ok:int(1)"
                     .any(|f| f == crate::lang::audit::plan::UNMET_PROOFS),
             "extern hook law must fail --no-prove --gate in corpus mode: {:?}",
             rep.gate_failures
+        );
+    }
+
+    #[test]
+    fn self_test_legs_respect_cli_legs_and_fast_without_dropping_default_canonical_legs() {
+        let mut opts = crate::lang::audit::AuditOptions::default();
+        assert_eq!(
+            self_test_legs_for_plan(&opts, &[CompareLeg::CoreEval, CompareLeg::Native]),
+            CompareLeg::CANONICAL.to_vec()
+        );
+        opts.legs_source = crate::lang::audit::LegsSource::Fast;
+        assert_eq!(
+            self_test_legs_for_plan(&opts, &[CompareLeg::CoreEval, CompareLeg::Native]),
+            vec![CompareLeg::CoreEval, CompareLeg::Native]
+        );
+        opts.legs_source = crate::lang::audit::LegsSource::Cli;
+        assert_eq!(
+            self_test_legs_for_plan(&opts, &[CompareLeg::Native]),
+            vec![CompareLeg::CoreEval, CompareLeg::Native]
         );
     }
 }
