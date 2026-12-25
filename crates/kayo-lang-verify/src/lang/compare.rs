@@ -2455,9 +2455,18 @@ fn eval_core_kore_lean_batch(
         Ok(s) => s,
         Err(o) => return vec![o; tests.len()],
     };
-    let jobs = kayo_process::env_config::kore_lean_jobs()
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-        .clamp(1, 8);
+    // Cap default kore-lean concurrency so multi-megabyte emitted definitions (each taking ~1-1.5 GiB
+    // in kore-lean) cannot exhaust host RAM. Explicit KAYO_KORE_LEAN_JOBS still overrides up to 8.
+    let large_def = fs::metadata(&def).is_ok_and(|m| m.len() >= 1024 * 1024);
+    let default_cap = if large_def { 2 } else { 4 };
+    let jobs = kayo_process::env_config::kore_lean_jobs().map_or_else(
+        || {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .clamp(1, default_cap)
+        },
+        |n| n.clamp(1, 8),
+    );
     let run = |i: usize| {
         let start = format!("LblTest{i}{{}}()");
         run_kore_lean(&core, &bin, &def, &start, &dir, timeout, limits[i].call_fuel)
