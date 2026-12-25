@@ -1345,16 +1345,15 @@ fn fmt30c_stage0_prod_layout_plan_invariants() {
         BracePlanKind::BlockUnlessFollowedByBrace
     );
 
-    // 5. KRuleBody::TransIf: 3 `{ ... }` pairs -> `[SteeredBrace, SteeredBrace, AlwaysBlock]`!
+    // 5. KRuleBody::TransIf: 2 direct `{ ... }` pairs -> `[SteeredBrace, AlwaysBlock]` (`else` brace lives in `KStateElse`).
     let trans_if_plan = find_plan("KRuleBody::TransIf");
-    assert_eq!(trans_if_plan.brace_plans.len(), 3);
+    assert_eq!(trans_if_plan.brace_plans.len(), 2);
     assert_eq!(trans_if_plan.brace_plans[0].kind, BracePlanKind::SteeredBrace);
-    assert_eq!(trans_if_plan.brace_plans[1].kind, BracePlanKind::SteeredBrace);
-    assert_eq!(trans_if_plan.brace_plans[2].kind, BracePlanKind::AlwaysBlock);
+    assert_eq!(trans_if_plan.brace_plans[1].kind, BracePlanKind::AlwaysBlock);
 
-    // 6. KStateExpr::Match & KPat::Struct: `no_trailing_sep` preserved (static safety floor + explicit)!
+    // 6. KStateExpr::Match & KPat::Struct: `KStateExpr::Match` allows trailing comma while `KPat::Struct` preserves `no_trailing_sep`.
     let sm_plan = find_plan("KStateExpr::Match");
-    assert!(sm_plan.delim_steerables[0].no_trailing_sep);
+    assert!(!sm_plan.delim_steerables[0].no_trailing_sep);
     assert!(
         !eng.policy.nt_can_derive_empty[usize::from(sm_plan.delim_steerables[0].list_nt)],
         "KStateMatchArmList cannot derive empty"

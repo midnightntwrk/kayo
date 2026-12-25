@@ -1,0 +1,39 @@
+machine Classifier {
+    tapes { out: U8 }
+    states { Start, terminal Low(U8), terminal Mid(U8), terminal High(U8) }
+
+    rule classify(x: U8): Start -> if x == 0 {
+        Low(x + 1)
+    } else if x == 1 {
+        Mid(x + 10)
+    } else {
+        High(x + 100)
+    } {
+        out: _ => x,
+    }
+}
+
+test state_expr_else_if {
+    let t0 = Classifier::init({ out: 0 }).classify(0);
+    let a = match t0.last.state {
+        Classifier::Low(v) => v,
+        Classifier::Mid(v) => v,
+        Classifier::High(v) => v,
+        Classifier::Start => 0,
+    };
+    let t1 = Classifier::init({ out: 0 }).classify(1);
+    let b = match t1.last.state {
+        Classifier::Low(v) => v,
+        Classifier::Mid(v) => v,
+        Classifier::High(v) => v,
+        Classifier::Start => 0,
+    };
+    let t2 = Classifier::init({ out: 0 }).classify(2);
+    let c = match t2.last.state {
+        Classifier::Low(v) => v,
+        Classifier::Mid(v) => v,
+        Classifier::High(v) => v,
+        Classifier::Start => 0,
+    };
+    (a, b, c)
+}

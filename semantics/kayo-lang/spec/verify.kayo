@@ -304,7 +304,7 @@ pub fn machine_generics(md: KMachineDecl) -> List<KGenericParam> {
     }
 }
 
-pub fn machine_parts(md: KMachineDecl) -> (Str, Option<Str>, List<KMachineItem>) {
+pub fn machine_parts(md: KMachineDecl) -> (Str, Option<KType>, List<KMachineItem>) {
     match md {
         KMachineDecl::Machine(_, n, _, ev, items) | KMachineDecl::Typed(_, n, _, _, ev, items) => (n, ev, items),
     }
@@ -701,7 +701,7 @@ fn add_machine(md: KMachineDecl, env: VerifyEnv) -> VerifyEnv {
         machines: Map::insert(env.machines, n, []),
         variants: Map::insert(env.variants, n, []),
         events: match ev {
-            Option::Some(t) => Map::insert(env.events, n, grammar_type(t)),
+            Option::Some(t) => Map::insert(env.events, n, t),
             Option::None => env.events,
         },
     };

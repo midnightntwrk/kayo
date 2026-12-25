@@ -286,8 +286,8 @@ inductive KMachineSig where
   | GenericAbi : KGenericParamList → KType → KMachineSig
   | Abi : KType → KMachineSig
 inductive KMachineDecl where
-  | Machine : (List KAttr) → String → (Option KIdList) → (Option String) → (List KMachineItem) → KMachineDecl
-  | Typed : (List KAttr) → String → KMachineSig → (Option KIdList) → (Option String) → (List KMachineItem) → KMachineDecl
+  | Machine : (List KAttr) → String → (Option KIdList) → (Option KType) → (List KMachineItem) → KMachineDecl
+  | Typed : (List KAttr) → String → KMachineSig → (Option KIdList) → (Option KType) → (List KMachineItem) → KMachineDecl
 inductive KTokenDecl where
   | Spread : String → KTokenDecl
   | Token : (List KAttr) → String → (Option KType) → String → KTokenDecl

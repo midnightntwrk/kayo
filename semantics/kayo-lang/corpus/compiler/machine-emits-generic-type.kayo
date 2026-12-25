@@ -1,0 +1,14 @@
+machine Ping emits Option<U8> {
+    tapes { n: U8 }
+
+    rule send(v: U8) {
+        n: _ => v,
+    } where {
+        emit Option::Some(v);
+    }
+}
+
+test machine_emits_generic_type {
+    let tr = Ping::init({ n: 0 }).send(7);
+    (tr.last.tapes.n, tr.last.event)
+}

@@ -3433,6 +3433,26 @@ id = "machine-tape-named-last-first"
 file = "corpus/compiler/machine-tape-named-last-first.kayo"
 expect = "ok:tuple(int(7), int(3))"
 
+[[case]]
+id = "state-expr-else-if"
+file = "corpus/compiler/state-expr-else-if.kayo"
+expect = "ok:tuple(int(1), tuple(int(11), int(102)))"
+
+[[case]]
+id = "state-match-trailing-comma"
+file = "corpus/compiler/state-match-trailing-comma.kayo"
+expect = "ok:tuple(int(1), tuple(int(11), int(23)))"
+
+[[case]]
+id = "machine-emits-generic-type"
+file = "corpus/compiler/machine-emits-generic-type.kayo"
+expect = "ok:tuple(int(7), some(some(int(7))))"
+
+[[case]]
+id = "syntax-refusal-enum-terminal-variant"
+file = "corpus/compiler/syntax-refusal-enum-terminal-variant.kayo"
+expect = "refused:parse-error"
+
 # `spec/check.kayo` has no termination checker: these pins fail as XPass once it refuses them.
 [[case]]
 id = "gap-non-terminating-recursion"

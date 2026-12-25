@@ -160,8 +160,8 @@ pub enum KTapeDecl {
 }
 
 pub enum KMachineDecl {
-    Machine(List<KAttr>, Str, Option<KIdList>, Option<Str>, List<KMachineItem>),
-    Typed(List<KAttr>, Str, KMachineSig, Option<KIdList>, Option<Str>, List<KMachineItem>),
+    Machine(List<KAttr>, Str, Option<KIdList>, Option<KType>, List<KMachineItem>),
+    Typed(List<KAttr>, Str, KMachineSig, Option<KIdList>, Option<KType>, List<KMachineItem>),
 }
 
 pub enum KMachineSig {

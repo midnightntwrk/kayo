@@ -65,7 +65,7 @@ structure CheckEnv where
   declared_machines : (KayoSet String)
   machine_items : (KayoMap String (List KMachineItem))
   machine_decls : (KayoMap String KMachineDecl)
-  machine_emits : (KayoMap String String)
+  machine_emits : (KayoMap String KType)
   machines : (KayoMap String CheckedMachine)
   fn_calls : (KayoMap String (List String))
   enclosing_fn : String
