@@ -240,6 +240,7 @@ structure Facts where
   clean : Bool
   plain : Std.HashMap String SymbolDecl
   equationTable : Thunk Equation.Index
+  dispatch : Thunk (Std.HashMap String (Thunk Equation.Family)) := .mk fun _ => {}
   overloadTable : Thunk OverloadIndex
   unsettled : List KSort := []
   /-- A refutation is traced once without t401's scoped productions, to
@@ -318,6 +319,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := equations
+    dispatch := .mk fun _ => equations.get.map fun _ es => .mk fun _ => Equation.family es
     overloadTable := .mk fun _ => buildOverloads sig readings groups.get
     plain := declarationIndex sig }
 

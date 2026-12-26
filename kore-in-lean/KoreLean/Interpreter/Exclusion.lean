@@ -163,6 +163,17 @@ def ordered (vars : List Var) (body : Pat) : List Var :=
   let out := orderFrom vars (loosely body) vars.length vars []
   if vars.all out.contains && out.all vars.contains then out else vars
 
+private def orderLocals (vars : List Var) (body : Pat) : List Var :=
+  match vars with
+  | [] => []
+  | _ =>
+    let out := orderFrom vars (loosely body) vars.length vars []
+    if vars.all out.contains && out.all vars.contains then out else vars
+
+@[csimp] private theorem ordered_eq_locals : @ordered = @orderLocals := by
+  funext vars body
+  cases vars <;> rfl
+
 def isVar : Pat → Bool
   | .var _ => true
   | _ => false

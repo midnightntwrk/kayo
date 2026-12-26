@@ -711,3 +711,23 @@ def constantImage (ctx : Context) : Pat → Pat
   | p => p
 
 end KoreLean.Exec.Context
+
+namespace KoreLean.Exec.Context.GuardPlan
+
+/-- Keep the original probe even for a literal blocker. The sort and
+    the readings can make distinct spellings denote the same token. -/
+def instantiate (θ : Var → Option Pat) : Pat → Pat
+  | .un .neg s (.cmp .mem a t (.var x) (.dv b text)) =>
+    .un .neg (s.subst KSort.var) (.cmp .mem (a.subst KSort.var) (t.subst KSort.var)
+      ((θ x).getD (.var (x.subst KSort.var))) (.dv (b.subst KSort.var) text))
+  | .cmp .mem a t (.var x) (.dv b text) =>
+    .cmp .mem (a.subst KSort.var) (t.subst KSort.var)
+      ((θ x).getD (.var (x.subst KSort.var))) (.dv (b.subst KSort.var) text)
+  | p => p.substTerms θ
+
+theorem instantiate_eq (θ : Var → Option Pat) (p : Pat) :
+    instantiate θ p = p.subst KSort.var θ := by
+  rw [instantiate.eq_def]
+  split <;> first | rfl | exact Pat.substTerms_eq _ _
+
+end KoreLean.Exec.Context.GuardPlan

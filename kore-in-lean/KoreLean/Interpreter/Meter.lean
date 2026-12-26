@@ -214,6 +214,85 @@ theorem fitsTemplateCached_eq (cache : List SizeTree) (cap : Nat) (env : Binding
   rw [fitsTemplateCached, SizeTree.Lookup.ofList_eq]
   rfl
 
+theorem consume_eq_size (p : Pat) (n : Nat) :
+    p.consume n = if p.nodeCount ≤ n then some (n - p.nodeCount) else none := by
+  split
+  next le =>
+    have h := consume_add p (n - p.nodeCount)
+    rwa [Nat.add_sub_of_le le] at h
+  next gt =>
+    cases h : p.consume n with
+    | none => rfl
+    | some left =>
+      have := Pat.consume_count _ _ _ h
+      omega
+
+def chargeNodes (cap nodes : Nat) : GroundM Unit :=
+  fun a => if nodes ≤ min cap a.output then .ok ((), {a with output := a.output - nodes})
+    else .error .output
+
+theorem chargeNodes_eq (cap : Nat) (p : Pat) :
+    chargeNodes cap p.nodeCount = chargeTerm cap p := by
+  funext a
+  simp only [chargeNodes, chargeTerm, consume_eq_size]
+  split
+  next le => simp [Nat.sub_sub_self le]
+  · rfl
+
+namespace GuardPlan
+
+private def cachedExtra (cache : SizeTree.Lookup) (θ : Var → Option Pat) (x : Var) :
+    Option Nat :=
+  match θ x with
+  | some (.bind ..) | some (.bin ..) | some (.un ..) | some (.test ..) | some (.cmp ..) => none
+  | some p@(.app ..) => (cache.val p).map fun t => t.nodes - 1
+  | _ => some (extra θ x)
+
+private theorem cachedExtra_eq (cache : SizeTree.Lookup) (θ : Var → Option Pat) (x : Var)
+    (n : Nat) (h : cachedExtra cache θ x = some n) : n = extra θ x := by
+  unfold cachedExtra at h
+  split at h <;> try contradiction
+  next p ps e =>
+    obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp h
+    rw [t.exactSize, cache.property _ _ ht, extra, e]
+    rfl
+  · exact (Option.some.inj h).symm
+
+private def cost (cache : SizeTree.Lookup) (θ : Var → Option Pat) : Counts → Option Nat
+  | [] => some 0
+  | (x,n) :: xs => do
+    let a ← cachedExtra cache θ x
+    return n * a + (← cost cache θ xs)
+
+private theorem cost_eq (cache : SizeTree.Lookup) (θ : Var → Option Pat)
+    (xs : Counts) (n : Nat) (h : cost cache θ xs = some n) :
+    n = weight (extra θ) xs := by
+  induction xs generalizing n with
+  | nil => exact (Option.some.inj h).symm
+  | cons x xs ih =>
+    rcases x with ⟨x,m⟩
+    simp only [cost, bind, Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq] at h
+    obtain ⟨a,ha,b,hb,rfl⟩ := h
+    rw [cachedExtra_eq _ _ _ _ ha, ih b hb]
+    rfl
+
+def fits (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) (p : Pat) (plan : Plan) : Bool :=
+  match cost cache (fun x => env.lookup x) plan.uses with
+  | some n => decide (plan.nodes + n ≤ cap)
+  | none => fitsTemplateCached cache cap env p
+
+theorem fits_eq (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) (p : Pat) :
+    fits cache cap env p (compile p) = fitsTemplateCached cache cap env p := by
+  unfold fits
+  split
+  next n h =>
+    rw [cost_eq _ _ _ _ h, fitsTemplateCached, substCostWith_eq, consume_eq_size, expanded]
+    simp only [compile, weight_counts]
+    split <;> simp_all
+  · rfl
+
+end GuardPlan
+
 def instantiateChecked (cap : Nat) (env : Bindings) (p : Pat) : GroundM Pat :=
   fun a =>
     let θ := fun x => env.lookup x
@@ -252,6 +331,67 @@ where
         | some v =>
           if Equation.bottomHit? key v then return .Unique v
           else go rest (Equation.record key (rankOf x) v acc)
+
+theorem spendWork_add (m n : Nat) :
+    (do spendWork m; spendWork n : GroundM Unit) = spendWork (m + n) := by
+  funext a
+  simp only [spendWork, StateT.bind, bind, Except.bind]
+  by_cases ok : m + n ≤ a.work
+  · simp [ok, show m ≤ a.work by omega, show n ≤ a.work - m by omega, Nat.sub_sub]
+  · by_cases h : m ≤ a.work
+    · simp [ok, h, show ¬ n ≤ a.work - m by omega]
+    · simp [ok, h]
+
+private theorem spend_zero {α : Type} (m : GroundM α) :
+    (do spendWork 0; m : GroundM α) = m := by
+  have h : spendWork 0 = (pure () : GroundM Unit) := by
+    funext a
+    simp only [spendWork, Nat.zero_le, ↓reduceIte, Nat.sub_zero]
+    rfl
+  rw [h, pure_bind]
+
+def sparseMatchM {α β : Type} (key : β → Pat) (rankOf : α → Option Int)
+    (f : α → GroundM (Option β)) :
+    Nat → List (Dispatch.Visit α) → Equation.Winning β → GroundM (Equation.Selection β)
+  | n, [], acc => do
+    spendWork n
+    return Equation.finish acc
+  | n, (left,x) :: rest, acc => do
+    spendWork (n - left)
+    if acc.any (fun a => rankOf x != a.2.1) then sparseMatchM key rankOf f left rest acc
+    else match ← f x with
+      | none => sparseMatchM key rankOf f left rest acc
+      | some v =>
+        if Equation.bottomHit? key v then return .Unique v
+        else sparseMatchM key rankOf f left rest (Equation.record key (rankOf x) v acc)
+
+theorem sparseMatchM_eq {α β : Type} (key : β → Pat) (rankOf : α → Option Int)
+    (f : α → GroundM (Option β)) (tag : α → Option Dispatch.Key) (k : Dispatch.Key)
+    (reject : ∀ x, (tag x).all (· == k) = false → f x = pure none) (xs : List α) :
+    sparseMatchM key rankOf f (Dispatch.build tag xs).length
+      ((Dispatch.build tag xs).select k) none = uniqueMatchM key rankOf xs f := by
+  have aux (ys : List α) (gap : Nat) (acc : Equation.Winning β) :
+      sparseMatchM key rankOf f (gap + ys.length) (Dispatch.visits tag k ys) acc =
+        (do spendWork gap; uniqueMatchM.go key rankOf f ys acc) := by
+    induction ys generalizing gap acc with
+    | nil => simp [Dispatch.visits, sparseMatchM, uniqueMatchM.go]
+    | cons x ys ih =>
+      rw [Dispatch.visits, List.length_cons, uniqueMatchM.go, ← bind_assoc, spendWork_add]
+      cases h : (tag x).all (· == k) with
+      | false =>
+        rw [ite_eq_right (by decide), ← Nat.add_assoc, Nat.add_right_comm, ih]
+        congr 1
+        funext u
+        split
+        · rfl
+        · rw [reject x h, pure_bind]
+      | true =>
+        rw [ite_eq_left rfl, sparseMatchM, show gap + (ys.length + 1) - ys.length = gap + 1 by omega]
+        have hrest (w) := ih 0 w
+        simp only [Nat.zero_add, spend_zero] at hrest
+        simp only [hrest]
+  rw [Dispatch.length_build, Dispatch.select_build, uniqueMatchM]
+  simpa only [Nat.zero_add, spend_zero] using aux xs 0 none
 
 def emitGround (p : Pat) : GroundM Pat := do
   spendOutput 1

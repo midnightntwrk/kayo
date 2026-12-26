@@ -214,6 +214,46 @@ def relevant (ctx : Context) (cond rest : Pat) :=
   let wanted := cond.freeVars
   (ctx.memberships rest).filter fun g => g.2.1.freeVars.any wanted.contains
 
+private def relevantGoals (ctx : Context) (wanted : List Var) :
+    Pat → List Builtin.Collections.Meet.Goal
+  | .bin .conj _ a b => ctx.relevantGoals wanted a ++ ctx.relevantGoals wanted b
+  | .cmp .mem s _ q p =>
+    if p.freeVars.any wanted.contains then [(s,p,ctx.castView p q)] else []
+  | _ => []
+
+private theorem relevantGoals_eq (ctx : Context) (wanted : List Var) (p : Pat) :
+    ctx.relevantGoals wanted p =
+      (ctx.memberships p).filter fun g => g.2.1.freeVars.any wanted.contains := by
+  rw [relevantGoals.eq_def, memberships.eq_def]
+  split
+  · rw [List.filter_append, relevantGoals_eq, relevantGoals_eq]
+  · simp [List.filter_cons]
+  · rfl
+termination_by sizeOf p
+
+private def relevantFast (ctx : Context) (cond rest : Pat) :=
+  ctx.relevantGoals cond.freeVars rest
+
+@[csimp] private theorem relevant_eq_fast : @relevant = @relevantFast := by
+  funext ctx cond rest
+  exact (relevantGoals_eq ctx cond.freeVars rest).symm
+
+private def hasMembership : Pat → Bool
+  | .bin .conj _ a b => hasMembership a || hasMembership b
+  | .cmp .mem .. => true
+  | _ => false
+
+private theorem noGoals (ctx : Context) (p : Pat) (h : hasMembership p = false) :
+    ctx.memberships p = [] := by
+  rw [hasMembership.eq_def] at h
+  rw [memberships.eq_def]
+  split at h
+  · obtain ⟨l,r⟩ := Bool.or_eq_false_iff.mp h
+    rw [noGoals ctx _ l, noGoals ctx _ r]; rfl
+  · contradiction
+  · rfl
+termination_by sizeOf p
+
 def excluded (ctx : Context) (check : List Pat → Pat → Pat) (cap : Nat) (cond rest : Pat) : Bool :=
   if cond.closed then false else
   let goals := ctx.relevant cond rest
@@ -304,20 +344,43 @@ def groundPremiseCachedM (check : Pat → GroundM Pat) (cache : SizeTree.Lookup)
       groundAllM check (p.subst KSort.var (fun x => env.lookup x))
     else return false
 
-private def groundPremiseTermsM (check : Pat → GroundM Pat) (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) :
-    Option Pat → GroundM Bool
-  | none => pure true
-  | some p => do
-    chargeTerm cap p
-    unless fitsTemplateCached cache cap env p do throw .output
-    if p.freeVars.all fun x => (env.lookup x).isSome then
-      groundAllM check (p.substTerms (fun x => env.lookup x))
-    else return false
+def GuardPlan.stream (check : Pat → GroundM Pat) (θ : Var → Option Pat) : Pat → GroundM Bool
+  | .bin .conj _ p q => do
+    if isTop (← probe (check (instantiate θ p))) then stream check θ q else return false
+  | p => groundAllM check (instantiate θ p)
 
-@[csimp] private theorem groundPremiseCachedM_eq_terms :
-    @groundPremiseCachedM = @groundPremiseTermsM := by
-  funext check cache cap env input
-  cases input <;> simp only [groundPremiseTermsM, groundPremiseCachedM, Pat.substTerms_eq]
+theorem GuardPlan.stream_eq (check : Pat → GroundM Pat) (θ : Var → Option Pat) (p : Pat) :
+    stream check θ p = groundAllM check (p.subst KSort.var θ) := by
+  rw [stream.eq_def]
+  split
+  · next _ _ r =>
+      rw [Pat.subst, groundAllM]
+      simp only [instantiate_eq, stream_eq check θ r]
+  · rw [instantiate_eq]
+termination_by sizeOf p
+
+def groundPremisePlan (check : Pat → GroundM Pat) (cache : SizeTree.Lookup) (cap : Nat)
+    (env : Bindings) (premise : Option Pat) (plan : Option GuardPlan.Plan) : GroundM Bool :=
+  match premise, plan with
+  | some p, some g => do
+    chargeNodes cap g.nodes
+    unless GuardPlan.fits cache cap env p g do throw .output
+    if g.vars.all fun x => (env.lookup x).isSome then
+      GuardPlan.stream check (fun x => env.lookup x) p
+    else return false
+  | _, _ => groundPremiseCachedM check cache cap env premise
+
+theorem groundPremisePlan_eq (check : Pat → GroundM Pat) (cache : SizeTree.Lookup) (cap : Nat)
+    (env : Bindings) (premise : Option Pat) :
+    groundPremisePlan check cache cap env premise (premise.map GuardPlan.compile) =
+      groundPremiseCachedM check cache cap env premise := by
+  cases premise with
+  | none => rfl
+  | some p =>
+    simp only [groundPremisePlan, Option.map_some, GuardPlan.fits_eq, GuardPlan.stream_eq,
+      groundPremiseCachedM]
+    rw [show (GuardPlan.compile p).nodes = p.nodeCount from rfl, chargeNodes_eq]
+    rfl
 
 def groundPremiseM (check : Pat → GroundM Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings)
     (p : Option Pat) : GroundM Bool :=
@@ -532,7 +595,7 @@ def bind (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat)
     | none => match p with
       | .app .. => ValueTree.certify ctx prior cap p
       | _ => none
-  ⟨env.map Prod.snd, cache,
+  ⟨env.map Prod.snd, cache.map ValueTree.memoize,
     Erased.mk ((ctx.unpack ds.erase ps vs).bind (env.map Prod.snd) cap).sizes⟩
 
 theorem bind_eq (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat)
@@ -554,8 +617,8 @@ private theorem premise_sizes (check : Pat → GroundM Pat) (xs ys : List SizeTr
     groundPremiseCachedM check (SizeTree.Lookup.ofList ys) cap env p := by
   cases p <;> simp only [groundPremiseCachedM, fitsTemplateCached_eq, fitsTemplate, substCost_eq]
 
-def groundCallCertified (ctx : Context) (known : CertifiedFrame ctx) (check : CertifiedRecur ctx)
-    (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) :
+def groundCallPlanned (ctx : Context) (known : CertifiedFrame ctx) (check : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) (plan : Thunk (Option GuardPlan.Plan)) :
     GroundM (Option (CertifiedFrame ctx × Pat)) := do
   if !(h == eqn.head) then return none
   let some initial := ctx.guessArgs [] eqn.args args | return none
@@ -571,12 +634,29 @@ def groundCallCertified (ctx : Context) (known : CertifiedFrame ctx) (check : Ce
   if !(inst lhs == .app h args) then return none
   if !(env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
       ValueTree.check ctx done.cache opened b.2) then return none
-  if !(← groundPremiseCachedM (check done) sizes (cap * 8) env eqn.premise) then return none
+  if !(← groundPremisePlan (check done) sizes (cap * 8) env eqn.premise plan.get) then return none
   chargeTerm cap eqn.rhs
   unless fitsTemplateCached sizes cap env eqn.rhs do throw .output
   if eqn.rhs.freeVars.all fun x => (env.lookup x).isSome then
     return some (done, inst eqn.rhs)
   else return none
+
+def groundCallCertified (ctx : Context) (known : CertifiedFrame ctx) (check : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) :
+    GroundM (Option (CertifiedFrame ctx × Pat)) :=
+  ctx.groundCallPlanned known check cap h args eqn (Equation.prepare eqn).guardPlan
+
+private theorem omitted (ctx : Context) (known : CertifiedFrame ctx) (check : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (e : Equation.Prepared)
+    (miss : e.tag.all (· == Dispatch.subject args) = false) :
+    ctx.groundCallPlanned known check cap h args e.source e.guardPlan = pure none := by
+  cases initial : ctx.guessArgs [] e.source.args args with
+  | none => simp [groundCallPlanned, initial]
+  | some a =>
+    cases ok : e.source.premise.elim (some a) (ctx.guessPremise a) with
+    | none => simp [groundCallPlanned, initial, guessPremiseCertified, ok]
+    | some b => exact False.elim (Bool.false_ne_true (miss.symm.trans
+        (dispatch_hit ctx e.source args a b initial ok)))
 
 private theorem map_iteM {α β : Type} (f : α → β) (c : Prop) [Decidable c] (a b : GroundM α) :
     f <$> (if c then a else b) = if c then f <$> a else f <$> b := by split <;> rfl
@@ -586,7 +666,8 @@ theorem groundCallCertified_eq (ctx : Context) (known : CertifiedFrame ctx)
     (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) :
     Option.map CertifiedFrame.result <$> ctx.groundCallCertified known check cap h args eqn =
       ctx.groundCallM known.erase spec cap h args eqn := by
-  unfold groundCallCertified groundCallM guessPremiseCertified
+  unfold groundCallCertified groundCallPlanned groundCallM guessPremiseCertified
+  simp only [Equation.prepare, Thunk.get, groundPremisePlan_eq]
   cases h == eqn.head
   · rfl
   cases ctx.guessArgs [] eqn.args args with
@@ -647,6 +728,116 @@ private theorem select_map {α β γ : Type} (f : β → γ) (key : γ → Pat)
         · rw [map_pure]; rfl
   exact aux xs none
 
+private theorem unique_prepared {β : Type} (key : β → Pat) (xs : List Equation)
+    (f : Equation.Prepared → GroundM (Option β)) :
+    uniqueMatchM key (fun e => e.source.rank) (xs.map Equation.prepare) f =
+      uniqueMatchM key Equation.rank xs (fun e => f (Equation.prepare e)) := by
+  unfold uniqueMatchM
+  generalize (none : Equation.Winning β) = w
+  induction xs generalizing w with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, uniqueMatchM.go, ih]
+    rfl
+
+def dispatchCertified (ctx : Context) (known : CertifiedFrame ctx) (recur : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (es : List Equation) :=
+  let key := fun r : CertifiedFrame ctx × Pat => ctx.respell r.2
+  let family := (ctx.info.dispatch.get[h.name]?).map Thunk.get
+  match family with
+  | some f =>
+    if f.matches es then
+      sparseMatchM key (fun e : Equation.Prepared => e.source.rank)
+        (fun e => ctx.groundCallPlanned known recur cap h args e.source e.guardPlan)
+        f.buckets.length (f.buckets.select (Dispatch.subject args)) none
+    else uniqueMatchM key Equation.rank es (ctx.groundCallCertified known recur cap h args)
+  | none => uniqueMatchM key Equation.rank es (ctx.groundCallCertified known recur cap h args)
+
+theorem dispatchCertified_eq (ctx : Context) (known : CertifiedFrame ctx) (recur : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (es : List Equation) :
+    ctx.dispatchCertified known recur cap h args es =
+      uniqueMatchM (ctx.respell ∘ Prod.snd) Equation.rank es
+        (ctx.groundCallCertified known recur cap h args) := by
+  unfold dispatchCertified
+  dsimp only
+  split
+  · next f _ =>
+      split
+      · next hit =>
+          rw [f.exactBuckets, sparseMatchM_eq _ _ _ _ _ (omitted ctx known recur cap h args),
+            (f.matches_eq es).mp hit, unique_prepared]
+          rfl
+      · rfl
+  · rfl
+
+private def hostEmptyCached (ctx : Context) (ds : CertifiedFrame ctx) (p q : Pat) : Bool :=
+  match ctx.sig.result? q with
+  | some s => ValueTree.closed ds.cache q &&
+      (ctx.hostMeet? s p q).any fun answer => isBot (ctx.meetAnswer answer)
+  | none => false
+
+private theorem hostEmptyCached_eq (ctx : Context) (ds : CertifiedFrame ctx) (p q : Pat) :
+    ctx.hostEmptyCached ds p q = ctx.hostEmpty p q := by
+  simp only [hostEmptyCached, ValueTree.closed_eq, hostEmpty]
+  cases ctx.sig.result? q <;> rfl
+
+private def memberRoot (ctx : Context) (ds : CertifiedFrame ctx) (a s : KSort) (p q : Pat) : Pat :=
+  if p == q && (ds.values.contains p || ValueTree.inhabited ctx ds.cache p) then .top s
+  else if (ctx.sortRef a "unit").isSome && (q matches .app ..) && ctx.hostEmptyCached ds q p then .bot s
+  else
+    let r := ctx.both a p q
+    if isBot r then .bot s
+    else if ValueTree.inhabited ctx ds.cache r then .top s else .test .ceil a s r
+
+private def memberFast (ctx : Context) (ds : CertifiedFrame ctx) (a s : KSort) (p q : Pat) : Pat :=
+  match p, q with
+  | .dv .., .dv .. =>
+    if p != q && ctx.apart p q then .bot s else ctx.memberRoot ds a s p q
+  | _, _ => ctx.memberRoot ds a s p q
+
+private theorem memberFast_eq (ctx : Context) (ds : CertifiedFrame ctx) (a s : KSort) (p q : Pat) :
+    ctx.memberFast ds a s p q = ctx.memberRoot ds a s p q := by
+  unfold memberFast
+  split
+  · split
+    next h =>
+      obtain ⟨ne,apart⟩ := Bool.and_eq_true_iff.mp h
+      simp only [bne_iff_ne] at ne
+      simp only [memberRoot, beq_eq_false_iff_ne.mpr ne, Bool.false_and, Bool.false_eq_true,
+        ↓reduceIte, Bool.and_false, both, apart, Bool.true_or, isBot]
+    · rfl
+  · rfl
+
+private def logicalRoot (ctx : Context) (ds : CertifiedFrame ctx) : Pat → Pat
+  | .test .ceil a s p =>
+    if isBot p then .bot s
+    else if ValueTree.inhabited ctx ds.cache p then .top s else .test .ceil a s p
+  | .cmp .mem a s p q => ctx.memberFast ds a s p q
+  | .cmp .eq a s p q =>
+    if p == q then .top s
+    else if (ctx.apart p q || ctx.apart q p) &&
+        (ValueTree.inhabited ctx ds.cache p || ValueTree.inhabited ctx ds.cache q) then .bot s
+    else
+      match ctx.equalTokens? p q with
+      | some true => .top s
+      | some false => .bot s
+      | none => .cmp .eq a s p q
+  | p => ctx.simplifyRoot p
+
+private theorem logicalRoot_eq (ctx : Context) (ds : CertifiedFrame ctx) (cap : Nat)
+    (p : Pat) (h : ∀ g ps, p ≠ Pat.app g ps) :
+    ctx.logicalRoot ds p = ctx.groundRoot ds.erase (fun _ => id) cap p := by
+  cases p <;> try rfl
+  case app => exact False.elim (h _ _ rfl)
+  case test op _ _ _ =>
+    cases op <;> try rfl
+    rw [logicalRoot, ValueTree.inhabited_eq]; rfl
+  case cmp op _ _ _ q =>
+    cases op
+    · simp only [logicalRoot, ValueTree.inhabited_eq]; rfl
+    · simp only [logicalRoot, memberFast_eq, memberRoot, hostEmptyCached_eq, ValueTree.inhabited_eq]
+      cases q <;> rfl
+
 def groundRootCertified (ctx : Context) (known : CertifiedFrame ctx)
     (recur : CertifiedRecur ctx) (cap : Nat) : Pat → GroundM Pat
   | raw@(.app h args) => do
@@ -655,19 +846,19 @@ def groundRootCertified (ctx : Context) (known : CertifiedFrame ctx)
     match ctx.info.equations[h.name]? with
     | none => return raw
     | some eqns =>
-      match ← uniqueMatchM (ctx.respell ∘ Prod.snd) Equation.rank eqns
-          (ctx.groundCallCertified known recur cap h args) with
+      match ← ctx.dispatchCertified known recur cap h args eqns with
       | .Unique (done, rhs) => recur done (ctx.respell rhs)
       | .NoMatch => return raw
       | .Conflict => throw .conflict
-  | p => emitGround (ctx.groundRoot ⟨known.values, []⟩ (fun _ => id) cap p)
+  | p => emitGround (ctx.logicalRoot known p)
 
 theorem groundRootCertified_eq (ctx : Context) (known : CertifiedFrame ctx)
     (recur : CertifiedRecur ctx) (spec : GroundRecur) (same : ∀ ds, recur ds = spec ds.erase)
     (cap : Nat) (p : Pat) :
     ctx.groundRootCertified known recur cap p = ctx.groundRootM known.erase spec cap p := by
   cases p <;> try rfl
-  case cmp op a s p q => cases op <;> rfl
+  case cmp | test =>
+    rw [groundRootCertified, logicalRoot_eq ctx known cap] <;> first | rfl | simp
   case app h args =>
     rw [groundRootCertified, groundRootM]
     dsimp only
@@ -679,7 +870,7 @@ theorem groundRootCertified_eq (ctx : Context) (known : CertifiedFrame ctx)
       have matched := select_map (CertifiedFrame.result (ctx := ctx))
         (ctx.respell ∘ Prod.snd) Equation.rank eqns (ctx.groundCallCertified known recur cap h args)
       simp only [groundCallCertified_eq ctx known recur spec same] at matched
-      rw [← matched, bind_map_left]
+      rw [dispatchCertified_eq, ← matched, bind_map_left]
       change (uniqueMatchM _ _ _ _ >>= _) = _
       congr 1
       funext sel
@@ -708,6 +899,75 @@ theorem groundBranchCertified_eq (ctx : Context) (cap : Nat)
   cases attempt <;> simp only [groundBranchCertified, groundBranchM, same,
     groundRootCertified_eq ctx done (eval none) (spec none) (same none)]
 
+private def solveCached (ctx : Context) (cache : List (ValueTree ctx)) :
+    Nat → Bindings → List Goal → Option (List Bindings)
+  | _, env, [] => some [env]
+  | 0, _, _ :: _ => none
+  | fuel + 1, env, (s,p,q) :: rest =>
+    let recur := ctx.solveCached cache fuel
+    match p with
+    | .var x =>
+      let hit := do
+        guard (!x.isSet && ValueTree.single ctx cache q)
+        match env.lookup x with
+        | some old => if old == q then pure env else none
+        | none => pure ((x,q) :: env)
+      match hit with
+      | some out => recur out rest
+      | none => match env.lookup x with
+        | some old => recur env ((s,old,q) :: rest)
+        | none => none
+    | _ => ctx.solveStep recur env s p q rest
+
+private theorem solveCached_eq (ctx : Context) (cache : List (ValueTree ctx)) (fuel : Nat) :
+    ctx.solveCached cache fuel = ctx.solve fuel := by
+  induction fuel with
+  | zero =>
+    funext env gs
+    cases gs <;> rfl
+  | succ n ih =>
+    funext env gs
+    cases gs with
+    | nil => rfl
+    | cons g gs =>
+      rcases g with ⟨s,p,q⟩
+      rw [solveCached.eq_def, solve]
+      simp only [ih]
+      cases p <;> try rfl
+      unfold solveStep
+      rw [bindTree]
+      simp only [ValueTree.single_eq]
+      rfl
+
+private def denyCertified (ctx : Context) (cache : List (ValueTree ctx))
+    (check : List Pat → Pat → GroundM Pat) (cap : Nat) : Pat → GroundM (Option KSort)
+  | .bin .conj s a b => do
+    if !hasMembership b || ValueTree.guardClosed cache a then return none
+    let goals := ctx.relevant a b
+    if !goals.isEmpty && goals.all ctx.goalOK then
+      match ctx.solveCached cache 512 [] goals with
+      | some outs => return if ← allExcludedM check cap a outs then some s else none
+      | none => return none
+    else return none
+  | _ => pure none
+
+private theorem denyCertified_eq (ctx : Context) (cache : List (ValueTree ctx))
+    (check : List Pat → Pat → GroundM Pat) (cap : Nat) (p : Pat) :
+    ctx.denyCertified cache check cap p = ctx.denyCaseM check cap p := by
+  rw [denyCertified.eq_def, denyCaseM.eq_def]
+  split
+  · next s a b =>
+      simp only [ValueTree.guardClosed_eq, solveCached_eq, excludedM]
+      by_cases hm : hasMembership b = false
+      · simp [hm, relevant, noGoals ctx b hm]
+      · simp only [show hasMembership b = true by cases e : hasMembership b <;> simp_all, Bool.not_true, Bool.false_or]
+        split
+        · simp
+        · split
+          · split <;> simp
+          · simp
+  · rfl
+
 def groundEvalCertified (ctx : Context) (cap : Nat) :
     Nat → Option Head → CertifiedRecur ctx
   | 0, _, _, p => do
@@ -718,7 +978,7 @@ def groundEvalCertified (ctx : Context) (cap : Nat) :
     spendWork 1
     if done.values.contains p then return p
     deferProbe p do
-      let denied ← ctx.denyCaseM
+      let denied ← ctx.denyCertified done.cache
         (fun vs => ctx.groundEvalCertified cap n none {done with values := vs ++ done.values})
         cap p
       match denied with
@@ -737,7 +997,7 @@ theorem groundEvalCertified_eq (ctx : Context) (cap n : Nat) (parent : Option He
   | succ n ih =>
     funext p
     rw [groundEvalCertified, groundEvalM]
-    simp only [ih, groundBranchCertified_eq ctx cap _ _ ih]
+    simp only [ih, denyCertified_eq, groundBranchCertified_eq ctx cap _ _ ih]
     rfl
 
 def groundEvalFast (ctx : Context) (cap n : Nat) (parent : Option Head) (done : GroundFrame) :=
