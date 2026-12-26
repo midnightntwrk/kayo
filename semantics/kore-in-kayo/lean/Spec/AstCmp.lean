@@ -150,7 +150,15 @@ def __kayo_cmp_KoreReading (x y : KoreReading) : Ordering :=
   match x with
   | .Reading a0 a1 => match y with | .Reading b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp KoreReading := ⟨__kayo_cmp_KoreReading⟩
-instance : BEq KoreReading := ⟨fun x y => __kayo_cmp_KoreReading x y == .eq⟩
+def __kayo_cmp_KoreReading.beq (x y : KoreReading) : Bool :=
+  match x, y with
+  | .Reading a0 a1, .Reading b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_KoreReading.beq_eq (x y : KoreReading) : __kayo_cmp_KoreReading.beq x y = (__kayo_cmp_KoreReading x y == .eq) := by
+  cases x with | Reading a0 a1 =>
+  cases y with | Reading b0 b1 =>
+  simp only [__kayo_cmp_KoreReading.beq, __kayo_cmp_KoreReading, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq KoreReading := ⟨__kayo_cmp_KoreReading.beq⟩
 instance : KayoKeyOrd KoreReading := ⟨fun x y => __kayo_cmp_KoreReading x y == .lt⟩
 def __kayo_tag_KoreEnd : KoreEnd → Nat
   | .Finals _ => 0
@@ -188,7 +196,9 @@ def __kayo_tag_KoreMode : KoreMode → Nat
 def __kayo_cmp_KoreMode (x y : KoreMode) : Ordering :=
   compare (__kayo_tag_KoreMode x) (__kayo_tag_KoreMode y)
 instance : KayoCmp KoreMode := ⟨__kayo_cmp_KoreMode⟩
-instance : BEq KoreMode := ⟨fun x y => __kayo_cmp_KoreMode x y == .eq⟩
+def __kayo_cmp_KoreMode.beq (x y : KoreMode) : Bool := __kayo_tag_KoreMode x == __kayo_tag_KoreMode y
+theorem __kayo_cmp_KoreMode.beq_eq (x y : KoreMode) : __kayo_cmp_KoreMode.beq x y = (__kayo_cmp_KoreMode x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq KoreMode := ⟨__kayo_cmp_KoreMode.beq⟩
 instance : KayoKeyOrd KoreMode := ⟨fun x y => __kayo_cmp_KoreMode x y == .lt⟩
 def __kayo_tag_KoreDoc : KoreDoc → Nat
   | .Def _ _ => 0

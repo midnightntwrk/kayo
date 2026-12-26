@@ -12,7 +12,7 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 def __kayo_canon_NatForm_m7tyforms (x : NatForm_m7tyforms) : String :=
   match x with
-  | .mk a0 a1 => "struct(NatForm_m7tyforms{" ++ String.intercalate ", " [("constant: " ++ (KayoCanon.kCanon a0)), ("terms: " ++ (KayoCanon.kCanon a1))] ++ "})"
+  | .mk a0 a1 => "struct(NatForm_m7tyforms{constant: " ++ (KayoCanon.kCanon a0) ++ ", terms: " ++ (KayoCanon.kCanon a1) ++ "})"
 instance : KayoCanon NatForm_m7tyforms := ⟨__kayo_canon_NatForm_m7tyforms⟩
 instance : Repr NatForm_m7tyforms where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

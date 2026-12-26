@@ -1,3 +1,8 @@
+import KoreLean.ModelCheck.Runtime
+import KoreLean.ModelCheck.Profiles
+import KoreLean.Proofs.Primitive.Structural
+import KoreLean.Proofs.Mixed.Conditional
+import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Proofs.Boolean.Runtime
 import KoreLean.Proofs.Mixed
 import KoreLean.Proofs.Packet
@@ -77,13 +82,6 @@ theorem Ready.textModel (a : Ready sig) (priority : Choice → Formula → Optio
   rw [(a.axiomOK mem).1] at mark
   contradiction
 
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ shape x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true)
-
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
-
 theorem supported (ok : supports x = true) :
     P1.Answerable x ∧ Ready x.signature ∧ GeneratedModel.staticRules x.signature = true := by
   unfold supports at ok
@@ -129,13 +127,6 @@ end KoreLean.BooleanModel
 namespace KoreLean.Backend
 
 open Exec
-
-/-- Each construction can decide the same model-existence question.
-    Stop at the first answer. Declining every test is inconclusive.
-    No default reading is inserted. -/
-def runtimeModel? (ps : Registry.Table) (x : Request) : Option Bool :=
-  constructorModel? ps x <|> BooleanModel.model? ps x <|> IntegerModel.model? ps x <|>
-    MixedModel.model? ps x <|> PacketModel.model? ps x <|> TokenModel.model? ps x
 
 variable {ps : Registry.Table} {x : Request} {answer : Bool}
 
@@ -188,11 +179,11 @@ theorem runtimeModel?_source (priority : Choice → Formula → Option Nat)
     {text root initial : String} {rs : Readings} {budget : Nat} {report : Report} {fs : List Pat}
     (parsed : Parser.surfaceRequest text root initial rs = .ok (.accepted x))
     (observed : runtimeModel? ps x = some true)
-    (ran : runtime.runSource text root initial rs budget = .ok (some report))
+    (ran : Exec.runSourceWith runtime.host text root initial rs budget = .ok (some report))
     (answer : report.answer = .finals fs) :
     let std := runtime.registryStandard ps priority
     Parser.SourceRequest text root initial rs x ∧ Parser.Surface.Checked text initial x ∧
-    runtime.verifySource text root initial rs report = true ∧
+    Exec.verifySourceWith runtime.host text root initial rs report = true ∧
     P1.Spec.Admissible x ∧ Writable x fs ∧ P2 std x fs ∧
     ∃ w : Frame, w.Realizes std x ∧ (runtime.compile x).spec x.signature w.choice w.M := by
   have laws : runtime.Supports (runtime.registryStandard ps priority) :=
@@ -204,3 +195,25 @@ theorem runtimeModel?_source (priority : Choice → Formula → Option Nat)
   exact ⟨source,written,replay,valid,writable,exactSet,runtimeModel?_compiled priority observed⟩
 
 end KoreLean.Backend
+
+namespace KoreLean.ModelCheck
+open Rulings
+
+theorem primitive_deployable {p : Choice → Formula → Option Nat} {x : Request}
+    (ok : primitiveSupported x = true) (h : P3 (baseP p) x) : Deployable p x := by
+  obtain ⟨M,c,u,ext,law⟩ := h
+  refine ⟨M,c,u,ext,law,?_⟩
+  simp only [primitiveSupported, Bool.or_eq_true, Bool.and_eq_true] at ok
+  rcases ok with (bool | int) | ⟨mixed,safe⟩
+  · have a := (BooleanModel.supported bool).2.1.toDeclarations.primitive
+    apply a.structural law.text.attributes
+    intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ dom
+    exact False.elim (a.absent dom (by decide))
+  · have a := (IntegerModel.supported int).2.1
+    apply a.structural law.text.attributes
+    intro _ _ _ _ _ _ _ _ _ _ dom
+    exact False.elim (a.absent dom (by decide))
+  · exact (MixedModel.supported mixed).2.1.structural law.text.attributes
+      (MixedModel.conditional_safe ext safe)
+
+end KoreLean.ModelCheck

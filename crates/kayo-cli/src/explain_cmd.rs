@@ -36,8 +36,8 @@ impl ExplainPhaseFilter {
     }
 }
 
-/// Command-line arguments for `kayo explain`.
-#[derive(Debug, Args)]
+/// Command-line arguments for `kayo inspect explain`.
+#[derive(Debug, Clone, Args)]
 pub struct ExplainArgs {
     /// Canonical diagnostic refusal code (e.g. `readonly-tape-mutation`). Omit or pass `--list` to list all codes.
     pub code: Option<String>,
@@ -62,6 +62,7 @@ struct CorpusExample {
 
 #[derive(Debug, Serialize)]
 struct ExplainPayload {
+    schema: &'static str,
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     phase: Option<DiagnosticPhase>,
@@ -81,6 +82,7 @@ struct ExplainPayload {
 
 #[derive(Debug, Serialize)]
 struct ListPayload {
+    schema: &'static str,
     count: usize,
     diagnostics: Vec<&'static DiagnosticDoc>,
 }
@@ -100,10 +102,10 @@ pub fn run(args: &ExplainArgs, json_output: bool) -> Result<(bool, String), CliE
     let Some(doc) = lookup_diagnostic_family(code) else {
         let suggestions = suggest_similar_codes(code);
         let hint = if suggestions.is_empty() {
-            "run `kayo explain --list` to see all registered diagnostic codes".to_owned()
+            "run `kayo inspect explain --list` to see all registered diagnostic codes".to_owned()
         } else {
             format!(
-                "did you mean {}? (run `kayo explain --list` to see all codes)",
+                "did you mean {}? (run `kayo inspect explain --list` to see all codes)",
                 suggestions
                     .iter()
                     .map(|s| format!("`{s}`"))
@@ -126,6 +128,7 @@ pub fn run(args: &ExplainArgs, json_output: bool) -> Result<(bool, String), CliE
     };
 
     let payload = ExplainPayload {
+        schema: "kayo-inspect-explain/1",
         code: code.to_owned(),
         phase: Some(doc.phase),
         category: Some(doc.category),
@@ -156,6 +159,7 @@ fn render_list(
 
     if json_output {
         let payload = ListPayload {
+            schema: "kayo-inspect-explain/1",
             count: entries.len(),
             diagnostics: entries,
         };

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use kayo_dsl::lang::ast::TopItem;
 use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::load_and_elaborate_with_overrides;
@@ -21,7 +21,21 @@ use serde::Serialize;
 
 use crate::CliError;
 
-/// Command-line arguments for `kayo diff`.
+/// Subcommands for `kayo diff`.
+#[derive(Debug, Subcommand)]
+pub enum DiffCommand {
+    /// Declaration-level semantic diff over `DefDigest { I, S, T }` and transitive blast radius.
+    Semantic(DiffArgs),
+    /// Diff imported dependency symbols only and classify each as `DropIn`, `Recheck`, or `Breaking`.
+    Imports(DiffImportsArgs),
+    /// Mechanical diff of reviewed contract items (`abi`, `effect`, `pub transparent fn`, `refinement`, ...).
+    Contract(DiffContractArgs),
+    /// Compare IDE diagnostics, symbols, parse recovery, and formatting between two specs over a corpus.
+    #[command(name = "spec-corpus")]
+    SpecCorpus(DiffSpecCorpusArgs),
+}
+
+/// Command-line arguments for `kayo diff semantic`.
 #[derive(Debug, Args)]
 pub struct DiffArgs {
     /// Before `.kayo` file or `kayo.toml` project (or git ref when `--git` is set).
@@ -33,8 +47,121 @@ pub struct DiffArgs {
     pub git: bool,
 }
 
+/// Command-line arguments for `kayo diff imports`.
+#[derive(Debug, Args)]
+pub struct DiffImportsArgs {
+    /// Package (`kayo.toml`, package directory, or `.kayo` file).
+    pub path: PathBuf,
+    /// Previous version of the package to diff imported names against.
+    #[arg(long)]
+    pub against: Option<PathBuf>,
+    /// Restrict the roots to one refinement.
+    #[arg(long)]
+    pub refinement: Option<String>,
+}
+
+/// Command-line arguments for `kayo diff contract`.
+#[derive(Debug, Args)]
+pub struct DiffContractArgs {
+    /// Base `.kayo` file, package directory, or `kayo.toml`.
+    pub base: PathBuf,
+    /// Head `.kayo` file, package directory, or `kayo.toml`.
+    pub head: PathBuf,
+}
+
+/// Command-line arguments for `kayo diff spec-corpus`.
+#[derive(Debug, Args)]
+pub struct DiffSpecCorpusArgs {
+    /// Baseline specification path (`.kayo` file or `kayo.toml`).
+    #[arg(long = "old-spec", alias = "diff-spec")]
+    pub old_spec: PathBuf,
+    /// Candidate specification path (`.kayo` file or `kayo.toml`).
+    #[arg(long = "new-spec", alias = "spec")]
+    pub new_spec: PathBuf,
+    /// Corpus file or directory to inspect under both specifications.
+    #[arg(long)]
+    pub corpus: PathBuf,
+    /// Grammar name to select when a spec defines multiple `grammar` declarations.
+    #[arg(long)]
+    pub grammar: Option<String>,
+    /// Explicit `[tools]` `IdeCore` handler name when a spec exports multiple handlers.
+    #[arg(long)]
+    pub handler: Option<String>,
+    /// Semantic provider sandbox backend (`wasm` by default when `wasm-hooks` is enabled, else `core`; `native` requires explicit opt-in).
+    #[arg(long, value_enum, default_value_t = crate::lsp_cmd::IdeSandbox::default())]
+    pub sandbox: crate::lsp_cmd::IdeSandbox,
+    /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_fuel: Option<u64>,
+    /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
+    #[arg(long)]
+    pub wasm_max_memory_bytes: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct ContractDiffJsonReport<'a> {
+    schema: &'static str,
+    #[serde(flatten)]
+    diff: &'a crate::contract_diff::ContractDiff,
+}
+
+/// Dispatches `kayo diff <semantic|imports|contract|spec-corpus>`.
+///
+/// # Errors
+/// Returns [`CliError`] on I/O, elaboration, sandbox, or JSON serialization failures.
+pub fn run_command(cmd: &DiffCommand, json_output: bool) -> Result<(bool, String), CliError> {
+    match cmd {
+        DiffCommand::Semantic(args) => run(args, json_output),
+        DiffCommand::Imports(args) => {
+            let resolve_args = crate::resolve_cmd::ResolveArgs {
+                path: args.path.clone(),
+                explain: true,
+                against: args.against.clone(),
+                refinement: args.refinement.clone(),
+                write_lock: false,
+                log: None,
+            };
+            crate::resolve_cmd::run(&resolve_args, json_output)
+        }
+        DiffCommand::Contract(args) => {
+            let base_pkg = crate::v2_pkg::load_package(&args.base)?;
+            let head_pkg = crate::v2_pkg::load_package(&args.head)?;
+            let diff = crate::contract_diff::contract_diff(&base_pkg, &head_pkg);
+            if json_output {
+                let mut out = serde_json::to_string_pretty(&ContractDiffJsonReport {
+                    schema: "kayo-diff-contract/1",
+                    diff: &diff,
+                })?;
+                out.push('\n');
+                return Ok((true, out));
+            }
+            Ok((true, diff.render()))
+        }
+        DiffCommand::SpecCorpus(args) => {
+            crate::lsp_cmd::validate_ide_sandbox(args.sandbox)?;
+            let report = crate::inspect_diff::run_diff_spec_with_options(
+                &args.old_spec,
+                &args.new_spec,
+                &args.corpus,
+                crate::inspect_diff::DiffSpecOptions {
+                    grammar: args.grammar.as_deref(),
+                    handler: args.handler.as_deref(),
+                    sandbox: args.sandbox,
+                    wasm_fuel: args.wasm_fuel,
+                    wasm_max_memory_bytes: args.wasm_max_memory_bytes,
+                    new_loaded: None,
+                    workspace_root: None,
+                },
+            )?;
+            let rendered = crate::inspect_diff::render_diff_spec_report(&report, json_output)?;
+            Ok((true, rendered))
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct SemanticDiffReport {
+    schema: &'static str,
     before_label: String,
     after_label: String,
     world1_changed: bool,
@@ -79,6 +206,7 @@ pub fn run(args: &DiffArgs, json_output: bool) -> Result<(bool, String), CliErro
     };
 
     let report = SemanticDiffReport {
+        schema: "kayo-diff-semantic/1",
         before_label,
         after_label: args.after.display().to_string(),
         world1_changed: before_table.world1_digest != after_table.world1_digest,

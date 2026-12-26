@@ -135,10 +135,34 @@ def ctorAttrs := [ctor "constructor" [], ctor "functional" [], ctor "injective" 
 
 def cfgDecl : SymbolDecl := ⟨"LblMCfg", [], cfgArgs, sortCfg, false, ctorAttrs⟩
 
+private def evaluatorDecl (m : String) (i : Nat) : SymbolDecl :=
+  ⟨"LblR'" ++ m ++ "'" ++ toString i, [],
+    [sortVal, sortVal, sortVal, .app "SortInt" []], sortVal, false, fnAttrs⟩
+
 def evaluators (m : String) : Picker → List SymbolDecl
-  | .rule i _ => [⟨"LblR'" ++ m ++ "'" ++ toString i, [],
-      [sortVal, sortVal, sortVal, .app "SortInt" []], sortVal, false, fnAttrs⟩]
+  | .rule i _ => [evaluatorDecl m i]
   | .pick a b => evaluators m a ++ evaluators m b
+
+private def evaluatorsWork (m : String) (work : List Picker) (acc : List SymbolDecl) : List SymbolDecl :=
+  match work with
+  | [] => acc
+  | .rule i _ :: rest => evaluatorsWork m rest (evaluatorDecl m i :: acc)
+  | .pick a b :: rest => evaluatorsWork m (b :: a :: rest) acc
+termination_by (work.map sizeOf).sum
+decreasing_by all_goals simp_wf; omega
+
+private theorem evaluatorsWork_eq (m : String) (work : List Picker) (acc : List SymbolDecl) :
+    evaluatorsWork m work acc = work.foldl (fun acc a => evaluators m a ++ acc) acc := by
+  fun_induction evaluatorsWork <;>
+    simp_all only [List.foldl_nil, List.foldl_cons, evaluators, List.singleton_append,
+      List.append_assoc]
+
+private def evaluatorsFast (m : String) (a : Picker) : List SymbolDecl :=
+  evaluatorsWork m [a] []
+
+@[csimp] theorem evaluators_eq_fast : evaluators = evaluatorsFast := by
+  funext m a
+  simp [evaluatorsFast, evaluatorsWork_eq]
 
 def stepDecl : SymbolDecl :=
   ⟨"LblMStep'" ++ k.machine, [], sortVal :: cfgArgs, sortCfg, false, fnAttrs⟩
@@ -247,13 +271,15 @@ theorem clear : unopposed k.request.signature = true := by
   rcases k.symbols_cases (List.mem_reverse.mp hd) with ⟨a,b⟩ | ⟨a,b,_⟩ <;> rw [a, b] <;> rfl
 
 theorem typed : k.request.signature.result? k.request.start = some sortCfg := by
+  have syms : k.request.signature.symbols =
+      (Signature.ofModule k.request.definition k.request.root).symbols := rfl
+  have start : k.request.start = .app ⟨"LblMCfg", []⟩
+      [strDV k.machine, .var tapeVar, .var stateVar, .var hookVar] := rfl
   have hit : k.request.signature.symbols["LblMCfg"]? = some cfgDecl := by
-    change (Signature.ofModule k.request.definition k.request.root).symbols["LblMCfg"]? = _
-    rw [Signature.ofModule, scope, Signature.lookup_symbol]
+    rw [syms, Signature.ofModule, scope, Signature.lookup_symbol]
     simp [request, body, symbols]
     rfl
-  change k.request.signature.result? (.app ⟨"LblMCfg", []⟩ _) = _
-  rw [Signature.result?, Signature.profile?]
+  rw [start, Signature.result?, Signature.profile?]
   simp only [hit]
   rfl
 
@@ -339,10 +365,13 @@ theorem realizes (one : k.picker.Single) : k.frame.Realizes Model.standard k.req
     apply k.free_of_decl decl
     intro e
     simp [constructorTerm, e, show hasAttr fnAttrs "function" = true by rfl] at mark
+  have freeBare {d f key} (decl : Declared k.request.signature d f)
+      (absent : bare fnAttrs key = false) (mark : bare d.attrs key = true) : k.Free f :=
+    k.free_of_decl decl (fun eq => Bool.false_ne_true (absent.symm.trans (eq ▸ mark)))
   refine {
     sorted := ⟨fun _ _ => ⟨valUnit, trivial⟩, fun _ _ _ _ _ _ _ _ _ => trivial,
       fun _ _ _ _ _ => trivial, fun _ _ _ _ => ⟨trivial, trivial⟩⟩
-    sentences := fun _ hf ha => by rw [unopposed_no_assertion clear hf] at ha; contradiction
+    sentences := fun _ hf ha => False.elim (Bool.false_ne_true ((unopposed_no_assertion clear hf).symm.trans ha))
     aliases := fun d l r mem => False.elim (unopposed_no_alias clear d l r mem)
     attributes := ?_
     injections := ⟨fun _ _ h => False.elim (unopposed_no_below clear h),
@@ -357,16 +386,12 @@ theorem realizes (one : k.picker.Single) : k.frame.Realizes Model.standard k.req
     presentation := Presentation.of_clear clear
     algebraic := Rulings.Algebra.of_clear clear
     functionBoundAt := fun _ f _ _ => k.unique one f
-    totalBound := fun _ _ d m _ => (k.functional one
-      (k.free_of_decl d (by intro e; rw [e] at m; contradiction))).1
+    totalBound := fun _ _ d m _ => (k.functional one (freeBare d rfl m)).1
     ctorTotal := fun _ _ d m => (k.functional one (ctor d m)).1
     ctorCount := fun _ _ d m _ => k.functional one (ctor d m)
-    functional := fun _ _ d m _ => k.functional one
-      (k.free_of_decl d (by intro e; rw [e] at m; contradiction))
-    uniqueOutput := fun _ _ d m _ => k.functional one
-      (k.free_of_decl d (by intro e; rw [e] at m; contradiction))
-    injective := fun _ _ d m _ => k.injective
-      (k.free_of_decl d (by intro e; rw [e] at m; contradiction))
+    functional := fun _ _ d m _ => k.functional one (freeBare d rfl m)
+    uniqueOutput := fun _ _ d m _ => k.functional one (freeBare d rfl m)
+    injective := fun _ _ d m _ => k.injective (freeBare d rfl m)
     constructorTotal := fun _ _ c => (k.functional one (k.free_ctor c)).1
     monoAt := fun _ c _ => k.injective (k.free_ctor c)
     apartAt := by

@@ -9,8 +9,6 @@ mod pat;
 #[cfg(test)]
 mod tests;
 
-pub use crate::lang::fmt::parse_kayo_cst as parse_cst;
-
 use std::collections::BTreeSet;
 
 use crate::lang::ast::{Program, TopItem, TypeExpr, WideNat};

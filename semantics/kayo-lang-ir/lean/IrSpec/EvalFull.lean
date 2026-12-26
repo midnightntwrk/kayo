@@ -1,11 +1,7 @@
 module
-public import IrSpec.EvalFullDecls
 public import IrSpec.EvalFullCmp
 public import IrSpec.EvalFullCanon
-public import IrSpec.Types
-public import IrSpec.CoreAst
 public import IrSpec.EvalCore
-public import IrSpec.Limits
 
 public section
 set_option autoImplicit false
@@ -42,7 +38,7 @@ def __kayo_fn_eval_full_tests (ts : (List CoreTestFull)) (w : World) : Outcome (
 def __kayo_fn_machine_state_decl (m : CoreMachine) : DataDecl :=
   Id.run ((pure (DataDecl.Enum (m).name ([] : List ParamName) (m).state_decls)) : Id DataDecl)
 @[expose] def __kayo_fn_eval_full_program (prog : CoreProgramFull) : Outcome (Except String (List (String × (Except String String)))) :=
-  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_b_3 ← (do let __k_fl_0 ← (pure (prog).machines); let __k_fi_1 ← (pure ([] : List DataDecl)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_machine_state_decl m)])))) __k_fi_1); pure (KayoConcat.kConcat (KayoConcat.kConcat (prog).enums (prog).structs) __k_b_3)); (let decls := __k_lv_4; (do let __k_lv_5 ← (KayoLift.kLift (__kayo_fn_make_world decls (prog).fns (KayoMap.empty : KayoMap String CoreVal))); (let w0 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_eval_core_consts (prog).consts w0)); KayoBody.err __k_tr_6); (let w1 := __k_lv_7; (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_eval_full_tests (prog).tests w1)); pure (Except.ok __k_arg_8)))))))) : KayoBody Unit Unit String (Except String (List (String × (Except String String))))) Except.error : KayoBody Unit Unit Empty (Except String (List (String × (Except String String))))).run (fun _ => .timeout)
+  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_b_3 ← (do let __k_fl_0 ← (pure (prog).machines); kayoFilterMapGather (β := DataDecl) __k_fl_0 (fun __fold_el_1 => (let m := __fold_el_1; (pure (Option.some (__kayo_fn_machine_state_decl m)))))); pure (KayoConcat.kConcat (KayoConcat.kConcat (prog).enums (prog).structs) __k_b_3)); (let decls := __k_lv_4; (do let __k_lv_5 ← (KayoLift.kLift (__kayo_fn_make_world decls (prog).fns (KayoMap.empty : KayoMap String CoreVal))); (let w0 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_eval_core_consts (prog).consts w0)); KayoBody.err __k_tr_6); (let w1 := __k_lv_7; (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_eval_full_tests (prog).tests w1)); pure (Except.ok __k_arg_8)))))))) : KayoBody Unit Unit String (Except String (List (String × (Except String String))))) Except.error : KayoBody Unit Unit Empty (Except String (List (String × (Except String String))))).run (fun _ => .timeout)
 def __kayo_fn_eval_state_args (xs : (List CoreExpr)) (locals : (KayoMap Int CoreVal)) (w : World) : Outcome (Except String (Option (List CoreVal))) :=
   (KayoBody.finish ((match xs with | [] => (pure (Except.ok (Option.some ([] : List CoreVal)))) | (x :: rest) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_rule_value x "state-eval-error" locals w)); (match __k_scrut_0 with | (StepValue.Skip ) => (pure (Except.ok Option.none)) | (StepValue.Fail code) => (pure (Except.error code)) | (StepValue.Done v) => (do let __k_scrut_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_eval_state_args rest locals w)); KayoBody.err __k_tr_1); (match __k_scrut_2 with | Option.none => (pure (Except.ok Option.none)) | (Option.some vs) => (pure (Except.ok (Option.some (KayoConcat.kConcat [v] vs))))))))) : KayoBody Unit Unit String (Except String (Option (List CoreVal)))) Except.error : KayoBody Unit Unit Empty (Except String (Option (List CoreVal)))).run (fun _ => .timeout)
 def __kayo_fn_eval_wheres (ws : (List CoreWhere)) (locals : (KayoMap Int CoreVal)) (ev : (Option CoreVal)) (w : World) : Outcome WhereStep :=
@@ -90,5 +86,104 @@ def __kayo_fn_run_machine_loop (m : CoreMachine) (fuel : Int) (trace : (List Cor
 end
 @[expose] def __kayo_fn_run_core_machine (m : CoreMachine) (init_tapes : (KayoMap String CoreVal)) (w : World) : Outcome (Except String (List CoreStep)) :=
   ((do let __k_lv_1 ← (do let __k_sf_0 ← (KayoLift.kLift (__kayo_fn_init_state m)); pure ({ machine_name := (m).name, tape_vals := init_tapes, cur_state := __k_sf_0, event := Option.none } : CoreStep)); (let s0 := __k_lv_1; (KayoBody.lift (__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (__kayo_fn_machine_steps_limit ) [s0] s0 w)))) : KayoBody Unit Unit Empty (Except String (List CoreStep))).run (fun _ => .timeout)
+
+theorem run_machine_loop_zero (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    __kayo_fn_run_machine_loop_fuel 0 m fuel trace cur w = .timeout := rfl
+
+theorem run_machine_loop_raw_succ (__k : Nat) (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    runFuel kayo_run_machine_loop_step (__k + 1) (.call_run_machine_loop m fuel trace cur w) =
+      tagOutcome kayo_run_machine_loopOut.ret_run_machine_loop (KayoProg.run (__kayo_body_run_machine_loop m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_run_machine_loop m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k) kayo_run_machine_loopOut.ret_run_machine_loop
+
+theorem run_machine_loop_succ (__k : Nat) (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    __kayo_fn_run_machine_loop_fuel (__k + 1) m fuel trace cur w = KayoProg.run (__kayo_body_run_machine_loop m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k) := by
+  unfold __kayo_fn_run_machine_loop_fuel
+  rw [run_machine_loop_raw_succ]
+  cases KayoProg.run (__kayo_body_run_machine_loop m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k) <;> rfl
+
+theorem run_machine_loop_dispatch (__k : Nat) (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    runFuel kayo_run_machine_loop_step __k (.call_run_machine_loop m fuel trace cur w) = tagOutcome kayo_run_machine_loopOut.ret_run_machine_loop (__kayo_fn_run_machine_loop_fuel __k m fuel trace cur w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [run_machine_loop_raw_succ, run_machine_loop_succ]
+
+theorem run_machine_loop_request_eval {ε : Type} (__k : Nat) (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    KayoProg.eval (__kayo_req_run_machine_loop (ε := ε) m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k) =
+      match __kayo_fn_run_machine_loop_fuel __k m fuel trace cur w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_run_machine_loop KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, run_machine_loop_dispatch]
+  cases __kayo_fn_run_machine_loop_fuel __k m fuel trace cur w <;> rfl
+
+theorem run_machine_loop_request_run (__k : Nat) (m : CoreMachine) (fuel : Int) (trace : (List CoreStep)) (cur : CoreStep) (w : World) :
+    KayoProg.run (__kayo_req_run_machine_loop (ε := Empty) m fuel trace cur w) (runFuel kayo_run_machine_loop_step __k) = __kayo_fn_run_machine_loop_fuel __k m fuel trace cur w := by
+  unfold KayoProg.run
+  rw [run_machine_loop_request_eval]
+  cases __kayo_fn_run_machine_loop_fuel __k m fuel trace cur w <;> rfl
+
+theorem ordinary_dispatcher_budget : defaultFuel = 4096 := by decide
+theorem machine_dispatcher_budget : irMachineDispatcherFuel = 10001 := by decide
+theorem machine_step_limit : __kayo_fn_machine_steps_limit = 200000 := rfl
+
+theorem machine_zero_dispatcher (m : CoreMachine) (remaining : Int) (tr : List CoreStep)
+    (s : CoreStep) (w : World) :
+    __kayo_fn_run_machine_loop_fuel 0 m remaining tr s w = .timeout :=
+  run_machine_loop_zero m remaining tr s w
+
+theorem machine_zero_counter (k : Nat) (m : CoreMachine) (tr : List CoreStep) (s : CoreStep) (w : World)
+    {next : CoreStep} (ht : __kayo_fn_is_terminal_state m s.cur_state = .ok false)
+    (hf : __kayo_fn_try_auto_rules m m.rules s w = .ok (.Fired next)) :
+    __kayo_fn_run_machine_loop_fuel (k + 1) m 0 tr s w =
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
+  rw [run_machine_loop_succ]
+  simp only [__kayo_body_run_machine_loop, ht, hf, KayoProg.run_bind, KayoProg.run_kLift,
+    KayoBody.lift, KayoProg.run_lift, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+def AlwaysFires (m : CoreMachine) (w : World) : Prop :=
+  ∀ s : CoreStep, __kayo_fn_is_terminal_state m s.cur_state = .ok false ∧
+    ∃ next, __kayo_fn_try_auto_rules m m.rules s w = .ok (.Fired next)
+
+theorem machine_firing_step (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n k : Nat) (tr : List CoreStep) (s : CoreStep) :
+    ∃ next, __kayo_fn_run_machine_loop_fuel (k + 1) m (Int.ofNat (n + 1)) tr s w =
+      __kayo_fn_run_machine_loop_fuel k m (Int.ofNat n) (tr ++ [next]) next w := by
+  obtain ⟨ht, next, hf⟩ := fires s
+  refine ⟨next, ?_⟩
+  rw [run_machine_loop_succ]
+  have sub : KayoInt.kSub (Int.ofNat (n + 1)) 1 = .ok (Int.ofNat n) := by
+    change KayoRes.ok (Int.ofNat (n + 1) - 1) = _
+    congr 1
+    change ((n : Int) + 1) - 1 = (n : Int)
+    omega
+  have pos : ¬ Int.ofNat (n + 1) ≤ 0 := by
+    change ¬ (n : Int) + 1 ≤ 0
+    omega
+  simp only [__kayo_body_run_machine_loop, decide_eq_true_eq, pos, ht, hf, sub,
+    KayoProg.run_bind, KayoProg.run_kLift, KayoBody.lift, KayoProg.run_lift,
+    Bool.false_eq_true, ↓reduceIte, run_machine_loop_request_run]
+
+theorem machine_limit_exact (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n : Nat) (tr : List CoreStep) (s : CoreStep) :
+    __kayo_fn_run_machine_loop_fuel (n + 1) m (Int.ofNat n) tr s w =
+      .ok (.error __kayo_fn_incomplete_fuel_exhausted) := by
+  induction n generalizing tr s with
+  | zero =>
+    obtain ⟨ht, next, hf⟩ := fires s
+    exact machine_zero_counter 0 m tr s w ht hf
+  | succ n ih =>
+    obtain ⟨next, h⟩ := machine_firing_step m w fires n (n + 1) tr s
+    exact h.trans (ih _ _)
+
+theorem machine_limit_one_short (m : CoreMachine) (w : World) (fires : AlwaysFires m w)
+    (n : Nat) (tr : List CoreStep) (s : CoreStep) :
+    __kayo_fn_run_machine_loop_fuel n m (Int.ofNat n) tr s w = .timeout := by
+  induction n generalizing tr s with
+  | zero => rfl
+  | succ n ih =>
+    obtain ⟨next, h⟩ := machine_firing_step m w fires n n tr s
+    exact h.trans (ih _ _)
 
 end KayoSpec.IrSpec

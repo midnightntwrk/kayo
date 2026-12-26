@@ -103,10 +103,12 @@ pub struct DiffSpecSummary {
     pub format_changed: usize,
 }
 
-/// Headless spec corpus differential report (`kayo inspect --diff-spec <OLD> --spec <NEW> --corpus <DIR>`).
+/// Headless spec corpus differential report (`kayo diff spec-corpus`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiffSpecReport {
-    /// Baseline specification path (`--diff-spec`).
+    /// Schema identifier.
+    pub schema: &'static str,
+    /// Baseline specification path (`--old-spec`).
     pub old_spec: String,
     /// Candidate specification path (`--spec`).
     pub new_spec: String,
@@ -147,7 +149,7 @@ pub fn run_diff_spec(
         DiffSpecOptions {
             grammar,
             handler: None,
-            sandbox: IdeSandbox::Native,
+            sandbox: IdeSandbox::default(),
             wasm_fuel: None,
             wasm_max_memory_bytes: None,
             new_loaded: None,
@@ -275,6 +277,7 @@ pub(crate) fn run_diff_spec_with_options(
     }
 
     Ok(DiffSpecReport {
+        schema: "kayo-diff-spec-corpus/1",
         old_spec: old_spec.display().to_string(),
         new_spec: new_spec.display().to_string(),
         corpus: corpus.display().to_string(),

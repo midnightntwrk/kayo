@@ -1485,7 +1485,9 @@ fn unsigned_bits(v: &Val) -> Option<String> {
 }
 
 fn run_z3(script: &str) -> Result<String, String> {
-    let out = ProcessSpec::new("z3")
+    let z3 = kayo_process::tools::resolved_z3()
+        .ok_or_else(|| "z3 binary not found on PATH or KAYO_Z3_BIN".to_owned())?;
+    let out = ProcessSpec::new(&z3.path)
         .args(["-in", "-smt2"])
         .stdin_bytes(script.as_bytes().to_vec())
         .timeout(Duration::from_secs(600))

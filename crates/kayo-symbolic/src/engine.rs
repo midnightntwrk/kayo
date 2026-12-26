@@ -1,15 +1,24 @@
-//! Unified [`SymbolicEngine`] contract and deterministic [`ScriptedSymbolicEngine`] test double.
+//! Unified [`SymbolicEngine`] contract.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
 
 use kayo_kore::{ContentDigest, Pattern};
-use kayo_telemetry::{MonotonicClock, TelemetryEvent, TelemetrySink};
+use kayo_telemetry::TelemetrySink;
+#[cfg(test)]
+use kayo_telemetry::{MonotonicClock, TelemetryEvent};
+#[cfg(test)]
 use rustc_hash::FxHashMap;
 
-use crate::config::{RequestCacheKey, RuntimeConfig, TelemetryVerbosity};
+#[cfg(test)]
+use crate::config::{RequestCacheKey, TelemetryVerbosity};
+use crate::config::RuntimeConfig;
+#[cfg(test)]
+use crate::request::{SearchMode, StopReason};
 use crate::request::{
-    CoverageConfig, EvalTrace, ExecutionBudget, ReadingPolicy, RunOutcome, RunRequest, SearchMode,
-    StopReason, SymbolicError,
+    CoverageConfig, EvalTrace, ExecutionBudget, ReadingPolicy, RunOutcome, RunRequest,
+    SymbolicError,
 };
 
 /// Per-run symbolic execution engine boundary.
@@ -56,6 +65,7 @@ pub trait SymbolicEngine: Send + Sync {
 }
 
 /// Summary of one invocation captured by [`ScriptedSymbolicEngine`].
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedRun {
     /// Canonical request cache key computed from `(definition_digest, config, request)`.
@@ -73,6 +83,7 @@ pub struct RecordedRun {
 }
 
 /// Deterministic test double implementing [`SymbolicEngine`] without compiling an external solver.
+#[cfg(test)]
 #[derive(Debug)]
 pub struct ScriptedSymbolicEngine {
     definition_digest: ContentDigest,
@@ -82,6 +93,7 @@ pub struct ScriptedSymbolicEngine {
     recorded: Mutex<Vec<RecordedRun>>,
 }
 
+#[cfg(test)]
 impl ScriptedSymbolicEngine {
     /// Creates a new scripted engine bound to `definition_digest` and immutable `config`.
     #[must_use]
@@ -131,6 +143,7 @@ impl ScriptedSymbolicEngine {
     }
 }
 
+#[cfg(test)]
 impl SymbolicEngine for ScriptedSymbolicEngine {
     fn definition_digest(&self) -> ContentDigest {
         self.definition_digest

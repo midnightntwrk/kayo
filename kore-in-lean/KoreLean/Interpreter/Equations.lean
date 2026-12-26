@@ -1,3 +1,5 @@
+import KoreLean.Interpreter.Dispatch
+import KoreLean.Interpreter.Normalize.GuardPlan
 import KoreLean.Rewriting
 import KoreLean.Interpreter.Exclusion
 
@@ -31,6 +33,40 @@ structure Equation where
   deriving Inhabited, Repr
 
 namespace Equation
+
+open Context.GuardPlan
+
+structure Prepared where
+  source : Equation
+  guardPlan : Thunk (Option Plan)
+  exactPlan : guardPlan.get = source.premise.map compile
+
+def prepare (e : Equation) : Prepared :=
+  ⟨e, .mk fun _ => e.premise.map compile, rfl⟩
+
+def Prepared.tag (e : Prepared) : Option Dispatch.Key :=
+  Dispatch.discriminator e.source.args e.source.premise
+
+structure Family where
+  source : List Equation
+  buckets : Dispatch.Buckets Prepared
+  exactBuckets : buckets = Dispatch.build Prepared.tag (source.map prepare)
+
+def family (es : List Equation) : Family :=
+  ⟨es, Dispatch.build Prepared.tag (es.map prepare), rfl⟩
+
+private local instance : DecidableEq Equation := by
+  intro a b
+  cases a
+  cases b
+  simp only [mk.injEq]
+  infer_instance
+
+def Family.matches (f : Family) (es : List Equation) : Bool :=
+  withPtrEq f.source es (fun _ => decide (f.source = es)) (fun h => decide_eq_true h)
+
+theorem Family.matches_eq (f : Family) (es : List Equation) :
+    f.matches es = true ↔ f.source = es := decide_eq_true_iff
 
 def headOf? : Pat → Option Head
   | .cmp .eq _ _ (.app h _) _ => some h
@@ -73,6 +109,19 @@ def indexedCallable (sig : Signature) (h : Head) : Bool :=
 def rewritten (sig : Signature) (h : Head) : Bool :=
   callable sig h || sig.declarations.any fun d => d.name == h.name && hasAttr d.attrs "anywhere"
 
+private def rewrittenFast (sig : Signature) (h : Head) : Bool :=
+  (sig.named h.name).any fun d => bare d.attrs "function" || hasAttr d.attrs "anywhere"
+
+@[csimp] theorem rewritten_eq_fast : @rewritten = @rewrittenFast := by
+  funext sig h
+  rw [rewritten, ← sig.any_named, callable_eq_indexed, indexedCallable, rewrittenFast]
+  generalize sig.named h.name = ds
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [List.any_cons, ← ih]
+    ac_rfl
+
 /-- An equality written with its only call on the right. -/
 def reversed (sig : Signature) : Pat → Bool
   | .cmp .eq _ _ (.dv ..) (.app ..) => true
@@ -87,21 +136,41 @@ def orient (sig : Signature) (a t : KSort) (l r : Pat) : Pat :=
 def marked (sig : Signature) (h : Head) (attr : String) : Bool :=
   sig.declarations.any fun d => d.name == h.name && hasAttr d.attrs attr
 
-/-- A term of non-function symbols, element variables and domain values. -/
-def plainTerm (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id &&
-  match p with
+private def markedFast (sig : Signature) (h : Head) (attr : String) : Bool :=
+  (sig.named h.name).any fun d => hasAttr d.attrs attr
+
+@[csimp] theorem marked_eq_fast : @marked = @markedFast := by
+  funext sig h attr
+  exact (sig.any_named h.name _).symm
+
+private def plainNode (sig : Signature) : Pat → Bool
   | .app h _ => !rewritten sig h
   | .var x => !x.isSet
   | .dv .. => true
   | _ => false
 
-/-- Built only from constructors, injections and domain values. -/
-def ctorOnly (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id &&
-  match p with
+/-- A term of non-function symbols, element variables and domain values. -/
+def plainTerm (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id && plainNode sig p
+
+private def ctorNode (sig : Signature) : Pat → Bool
   | .app h ps => marked sig h "constructor" || (marked sig h "sortInjection" && ps.length == 1)
   | .var _ => true
   | .dv .. => true
   | _ => false
+
+/-- Built only from constructors, injections and domain values. -/
+def ctorOnly (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id && ctorNode sig p
+
+private def plainTermFast (sig : Signature) : Pat → Bool := Pat.every (plainNode sig)
+private def ctorOnlyFast (sig : Signature) : Pat → Bool := Pat.every (ctorNode sig)
+
+@[csimp] theorem plainTerm_eq_fast : @plainTerm = @plainTermFast := by
+  funext sig
+  simp only [plainTerm, plainTermFast, Pat.every, Bool.and_comm (plainNode sig _)]
+
+@[csimp] theorem ctorOnly_eq_fast : @ctorOnly = @ctorOnlyFast := by
+  funext sig
+  simp only [ctorOnly, ctorOnlyFast, Pat.every, Bool.and_comm (ctorNode sig _)]
 
 def sideNodes : Pat → Nat := Pat.fold fun _ ns => ns.sum + 1
 
@@ -228,6 +297,39 @@ def derivedBodies (sig : Signature) (q : Priority.Consult) (f : Formula) : List 
   else if (equation? q f).isSome && !reversed sig f.body then []
   else readings sig f.body
 
+private def eqShape : Pat → Bool
+  | .cmp .eq a _ (.app ..) _ => a.ground
+  | _ => false
+
+private theorem shape_iff (p : Option Pat) (c : Pat) (r : Option Int) :
+    (fromConclusion? p c r).isSome = eqShape c := by
+  unfold fromConclusion?
+  split
+  · rename_i a t h ps rhs
+    cases hg : a.ground <;> simp [guard, eqShape, hg]
+  · unfold eqShape
+    split <;> grind
+
+private def present : Pat → Bool
+  | .bin .imp _ _ q => eqShape q
+  | b => eqShape b
+
+private theorem isSome_eq (q : Priority.Consult) (f : Formula) :
+    (equation? q f).isSome = (asserted f && present f.body) := by
+  unfold equation? present
+  cases a : asserted f <;> simp [guard]
+  split <;> simp only [shape_iff] <;> split <;> grind
+
+private def bodiesFast (sig : Signature) (_q : Priority.Consult) (f : Formula) : List Pat :=
+  if !asserted f then []
+  else if flipped sig f.body then [swapEq f.body]
+  else if present f.body && !reversed sig f.body then []
+  else readings sig f.body
+
+@[csimp] theorem bodies_eq : @derivedBodies = @bodiesFast := by
+  funext sig q f
+  cases h : asserted f <;> simp [derivedBodies, bodiesFast, isSome_eq, h]
+
 /-- A held equation's key, read from its own right side: variables covered
     by the left side first, then built only from constructors, then fewer
     nodes. -/
@@ -250,25 +352,31 @@ inductive Selection (α : Type) where
   | Conflict
   deriving Inhabited, Repr, BEq, DecidableEq
 
-def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int) :
-    List α → (α → Option β) → Selection β :=
-  fun xs f => go xs f none
+abbrev Winning (β : Type) := Option (β × Option Int × Bool)
+
+def bottomHit? {β : Type} (key : β → Pat) (v : β) : Bool :=
+  key v matches .bot _
+
+def finish {β : Type} : Winning β → Selection β
+  | none => .NoMatch
+  | some (v, _, conflict) => if conflict then .Conflict else .Unique v
+
+def record {β : Type} (key : β → Pat) (rank : Option Int) (v : β) : Winning β → Winning β
+  | none => some (v, rank, false)
+  | some (prev, r, conflict) => some (prev, r, conflict || key v != key prev)
+
+def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int)
+    (xs : List α) (f : α → Option β) : Selection β :=
+  go xs none
 where
-  go : List α → (α → Option β) → Option (β × Option Int) → Selection β
-    | [], _, acc => match acc with
-      | none => .NoMatch
-      | some (v, _) => .Unique v
-    | x :: xs, f, acc =>
-      match acc with
-      | none =>
-        match f x with
-        | none => go xs f none
-        | some v => go xs f (some (v, rankOf x))
-      | some (prev, prevRank) =>
-        if rankOf x != prevRank then go xs f (some (prev, prevRank))
-        else match f x with
-          | none => go xs f (some (prev, prevRank))
-          | some v => if key v == key prev then go xs f (some (prev, prevRank)) else .Conflict
+  go : List α → Winning β → Selection β
+    | [], acc => finish acc
+    | x :: rest, acc =>
+      if acc.any (fun a => rankOf x != a.2.1) then go rest acc
+      else match f x with
+        | none => go rest acc
+        | some v => if bottomHit? key v then .Unique v
+          else go rest (record key (rankOf x) v acc)
 
 def heldChoice (sig : Signature) (hits : List ((Nat × Nat × Nat) × Pat)) : Selection Pat :=
   match hits.head? with

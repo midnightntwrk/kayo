@@ -739,7 +739,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
     }
 
     KNoBraceExpr -> KExpr {
-        "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
         "(" e:KExpr ")" <-> e;
         "(" a:KExpr "," rest:{KExpr ","?}* ")" <-> KExpr::Tuple(a, rest);
@@ -802,7 +801,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
 
     // 8. Full Expressions with explicit operator precedence (tightest -> loosest)
     KExpr {
-        "unconstrained<" t:KType ">" "(" ")" <-> KExpr::Unconstrained(t);
         "(" ")" <-> KExpr::Unit;
         "(" e ")" <-> e;
         "(" a "," rest:{KExpr ","?}* ")" <-> KExpr::Tuple(a, rest);
@@ -957,10 +955,6 @@ pub grammar KayoLang: KayoLex <-> KProgram {
         }
         in KFnDecl::Fn, KFnDecl::PartialFn, KFnDecl::TransparentFn, KFnDecl::TransparentPartialFn, KTopItem::Relation, KAbiItem::FnSig, KAbiItem::RuleSig, KTopItem::Query, KOptRuleParams, KExpr::Call, KExpr::QualCall, KExpr::MethodCall, KExpr::MachineInit, KExpr::MachineRun, KTurbofishTail::Call, KTurbofishTail::QualCall, KTurbofishTail::MachineInit, KTurbofishTail::MachineRun, KVariantDecl::Tuple, KVariantDecl::TermTuple, KPat::CtorTuple, KStatePat::Tuple, KStateExpr::Tuple, KRuleBody::TransTuple, KHookItem::FnSig, KHookBind::Bind, KGrammarSym::TokCap, KGrammarIdentTail::TokCapRule, KGrammarIdentTail::ParamNonTermBlock, KGrammarSym::TypedCall, KGrammarIdentTail::TypedCallRule, KOptVarList, KOptCallArgs, KGrammarRhs::Ctor, KFormatArgs::OptTargets {
             tight_before "(";
-        }
-        in KExpr::Unconstrained {
-            tight_after "unconstrained<";
-            tight_before ">", "(";
         }
         in KType::Generic, KTurbofish {
             tight_before "<";

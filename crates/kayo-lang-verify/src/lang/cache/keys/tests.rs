@@ -1223,7 +1223,7 @@ fn raw_cache_keys_are_confined_to_the_typed_module() {
 
 #[test]
 fn frozen_six_tuple_converts_to_edge_cert_and_judge_key_without_dep_manifest() {
-    use kayo_cas_core::v2::{EdgeSet, ImportPin, ObligationKey};
+    use crate::lang::v2_store::{EdgeSet, ImportPin, ObligationKey};
     let six = FrozenSixTuple {
         stmt_digest: digest(1),
         subject_bound_impl: digest(2),
@@ -1328,7 +1328,7 @@ fn frozen_six_tuple_component_digests_are_canonical() {
 
 #[test]
 fn lean_refine_verdict_binds_judge_key_subjects_and_discharges() {
-    use kayo_cas_core::v2::ObligationKey;
+    use crate::lang::v2_store::ObligationKey;
     let six = FrozenSixTuple {
         stmt_digest: digest(1),
         subject_bound_impl: digest(2),

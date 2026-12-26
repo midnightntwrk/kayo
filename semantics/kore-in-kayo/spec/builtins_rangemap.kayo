@@ -1,6 +1,6 @@
-import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
+import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
 import theory::{Coll, Theory, has_vars, reading, var_key};
-import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr};
+import signature::{SymInfo, bare, has, has_attr, lit_body, result_in, simplification_attr};
 import domain::{hook_name};
 import builtins_int::{HVal, bool_literal, int_literal, int_max, int_min};
 import builtins_scalar::{encode};
@@ -12,6 +12,7 @@ pub enum RangeOut {
     Val(KorePattern),
     NoVal,
     Stuck,
+    Halt(KoreEnd),
 }
 
 pub enum Seg {
@@ -898,22 +899,78 @@ fn span(b: Basis, xs: List<Seg>) -> Option<(Int, Int)> {
     }
 }
 
-fn keys(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>, fam: Str) -> RangeOut {
+fn foreign_range_ctor(b: Basis, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(h, [], _)) => !has(b.heads, h) && Set::contains(b.th.ctors, h) && result_in(b.th.syms, p) == Option::Some(range_sort()),
+        _ => false,
+    }
+}
+
+fn foreign_element(b: Basis, f: Str, args: List<KorePattern>) -> RangeOut {
+    match args {
+        [bounds, v] => if foreign_range_ctor(b, bounds) && accept(b, v) {
+            match reading(b.th, "rangemap-foreign-range-results") {
+                Option::Some("closure-none") => RangeOut::NoVal,
+                Option::Some("any-member") => if b.th.explicit && reading(b.th, "injective-attribute-meaning") == Option::None && element_marked(b.th, f) {
+                    RangeOut::Halt(KoreEnd::Open(["kk:t493-injective-attribute-alone"]))
+                } else {
+                    RangeOut::Val(rm_written(f, args))
+                },
+                Option::Some("rest") => if b.th.explicit && reading(b.th, "injective-attribute-meaning") == Option::None && element_marked(b.th, f) {
+                    RangeOut::Halt(KoreEnd::Open(["kk:t493-injective-attribute-alone"]))
+                } else {
+                    RangeOut::Val(rm_written(f, args))
+                },
+                _ => RangeOut::Stuck,
+            }
+        } else {
+            RangeOut::Stuck
+        },
+        _ => RangeOut::Stuck,
+    }
+}
+
+fn written_total_elem(th: Theory, f: Str) -> Bool {
+    Set::contains(th.total, f) && List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(g, _, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
+        _ => false,
+    }) && !List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, "injective"),
+        _ => false,
+    })
+}
+
+fn set_chain(u: Str, e: Str, c: Str, items: List<KorePattern>) -> KorePattern {
+    match List::reverse(items) {
+        [] => rm_written(u, []),
+        [last, rest @ ..] => List::fold(rest, rm_written(e, [last]), |acc, x| rm_written(c, [rm_written(e, [x]), acc])),
+    }
+}
+
+fn keys(b: Basis, f: Str, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>, fam: Str) -> RangeOut {
     match (sorts, args, other_roles(b, fam, res)) {
-        ([s], [p], Option::Some(Coll::Coll(_, u, e, _))) => match decoded(b, s, p) {
+        ([s], [p], Option::Some(Coll::Coll(_, u, e, c))) => match decoded(b, s, p) {
             Option::Some([]) => RangeOut::Val(rm_written(u, [])),
             Option::Some(xs) => if boxing(b) && origin(b, b.source, "INT.Int") {
-                let run = if fam == "SET" {
-                    span(b, xs)
-                } else {
-                    match xs {
-                        [Seg::Seg(lo, hi, _)] => Option::Some((lo, hi)),
-                        _ => Option::None,
+                if fam == "LIST" {
+                    match (pairing(b), xs) {
+                        (Option::Some(h), [Seg::Seg(lo, hi, _)]) => RangeOut::Val(rm_written(e, [rm_boxed(b, h, lo, hi)])),
+                        (Option::Some(_), [_, _, ..]) => RangeOut::Val(rm_written(f, args)),
+                        _ => RangeOut::Stuck,
                     }
-                };
-                match (pairing(b), run) {
-                    (Option::Some(h), Option::Some((lo, hi))) => RangeOut::Val(rm_written(e, [rm_boxed(b, h, lo, hi)])),
-                    _ => RangeOut::Stuck,
+                } else {
+                    match (pairing(b), span(b, xs)) {
+                        (Option::Some(h), Option::Some((lo, hi))) => RangeOut::Val(rm_written(e, [rm_boxed(b, h, lo, hi)])),
+                        (Option::Some(h), Option::None) => if reading(b.th, "rangemap-adjacent-keys-and-size") == Option::Some("as-written") {
+                            let boxes = List::map(xs, |seg| match seg {
+                                Seg::Seg(lo, hi, _) => rm_boxed(b, h, lo, hi),
+                            });
+                            RangeOut::Val(set_chain(u, e, c, boxes))
+                        } else {
+                            RangeOut::Stuck
+                        },
+                        _ => RangeOut::Stuck,
+                    }
                 }
             } else {
                 RangeOut::Stuck
@@ -924,13 +981,17 @@ fn keys(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>,
     }
 }
 
-fn values(b: Basis, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
+fn values(b: Basis, f: Str, res: KoreSort, sorts: List<KoreSort>, args: List<KorePattern>) -> RangeOut {
     match (sorts, args, other_roles(b, "LIST", res)) {
         ([s], [p], Option::Some(Coll::Coll(_, u, e, c))) => match decoded(b, s, p) {
             Option::Some([]) => RangeOut::Val(rm_written(u, [])),
             Option::Some([x]) => RangeOut::Val(rm_written(e, [rm_payload(x)])),
-            Option::Some([Seg::Seg(xl, xh, v), Seg::Seg(yl, yh, w)]) => if rm_compare(b, v, w) == Option::Some(true) && xh != yl && yh != xl {
-                RangeOut::Val(rm_written(c, [rm_written(e, [v]), rm_written(e, [w])]))
+            Option::Some([Seg::Seg(xl, xh, v), Seg::Seg(yl, yh, w)]) => if xh != yl && yh != xl {
+                match rm_compare(b, v, w) {
+                    Option::Some(true) => RangeOut::Val(rm_written(c, [rm_written(e, [v]), rm_written(e, [w])])),
+                    Option::Some(false) => RangeOut::Val(rm_written(f, args)),
+                    Option::None => RangeOut::Stuck,
+                }
             } else {
                 RangeOut::Stuck
             },
@@ -1062,11 +1123,15 @@ pub fn choice_equal(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> 
     }
 }
 
+fn parted_head_silent(b: Basis, th: Theory) -> Bool {
+    th.explicit && th.rules == [] && reading(th, "hook-constant-recognition") == Option::None && b.heads == [] && head_table(new Theory { ..th, readings: Map::insert(th.readings, "hook-constant-recognition", "by-id") }, th.range_decls) != []
+}
+
 pub partial fn range_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> RangeOut {
     let b = basis(th);
     match range_out(b, th, key, f, args) {
         RangeOut::Stuck => match Map::get(th.syms, f) {
-            Option::Some(SymInfo::Sym([], sorts, res)) => if !th.explicit && one_injection(b) && !Map::contains(th.eqns, f) && List::fold(List::push(sorts, res), false, |acc, s| acc || roles(b, s) != Option::None) {
+            Option::Some(SymInfo::Sym([], sorts, res)) => if one_injection(b) && !Map::contains(th.eqns, f) && (((!th.explicit || parted_head_silent(b, th)) && List::fold(List::push(sorts, res), false, |acc, s| acc || roles(b, s) != Option::None)) || (th.explicit && key == "RANGEMAP.elementRng" && roles(b, res) == Option::None && written_total_elem(th, f))) {
                 RangeOut::Val(rm_written(f, args))
             } else {
                 RangeOut::Stuck
@@ -1100,13 +1165,22 @@ partial fn range_out(b: Basis, th: Theory, key: Str, f: Str, args: List<KorePatt
         } else if key == "RANGEMAP.inclusion" {
             inclusion(b, res, sorts, args)
         } else if key == "RANGEMAP.keys" {
-            keys(b, res, sorts, args, "SET")
+            keys(b, f, res, sorts, args, "SET")
         } else if key == "RANGEMAP.keys_list" {
-            keys(b, res, sorts, args, "LIST")
+            keys(b, f, res, sorts, args, "LIST")
         } else if key == "RANGEMAP.values" {
-            values(b, res, sorts, args)
+            values(b, f, res, sorts, args)
         } else if key == "RANGEMAP.removeAll" {
             clearing(b, f, res, sorts, args)
+        } else if key == "RANGEMAP.elementRng" {
+            match normalize(b, f, res, args) {
+                RangeOut::Stuck => if roles(b, res) != Option::None {
+                    foreign_element(b, f, args)
+                } else {
+                    RangeOut::Stuck
+                },
+                out => out,
+            }
         } else {
             normalize(b, f, res, args)
         },
@@ -1277,6 +1351,17 @@ partial fn holds_key(b: Basis, p: KorePattern) -> Bool {
     }
 }
 
+partial fn has_typed_range(b: Basis, t: KorePattern) -> Bool {
+    match t {
+        KorePattern::App(KoreApp::App(f, _, qs)) => (range_app(b.th, t) && match Map::get(b.th.syms, f) {
+            Option::Some(SymInfo::Sym([], _, res)) => !(Map::get(b.th.hooks, f) == Option::Some("RANGEMAP.elementRng") && roles(b, res) == Option::None && written_total_elem(b.th, f)),
+            _ => true,
+        }) || List::fold(qs, false, |acc, q| acc || has_typed_range(b, q)),
+        _ => false,
+    }
+}
+
 pub fn split_unread(th: Theory, l: KorePattern, t: KorePattern) -> Bool {
-    range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(basis(th), l))))
+    let b = basis(th);
+    (range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(b, l))))) && (has_typed_range(b, l) || has_typed_range(b, t))
 }

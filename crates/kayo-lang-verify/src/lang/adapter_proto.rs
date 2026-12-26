@@ -16,6 +16,9 @@ use std::io::{self, BufRead, Write};
 /// Protocol tag carried by every frame.
 pub const KAYO_ADAPTER_PROTOCOL: &str = "kayo-adapter/1";
 
+/// Maximum byte length of a single JSON-lines request or response frame.
+pub const MAX_ADAPTER_LINE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Request frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterRequest {
@@ -520,19 +523,47 @@ const fn reply_name(reply: &AdapterReply) -> &'static str {
 /// Returns the [`io::Error`] of a failed read or write.
 pub fn serve_jsonl(
     endpoint: &mut dyn AdapterEndpoint,
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> io::Result<()> {
-    for line in reader.lines() {
-        let line = line?;
+    let mut raw = Vec::new();
+    loop {
+        match kayo_process::read_bounded_line(&mut reader, &mut raw, MAX_ADAPTER_LINE_BYTES)? {
+            kayo_process::BoundedLineOutcome::Eof => break,
+            kayo_process::BoundedLineOutcome::TooLong => {
+                let response = AdapterResponse {
+                    protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+                    id: 0,
+                    reply: AdapterReply::Error {
+                        message: format!(
+                            "invalid request: line exceeds maximum {MAX_ADAPTER_LINE_BYTES} bytes"
+                        ),
+                    },
+                };
+                write_line(&mut writer, &response)?;
+                continue;
+            }
+            kayo_process::BoundedLineOutcome::Ok => {}
+        }
+        let Ok(line) = std::str::from_utf8(&raw) else {
+            let response = AdapterResponse {
+                protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
+                id: 0,
+                reply: AdapterReply::Error {
+                    message: "invalid request: non-UTF-8 input".to_owned(),
+                },
+            };
+            write_line(&mut writer, &response)?;
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<AdapterRequest>(&line) {
+        let response = match serde_json::from_str::<AdapterRequest>(line) {
             Ok(request) => endpoint.handle(&request),
             Err(e) => AdapterResponse {
                 protocol: KAYO_ADAPTER_PROTOCOL.to_owned(),
-                id: serde_json::from_str::<Value>(&line)
+                id: serde_json::from_str::<Value>(line)
                     .ok()
                     .and_then(|v| v.get("id")?.as_u64())
                     .unwrap_or(0),
@@ -588,10 +619,12 @@ impl<R: BufRead, W: Write> AdapterTransport for JsonlTransport<R, W> {
     fn call(&mut self, request: &AdapterRequest) -> Result<AdapterResponse, String> {
         write_line(&mut self.writer, request).map_err(|e| format!("write request: {e}"))?;
         let mut line = String::new();
-        let read = self
-            .reader
-            .read_line(&mut line)
-            .map_err(|e| format!("read response: {e}"))?;
+        let read = kayo_process::read_bounded_utf8_line(
+            &mut self.reader,
+            &mut line,
+            MAX_ADAPTER_LINE_BYTES,
+        )
+        .map_err(|e| format!("read response: {e}"))?;
         if read == 0 {
             return Err("adapter closed its output".to_owned());
         }
@@ -1674,5 +1707,25 @@ mod tests {
             }]
         );
         assert!(DifferentialCase::from_trace("m", &record(255)).is_err());
+    }
+
+    #[test]
+    fn deeply_nested_json_returns_recursion_limit_error() {
+        let depth = 500;
+        let mut payload = String::with_capacity(depth * 2);
+        for _ in 0..depth {
+            payload.push('[');
+        }
+        for _ in 0..depth {
+            payload.push(']');
+        }
+        let err = serde_json::from_str::<Value>(&payload)
+            .expect_err("deeply nested JSON must hit serde_json recursion limit");
+        assert!(
+            err.to_string().contains("recursion limit"),
+            "unexpected error: {err}"
+        );
+        let finding = replay_adapter_log(&format!("{payload}\n"), &DifferentialCase::default());
+        assert_eq!(finding.blame(), Some(Blame::Adapter), "{finding:?}");
     }
 }

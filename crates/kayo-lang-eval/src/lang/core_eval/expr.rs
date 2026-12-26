@@ -8,7 +8,8 @@ use super::machine::{
 use super::pattern::{Scope, eval_query_clauses, match_into};
 use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
 use super::{
-    CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
+    CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, kayo_int_limbs,
+    with_hooks, with_mode,
 };
 use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal};
 use crate::lang::core_ir::{
@@ -27,8 +28,14 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
     if let Some(stop) = w.check_cancel_tick() {
         return stop;
     }
+    if let Some(stop) = w.charge_work(1) {
+        return stop;
+    }
+    let _depth_guard = match w.enter_depth() {
+        Ok(guard) => guard,
+        Err(stop) => return stop,
+    };
     match expr {
-        Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => {
             w.last_node_id.set(None);
             EvalFlow::Ok(Val::Unit)
@@ -42,9 +49,19 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::BigInt(n, _) => {
             w.last_node_id.set(None);
+            if w.budget.is_some() {
+                let digits = n.trim_start_matches('-').len();
+                if let Some(stop) = w.charge_limbs(digits / 20) {
+                    return stop;
+                }
+            }
+            let z: kayo_native_rt::KayoInt = n.parse().expect("validated numeral");
+            if let Some(stop) = w.charge_limbs(kayo_int_limbs(&z)) {
+                return stop;
+            }
             EvalFlow::Ok(coerce_type(
                 &expr.ty().repr().unwrap_or(TypeExpr::Int),
-                Val::Z(n.parse().expect("validated numeral")),
+                Val::Z(z),
             ))
         }
         Expr::Float(fw, bits, _) => {
@@ -69,6 +86,11 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::Str(s, _) => {
             w.last_node_id.set(None);
+            if !s.is_empty()
+                && let Some(stop) = w.charge_bytes(s.len())
+            {
+                return stop;
+            }
             EvalFlow::Ok(Val::str(s.clone()))
         }
         Expr::Const(n, _) => {
@@ -103,6 +125,9 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             w.last_node_id.set(None);
             match eval_expr(e, w, env) {
                 EvalFlow::Ok(v) => {
+                    if let Some(stop) = w.charge_bytes(std::mem::size_of::<Val>()) {
+                        return stop;
+                    }
                     if let Some(nid) = w.last_node_id.get() {
                         let syn_id = w.alloc_origin_wrapper(nid);
                         w.last_node_id.set(Some(syn_id));
@@ -120,6 +145,9 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             w.last_node_id.set(None);
             match eval_expr(e, w, env) {
                 EvalFlow::Ok(v) => {
+                    if let Some(stop) = w.charge_bytes(std::mem::size_of::<Val>()) {
+                        return stop;
+                    }
                     if let Some(nid) = w.last_node_id.get() {
                         let syn_id = w.alloc_origin_wrapper(nid);
                         w.last_node_id.set(Some(syn_id));
@@ -133,9 +161,11 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
             w.last_node_id.set(None);
             match eval_expr(e, w, env) {
                 EvalFlow::Ok(v) => {
+                    if let Some(stop) = w.charge_bytes(std::mem::size_of::<Val>()) {
+                        return stop;
+                    }
                     let origin = w
-                        .last_node_id
-                        .get()
+                        .last_node_id.get()
                         .or_else(|| w.origin_stack.borrow().last().copied());
                     if let Some(nid) = origin {
                         let syn_id = w.alloc_origin_wrapper(nid);
@@ -305,6 +335,9 @@ pub(super) fn eval_tuple(a: &Expr, b: &Expr, w: &World<'_>, env: &mut Env) -> Ev
         other => return other,
     };
     let n2 = w.last_node_id.get();
+    if let Some(stop) = w.charge_bytes(2 * std::mem::size_of::<Val>()) {
+        return stop;
+    }
     if n1.is_some() || n2.is_some() {
         let span = w.merged_span([n1, n2].into_iter().flatten());
         let syn_id = w.alloc_cst_node(crate::lang::cst::CstSpanNode::new(
@@ -456,6 +489,9 @@ pub(super) fn eval_machine_run_last(
     let mut taken: u64 = 0;
     loop {
         if let Some(stop) = w.check_cancel_tick() {
+            return stop;
+        }
+        if let Some(stop) = w2.charge_work(1) {
             return stop;
         }
         let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, env, &rule_world, &w2) {
@@ -727,6 +763,12 @@ pub(super) fn eval_ctor_struct(
     w: &World<'_>,
     env: &mut Env,
 ) -> EvalFlow {
+    if !fields.is_empty()
+        && let Some(stop) =
+            w.charge_bytes(fields.len().saturating_mul(std::mem::size_of::<Val>()))
+    {
+        return stop;
+    }
     let decl_fields = w
         .program
         .enums
@@ -795,6 +837,13 @@ pub(super) fn eval_struct_lit(
         w.last_node_id.set(None);
         match eval_expr(b, w, env) {
             EvalFlow::Ok(Val::Struct(sv)) => {
+                if Arc::strong_count(&sv) > 1
+                    && let Some(stop) = w.charge_bytes(
+                        sv.fields.len().saturating_mul(std::mem::size_of::<Val>()),
+                    )
+                {
+                    return stop;
+                }
                 if let Some(base_nid) = w.last_node_id.get()
                     && let Some(node) = w.cst_nodes.borrow().get(&base_nid)
                 {
@@ -808,6 +857,12 @@ pub(super) fn eval_struct_lit(
     } else {
         BTreeMap::new()
     };
+    if !fields.is_empty()
+        && let Some(stop) =
+            w.charge_bytes(fields.len().saturating_mul(std::mem::size_of::<Val>()))
+    {
+        return stop;
+    }
     for (k, e) in fields {
         w.last_node_id.set(None);
         match eval_expr(e, w, env) {
@@ -845,6 +900,11 @@ pub(super) fn eval_struct_lit(
 }
 
 pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &mut Env) -> EvalFlow {
+    if !es.is_empty()
+        && let Some(stop) = w.charge_bytes(es.len().saturating_mul(std::mem::size_of::<Val>()))
+    {
+        return stop;
+    }
     let mut out = Vec::with_capacity(es.len());
     let mut nids = Vec::with_capacity(es.len());
     let mut has_origin = false;
@@ -889,6 +949,13 @@ pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &mut 
         EvalFlow::Ok(Val::List(tl)) => {
             let t_nid = w.last_node_id.get();
             let tl_len = tl.len();
+            if let Some(stop) = w.charge_bytes(
+                tl_len
+                    .saturating_add(1)
+                    .saturating_mul(std::mem::size_of::<Val>()),
+            ) {
+                return stop;
+            }
             let tl_children: Option<(std::sync::Arc<[u64]>, usize)> = t_nid.and_then(|id| {
                 let nodes = w.cst_nodes.borrow();
                 let n = nodes.get(&id)?;
@@ -1183,6 +1250,9 @@ pub(super) fn eval_temporal_match(
     };
     for i in 0..steps.len() {
         for j in (i + 1)..steps.len() {
+            if let Some(stop) = w.charge_work(1) {
+                return stop;
+            }
             let found = env.scoped(|env| {
                 env.insert(s1.id, steps[i].clone());
                 env.insert(mid.id, Val::List(steps.slice(i + 1, j)));
@@ -1266,10 +1336,10 @@ pub(super) fn eval_call_expr(
                         {
                             return EvalFlow::Refused("parse-cst-unsupported-grammar".to_owned());
                         }
-                        let Some(tree) = crate::lang::cst::cst_tree_from_green(g, src) else {
+                        let Some(tree) = crate::lang::cst::parse_ast_with_spans(g, src) else {
                             return EvalFlow::Ok(Val::None);
                         };
-                        let text = crate::lang::cst::unparse_cst(&tree);
+                        let text = src.as_ref().to_owned();
                         {
                             let mut ghits = w.grammar_hits.borrow_mut();
                             for prod_key in tree.fired_productions {
@@ -1547,6 +1617,9 @@ pub(super) fn eval_binary(
                 EvalFlow::Ok(v) => v,
                 other => return other,
             };
+            if let Some(stop) = charge_binop_budget(op, &v1, &v2, w) {
+                return stop;
+            }
             let apply = |v1: Val, v2: Val| match crate::lang::val::prims::eval_binop(op, &v1, &v2) {
                 Some(out) => crate::lang::val::prims::into_flow(out),
                 None => apply_binop(op, v1, v2),
@@ -1559,11 +1632,74 @@ pub(super) fn eval_binary(
             } else {
                 apply(v1, v2)
             };
+            if let EvalFlow::Ok(Val::Z(ref z)) = out
+                && let Some(stop) = w.charge_limbs(kayo_int_limbs(z))
+            {
+                return stop;
+            }
             if matches!(out, EvalFlow::Ok(_)) {
                 w.last_node_id.set(None);
             }
             out
         }
+    }
+}
+
+fn charge_binop_budget(op: BinOp, v1: &Val, v2: &Val, w: &World<'_>) -> Option<EvalFlow> {
+    if let (Val::Z(a), Val::Z(b)) = (v1, v2)
+        && (matches!(a, kayo_native_rt::KayoInt::Big(_))
+            || matches!(b, kayo_native_rt::KayoInt::Big(_)))
+    {
+        match op {
+            BinOp::Add | BinOp::Sub => {
+                let limbs = kayo_int_limbs(a).max(kayo_int_limbs(b));
+                return w
+                    .charge_limbs(limbs)
+                    .or_else(|| w.charge_work(u64::try_from(limbs).unwrap_or(u64::MAX)));
+            }
+            BinOp::Mul => {
+                let (la, lb) = (kayo_int_limbs(a), kayo_int_limbs(b));
+                if la > 0 && lb > 0 {
+                    let result_limbs = la.saturating_add(lb);
+                    let work = u64::try_from(la.saturating_mul(lb)).unwrap_or(u64::MAX);
+                    return w.charge_limbs(result_limbs).or_else(|| w.charge_work(work));
+                }
+                return None;
+            }
+            BinOp::Div | BinOp::Rem => {
+                let limbs = kayo_int_limbs(a);
+                return w.charge_work(u64::try_from(limbs).unwrap_or(u64::MAX));
+            }
+            _ => {}
+        }
+    }
+    w.budget.as_ref()?;
+    match (op, v1, v2) {
+        (BinOp::Concat, Val::List(a), Val::List(b)) => {
+            let elems = if a.is_unique() {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(elems.saturating_mul(std::mem::size_of::<Val>()))
+        }
+        (BinOp::Concat, Val::Bytes(a), Val::Bytes(b)) => {
+            let bytes = if Arc::strong_count(a) == 1 {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(bytes)
+        }
+        (BinOp::Concat, Val::Str(a), Val::Str(b)) => {
+            let bytes = if Arc::strong_count(a) == 1 {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(bytes)
+        }
+        _ => None,
     }
 }
 
@@ -1830,8 +1966,7 @@ impl LocalUses {
                 }
                 s.hook_binds(hook_binds);
             }),
-            Expr::Unconstrained(_)
-            | Expr::ConstParam { .. }
+            Expr::ConstParam { .. }
             | Expr::Unit(_)
             | Expr::Int(..)
             | Expr::BigInt(..)
@@ -2203,6 +2338,9 @@ pub(super) fn eval_call_fn_with_origins(
 }
 
 fn charge_call_fuel(w: &World<'_>) -> Option<EvalFlow> {
+    if let Some(stop) = w.charge_work(1) {
+        return Some(stop);
+    }
     let Some(left) = w.call_fuel.get().checked_sub(1) else {
         return Some(EvalFlow::Incomplete(
             w.limits.call_fuel_exhausted_reason().to_owned(),

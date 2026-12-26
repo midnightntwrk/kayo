@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use kayo_dsl::lang::LangError;
 use kayo_dsl::lang::ast::{self, Program, TopItem};
 use kayo_dsl::lang::audit::buckets::{BucketKey, FailureBucket, bucket_failures};
@@ -61,9 +61,10 @@ use kayo_lang_verify::lang::adapter_proto::{
     run_differential,
 };
 use kayo_lang_verify::lang::itf_export::{
-    CrashIncarnationInput, CrashItfMeta, decode_itf_value as decode,
-    decode_itf_variant as decode_variant, export_crash_trace_to_itf_string, itf_values,
+    CrashIncarnationInput, decode_itf_value as decode, decode_itf_variant as decode_variant,
+    itf_values,
 };
+use kayo_lang_verify::lang::kayotrc::{KayotrcWriteInput, WireCrashMeta, write_kayotrc_file};
 use kayo_process::{ProcessSpec, StreamingChild};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -95,7 +96,7 @@ const STATE_VAR: &str = "kayo::state";
 /// State variable of a leg observation that holds the canonical steps before the last one.
 const EARLIER_VAR: &str = "kayo::earlier";
 const NO_CRASH_CLAUSE: &str = "no refinement with a `crash = { ... }` clause found";
-const ITF_NOTE: &str = "each .itf.json file is for trace viewers only; the same `kayo fuzz --crash-dst` command reproduces every failure deterministically";
+const TRACE_NOTE: &str = "inspect each .ktrc trace with `kayo inspect trace` (or `--export-itf` for trace viewers); the same `kayo fuzz crash-dst` command reproduces every failure deterministically";
 const PARTIAL_RECEIPT_NOTE: &str =
     "no campaign receipt recorded: `--refinement` leaves other crash refinements unchecked";
 /// Failures of one crash refinement listed in text output.
@@ -109,73 +110,178 @@ const PLACEHOLDER: &str = "kayo::fuzz::line";
 /// Rule that adds one line to the input of a source specification.
 const APPEND: &str = "append";
 
-/// Arguments for `kayo fuzz`.
-#[derive(Debug, Args)]
+/// Explicit subcommands for `kayo fuzz`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum FuzzAction {
+    /// Run stateful differential fuzzing of action sequences against a Kayo subject or adapter.
+    Run {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Longest generated trace; lengths are drawn from 3 to this number.
+        #[arg(long, value_name = "N", default_value_t = 50, value_parser = positive)]
+        steps: usize,
+        /// Traces per machine or source specification.
+        #[arg(long, value_name = "N", default_value_t = 100, value_parser = positive)]
+        trials: usize,
+        /// Seed of the generated traces.
+        #[arg(long, value_name = "U64", default_value_t = 0)]
+        seed: u64,
+        /// Kayo subject (`native`, `lean`, `symbolic`, `kore-lean`), built-in adapter (`wasm`, `mir`,
+        /// `evm`), or command serving `kayo-adapter/1` on stdio.
+        #[arg(long, value_name = "ADAPTER")]
+        adapter: Option<String>,
+        /// Add every finding to this manifest as a `[[case]]` and an `[[obligation]]`.
+        #[arg(long, value_name = "HILLCLIMB_TOML")]
+        promote: Option<PathBuf>,
+        /// Also write a Rust snippet of each finding for a debugger. It is not a regression test.
+        #[arg(long)]
+        export_debug_rust: bool,
+    },
+    /// Replay one persisted finding; fails unless the recorded failure appears again.
+    Replay {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Path to the persisted finding JSON file.
+        finding: PathBuf,
+        /// Override adapter used to replay the finding.
+        #[arg(long, value_name = "ADAPTER")]
+        adapter: Option<String>,
+        /// Allow replaying the adapter command recorded inside the finding file.
+        #[arg(long)]
+        allow_finding_adapter: bool,
+        /// Also write a Rust snippet of the finding for a debugger.
+        #[arg(long)]
+        export_debug_rust: bool,
+    },
+    /// Measure asymptotic function cost growth cliffs on inputs of size `n, 2n, 4n, 8n`.
+    Cliffs {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Measure every function of the root package, not only entry exports.
+        #[arg(long, conflicts_with = "cliffs_entry")]
+        all_fns: bool,
+        /// Specific function to measure, `pub` or private.
+        #[arg(long = "entry", alias = "cliffs-entry", value_name = "FN")]
+        cliffs_entry: Option<String>,
+    },
+    /// Run deterministic crash-recovery refinement testing on refinements with `crash` clauses.
+    #[command(name = "crash-dst")]
+    CrashDst {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Most crashes in one run; 2 also crashes the recovery.
+        #[arg(long, value_name = "N", default_value_t = 2, value_parser = positive)]
+        crash_depth: usize,
+        /// Only refinement to check; without it, every one with a `crash` clause.
+        #[arg(long, value_name = "NAME")]
+        refinement: Option<String>,
+    },
+}
+
+/// Command-line arguments for `kayo fuzz`.
+#[derive(Debug, Clone, Args)]
+pub struct FuzzArgs {
+    /// Fuzzing subcommand (`run`, `replay`, `cliffs`, or `crash-dst`).
+    #[command(subcommand)]
+    pub action: FuzzAction,
+}
+
+#[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "direct CLI flag mapping for `kayo fuzz`"
+    reason = "internal unified config normalized from explicit `FuzzAction` subcommands"
 )]
-pub struct FuzzArgs {
-    /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
-    pub target: PathBuf,
-    /// Longest generated trace; lengths are drawn from 3 to this number.
-    #[arg(long, value_name = "N", default_value_t = 50, value_parser = positive)]
-    pub steps: usize,
-    /// Traces per machine or source specification.
-    #[arg(long, value_name = "N", default_value_t = 100, value_parser = positive)]
-    pub trials: usize,
-    /// Seed of the generated traces.
-    #[arg(long, value_name = "U64", default_value_t = 0)]
-    pub seed: u64,
-    /// Kayo leg (`native`, `lean`, `symbolic`, `kore-lean`), built-in adapter (`wasm`, `mir`,
-    /// `evm`), or command that serves `kayo-adapter/1` on its standard streams. The command is
-    /// split at white space and starts once per trace.
-    #[arg(long, value_name = "ADAPTER")]
-    pub adapter: Option<String>,
-    /// Add every finding to this manifest as a `[[case]]` and an `[[obligation]]`.
-    #[arg(long, value_name = "HILLCLIMB_TOML", conflicts_with = "replay")]
-    pub promote: Option<PathBuf>,
-    /// Replay one persisted finding; fails unless the recorded failure appears again.
-    ///
-    /// A finding that names an adapter command needs `--adapter` or `--allow-finding-adapter`.
-    #[arg(long, value_name = "FINDING_JSON")]
-    pub replay: Option<PathBuf>,
-    /// Let `--replay` run the adapter command that the finding file names.
-    #[arg(long, requires = "replay")]
-    pub allow_finding_adapter: bool,
-    /// Also write a Rust snippet of each finding for a debugger. It is not a regression test.
-    #[arg(long)]
-    pub export_debug_rust: bool,
-    /// Measure the cost growth of functions on inputs of size `n, 2n, 4n, 8n` instead of fuzzing.
-    #[arg(long, conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust"])]
-    pub cliffs: bool,
-    /// Let `--cliffs` measure every function of the root package, not only the exports of the
-    /// entry module.
-    #[arg(long, requires = "cliffs", conflicts_with = "cliffs_entry")]
-    pub all_fns: bool,
-    /// Function that `--cliffs` measures, `pub` or private; without it, every function that the
-    /// entry module declares `pub` or re-exports with `pub import`.
-    #[arg(long, value_name = "FN", requires = "cliffs")]
-    pub cliffs_entry: Option<String>,
-    /// Crash every `refinement` that declares `crash = { persist = ...; ... };` at each step, and
-    /// check that the recovered implementation still refines its specification, instead of fuzzing.
-    ///
-    /// Writes one `.itf.json` trace per failure to `.kayo-fuzz` next to the target, in place of the
-    /// traces of an earlier run. The traces are for trace viewers; the check itself is
-    /// deterministic, so the same command reproduces every failure.
-    #[arg(
-        long,
-        conflicts_with_all = ["adapter", "promote", "replay", "export_debug_rust", "cliffs"]
-    )]
-    pub crash_dst: bool,
-    /// Most crashes in one run of `--crash-dst`; 2 also crashes the recovery.
-    #[arg(long, value_name = "N", default_value_t = 2, value_parser = positive, requires = "crash_dst")]
-    pub crash_depth: usize,
-    /// Only refinement that `--crash-dst` checks; without it, every one with a `crash` clause.
-    ///
-    /// Records no campaign receipt when it leaves out a refinement with a `crash` clause.
-    #[arg(long, value_name = "NAME", requires = "crash_dst")]
-    pub refinement: Option<String>,
+struct FuzzConfig {
+    target: PathBuf,
+    steps: usize,
+    trials: usize,
+    seed: u64,
+    adapter: Option<String>,
+    promote: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    allow_finding_adapter: bool,
+    export_debug_rust: bool,
+    cliffs: bool,
+    all_fns: bool,
+    cliffs_entry: Option<String>,
+    crash_dst: bool,
+    crash_depth: usize,
+    refinement: Option<String>,
+}
+
+impl FuzzConfig {
+    fn from_action(action: &FuzzAction) -> Self {
+        let mut cfg = Self {
+            target: PathBuf::new(),
+            steps: 50,
+            trials: 100,
+            seed: 0,
+            adapter: None,
+            promote: None,
+            replay: None,
+            allow_finding_adapter: false,
+            export_debug_rust: false,
+            cliffs: false,
+            all_fns: false,
+            cliffs_entry: None,
+            crash_dst: false,
+            crash_depth: 2,
+            refinement: None,
+        };
+        match action {
+            FuzzAction::Run {
+                target,
+                steps,
+                trials,
+                seed,
+                adapter,
+                promote,
+                export_debug_rust,
+            } => {
+                cfg.target.clone_from(target);
+                cfg.steps = *steps;
+                cfg.trials = *trials;
+                cfg.seed = *seed;
+                cfg.adapter.clone_from(adapter);
+                cfg.promote.clone_from(promote);
+                cfg.export_debug_rust = *export_debug_rust;
+            }
+            FuzzAction::Replay {
+                target,
+                finding,
+                adapter,
+                allow_finding_adapter,
+                export_debug_rust,
+            } => {
+                cfg.target.clone_from(target);
+                cfg.replay = Some(finding.clone());
+                cfg.adapter.clone_from(adapter);
+                cfg.allow_finding_adapter = *allow_finding_adapter;
+                cfg.export_debug_rust = *export_debug_rust;
+            }
+            FuzzAction::Cliffs {
+                target,
+                all_fns,
+                cliffs_entry,
+            } => {
+                cfg.target.clone_from(target);
+                cfg.cliffs = true;
+                cfg.all_fns = *all_fns;
+                cfg.cliffs_entry.clone_from(cliffs_entry);
+            }
+            FuzzAction::CrashDst {
+                target,
+                crash_depth,
+                refinement,
+            } => {
+                cfg.target.clone_from(target);
+                cfg.crash_dst = true;
+                cfg.crash_depth = *crash_depth;
+                cfg.refinement.clone_from(refinement);
+            }
+        }
+        cfg
+    }
 }
 
 fn positive(text: &str) -> Result<usize, String> {
@@ -1445,10 +1551,10 @@ type Endpoint = Box<dyn Fn() -> Box<dyn AdapterEndpoint>>;
 enum Adapter {
     Leg(CompareLeg),
     #[cfg_attr(
-        not(any(test, feature = "flow-adapters")),
+        not(test),
         expect(
             dead_code,
-            reason = "built-in adapters need the `flow-adapters` feature"
+            reason = "in-process adapter endpoints are used by unit tests"
         )
     )]
     InProcess(String, Endpoint),
@@ -1467,9 +1573,6 @@ impl Adapter {
                 }
                 leg => Ok(Self::Leg(leg)),
             };
-        }
-        if ["wasm", "mir", "evm"].contains(&text) {
-            return builtin(text);
         }
         let argv: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
         if argv.is_empty() {
@@ -1566,26 +1669,6 @@ impl Adapter {
             rule,
         )
     }
-}
-
-#[cfg(feature = "flow-adapters")]
-fn builtin(name: &str) -> Result<Adapter, CliError> {
-    let missing = || CliError::InvalidArgument(format!("--adapter {name} is not available"));
-    kayo_flow_adapters::builtin_adapter_endpoint(name).ok_or_else(missing)?;
-    let owned = name.to_owned();
-    Ok(Adapter::InProcess(
-        name.to_owned(),
-        Box::new(move || {
-            kayo_flow_adapters::builtin_adapter_endpoint(&owned).expect("checked built-in adapter")
-        }),
-    ))
-}
-
-#[cfg(not(feature = "flow-adapters"))]
-fn builtin(name: &str) -> Result<Adapter, CliError> {
-    Err(CliError::InvalidArgument(format!(
-        "--adapter {name} needs a kayo build with the `flow-adapters` feature"
-    )))
 }
 
 /// Observable parts in which two observations of one step differ, without their values:
@@ -2127,7 +2210,7 @@ enum NoCampaign {
 
 /// Fuzzes `spec` with `adapter`. A soundness fault anywhere in the run replaces its result, because
 /// neither agreement nor a finding is evidence then.
-fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, NoCampaign> {
+fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzConfig) -> Result<Campaign, NoCampaign> {
     let campaign = run_campaign(spec, adapter, args);
     match spec.fault.get() {
         Some(reason) => Err(NoCampaign::SoundnessFault(reason.clone())),
@@ -2135,7 +2218,7 @@ fn fuzz_subject(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campa
     }
 }
 
-fn run_campaign(spec: &Spec, adapter: &Adapter, args: &FuzzArgs) -> Result<Campaign, String> {
+fn run_campaign(spec: &Spec, adapter: &Adapter, args: &FuzzConfig) -> Result<Campaign, String> {
     let generated = Generator::new(spec)?.run(args.seed, args.trials, args.steps);
     let traces = &generated.traces;
     let mut out = Campaign {
@@ -2562,7 +2645,7 @@ fn unnameable(program: &Program, source: &str) -> Result<Option<String>, LangErr
 
 /// Adds a finding that still reproduces to `manifest`.
 fn promote(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     manifest: &Path,
     adapter: &Adapter,
     spec: &Spec,
@@ -2584,7 +2667,7 @@ fn promote(
 
 /// Runs a promoted finding again: a leg on the new case, any other adapter on the input.
 fn reverify(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     adapter: &Adapter,
     finding: &FuzzFinding,
     promotion: &Promotion,
@@ -2622,7 +2705,7 @@ fn bucket_preview(subject: &str, bucket: &FailureBucket) -> String {
     )
 }
 
-fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
+fn fuzz(args: &FuzzConfig, adapter: &Adapter) -> Result<FuzzReport, CliError> {
     let Loaded {
         specs,
         base,
@@ -2691,7 +2774,7 @@ fn fuzz(args: &FuzzArgs, adapter: &Adapter) -> Result<FuzzReport, CliError> {
 }
 
 fn fuzz_receipt(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     digest: &str,
     report: &FuzzReport,
 ) -> kayo_dsl::lang::campaign::CampaignReceipt {
@@ -2772,7 +2855,7 @@ fn replay(target: &Path, finding: &FuzzFinding, adapter: &Adapter) -> Result<(),
 }
 
 /// Adapter that replays `finding`. A command that only the finding file names is not trusted.
-fn replay_adapter(args: &FuzzArgs, finding: &FuzzFinding) -> Result<Adapter, CliError> {
+fn replay_adapter(args: &FuzzConfig, finding: &FuzzFinding) -> Result<Adapter, CliError> {
     if let Some(adapter) = &args.adapter {
         return Adapter::parse(adapter);
     }
@@ -2864,7 +2947,7 @@ fn unmeasurable(f: &FnDecl) -> Option<String> {
 }
 
 fn measure_cliffs(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
 ) -> Result<CliffsSummary, CliError> {
     let package = load_package(&resolve_target(&args.target)?.entry)?;
@@ -2978,7 +3061,7 @@ fn cliff_preview(report: &CliffsReport) -> String {
 }
 
 fn cliffs_receipt(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     digest: &str,
     out: &CliffsSummary,
     cliff_count: usize,
@@ -3119,8 +3202,8 @@ struct CrashFailureSummary {
     faults: BTreeMap<String, String>,
     observed_mismatch: String,
     diagnosis: CrashDiagnosisSummary,
-    /// ITF trace of every incarnation of the run.
-    itf: PathBuf,
+    /// Lossless `.ktrc` trace of every incarnation of the run.
+    trace: PathBuf,
 }
 
 /// One barrier that the implementation needs.
@@ -3319,9 +3402,11 @@ fn remove_crash_traces(dir: &Path, refinement: &str) -> Result<(), CliError> {
     for entry in entries {
         let entry = entry?;
         let is_trace = entry.file_name().to_str().is_some_and(|name| {
-            // The digits keep the traces of a refinement whose name extends this one.
             name.strip_prefix(&prefix)
-                .and_then(|rest| rest.strip_suffix(".itf.json"))
+                .and_then(|rest| {
+                    rest.strip_suffix(".ktrc")
+                        .or_else(|| rest.strip_suffix(".itf.json"))
+                })
                 .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
         });
         if is_trace {
@@ -3333,6 +3418,7 @@ fn remove_crash_traces(dir: &Path, refinement: &str) -> Result<(), CliError> {
 
 fn persist_crash_trace(
     store: &CrashTraceStore<'_>,
+    impl_machine: &str,
     index: usize,
     failure: &CrashRefinementFailure,
 ) -> Result<PathBuf, CliError> {
@@ -3351,22 +3437,22 @@ fn persist_crash_trace(
             trace,
         })
         .collect();
-    let mut text = export_crash_trace_to_itf_string(
-        &incarnations,
-        &CrashItfMeta {
-            entry: &store.entry,
-            spec_world1_digest: store.spec_world1_digest,
-            refinement: &failure.refinement,
-            depth: failure.depth,
-            diagnosis: crash_diagnosis_kind(&failure.diagnosis),
-            observed_mismatch: &failure.observed_mismatch,
-        },
-    )?;
-    text.push('\n');
+    let crash_meta = WireCrashMeta {
+        entry: store.entry.clone(),
+        spec_world1_digest: store.spec_world1_digest.to_owned(),
+        refinement: failure.refinement.clone(),
+        depth: failure.depth as u64,
+        diagnosis: crash_diagnosis_kind(&failure.diagnosis).to_owned(),
+        observed_mismatch: failure.observed_mismatch.clone(),
+    };
+    let write_input =
+        KayotrcWriteInput::from_crash_incarnations(impl_machine, &incarnations, crash_meta, None)
+            .map_err(|e| CliError::InvalidArgument(format!("crash trace encode failed: {e}")))?;
     std::fs::create_dir_all(&store.dir)?;
     let prefix = crash_trace_prefix(&failure.refinement);
-    let path = store.dir.join(format!("{prefix}{index}.itf.json"));
-    std::fs::write(&path, text)?;
+    let path = store.dir.join(format!("{prefix}{index}.ktrc"));
+    write_kayotrc_file(&path, &write_input)
+        .map_err(|e| CliError::InvalidArgument(format!("crash trace write failed: {e}")))?;
     Ok(path)
 }
 
@@ -3391,7 +3477,7 @@ fn summarize_crash_report(
                     .collect(),
                 observed_mismatch: f.observed_mismatch.clone(),
                 diagnosis: (&f.diagnosis).into(),
-                itf: persist_crash_trace(store, i, f)?,
+                trace: persist_crash_trace(store, &report.impl_machine, i, f)?,
             })
         })
         .collect::<Result<_, CliError>>()?;
@@ -3419,7 +3505,7 @@ fn summarize_crash_report(
 /// Checks the crash refinements of the target, and passes the campaign receipt to `record` unless
 /// `--refinement` leaves out a refinement with a `crash` clause.
 fn check_crashes(
-    args: &FuzzArgs,
+    args: &FuzzConfig,
     record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
 ) -> Result<CrashSummary, CliError> {
     let target = resolve_target(&args.target)?;
@@ -3601,14 +3687,14 @@ impl CrashSummary {
                     .collect();
                 let _ = writeln!(
                     out,
-                    "    depth {}, crash after step {} `{}`, faults [{}]\n      {}\n      {}\n      itf: {}",
+                    "    depth {}, crash after step {} `{}`, faults [{}]\n      {}\n      {}\n      trace: {}",
                     f.depth,
                     f.crash_step_index,
                     f.crash_rule,
                     faults.join(", "),
                     f.observed_mismatch,
                     f.diagnosis,
-                    f.itf.display()
+                    f.trace.display()
                 );
             }
             let more = r.failures.len().saturating_sub(MAX_SHOWN_CRASHES);
@@ -3626,7 +3712,7 @@ impl CrashSummary {
             let _ = writeln!(out, "  note: {PARTIAL_RECEIPT_NOTE}");
         }
         if self.refinements.iter().any(|r| !r.failures.is_empty()) {
-            let _ = writeln!(out, "  note: {ITF_NOTE}");
+            let _ = writeln!(out, "  note: {TRACE_NOTE}");
         }
         out
     }
@@ -4026,6 +4112,11 @@ fn output(
 /// # Errors
 /// Returns [`CliError`] on an invalid target or adapter, and for a stale finding.
 pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
+    let config = FuzzConfig::from_action(&args.action);
+    run_config(&config, json)
+}
+
+fn run_config(args: &FuzzConfig, json: bool) -> Result<(bool, String), CliError> {
     if args.cliffs {
         let report = measure_cliffs(args, |receipt| {
             crate::cache_adapter::record_user_campaign_receipt(&args.target, receipt);
@@ -4230,12 +4321,12 @@ file = \"empty\"
         Adapter::InProcess("store".to_owned(), endpoint)
     }
 
-    fn flow() -> (tempfile::TempDir, FuzzArgs) {
+    fn flow() -> (tempfile::TempDir, FuzzConfig) {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("main.kayo"), SPEC).expect("spec");
         let target = dir.path().join("hillclimb.toml");
         fs::write(&target, MANIFEST).expect("manifest");
-        let args = FuzzArgs {
+        let args = FuzzConfig {
             target,
             steps: 20,
             trials: 40,
@@ -4696,11 +4787,11 @@ machine Cell {{
         let (_dir, mut args) = flow();
         args.adapter = Some("/nonexistent/kayo-adapter".to_owned());
         args.trials = 2;
-        let (clean, out) = run(&args, false).expect("run");
+        let (clean, out) = run_config(&args, false).expect("run");
         assert!(!clean && out.contains("INCONCLUSIVE"), "{out}");
         for name in ["core-eval", " "] {
             args.adapter = Some(name.to_owned());
-            assert!(run(&args, false).is_err(), "{name}");
+            assert!(run_config(&args, false).is_err(), "{name}");
         }
         assert!(positive("0").is_err());
     }
@@ -4751,9 +4842,10 @@ machine Cell {{
             assert_eq!(rows[0].freshness, CampaignFreshness::Fresh, "{text:?}");
             assert!(rows[0].holds, "{:?}", rows[0].violations);
         }
-        assert!(!matches!(
-            Adapter::parse(" wasm "),
-            Ok(Adapter::Command(_))
+        assert!(Adapter::parse("core-eval").is_err());
+        assert!(matches!(
+            Adapter::parse(" my-adapter --flag "),
+            Ok(Adapter::Command(argv)) if argv == ["my-adapter", "--flag"]
         ));
         let default = Adapter::parse(DEFAULT_FUZZ_ADAPTER.as_str()).expect("default adapter");
         assert_eq!(default.label(), DEFAULT_FUZZ_ADAPTER.as_str());
@@ -4852,7 +4944,7 @@ expect = \"ok:put 1\\nget 1\\n\"
         package_agrees("kayo-regex");
     }
 
-    fn spec_args(source: &str) -> (tempfile::TempDir, FuzzArgs) {
+    fn spec_args(source: &str) -> (tempfile::TempDir, FuzzConfig) {
         let (dir, mut args) = flow();
         fs::write(dir.path().join("main.kayo"), source).expect("spec");
         args.target = dir.path().join("main.kayo");
@@ -5013,13 +5105,13 @@ test t { Till::init({ left: 20 }).sell(3).fill(4) }
         fs::write(&path, finding.to_string()).expect("write");
         args.replay = Some(path);
 
-        let err = run(&args, false).expect_err("refused");
+        let err = run_config(&args, false).expect_err("refused");
         assert!(matches!(err, CliError::PolicyViolation(_)), "{err}");
         assert!(err.to_string().contains("--allow-finding-adapter"), "{err}");
         assert!(!marker.exists());
 
         args.allow_finding_adapter = true;
-        let _ = run(&args, false);
+        let _ = run_config(&args, false);
         assert!(marker.exists());
     }
 
@@ -5128,7 +5220,7 @@ fn choose(x: Option<U64>) -> Bool { x == Option::None }
         args.cliffs = true;
         let mut measure = |entry: Option<&str>| {
             args.cliffs_entry = entry.map(ToOwned::to_owned);
-            run(&args, false)
+            run_config(&args, false)
         };
         let (clean, out) = measure(Some("count")).expect("count");
         assert!(clean && out.contains("PASSED"), "{out}");
@@ -5138,7 +5230,7 @@ fn choose(x: Option<U64>) -> Bool { x == Option::None }
         assert!(measure(Some("choose")).is_err());
         args.cliffs_entry = None;
         args.all_fns = true;
-        let (clean, out) = run(&args, false).expect("all");
+        let (clean, out) = run_config(&args, false).expect("all");
         assert!(!clean && out.contains("choose: skipped"), "{out}");
         assert!(out.contains("[all-fns]"), "{out}");
     }
@@ -5207,7 +5299,7 @@ pub fn same(n: Int) -> Int { n + 6 }
 ",
         );
         args.cliffs = true;
-        let source_names = |args: &FuzzArgs| {
+        let source_names = |args: &FuzzConfig| {
             let report = measure_cliffs(args, |_| {}).expect("cliffs");
             assert_eq!(report.verdict, PASSED, "{}", report.render());
             let core = load_package(&args.target).expect("package").core;
@@ -5261,7 +5353,7 @@ pub fn size(xs: List<U64>) -> U64 { count(xs) }
             args.cliffs = true;
             let mut receipt = None;
             let report = measure_cliffs(&args, |r| receipt = Some(r.clone())).expect("cliffs");
-            let (clean, out) = run(&args, false).expect("run");
+            let (clean, out) = run_config(&args, false).expect("run");
             assert_eq!(clean, report.verdict == PASSED, "{out}");
             (report, receipt.expect("receipt"))
         };
@@ -5287,7 +5379,7 @@ pub fn same(x: U64) -> U64 { x }
 ",
         );
         args.cliffs = true;
-        let receipts = |args: &FuzzArgs| {
+        let receipts = |args: &FuzzConfig| {
             let mut receipts = Vec::new();
             measure_cliffs(args, |r| receipts.push(r.clone())).expect("cliffs");
             receipts
@@ -5525,14 +5617,14 @@ test two_writes {{
         )
     }
 
-    fn crash_args(machines: &str) -> (tempfile::TempDir, FuzzArgs) {
+    fn crash_args(machines: &str) -> (tempfile::TempDir, FuzzConfig) {
         let (dir, mut args) = spec_args(&format!("{CRASH_DISK}{machines}"));
         args.crash_dst = true;
         (dir, args)
     }
 
     fn checked(
-        args: &FuzzArgs,
+        args: &FuzzConfig,
     ) -> (
         CrashSummary,
         Option<kayo_dsl::lang::campaign::CampaignReceipt>,
@@ -5584,7 +5676,7 @@ test two_writes {{
             !text.contains("EXHAUSTIVE") && !text.contains("note:"),
             "{text}"
         );
-        assert!(run(&args, false).expect("run").0);
+        assert!(run_config(&args, false).expect("run").0);
         assert!(!dir.path().join(".kayo-fuzz").exists());
         assert_eq!(
             receipt_status(receipt),
@@ -5600,14 +5692,14 @@ test two_writes {{
         assert_eq!(report.verdict, PASSED, "{}", report.render());
 
         args.crash_depth = 2;
-        let (clean, text) = run(&args, false).expect("run");
+        let (clean, text) = run_config(&args, false).expect("run");
         assert!(!clean, "{text}");
         for part in [
             "FAILED",
             "depth 2, crash after step",
             "MissingBarrier { insert `disk.sync` in `BuggyWal` after `apply` and before `clear`",
-            ".itf.json",
-            "trace viewers only",
+            ".ktrc",
+            "kayo inspect trace",
         ] {
             assert!(text.contains(part), "no `{part}` in {text}");
         }
@@ -5617,7 +5709,7 @@ test two_writes {{
             .core
             .semantic_digest
             .clone();
-        let (clean, text) = run(&args, true).expect("run");
+        let (clean, text) = run_config(&args, true).expect("run");
         assert!(!clean, "{text}");
         let report: Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(report["verdict"], "failed");
@@ -5631,10 +5723,26 @@ test two_writes {{
             assert_eq!(sites.len(), 1, "{failure}");
             assert_eq!(sites[0]["before_rule"], "apply");
             assert!(failure["faults"]["disk"].is_string(), "{failure}");
-            let path = Path::new(failure["itf"].as_str().expect("path"));
+            let path = Path::new(failure["trace"].as_str().expect("trace path"));
             assert!(path.starts_with(dir.path().join(".kayo-fuzz")));
-            let itf: Value =
-                serde_json::from_str(&fs::read_to_string(path).expect("ITF file")).expect("ITF");
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("ktrc"));
+
+            let engine = kayo_lang_verify::lang::trace_engine::TraceEngine::open(path)
+                .expect("TraceEngine::open crash .ktrc");
+            assert_eq!(engine.source_kind(), "ktrc");
+            let cm = engine.crash_meta().expect("crash_meta");
+            assert_eq!(cm.refinement.as_deref(), Some("BuggyWalRefinesKv"));
+            assert_eq!(cm.entry.as_deref(), Some("main.kayo"));
+            assert_eq!(cm.spec_world1_digest.as_deref(), Some(digest.as_str()));
+            assert_eq!(cm.depth, Some(2));
+            assert_eq!(cm.diagnosis.as_deref(), Some("missing-barrier"));
+            assert_eq!(cm.mismatch.as_deref(), failure["observed_mismatch"].as_str());
+            assert!(engine.incarnations().len() >= 3);
+
+            let mut reader = kayo_lang_verify::lang::kayotrc::KayotrcReader::open(path)
+                .expect("KayotrcReader::open crash .ktrc");
+            let itf = kayo_lang_verify::lang::kayotrc::export_ktrc_to_itf_json(&mut reader)
+                .expect("export_ktrc_to_itf_json roundtrip");
             let crash = &itf["#meta"]["kayo"]["crash"];
             assert_eq!(crash["refinement"], "BuggyWalRefinesKv");
             assert_eq!(crash["entry"], "main.kayo");
@@ -5656,7 +5764,7 @@ test two_writes {{
         assert_eq!(report.verdict, "failed", "{text}");
         assert!(text.contains("AtomicityOrRecovery {"), "{text}");
         let failures = &report.refinements[0].failures;
-        assert!(failures.iter().all(|f| f.itf.is_file()));
+        assert!(failures.iter().all(|f| f.trace.is_file()));
         assert_eq!(
             receipt_status(receipt),
             kayo_dsl::lang::campaign::CampaignStatus::Findings {
@@ -5669,7 +5777,7 @@ test two_writes {{
     fn fuzz_crash_dst_without_a_crash_clause_is_inconclusive() {
         let (_dir, mut args) = flow();
         args.crash_dst = true;
-        let (clean, text) = run(&args, false).expect("run");
+        let (clean, text) = run_config(&args, false).expect("run");
         assert!(!clean && text.contains("INCONCLUSIVE"), "{text}");
         assert!(
             text.contains("no refinement with a `crash = { ... }` clause found"),
@@ -5710,17 +5818,20 @@ test two_writes {{
         assert!(failures > 0, "{}", report.render());
         let traces = dir.path().join(".kayo-fuzz");
         let kept = [
-            "crash-OtherRefinesKv-0.itf.json",
+            "crash-OtherRefinesKv-0.ktrc",
             "crash-WalRefinesKv--More-0.itf.json",
             "finding.json",
         ];
-        for name in kept.iter().chain(&["crash-WalRefinesKv-99.itf.json"]) {
+        for name in kept.iter().chain(&[
+            "crash-WalRefinesKv-99.ktrc",
+            "crash-WalRefinesKv-98.itf.json",
+        ]) {
             fs::write(traces.join(name), "{}").expect("write");
         }
 
         checked(&args);
         let mut expected: Vec<String> = (0..failures)
-            .map(|i| format!("crash-WalRefinesKv-{i}.itf.json"))
+            .map(|i| format!("crash-WalRefinesKv-{i}.ktrc"))
             .chain(kept.map(str::to_owned))
             .collect();
         expected.sort();
@@ -5748,7 +5859,7 @@ test two_writes {{
         assert!(text.contains("no campaign receipt recorded"), "{text}");
 
         args.refinement = Some("Absent".to_owned());
-        let err = run(&args, false).expect_err("absent").to_string();
+        let err = run_config(&args, false).expect_err("absent").to_string();
         assert!(err.contains("no refinement `Absent`"), "{err}");
     }
 
@@ -5783,7 +5894,7 @@ test two_writes {{
             .clone();
         let cache = MemoryCache::new();
         let toolchain = ToolchainId::current();
-        let record = |args: &FuzzArgs| {
+        let record = |args: &FuzzConfig| {
             check_crashes(args, |receipt| {
                 record_campaign_receipt(&cache, toolchain.clone(), "/p", receipt).expect("record");
             })
@@ -5905,5 +6016,98 @@ machine Items emits Item {
         ));
         assert!(leg_endpoint(CompareLeg::CoreEval, Some(&args.target), None).is_err());
         assert!(leg_endpoint(CompareLeg::CoreEval, Some(&args.target), Some("Other")).is_ok());
+    }
+
+    #[test]
+    fn fuzz_cli_supports_explicit_subcommands() {
+        use clap::Parser as _;
+
+        let (_dir, crash_base) = crash_args(&wal("FixedWal", true));
+        let target = crash_base.target.to_str().expect("utf8 path");
+
+        // Legacy modal flags on `kayo fuzz` are removed.
+        assert!(
+            crate::Cli::try_parse_from(["kayo", "fuzz", target, "--crash-dst"]).is_err(),
+            "legacy modal --crash-dst flag must not parse"
+        );
+
+        let cli_sub = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "crash-dst",
+            target,
+            "--crash-depth",
+            "1",
+            "--json",
+        ])
+        .expect("parse subcommand crash-dst");
+        let crate::Command::Fuzz(sub_args) = cli_sub.command else {
+            panic!("expected Command::Fuzz");
+        };
+        let (ok_sub, out_sub) = run(&sub_args, true).expect("run subcommand crash-dst");
+        assert!(ok_sub, "{out_sub}");
+
+        let cli_cliffs = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "cliffs",
+            target,
+            "--all-fns",
+            "--json",
+        ])
+        .expect("parse subcommand cliffs");
+        let crate::Command::Fuzz(cliffs_args) = cli_cliffs.command else {
+            panic!("expected Command::Fuzz");
+        };
+        assert!(matches!(
+            cliffs_args.action,
+            FuzzAction::Cliffs { all_fns: true, .. }
+        ));
+
+        let cli_run = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "run",
+            target,
+            "--steps",
+            "10",
+            "--trials",
+            "5",
+            "--seed",
+            "42",
+        ])
+        .expect("parse subcommand run");
+        let crate::Command::Fuzz(run_args) = cli_run.command else {
+            panic!("expected Command::Fuzz");
+        };
+        assert!(matches!(
+            run_args.action,
+            FuzzAction::Run {
+                steps: 10,
+                trials: 5,
+                seed: 42,
+                ..
+            }
+        ));
+
+        let cli_replay = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "replay",
+            target,
+            "finding.json",
+            "--allow-finding-adapter",
+        ])
+        .expect("parse subcommand replay");
+        let crate::Command::Fuzz(replay_args) = cli_replay.command else {
+            panic!("expected Command::Fuzz");
+        };
+        assert!(matches!(
+            replay_args.action,
+            FuzzAction::Replay {
+                allow_finding_adapter: true,
+                ..
+            }
+        ));
     }
 }

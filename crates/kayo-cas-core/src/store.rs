@@ -2,7 +2,7 @@
 //! locking, `BLAKE3` integrity verification, named ref tables, concurrent leases, verify →
 //! quarantine → miss recovery, and locked fail-closed mark-and-sweep garbage collection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,9 @@ pub const GC_REPORT_SCHEMA_VERSION: u32 = 1;
 /// Name of the ref table holding run-artifact pointers (`run-artifacts/`).
 pub const RUN_ARTIFACTS_NAMESPACE: &str = "run-artifacts";
 
+/// Name of the ref table holding toolchain-scoped cache entries (`refs/toolchains/`).
+pub const TOOLCHAINS_NAMESPACE: &str = "toolchains";
+
 const LOCK_FILE_NAME: &str = "cas.lock";
 const BLOBS_DIR_NAME: &str = "blobs";
 const REFS_DIR_NAME: &str = "refs";
@@ -44,6 +47,9 @@ const ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
 /// Upper bound on the decoded size of one stored blob envelope (1 GiB).
 pub const MAX_DECODED_BLOB_BYTES: usize = 1 << 30;
+
+/// Hard cap on the number of unique blobs traversed by [`CasStore::pin_blob_graph`].
+pub const MAX_PIN_GRAPH_BLOBS: usize = 1_048_576;
 
 /// Errors returned by [`CasStore`].
 #[derive(Debug, Error)]
@@ -189,6 +195,17 @@ struct GcRootPayload {
     updated_unix_secs: u64,
 }
 
+/// Verified persistent GC root pin entry stored under `gcroots/<name>.root`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcRootEntry {
+    /// Safe identifier of the GC root pin.
+    pub name: String,
+    /// Root blob digest protected from garbage collection.
+    pub target: ContentDigest,
+    /// Unix timestamp in seconds when this GC root pin was last written.
+    pub updated_unix_secs: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LeaseRecord {
     pid: u32,
@@ -308,8 +325,9 @@ impl GcReport {
 pub struct RefPrunePolicy {
     /// Remove refs last written more than this many seconds ago.
     pub max_age_secs: Option<u64>,
-    /// Remove refs last written before the running executable was modified; such refs were
-    /// written by a different toolchain and can never match a current cache key.
+    /// Remove refs under `refs/toolchains/` last written before the running executable was
+    /// modified; non-toolchain namespaces (`v2-judge`, `v2-cert`, `campaign-latest`, etc.) are
+    /// never pruned by this flag.
     pub non_current_toolchain: bool,
     /// Report what would be removed without deleting anything.
     pub dry_run: bool,
@@ -544,7 +562,27 @@ impl CasStore {
         refs: &[ContentDigest],
         payload: &[u8],
     ) -> Result<ContentDigest, StoreError> {
-        self.with_shared_lock(|| self.write_blob_unlocked(kind, schema, refs, payload))
+        self.with_shared_lock(|| {
+            self.write_blob_unlocked(kind, schema, refs, payload, Durability::Cached)
+        })
+    }
+
+    /// Atomically stores a raw blob with explicit `schema` version and outgoing `refs`,
+    /// explicitly fsyncing the blob file and its parent shard directory even when an intact copy
+    /// is already present on disk.
+    ///
+    /// # Errors
+    /// Returns an error if locking, compression, or durable disk persistence fails.
+    pub fn put_blob_durable_with_refs(
+        &self,
+        kind: ArtifactKind,
+        schema: u16,
+        refs: &[ContentDigest],
+        payload: &[u8],
+    ) -> Result<ContentDigest, StoreError> {
+        self.with_shared_lock(|| {
+            self.write_blob_unlocked(kind, schema, refs, payload, Durability::Durable)
+        })
     }
 
     /// Atomically stores a batch of `(kind, payload)` blobs under a single shared lock,
@@ -561,7 +599,13 @@ impl CasStore {
                 chunk
                     .iter()
                     .map(|(kind, payload)| {
-                        self.write_blob_unlocked(*kind, CAS_BLOB_SCHEMA_VERSION, &[], payload)
+                        self.write_blob_unlocked(
+                            *kind,
+                            CAS_BLOB_SCHEMA_VERSION,
+                            &[],
+                            payload,
+                            Durability::Cached,
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()
             });
@@ -879,6 +923,7 @@ impl CasStore {
                 CAS_BLOB_SCHEMA_VERSION,
                 &[],
                 payload,
+                Durability::Cached,
             )?;
             let record = RefPayload {
                 schema_version: CAS_REF_SCHEMA_VERSION,
@@ -936,6 +981,14 @@ impl CasStore {
     /// # Errors
     /// Returns an error if `name` is invalid or persistence fails.
     pub fn register_gc_root(&self, name: &str, target: ContentDigest) -> Result<(), StoreError> {
+        self.with_shared_lock(|| self.register_gc_root_unlocked(name, target))
+    }
+
+    fn register_gc_root_unlocked(
+        &self,
+        name: &str,
+        target: ContentDigest,
+    ) -> Result<(), StoreError> {
         let path = self.gc_root_path(name)?;
         let record = GcRootPayload {
             schema_version: CAS_REF_SCHEMA_VERSION,
@@ -944,7 +997,7 @@ impl CasStore {
             updated_unix_secs: unix_now_secs(),
         };
         let bytes = encode_signed_record(&record)?;
-        self.with_shared_lock(|| self.write_file(&path, &bytes, Durability::Durable))
+        self.write_file(&path, &bytes, Durability::Durable)
     }
 
     /// Removes a previously registered GC root pin, returning whether it existed.
@@ -954,6 +1007,119 @@ impl CasStore {
     pub fn unregister_gc_root(&self, name: &str) -> Result<bool, StoreError> {
         let path = self.gc_root_path(name)?;
         self.with_shared_lock(|| remove_file_if_present(&path))
+    }
+
+    /// Lists all verified persistent GC root pins under `gcroots/`, sorted by name.
+    ///
+    /// # Errors
+    /// Returns an error on locking, I/O, or corrupt GC root record verification failure.
+    pub fn list_gc_roots(&self) -> Result<Vec<GcRootEntry>, StoreError> {
+        self.with_shared_lock(|| {
+            let mut out = Vec::new();
+            let roots_dir = self.root.join(GC_ROOTS_DIR_NAME);
+            for path in collect_files_with_extension(&roots_dir, "root")? {
+                let record: GcRootPayload = read_signed_record(&path, "gc root")?;
+                if record.schema_version != CAS_REF_SCHEMA_VERSION {
+                    return Err(StoreError::Integrity(format!(
+                        "unsupported gc root schema version {} in `{}`",
+                        record.schema_version,
+                        path.display()
+                    )));
+                }
+                if path.file_stem().and_then(std::ffi::OsStr::to_str) != Some(record.name.as_str())
+                {
+                    return Err(StoreError::Integrity(format!(
+                        "gc root filename mismatch in `{}`: payload names `{}`",
+                        path.display(),
+                        record.name
+                    )));
+                }
+                out.push(GcRootEntry {
+                    name: record.name,
+                    target: record.target,
+                    updated_unix_secs: record.updated_unix_secs,
+                });
+            }
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(out)
+        })
+    }
+
+    /// Verifies, durably fsyncs, and pins the entire transitive blob graph reachable from `root`
+    /// under GC root `root_name`, returning the number of unique blobs in the pinned closure.
+    ///
+    /// Acquires a GC lease, performs a bounded BFS over transitive `refs` (capped at
+    /// [`MAX_PIN_GRAPH_BLOBS`]), fails closed if any reachable blob is missing or corrupt before
+    /// touching `gcroots/`, explicitly fsyncs every blob file and every unique parent shard
+    /// directory in the closure, and only then durably writes the GC root record.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::Integrity`] if `root_name` is invalid, any reachable blob is missing
+    /// or corrupt, or the closure exceeds [`MAX_PIN_GRAPH_BLOBS`], or an I/O/serialization error
+    /// on persistence failure.
+    pub fn pin_blob_graph(
+        &self,
+        root_name: &str,
+        root: ContentDigest,
+    ) -> Result<usize, StoreError> {
+        self.pin_blob_graph_with_cap(root_name, root, MAX_PIN_GRAPH_BLOBS)
+    }
+
+    fn pin_blob_graph_with_cap(
+        &self,
+        root_name: &str,
+        root: ContentDigest,
+        max_nodes: usize,
+    ) -> Result<usize, StoreError> {
+        validate_safe_name("gc root name", root_name)?;
+        let lease = self.acquire_lease("pin-blob-graph")?;
+        let pinned = self.with_shared_lock(|| {
+            if max_nodes == 0 {
+                return Err(StoreError::Integrity(format!(
+                    "cannot pin GC root `{root_name}`: blob graph exceeds limit of {max_nodes} blobs"
+                )));
+            }
+            let mut visited = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            visited.insert(root);
+            queue.push_back(root);
+
+            while let Some(digest) = queue.pop_front() {
+                let envelope = self.read_blob_strict_unlocked(&digest)?.ok_or_else(|| {
+                    StoreError::Integrity(format!(
+                        "cannot pin GC root `{root_name}`: missing referenced blob {digest}"
+                    ))
+                })?;
+                for child in envelope.refs {
+                    if visited.insert(child) {
+                        if visited.len() > max_nodes {
+                            return Err(StoreError::Integrity(format!(
+                                "cannot pin GC root `{root_name}`: blob graph exceeds limit of {max_nodes} blobs"
+                            )));
+                        }
+                        queue.push_back(child);
+                    }
+                }
+            }
+
+            let mut shard_dirs = BTreeSet::new();
+            for digest in &visited {
+                let path = self.blob_path(digest);
+                sync_blob_file(&path)?;
+                if let Some(parent) = path.parent() {
+                    shard_dirs.insert(parent.to_path_buf());
+                }
+            }
+            for dir in &shard_dirs {
+                sync_dir(dir)?;
+            }
+            sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
+
+            self.register_gc_root_unlocked(root_name, root)?;
+            Ok(visited.len())
+        });
+        drop(lease);
+        pinned
     }
 
     /// Returns the total number of stored blobs currently present under `blobs/`.
@@ -1073,8 +1239,11 @@ impl CasStore {
         })
     }
 
-    /// Removes named refs selected by `policy` (age and/or written before the running
-    /// executable existed). Blobs they pointed at become unreachable for the next GC.
+    /// Removes named refs selected by `policy` (age and/or stale entries under `refs/toolchains/`).
+    /// Blobs they pointed at become unreachable for the next GC.
+    ///
+    /// `non_current_toolchain` only prunes `refs/toolchains/*`, preserving `campaign-latest` and
+    /// all other non-toolchain refs.
     ///
     /// # Errors
     /// Returns an error on locking or I/O failure.
@@ -1092,6 +1261,10 @@ impl CasStore {
                 ..RefPruneReport::default()
             };
             for ns in self.ref_namespaces_unlocked()? {
+                let toolchain_ns = ns == TOOLCHAINS_NAMESPACE;
+                if age_cutoff.is_none() && !toolchain_ns {
+                    continue;
+                }
                 let dir = self.root.join(REFS_DIR_NAME).join(&ns);
                 for path in collect_files_with_extension(&dir, "ref")? {
                     report.inspected += 1;
@@ -1106,7 +1279,8 @@ impl CasStore {
                         Err(err) => return Err(err),
                     };
                     let stale = age_cutoff.is_some_and(|cut| record.updated_unix_secs < cut)
-                        || exe_cutoff.is_some_and(|cut| record.updated_unix_secs < cut);
+                        || (toolchain_ns
+                            && exe_cutoff.is_some_and(|cut| record.updated_unix_secs < cut));
                     if !stale {
                         continue;
                     }
@@ -1303,6 +1477,7 @@ impl CasStore {
         schema: u16,
         refs: &[ContentDigest],
         payload: &[u8],
+        durability: Durability,
     ) -> Result<ContentDigest, StoreError> {
         let digest = compute_blob_digest_with_refs(kind, schema, refs, payload);
         let blob_path = self.blob_path(&digest);
@@ -1314,6 +1489,15 @@ impl CasStore {
         if intact {
             if let Ok(file) = OpenOptions::new().write(true).open(&blob_path) {
                 let _ = file.set_modified(SystemTime::now());
+                if durability == Durability::Durable {
+                    file.sync_all()?;
+                    sync_parent_dir(&blob_path)?;
+                    sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
+                }
+            } else if durability == Durability::Durable {
+                sync_blob_file(&blob_path)?;
+                sync_parent_dir(&blob_path)?;
+                sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
             }
             return Ok(digest);
         }
@@ -1327,7 +1511,10 @@ impl CasStore {
         let encoded = postcard::to_allocvec(&envelope)
             .map_err(|err| StoreError::Serialization(format!("blob postcard encode: {err}")))?;
         let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
-        self.write_file(&blob_path, &compressed, Durability::Cached)?;
+        self.write_file(&blob_path, &compressed, durability)?;
+        if durability == Durability::Durable {
+            sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
+        }
         Ok(digest)
     }
 
@@ -1711,6 +1898,34 @@ fn decode_typed_envelope<T: DeserializeOwned>(
     })
 }
 
+fn sync_blob_file(path: &Path) -> Result<(), StoreError> {
+    let file = match OpenOptions::new().write(true).open(path) {
+        Ok(file) => file,
+        Err(_) => File::open(path)?,
+    };
+    file.sync_all()?;
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+    Ok(())
+}
+
+fn sync_parent_dir(path: &Path) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
 fn remove_file_if_present(path: &Path) -> Result<bool, StoreError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
@@ -1981,6 +2196,73 @@ mod tests {
     }
 
     #[test]
+    fn prune_stale_toolchains_preserves_non_toolchain_refs() {
+        use super::{RefPayload, TOOLCHAINS_NAMESPACE, encode_signed_record};
+        use crate::CAS_REF_SCHEMA_VERSION;
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let blob = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"payload")
+            .expect("put blob");
+
+        let write_stale_ref = |namespace: &str, label: &[u8]| {
+            let key = compute_blob_digest(ArtifactKind::OutcomeRecord, label);
+            let path = store.ref_path(namespace, &key).expect("ref path");
+            let payload = RefPayload {
+                schema_version: CAS_REF_SCHEMA_VERSION,
+                namespace: namespace.to_owned(),
+                key,
+                target: blob,
+                updated_unix_secs: 1,
+            };
+            let bytes = encode_signed_record(&payload).expect("encode ref");
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("mkdir ref shard");
+            }
+            fs::write(&path, bytes).expect("write stale ref");
+            key
+        };
+
+        let tc_key = write_stale_ref(TOOLCHAINS_NAMESPACE, b"stale-tc");
+        let campaign_key = write_stale_ref("campaign-latest", b"campaign-latest");
+        let other_key = write_stale_ref("flow-gate", b"flow-gate");
+
+        let report = store
+            .prune_refs(RefPrunePolicy {
+                max_age_secs: None,
+                non_current_toolchain: true,
+                dry_run: false,
+            })
+            .expect("prune stale toolchains");
+        assert_eq!(report.inspected, 1, "{report:?}");
+        assert_eq!(report.pruned, 1, "{report:?}");
+
+        assert_eq!(
+            store.get_ref(TOOLCHAINS_NAMESPACE, &tc_key).expect("tc"),
+            None
+        );
+        assert_eq!(
+            store
+                .get_ref("campaign-latest", &campaign_key)
+                .expect("campaign-latest"),
+            Some(blob)
+        );
+        assert_eq!(
+            store.get_ref("flow-gate", &other_key).expect("flow-gate"),
+            Some(blob)
+        );
+
+        let age_report = store
+            .prune_refs(RefPrunePolicy {
+                max_age_secs: Some(0),
+                non_current_toolchain: false,
+                dry_run: false,
+            })
+            .expect("age prune");
+        assert_eq!(age_report.pruned, 2, "{age_report:?}");
+    }
+
+    #[test]
     fn fail_closed_gc_aborts_on_unreadable_or_malformed_digest_list() {
         let dir = tempdir().expect("create tempdir");
         let store = CasStore::open(dir.path().join("cas")).expect("open cas");
@@ -2077,7 +2359,7 @@ mod tests {
 
         let lease = store.acquire_lease("active-writer").expect("acquire lease");
         let leased_blob = store
-            .put_blob(ArtifactKind::TransformResult, b"in-flight-write")
+            .put_blob(ArtifactKind::OutcomeRecord, b"in-flight-write")
             .expect("put in-flight blob");
         let report_with_lease = store
             .gc(&[])
@@ -2387,6 +2669,190 @@ mod tests {
                 .get_typed_batch::<u32>(ArtifactKind::OutcomeRecord, &[d1])
                 .is_err(),
             "kind mismatch must fail loudly"
+        );
+    }
+
+    #[test]
+    fn put_blob_durable_with_refs_persists_fresh_and_intact_blobs() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        // Fresh durable write.
+        let leaf = store
+            .put_blob_durable_with_refs(ArtifactKind::KayoTrace, 1, &[], b"trace-leaf")
+            .expect("durable leaf");
+        let loaded = store
+            .get_blob_envelope(&leaf)
+            .expect("read leaf")
+            .expect("leaf present");
+        assert_eq!(loaded.kind, ArtifactKind::KayoTrace);
+        assert_eq!(loaded.payload, b"trace-leaf");
+
+        // Pre-existing cached blob followed by durable rewrite (exercises the `intact == true` path).
+        let cached = store
+            .put_blob_with_refs(ArtifactKind::KayoTrace, 1, &[leaf], b"trace-root")
+            .expect("cached root");
+        let durable_again = store
+            .put_blob_durable_with_refs(ArtifactKind::KayoTrace, 1, &[leaf], b"trace-root")
+            .expect("durable fsync on already-intact blob");
+        assert_eq!(durable_again, cached);
+
+        let root_env = store
+            .get_blob_envelope(&durable_again)
+            .expect("read root")
+            .expect("root present");
+        assert_eq!(root_env.kind, ArtifactKind::KayoTrace);
+        assert_eq!(root_env.refs, vec![leaf]);
+        assert_eq!(root_env.payload, b"trace-root");
+    }
+
+    #[test]
+    fn list_gc_roots_returns_sorted_verified_entries() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        assert!(store.list_gc_roots().expect("empty roots").is_empty());
+
+        let d_b = store
+            .put_blob(ArtifactKind::KayoTrace, b"b")
+            .expect("put b");
+        let d_a = store
+            .put_blob(ArtifactKind::KayoTrace, b"a")
+            .expect("put a");
+        store.register_gc_root("trace-b", d_b).expect("reg b");
+        store.register_gc_root("trace-a", d_a).expect("reg a");
+
+        let roots = store.list_gc_roots().expect("list roots");
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0].name, "trace-a");
+        assert_eq!(roots[0].target, d_a);
+        assert!(roots[0].updated_unix_secs > 0);
+        assert_eq!(roots[1].name, "trace-b");
+        assert_eq!(roots[1].target, d_b);
+
+        assert!(store.unregister_gc_root("trace-a").expect("unreg a"));
+        let remaining = store.list_gc_roots().expect("list remaining");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "trace-b");
+    }
+
+    #[test]
+    fn pin_blob_graph_pins_transitive_closure_and_protects_from_gc() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        // Build a 3-hop DAG with diamond sharing: root -> (mid_a, mid_b) -> shared_leaf.
+        let shared_leaf = store
+            .put_blob(ArtifactKind::HookTape, b"shared-leaf")
+            .expect("leaf");
+        let mid_a = store
+            .put_blob_with_refs(ArtifactKind::OutcomeRecord, 1, &[shared_leaf], b"mid-a")
+            .expect("mid_a");
+        let mid_b = store
+            .put_blob_with_refs(ArtifactKind::OutcomeRecord, 1, &[shared_leaf], b"mid-b")
+            .expect("mid_b");
+        let root = store
+            .put_blob_with_refs(ArtifactKind::KayoTrace, 1, &[mid_a, mid_b], b"trace-root")
+            .expect("root");
+        let unpinned = store
+            .put_blob(ArtifactKind::ProjectionValue, b"unpinned-orphan")
+            .expect("orphan");
+
+        let pinned_count = store
+            .pin_blob_graph("trace_run_1", root)
+            .expect("pin graph");
+        assert_eq!(pinned_count, 4);
+
+        let roots = store.list_gc_roots().expect("list gc roots");
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].name, "trace_run_1");
+        assert_eq!(roots[0].target, root);
+
+        // GC preserves the entire transitive pinned graph and sweeps the unpinned orphan.
+        let report = store.gc(&[]).expect("gc with pinned root");
+        assert_eq!(report.kept_entries, 4);
+        assert_eq!(report.swept_entries, 1);
+        for d in [root, mid_a, mid_b, shared_leaf] {
+            assert!(store.get_blob(&d).expect("read").is_some(), "pinned blob {d}");
+        }
+        assert!(store.get_blob(&unpinned).expect("read").is_none());
+
+        // Unregistering the GC root allows GC to collect the entire graph.
+        assert!(store.unregister_gc_root("trace_run_1").expect("unreg"));
+        assert!(store.list_gc_roots().expect("empty").is_empty());
+        let after = store
+            .gc_with_config(
+                &[],
+                GcOptions {
+                    allow_empty_roots: true,
+                    ..GcOptions::default()
+                },
+            )
+            .expect("gc after unregister");
+        assert_eq!(after.kept_entries, 0);
+        assert_eq!(after.swept_entries, 4);
+        for d in [root, mid_a, mid_b, shared_leaf] {
+            assert!(store.get_blob(&d).expect("read").is_none());
+        }
+    }
+
+    #[test]
+    fn pin_blob_graph_fails_closed_on_missing_corrupt_or_oversized_refs() {
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+
+        // Missing transitive ref.
+        let missing_leaf = compute_blob_digest(ArtifactKind::HookTape, b"never-stored");
+        let mid = store
+            .put_blob_with_refs(ArtifactKind::OutcomeRecord, 1, &[missing_leaf], b"mid")
+            .expect("mid");
+        let root_missing = store
+            .put_blob_with_refs(ArtifactKind::KayoTrace, 1, &[mid], b"root-missing")
+            .expect("root_missing");
+
+        let err = store
+            .pin_blob_graph("bad_missing", root_missing)
+            .expect_err("missing ref must fail closed");
+        assert!(matches!(err, StoreError::Integrity(_)), "{err:?}");
+        assert!(
+            store.list_gc_roots().expect("roots").is_empty(),
+            "GC root must not be registered on failure"
+        );
+
+        // Corrupt transitive ref.
+        let leaf = store
+            .put_blob(ArtifactKind::HookTape, b"corrupt-me")
+            .expect("leaf");
+        let root_corrupt = store
+            .put_blob_with_refs(ArtifactKind::KayoTrace, 1, &[leaf], b"root-corrupt")
+            .expect("root_corrupt");
+        let leaf_path = store.blob_path(&leaf);
+        let mut raw = fs::read(&leaf_path).expect("read leaf");
+        let mid_idx = raw.len() / 2;
+        raw[mid_idx] ^= 0xff;
+        fs::write(&leaf_path, &raw).expect("corrupt leaf");
+
+        let err = store
+            .pin_blob_graph("bad_corrupt", root_corrupt)
+            .expect_err("corrupt ref must fail closed");
+        assert!(matches!(err, StoreError::Integrity(_)), "{err:?}");
+        assert!(store.list_gc_roots().expect("roots").is_empty());
+
+        // Oversized graph cap enforcement.
+        let n0 = store.put_blob(ArtifactKind::HookTape, b"n0").expect("n0");
+        let n1 = store
+            .put_blob_with_refs(ArtifactKind::HookTape, 1, &[n0], b"n1")
+            .expect("n1");
+        let n2 = store
+            .put_blob_with_refs(ArtifactKind::KayoTrace, 1, &[n1], b"n2")
+            .expect("n2");
+        let err = store
+            .pin_blob_graph_with_cap("too_big", n2, 2)
+            .expect_err("graph exceeding cap must fail closed");
+        assert!(matches!(err, StoreError::Integrity(_)), "{err:?}");
+        assert!(store.list_gc_roots().expect("roots").is_empty());
+        assert_eq!(
+            store.pin_blob_graph_with_cap("fits_cap", n2, 3).expect("fits cap"),
+            3
         );
     }
 }

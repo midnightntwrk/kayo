@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use kayo_bundle::NullTelemetrySink;
+use kayo_k_frontend::bundle::NullTelemetrySink;
 use kayo_k_frontend::{
     CompileOptions, CompiledWorkspace, PatchFallbackReason, PatchOutcome, RulePatch, SourceFile,
     load_sources_from_disk,

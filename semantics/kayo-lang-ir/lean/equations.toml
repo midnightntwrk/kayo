@@ -1,0 +1,3 @@
+[eval_core]
+annotate = ["succ"]
+eval = ["request_eval", "succ", "zero"]

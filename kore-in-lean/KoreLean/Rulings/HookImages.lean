@@ -1,3 +1,5 @@
+import KoreLean.Builtins.World
+import KoreLean.Rulings.Carrier
 import KoreLean.Rulings.Stationary
 
 namespace KoreLean.Rulings.HookImages

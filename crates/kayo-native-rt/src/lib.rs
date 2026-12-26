@@ -1,9 +1,12 @@
 //! Exact integers and deterministic IEEE-754 floats shared by the evaluator and emitted native programs.
+#![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
 
 pub mod float;
+pub mod u256;
 pub use float::{KayoF32, KayoF64};
+pub use u256::KayoU256;
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::{
@@ -85,6 +88,22 @@ impl KayoInt {
         match self {
             Self::Small(n) => *n < 0,
             Self::Big(n) => n.negative,
+        }
+    }
+
+    /// Number of 64-bit magnitude limbs (`0` for zero).
+    #[must_use]
+    pub fn limb_count(&self) -> usize {
+        match self {
+            Self::Small(0) => 0,
+            Self::Small(v) => {
+                if v.unsigned_abs() <= u128::from(u64::MAX) {
+                    1
+                } else {
+                    2
+                }
+            }
+            Self::Big(b) => b.digits.len(),
         }
     }
 
@@ -913,5 +932,26 @@ mod tests {
         assert_eq!(arena.child_at(root, 2), None);
         assert_eq!(arena.children(root), vec![id_x, id_lam]);
         assert_eq!(arena.children(id_x), vec![]);
+    }
+
+    #[test]
+    fn limb_count_reports_exact_64bit_limbs() {
+        assert_eq!(Z::from_i128(0).limb_count(), 0);
+        assert_eq!(Z::from_i128(1).limb_count(), 1);
+        assert_eq!(Z::from_i128(-1).limb_count(), 1);
+        assert_eq!(Z::from_i128(i128::from(u64::MAX)).limb_count(), 1);
+        assert_eq!(Z::from_i128(-i128::from(u64::MAX)).limb_count(), 1);
+        assert_eq!(Z::from_i128(i128::from(u64::MAX) + 1).limb_count(), 2);
+        assert_eq!(Z::from_i128(i128::MAX).limb_count(), 2);
+        assert_eq!(Z::from_i128(i128::MIN).limb_count(), 2);
+        let big2 = Z::from_words([0, 1u64 << 63, 0, 0]);
+        assert_eq!(big2.limb_count(), 2);
+        assert_eq!((-big2).limb_count(), 2);
+        let big3 = Z::from_words([0, 0, 1, 0]);
+        assert_eq!(big3.limb_count(), 3);
+        let big4 = Z::from_words([0, 0, 0, 1]);
+        assert_eq!(big4.limb_count(), 4);
+        let big7 = big4.clone() * big4;
+        assert_eq!(big7.limb_count(), 7);
     }
 }

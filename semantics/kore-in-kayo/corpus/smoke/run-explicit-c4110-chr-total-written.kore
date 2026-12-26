@@ -1,0 +1,19 @@
+#run M #explicit () {
+Lblgo{}()
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortT{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblchr{}(SortN{}) : SortT{} [function{}(), total{}(), hook{}("STRING.chr"), functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortT{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortT{}, \equals{SortT{}, R}(Val:SortT{}, Lblchr{}(K0:SortN{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(X0:SortT{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortT{}), Lblc{}(Y0:SortT{})), Lblc{}(\and{SortT{}}(X0:SortT{}, Y0:SortT{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), \exists{SortS{}}(X0:SortT{}, Lblc{}(X0:SortT{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lblchr{}(\dv{SortN{}}("-1")))) []
+endmodule []

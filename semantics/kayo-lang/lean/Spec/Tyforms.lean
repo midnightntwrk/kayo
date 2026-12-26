@@ -1,5 +1,4 @@
 module
-public import Spec.TyformsDecls
 public import Spec.TyformsCmp
 public import Spec.TyformsCanon
 public import Spec.Types

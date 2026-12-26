@@ -539,8 +539,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
         summary: "An else clause's condition (or an earlier clause) is not a function of the configuration",
-        explanation: "A rule and its else twin are disjoint only if the condition denotes one value. `unconstrained` values and effect operations without `#[functional]` can make both `C` and `!C` hold, which would make the step relation depend on rule order.",
-        how_to_fix: "Mark deterministic effect operations `#[functional]`, or remove `unconstrained` from the condition and the clauses before it.",
+        explanation: "A rule and its else twin are disjoint only if the condition denotes one value. Effect operations and sub-machine runs can make both `C` and `!C` hold, which would make the step relation depend on rule order.",
+        how_to_fix: "Remove effect operations and sub-machine runs from the condition and the clauses before it.",
     },
     DiagnosticDoc {
         code: "else-arm-unknown-tape",
@@ -766,6 +766,14 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         summary: "A World-1 specification module imports a package declared only in `[dev-dependencies]`",
         explanation: "In World-1 specification mode, only `[dependencies]` are visible to specification modules. Packages declared solely in `[dev-dependencies]` are isolated to tool/test entrypoints loaded in tool mode.",
         how_to_fix: "Move the dependency to `[dependencies]` if World-1 specifications require it, or move the import into a tool/dev module.",
+    },
+    DiagnosticDoc {
+        code: "workspace-root-escape",
+        phase: DiagnosticPhase::Static,
+        category: DiagnosticCategory::ModulesAndVisibility,
+        summary: "A manifest, entry, dependency, or import resolved outside the configured `--workspace-root`",
+        explanation: "When workspace confinement is enabled, every manifest, source file, dependency path, and imported module must canonicalize inside the configured workspace root directory.",
+        how_to_fix: "Keep all workspace manifests, dependencies, and imports within `--workspace-root`, or pass a root directory that encloses them.",
     },
     DiagnosticDoc {
         code: "refinement-invalid-subject",
@@ -1369,6 +1377,142 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         explanation: "Every AST value passed to `G_unparse` must correspond to a valid production of grammar `G`.",
         how_to_fix: "Ensure the AST value only uses constructors and shapes defined by the grammar.",
     },
+    DiagnosticDoc {
+        code: "unknown-machine",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "An evaluation or trace replay referenced a machine not declared in the specification",
+        explanation: "Machine execution, checkpoint loading, and ITF trace replay require the target machine name to match a machine declared in the compiled `CoreProgram`.",
+        how_to_fix: "Check the machine name in the call or trace metadata against the machines defined in the specification.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tool-handler",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "No `[tools]` handler matched the requested handler name",
+        explanation: "Tool discovery registers each `[tools]` effect handler declared in `kayo.toml` and its implementing `pub machine`.",
+        how_to_fix: "Run `kayo tools list` to inspect discovered handlers and pass a matching handler name.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tool-rule",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "The tool handler does not expose the requested rule",
+        explanation: "Every tool invocation must target an operation rule exposed by the selected `[tools]` handler machine.",
+        how_to_fix: "Check the rule names listed by `kayo tools list` for this handler and update the invocation.",
+    },
+    DiagnosticDoc {
+        code: "unknown-tool-tape",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A tool tape override named a tape not declared on the handler machine",
+        explanation: "Initial tape overrides passed to a tool invocation must correspond to tapes declared on the handler machine; stateless handlers accept no tape overrides.",
+        how_to_fix: "Remove the unknown tape key or rename it to match a tape declared on the handler machine.",
+    },
+    DiagnosticDoc {
+        code: "invalid-tool-arg",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A JSON argument payload could not be decoded for the tool rule's parameter types",
+        explanation: "Tool rule arguments must be supplied as a JSON array (or single value for unary rules) whose elements match each parameter's Kayo type.",
+        how_to_fix: "Pass a JSON array matching the rule's parameter types and structure.",
+    },
+    DiagnosticDoc {
+        code: "invalid-tool-tape",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A JSON tape override payload was malformed or did not match the tape's type",
+        explanation: "Tool tape overrides must be a JSON object mapping declared tape names to JSON values decodable as each tape's declared Kayo type.",
+        how_to_fix: "Pass a JSON object whose values match the declared types of the handler's tapes.",
+    },
+    DiagnosticDoc {
+        code: "tool-arg-arity-mismatch",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A tool rule was invoked with the wrong number of positional arguments",
+        explanation: "Each tool rule requires the exact number of positional arguments declared by its effect operation signature.",
+        how_to_fix: "Supply the exact argument count expected by the tool rule.",
+    },
+    DiagnosticDoc {
+        code: "unsupported-default-tape",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A default initial value could not be synthesized for an omitted tool tape",
+        explanation: "Omitted tapes on stateful tool handlers are initialized with synthesized type defaults, which is impossible for `Pool`, `ConstNat`, empty enums, or cyclic nominal types.",
+        how_to_fix: "Supply an explicit JSON initial value for the tape, or use a tape type with a finite non-cyclic default.",
+    },
+    DiagnosticDoc {
+        code: "invalid-ide-core-handler",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "An `IdeCore` tool handler exposes none of the expected rules (`diag`, `symbols`, `refs`)",
+        explanation: "The `IdeCore` host judge requires the handler machine to expose at least one of the standard `IdeCore` rules.",
+        how_to_fix: "Implement at least one of `diag`, `symbols`, or `refs` on the `IdeCore` handler machine.",
+    },
+    DiagnosticDoc {
+        code: "invalid-formatter-handler",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "A `Formatter` tool handler does not expose a `fmt` rule",
+        explanation: "The `Formatter` host judge requires the handler machine to expose a `fmt` rule.",
+        how_to_fix: "Implement the `fmt` rule on the `Formatter` handler machine.",
+    },
+    DiagnosticDoc {
+        code: "unknown-verify-fn",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::EffectsAndHooks,
+        summary: "Tool verification referenced a function not found in the compiled `CoreProgram`",
+        explanation: "Contract law verification expects every synthesized or referenced verification function to exist in the lowered `CoreProgram`.",
+        how_to_fix: "Verify that the referenced function is declared and reachable in the tool specification.",
+    },
+    DiagnosticDoc {
+        code: "tool-sandbox-refused",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "The selected tool sandbox refused to execute the tool rule",
+        explanation: "A tool rule may be refused by a sandbox backend when the feature is not compiled in, the handler uses capabilities disallowed in strict sandbox mode, or sandbox execution fails setup.",
+        how_to_fix: "Run with a compatible `--sandbox` mode, build with `--features wasm-hooks` for Wasm execution, or adjust the handler to stay within sandboxed capabilities.",
+    },
+    DiagnosticDoc {
+        code: "tool-eval-refused",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Tool rule evaluation ended in a runtime refusal",
+        explanation: "Evaluating the tool handler rule triggered a runtime refusal such as an assertion failure, precondition failure, or arithmetic overflow.",
+        how_to_fix: "Inspect the refusal reason in the diagnostic message and fix the tool inputs or handler logic.",
+    },
+    DiagnosticDoc {
+        code: "tool-eval-incomplete",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Tool rule evaluation did not finish within its execution budget",
+        explanation: "The tool handler exceeded its call fuel, step bound, memory limit, or call-depth limit before producing a result.",
+        how_to_fix: "Check the handler for non-termination or raise the execution budget if the work is expected.",
+    },
+    DiagnosticDoc {
+        code: "tool-eval-cancelled",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Tool rule evaluation was cancelled before completion",
+        explanation: "A cancellation token interrupted execution of the sandboxed tool rule.",
+        how_to_fix: "Retry the request if cancellation was transient.",
+    },
+    DiagnosticDoc {
+        code: "tool-eval-soundness-fault",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Tool rule evaluation encountered an internal soundness fault",
+        explanation: "The evaluator detected an invariant violation or soundness fault while executing the tool rule.",
+        how_to_fix: "Report the minimal reproducing specification and input as a compiler/evaluator bug.",
+    },
+    DiagnosticDoc {
+        code: "tool-eval-unexpected",
+        phase: DiagnosticPhase::Runtime,
+        category: DiagnosticCategory::RuntimeExecution,
+        summary: "Tool rule evaluation returned an unexpected outcome variant",
+        explanation: "An internal outcome conversion received a finished outcome where a failure variant was expected.",
+        how_to_fix: "Inspect the handler return type and report the issue if it reproduces on valid specifications.",
+    },
 ];
 
 /// Look up compiler-owned documentation for an emitted refusal code.
@@ -1857,6 +2001,43 @@ mod tests {
         assert!(
             missing.is_empty(),
             "static refusal code(s) emitted in kayo-lang-core missing from DIAGNOSTIC_CATALOG: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_emitted_workspace_refusal_code_is_catalogued() {
+        let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates/");
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(crates_dir).expect("read crates/") {
+            let src = entry.expect("crate entry").path().join("src");
+            if src.is_dir() {
+                rust_sources(&src, &mut files);
+            }
+        }
+        let mut emitted = BTreeSet::new();
+        for path in files {
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if fname == "diagnostics.rs" || fname == "tests.rs" || fname.ends_with("_tests.rs") {
+                continue;
+            }
+            let full = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let prod = full.split("\n#[cfg(test)]").next().unwrap_or(full.as_str());
+            literals_after(prod, "LangError::refusal(", &mut emitted);
+        }
+        assert!(
+            emitted.contains("tool-eval-refused") && emitted.contains("unknown-machine"),
+            "workspace refusal-code scanner missed expected runtime codes: {emitted:?}"
+        );
+        let missing: Vec<&String> = emitted
+            .iter()
+            .filter(|code| lookup_diagnostic(code).is_none())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "production refusal code(s) missing from DIAGNOSTIC_CATALOG: {missing:?}"
         );
     }
 

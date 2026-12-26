@@ -7,14 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kayo_bundle::{
+use kayo_k_frontend::bundle::{
     BundleManifest, BundleWriteOptions, ColdProvenanceTable, CollectingTelemetrySink,
     CompiledBundle, NullTelemetrySink,
 };
-use kayo_check::{
-    ActiveKeySource, ArtifactKind, ArtifactStore, CasStore, CaseId, EvaluatorId, RunArtifact,
-    SpecId, run_keys_source,
-};
+use kayo_check::{ActiveKeySource, ArtifactKind, CasStore};
 use kayo_dsl::lang::backend::Backend as _;
 use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
 use kayo_dsl::lang::compile_spec;
@@ -266,31 +263,26 @@ fn verify_cas_storage_and_gc(
         .put_typed(ArtifactKind::CompiledBundleRef, patched_manifest)
         .expect("store patched bundle manifest");
 
-    let eval_id = EvaluatorId::Baseline(SpecId("pipeline".to_owned()));
-    let case_id = CaseId("eval-case".to_owned());
-    let run_artifact = RunArtifact {
-        evaluator: eval_id.clone(),
-        case: case_id.clone(),
-        output_digest: patched_manifest.definition_digest,
-        steps: 4,
-        polls: 12,
-    };
-    store.put(&run_artifact).expect("store run artifact");
+    let run_key = patched_manifest.definition_digest;
+    let payload = b"eval-case-payload";
+    store
+        .put_run_artifact(&run_key, payload)
+        .expect("store run artifact");
     assert_eq!(
-        store.get(&eval_id, &case_id).expect("read run artifact"),
-        Some(run_artifact)
+        store.get_run_artifact(&run_key).expect("read run artifact"),
+        Some(payload.to_vec())
     );
     assert_eq!(store.entry_count().expect("entry count before GC"), 3);
 
     let mut active_digests = BTreeSet::new();
     active_digests.insert(patched_ref);
     let mut active_runs = BTreeSet::new();
-    active_runs.insert((eval_id, case_id));
+    active_runs.insert(run_key);
 
     let report = store
         .gc(&[
             ActiveKeySource::Digests(active_digests),
-            run_keys_source(&active_runs),
+            ActiveKeySource::RunArtifactKeys(active_runs),
         ])
         .expect("CAS GC should succeed");
     assert_eq!(report.total_before, 3);

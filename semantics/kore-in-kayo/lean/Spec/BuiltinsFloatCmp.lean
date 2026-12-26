@@ -1,13 +1,6 @@
 module
 public import Spec.BuiltinsFloatDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
 public import Spec.TheoryCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -21,7 +14,15 @@ def __kayo_cmp_Q (x y : Q) : Ordering :=
   match x with
   | .Q a0 a1 => match y with | .Q b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp Q := ⟨__kayo_cmp_Q⟩
-instance : BEq Q := ⟨fun x y => __kayo_cmp_Q x y == .eq⟩
+def __kayo_cmp_Q.beq (x y : Q) : Bool :=
+  match x, y with
+  | .Q a0 a1, .Q b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_Q.beq_eq (x y : Q) : __kayo_cmp_Q.beq x y = (__kayo_cmp_Q x y == .eq) := by
+  cases x with | Q a0 a1 =>
+  cases y with | Q b0 b1 =>
+  simp only [__kayo_cmp_Q.beq, __kayo_cmp_Q, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq Q := ⟨__kayo_cmp_Q.beq⟩
 instance : KayoKeyOrd Q := ⟨fun x y => __kayo_cmp_Q x y == .lt⟩
 def __kayo_cmp_Encl (x y : Encl) : Ordering :=
   match x with
@@ -50,16 +51,18 @@ instance : KayoKeyOrd FP := ⟨fun x y => __kayo_cmp_FP x y == .lt⟩
 def __kayo_tag_Spread : Spread → Nat
   | .NoVal => 0
   | .One => 1
-  | .Nan _ _ => 2
-  | .Zero _ _ => 3
-  | .AnyNan _ _ => 4
+  | .TotalOne => 2
+  | .Nan _ _ => 3
+  | .Zero _ _ => 4
+  | .AnyNan _ _ => 5
 def __kayo_cmp_Spread (x y : Spread) : Ordering :=
   match x with
   | .NoVal => match y with | .NoVal => Ordering.eq | _ => compare 0 (__kayo_tag_Spread y)
   | .One => match y with | .One => Ordering.eq | _ => compare 1 (__kayo_tag_Spread y)
-  | .Nan a0 a1 => match y with | .Nan b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 2 (__kayo_tag_Spread y)
-  | .Zero a0 a1 => match y with | .Zero b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 3 (__kayo_tag_Spread y)
-  | .AnyNan a0 a1 => match y with | .AnyNan b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 4 (__kayo_tag_Spread y)
+  | .TotalOne => match y with | .TotalOne => Ordering.eq | _ => compare 2 (__kayo_tag_Spread y)
+  | .Nan a0 a1 => match y with | .Nan b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 3 (__kayo_tag_Spread y)
+  | .Zero a0 a1 => match y with | .Zero b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 4 (__kayo_tag_Spread y)
+  | .AnyNan a0 a1 => match y with | .AnyNan b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 5 (__kayo_tag_Spread y)
 instance : KayoCmp Spread := ⟨__kayo_cmp_Spread⟩
 instance : BEq Spread := ⟨fun x y => __kayo_cmp_Spread x y == .eq⟩
 instance : KayoKeyOrd Spread := ⟨fun x y => __kayo_cmp_Spread x y == .lt⟩
@@ -97,7 +100,15 @@ def __kayo_cmp_Iv (x y : Iv) : Ordering :=
   match x with
   | .Iv a0 a1 => match y with | .Iv b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp Iv := ⟨__kayo_cmp_Iv⟩
-instance : BEq Iv := ⟨fun x y => __kayo_cmp_Iv x y == .eq⟩
+def __kayo_cmp_Iv.beq (x y : Iv) : Bool :=
+  match x, y with
+  | .Iv a0 a1, .Iv b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_Iv.beq_eq (x y : Iv) : __kayo_cmp_Iv.beq x y = (__kayo_cmp_Iv x y == .eq) := by
+  cases x with | Iv a0 a1 =>
+  cases y with | Iv b0 b1 =>
+  simp only [__kayo_cmp_Iv.beq, __kayo_cmp_Iv, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq Iv := ⟨__kayo_cmp_Iv.beq⟩
 instance : KayoKeyOrd Iv := ⟨fun x y => __kayo_cmp_Iv x y == .lt⟩
 def __kayo_tag_LitClass : LitClass → Nat
   | .Below => 0

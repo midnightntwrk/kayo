@@ -182,7 +182,7 @@ private theorem groundPremiseM_refines (hf : ∀ p, Refines (f p) (g p))
   cases p with
   | none => exact ret _
   | some p =>
-    rw [groundPremiseM, groundPremise]
+    rw [groundPremiseM, groundPremiseCachedM, groundPremise, fitsTemplateCached_eq]
     refine (charge cap p).bind ?_
     dsimp only
     cases fitsTemplate cache cap env p
@@ -210,6 +210,7 @@ private theorem groundCallM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
     | some env =>
       simp only [guard, ↓reduceIte, pure_bind, Option.bind_eq_bind, Option.bind_some, he]
       refine (charge cap _).bind ?_
+      simp only [fitsTemplateCached_eq, groundPremiseCachedM_eq]
       let opened := ctx.unpack known e.args args
       let done := opened.bind (env.map Prod.snd) cap
       cases fitsTemplate done.sizes cap env (.app e.head e.args)
@@ -217,7 +218,7 @@ private theorem groundCallM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
       cases (Pat.subst KSort.var (fun x => env.lookup x) (.app e.head e.args) == .app h args)
       · exact ret _
       cases env.all (fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
-        ctx.checkedValue opened.values b.2)
+        ctx.checkedGroundValue opened.values b.2)
       · exact ret _
       refine (groundPremiseM_refines (hf done) done.sizes (cap * 8) env e.premise).bind ?_
       cases groundPremise (spec done) done.sizes (cap * 8) env e.premise
@@ -232,30 +233,23 @@ private theorem uniqueMatchM_refines {f : α → GroundM (Option β)} {g : α �
     (hf : ∀ x, Refines (f x) (g x)) :
     Refines (uniqueMatchM key rank xs f) (Equation.uniqueMatch key rank xs g) := by
   unfold uniqueMatchM Equation.uniqueMatch
-  generalize (none : Option (β × Option Int)) = acc
+  generalize (none : Equation.Winning β) = acc
   induction xs generalizing acc with
-  | nil => cases acc <;> exact ret _
+  | nil => exact ret _
   | cons x xs ih =>
     rw [uniqueMatchM.go.eq_def, Equation.uniqueMatch.go.eq_def]
     refine visit.free.bind ?_
-    cases acc with
-    | none =>
-      dsimp only
-      refine (hf x).bind ?_
-      cases g x <;> exact ih _
-    | some pair =>
-      obtain ⟨v,r⟩ := pair
-      dsimp only
-      cases rank x != r
-      · refine (hf x).bind ?_
-        cases g x with
-        | none => exact ih _
-        | some u =>
-          dsimp only
-          cases key u == key v
-          · exact ret _
-          · exact ih _
-      · exact ih _
+    dsimp only
+    cases acc.any (fun a => rank x != a.2.1)
+    · refine (hf x).bind ?_
+      cases g x with
+      | none => exact ih _
+      | some u =>
+        dsimp only
+        cases Equation.bottomHit? key u
+        · exact ih _
+        · exact ret _
+    · exact ih _
 
 private theorem emitted (p : Pat) : Refines (emitGround p) p :=
   output.bind (ret _)
@@ -274,7 +268,7 @@ private theorem groundRootM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
     | some es =>
       refine (uniqueMatchM_refines _ _ _ (groundCallM_refines hf ctx known cap h args)).bind ?_
       dsimp only
-      cases Equation.uniqueMatch Prod.snd Equation.rank es
+      cases Equation.uniqueMatch (ctx.respell ∘ Prod.snd) Equation.rank es
           (ctx.groundCall known spec cap h args) with
       | NoMatch => exact ret _
       | Conflict => exact ⟨none, fun _ => True.intro⟩

@@ -27,7 +27,9 @@ def __kayo_tag_KWidth : KWidth → Nat
 def __kayo_cmp_KWidth (x y : KWidth) : Ordering :=
   compare (__kayo_tag_KWidth x) (__kayo_tag_KWidth y)
 instance : KayoCmp KWidth := ⟨__kayo_cmp_KWidth⟩
-instance : BEq KWidth := ⟨fun x y => __kayo_cmp_KWidth x y == .eq⟩
+def __kayo_cmp_KWidth.beq (x y : KWidth) : Bool := __kayo_tag_KWidth x == __kayo_tag_KWidth y
+theorem __kayo_cmp_KWidth.beq_eq (x y : KWidth) : __kayo_cmp_KWidth.beq x y = (__kayo_cmp_KWidth x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq KWidth := ⟨__kayo_cmp_KWidth.beq⟩
 instance : KayoKeyOrd KWidth := ⟨fun x y => __kayo_cmp_KWidth x y == .lt⟩
 def __kayo_tag_KVal : KVal → Nat
   | .Unit => 0

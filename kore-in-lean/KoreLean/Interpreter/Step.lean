@@ -1,60 +1,9 @@
 import KoreLean.Interpreter.Schedule
-import KoreLean.Interpreter.Certificate
+import KoreLean.Interpreter.Conditions
 import KoreLean.Interpreter.Normalize
 import KoreLean.Interpreter.Match
 
 namespace KoreLean.Exec
-
-
-def close (s : KSort) (p : Pat) : Pat :=
-  p.freeVars.eraseDups.foldr (fun x body => .bind .ex s x body) p
-
-
-/-- Region of the source blocked for later ranks and the successor contribution.
-    A bottom successor may still have a nonempty blocker. -/
-structure Contribution where
-  blocks : Pat
-  target : Pat
-
-def unite (s : KSort) (a b : Pat) : Pat :=
-  if isBot b then a else if isBot a then b else .bin .disj s a b
-
-/-- One rule with several matches. Each match keeps its own successor. -/
-def Contribution.join (s : KSort) : List Contribution → Contribution
-  | [] => ⟨.bot s, .bot s⟩
-  | c :: cs =>
-    let rest := Contribution.join s cs
-    ⟨disjoin s c.blocks rest.blocks, unite s c.target rest.target⟩
-
-/-- The successors written in a joined target. -/
-def branches : Pat → List Pat
-  | .bot _ => []
-  | .bin .disj _ a b => branches a ++ branches b
-  | p => [p]
-
-def splitConditions : Pat → Pat × List Pat
-  | .bin .conj s p q =>
-    if predicate q then
-      let (base, conds) := splitConditions p
-      (base, q :: conds)
-    else (.bin .conj s p q, [])
-  | p => (p, [])
-
-/-- Re-entering a cycle with the same guard must not grow a tower of ceils.
-    Preserve the first occurrence of each condition along a path. -/
-def attach (s : KSort) (conds : List Pat) (target : Pat) : Pat :=
-  let (base, extra) := splitConditions target
-  let allConds := (conds.reverse ++ extra.reverse).eraseDups
-  if allConds.any (fun a => allConds.any (complement a)) then .bot s
-  else allConds.foldl (conjoin s) base
-
-/-- The loop accumulates targets in reverse order. Here the input list
-    is already in discovery order, after reversing that accumulator. -/
-def Guards.conditioned (s : KSort) (cs ps : List Pat) : List Pat :=
-  ((ps.map (attach s cs)).filter fun a => !isBot a).eraseDups
-
-def Guards.finish (s : KSort) (cs : List Pat) (e : Expansion) : Expansion :=
-  ⟨Guards.conditioned s cs e.finals, Guards.conditioned s cs e.successors⟩
 
 namespace Arrange
 
@@ -381,6 +330,20 @@ def settle (ctx : Context) (s : KSort) (source domain guardPat result : Pat)
     let c := ctx.resolve s source domain guardPat result base
     if ctx.inside s source domain guardPat then ⟨source, c.target⟩ else c
 
+/-- A written equality transfers an upper bound in either direction.
+    The witness need not denote a value. -/
+def equatedBound (ctx : Context) (s : KSort) (p : Pat) : Bool :=
+  ctx.sig.axioms.any fun f =>
+    match f.body with
+    | .cmp .eq _ _ a b =>
+      let q := (if a == p then b else a).instantiate (fun _ => s)
+      ctx.resultBound q && ctx.lawTyped s q &&
+        (ctx.statedAt s (.cmp .eq s s p q) || ctx.statedAt s (.cmp .eq s s q p))
+    | _ => false
+
+def imageBound (ctx : Context) (s : KSort) (p : Pat) : Bool :=
+  ctx.resultBound p || ctx.singleton p || ctx.oneSort collapseFuel s || ctx.equatedBound s p
+
 def cardinalityGap (ctx : Context) (rhs : Pat) : End :=
   let single := { ctx with readings := (Point.cardinality.key, "one-value") :: ctx.readings }
   if (selected ctx.readings Point.cardinality).isNone && single.atMostOne rhs then
@@ -408,7 +371,7 @@ def emit (ctx : Context) (s : KSort) (source domain guardPat : Pat) (rhs raw : U
   -- the right side may still denote several possible witnesses.
   else
     let result := rhs ()
-    if ctx.resultBound result || ctx.resultBound (raw ()) then
+    if ctx.imageBound s result || ctx.imageBound s (raw ()) then
       .ok (ctx.settle s source domain guardPat result
         ⟨close s applicable, ctx.image s source applicable result⟩)
     else .error (ctx.cardinalityGap result)
@@ -1007,7 +970,8 @@ def disjointRegions (ctx : Context) (lhs p : Pat) : Bool :=
 def alwaysBlocked (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
   rules.any fun i =>
     let r := i.row
-    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker) &&
+    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker ||
+      ctx.inhabited (ctx.normalize r.blocker)) &&
       (r.lhs == p || ctx.openInstance r.lhs p ||
         (let lhs := ctx.normalize r.lhs
          let view := ctx.matchView lhs (ctx.normalize p)
@@ -1064,13 +1028,46 @@ def commonFinal (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Op
       ctx.converges rules noLoop goal 3 p
   else none
 
+def peerRank (rules : List Ranked) (p : Pat) : Int :=
+  ((rules.find? fun i => i.row.lhs == p).map (·.rank)).getD 0
+
+def peers (rules : List Ranked) (p : Pat) : List Ranked :=
+  let rank := peerRank rules p
+  rules.filter fun i => i.rank == rank && i.row.lhs == p
+
+/-- A live peer covers this rank. Earlier or competing domains must
+    miss the source. Strictly later ranks cannot contribute. -/
+def peerCover (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
+  (selected ctx.readings Point.blocking).isNone && p.closed && ctx.inhabited p &&
+    (peers rules p).any (fun j => ctx.inhabited j.row.rhs) &&
+    (peers rules p).all (fun i => i.row.blocker == i.row.rhs && i.row.rhs.closed &&
+      ctx.imageBound i.row.sort i.row.rhs && Schemas.determines i.rule) &&
+    rules.all fun i => peerRank rules p < i.rank || (i.rank == peerRank rules p && i.row.lhs == p) ||
+      (Schemas.determines i.rule && ctx.apart i.row.lhs p)
+
+private def peerCoverFast (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
+  (selected ctx.readings Point.blocking).isNone && p.closed && ctx.inhabited p &&
+    let rank := peerRank rules p
+    let group := rules.filter fun i => i.rank == rank && i.row.lhs == p
+    group.any (fun j => ctx.inhabited j.row.rhs) &&
+    group.all (fun i => i.row.blocker == i.row.rhs && i.row.rhs.closed &&
+      ctx.imageBound i.row.sort i.row.rhs && Schemas.determines i.rule) &&
+    rules.all fun i => rank < i.rank || (i.rank == rank && i.row.lhs == p) ||
+      (Schemas.determines i.rule && ctx.apart i.row.lhs p)
+
+@[csimp] private theorem peerCover_eq_fast : @peerCover = @peerCoverFast := by
+  funext ctx rules p
+  simp only [peerCover, peerCoverFast, peers, Bool.and_assoc]
+
 /-- Bound the optional invariant check on large symbolic residuals.
     If no invariant is recognized, retain the ordinary sweep or require
     a common outcome for all unresolved priority choices. -/
 def expandCovered (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) :
     Except End Expansion :=
   if p.fits 256 && rules.length * rules.length ≤ 256 && ctx.trapped s rules p then .ok ⟨[], []⟩
-  else if Schedule.comparable ctx.readings rules then ctx.expandOrdinary s rules p
+  else if Schedule.comparable ctx.readings rules then
+    if ctx.peerCover rules p then .ok ⟨[], (peers rules p).map (·.row.rhs)⟩
+    else ctx.expandOrdinary s rules p
   else match ctx.commonFinal s rules p with
     | some q => .ok ⟨[q], []⟩
     | none => .error (.unsupported "unsupported:prio-pair")

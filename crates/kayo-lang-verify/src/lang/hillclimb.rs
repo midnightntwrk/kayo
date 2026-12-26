@@ -27,8 +27,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
 static NEG_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Result of a single metamorphic property check across the corpus.
@@ -442,20 +444,18 @@ fn verify_negative_typestate_compile(
         .iter()
         .find(|f| f.path == "src/lib.rs")
         .ok_or_else(|| "missing src/lib.rs".to_owned())?;
-    let seq = NEG_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-neg-ts-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let res = run_negative_rustc(
-        &dir,
+    let dir = tempfile::Builder::new()
+        .prefix("kayo-neg-ts-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    run_negative_rustc(
+        dir.path(),
         &lib_rs.contents,
         machine,
         first_state,
         wrong_rule,
         valid_rule,
-    );
-    let _ = fs::remove_dir_all(&dir);
-    res
+    )
 }
 
 fn compile_typestate_probe(
@@ -1529,7 +1529,7 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
         CoreSite::Fn(idx) => {
             let f = &core.fns[idx];
             let mut expr_muts = Vec::new();
-            collect_core_mutations(&f.body, &mut expr_muts, limit);
+            collect_core_mutations(core, &f.body, &mut expr_muts, limit);
             for (tag, body) in expr_muts {
                 out.push((
                     format!("fn.{}.{tag}", f.name),
@@ -1551,10 +1551,34 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
                     ));
                 }
             }
+            if let Some(st) = &rule.state_trans
+                && matches!(&st.to, Expr::If { .. })
+            {
+                let mut expr_muts = Vec::new();
+                collect_core_mutations(core, &st.to, &mut expr_muts, 2);
+                for (tag, new_to) in expr_muts {
+                    out.push((
+                        format!("{prefix}.state.{tag}"),
+                        Arc::new(move |draft| {
+                            if let Some(mst) = &mut draft.machines[mi].rules[ri].state_trans {
+                                mst.to = new_to.clone();
+                            }
+                        }),
+                    ));
+                }
+            }
             for (di, diff) in rule.diffs.iter().enumerate() {
                 if let Some(after) = &diff.after {
+                    if !is_identity_tape_update(diff, after) {
+                        out.push((
+                            format!("{prefix}.tape.{}.drop-update", diff.tape),
+                            Arc::new(move |draft| {
+                                draft.machines[mi].rules[ri].diffs[di].after = None;
+                            }),
+                        ));
+                    }
                     let mut expr_muts = Vec::new();
-                    collect_core_mutations(after, &mut expr_muts, 2);
+                    collect_core_mutations(core, after, &mut expr_muts, 2);
                     for (tag, new_after) in expr_muts {
                         out.push((
                             format!("{prefix}.tape.{}.{tag}", diff.tape),
@@ -1564,6 +1588,18 @@ fn core_edits(core: &CoreProgram, site: CoreSite, limit: usize) -> Vec<(String, 
                             }),
                         ));
                     }
+                }
+            }
+            if let Some(re) = &rule.ret_expr {
+                let mut expr_muts = Vec::new();
+                collect_core_mutations(core, re, &mut expr_muts, 2);
+                for (tag, new_re) in expr_muts {
+                    out.push((
+                        format!("{prefix}.ret.{tag}"),
+                        Arc::new(move |draft| {
+                            draft.machines[mi].rules[ri].ret_expr = Some(new_re.clone());
+                        }),
+                    ));
                 }
             }
         }
@@ -2038,66 +2074,283 @@ fn generate_grammar_auto_mutants<T>(
     }
 }
 
+fn is_identity_tape_update(
+    diff: &super::core_ir::TapeDiff,
+    after: &super::core_ir::Expr,
+) -> bool {
+    use super::core_ir::{Expr as E, Pat as P};
+    matches!(
+        (&diff.pat, after),
+        (P::Bind(v) | P::At(v, _), E::Var(v2, _)) if v.id == v2.id
+    )
+}
+
+fn collect_pat_bound_var_ids(pat: &super::core_ir::Pat, out: &mut BTreeSet<u32>) {
+    use super::core_ir::{FieldPat, Pat as P};
+    match pat {
+        P::Bind(v) => {
+            out.insert(v.id);
+        }
+        P::At(v, inner) => {
+            out.insert(v.id);
+            collect_pat_bound_var_ids(inner, out);
+        }
+        P::Or(a, b) | P::Tuple(a, b) => {
+            collect_pat_bound_var_ids(a, out);
+            collect_pat_bound_var_ids(b, out);
+        }
+        P::Some(p) | P::Ok(p) | P::Err(p) | P::ListSingle(p) => {
+            collect_pat_bound_var_ids(p, out);
+        }
+        P::ListCons { head, tail } => {
+            collect_pat_bound_var_ids(head, out);
+            collect_pat_bound_var_ids(tail, out);
+        }
+        P::Ctor { args, .. } => {
+            for a in args {
+                collect_pat_bound_var_ids(a, out);
+            }
+        }
+        P::CtorStruct { fields, .. } | P::Struct { fields, .. } => {
+            for f in fields {
+                match f {
+                    FieldPat::Named(_, p) => collect_pat_bound_var_ids(p, out),
+                    FieldPat::Shorthand(v) => {
+                        out.insert(v.id);
+                    }
+                    FieldPat::Rest => {}
+                }
+            }
+        }
+        P::Bits(bfs) => {
+            for bf in bfs {
+                if let super::core_ir::BitField::Var { name, .. } = bf {
+                    out.insert(name.id);
+                }
+            }
+        }
+        P::Wild
+        | P::Int(_)
+        | P::BigZ(_)
+        | P::U256(_)
+        | P::Float(_, _)
+        | P::Bool(_)
+        | P::Str(_)
+        | P::EqVar(_)
+        | P::None
+        | P::ListEmpty => {}
+    }
+}
+
+fn pat_uses_any_var(pat: &super::core_ir::Pat, vars: &BTreeSet<u32>) -> bool {
+    use super::core_ir::{FieldPat, Pat as P};
+    match pat {
+        P::EqVar(v) => vars.contains(&v.id),
+        P::At(_, q) | P::Some(q) | P::Ok(q) | P::Err(q) | P::ListSingle(q) => {
+            pat_uses_any_var(q, vars)
+        }
+        P::Or(x, y) | P::Tuple(x, y) | P::ListCons { head: x, tail: y } => {
+            pat_uses_any_var(x, vars) || pat_uses_any_var(y, vars)
+        }
+        P::Ctor { args, .. } => args.iter().any(|q| pat_uses_any_var(q, vars)),
+        P::CtorStruct { fields, .. } | P::Struct { fields, .. } => fields.iter().any(|f| {
+            matches!(f, FieldPat::Named(_, q) if pat_uses_any_var(q, vars))
+        }),
+        P::Wild
+        | P::Int(_)
+        | P::BigZ(_)
+        | P::U256(_)
+        | P::Float(..)
+        | P::Bool(_)
+        | P::Str(_)
+        | P::Bind(_)
+        | P::None
+        | P::Bits(_)
+        | P::ListEmpty => false,
+    }
+}
+
+fn expr_uses_any_var(expr: &super::core_ir::Expr, vars: &BTreeSet<u32>) -> bool {
+    use super::core_ir::{Expr as E, QueryClause};
+    if vars.is_empty() {
+        return false;
+    }
+    let direct = match expr {
+        E::Var(v, _) | E::Quantifier { list_id: v, .. } => vars.contains(&v.id),
+        E::Let { pat, .. } | E::IsPat { pat, .. } => pat_uses_any_var(pat, vars),
+        E::Match { arms, .. } => arms.iter().any(|(p, _)| pat_uses_any_var(p, vars)),
+        E::TemporalMatch { clauses, .. } => clauses.iter().any(|c| match c {
+            QueryClause::RequiresForall { list_id, .. } => vars.contains(&list_id.id),
+            QueryClause::Let(p, _) => pat_uses_any_var(p, vars),
+            QueryClause::Requires(_) => false,
+        }),
+        _ => false,
+    };
+    if direct {
+        return true;
+    }
+    let mut found = false;
+    super::core_ir::for_each_child(expr, &mut |child| {
+        if !found && expr_uses_any_var(child, vars) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn core_expr_children(x: &mut super::core_ir::Expr) -> Vec<&mut super::core_ir::Expr> {
+    use super::core_ir::Expr as E;
+    match x {
+        E::Binary { lhs: a, rhs: b, .. }
+        | E::Let {
+            value: a, body: b, ..
+        }
+        | E::Tuple(a, b, _) => vec![a.as_mut(), b.as_mut()],
+        E::Some(inner, _)
+        | E::Ok(inner, _)
+        | E::Err(inner, _)
+        | E::Unary { expr: inner, .. }
+        | E::Try(inner, _, _) => vec![inner.as_mut()],
+        E::QualCall {
+            args: Some(args), ..
+        }
+        | E::Call { args, .. } => args.iter_mut().collect(),
+        E::MethodCall { base, args, .. } => {
+            let mut v = Vec::with_capacity(1 + args.len());
+            v.push(base.as_mut());
+            v.extend(args.iter_mut());
+            v
+        }
+        E::Match { arms, .. } => arms.iter_mut().map(|(_, x)| x).collect(),
+        E::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } => vec![cond.as_mut(), then_br.as_mut(), else_br.as_mut()],
+        // Lambdas have no Core node of their own: elaboration inlines them here.
+        E::ListFold {
+            list, init, body, ..
+        } => vec![list.as_mut(), init.as_mut(), body.as_mut()],
+        E::Quantifier { pred, .. } => vec![pred.as_mut()],
+        _ => vec![],
+    }
+}
+
+fn collect_match_arm_mutations(
+    e: &super::core_ir::Expr,
+    arms: &[(super::core_ir::Pat, super::core_ir::Expr)],
+    out: &mut Vec<(String, super::core_ir::Expr)>,
+    limit: usize,
+) {
+    let portable: Vec<bool> = arms
+        .iter()
+        .map(|(pat, body)| {
+            let mut bound = BTreeSet::new();
+            collect_pat_bound_var_ids(pat, &mut bound);
+            !expr_uses_any_var(body, &bound)
+        })
+        .collect();
+    for i in 0..arms.len() {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(j) =
+            (0..arms.len()).find(|&j| j != i && portable[j] && arms[j].1 != arms[i].1)
+        {
+            let mut x = e.clone();
+            if let super::core_ir::Expr::Match { arms: xarms, .. } = &mut x {
+                xarms[i].1 = arms[j].1.clone();
+            }
+            out.push((format!("match-arm-{i}-to-{j}"), x));
+        }
+    }
+}
+
 fn collect_core_mutations(
+    core: &CoreProgram,
     e: &super::core_ir::Expr,
     out: &mut Vec<(String, super::core_ir::Expr)>,
     limit: usize,
 ) {
-    use super::core_ir::Expr as E;
-    fn children(x: &mut E) -> Vec<&mut E> {
-        match x {
-            E::Binary { lhs: a, rhs: b, .. }
-            | E::Let {
-                value: a, body: b, ..
-            } => vec![a.as_mut(), b.as_mut()],
-            E::QualCall {
-                args: Some(args), ..
-            } => args.iter_mut().collect(),
-            E::Match { arms, .. } => arms.iter_mut().map(|(_, x)| x).collect(),
-            E::If {
-                cond,
-                then_br,
-                else_br,
-                ..
-            } => vec![cond.as_mut(), then_br.as_mut(), else_br.as_mut()],
-            // Lambdas have no Core node of their own: elaboration inlines them here.
-            E::ListFold {
-                list, init, body, ..
-            } => vec![list.as_mut(), init.as_mut(), body.as_mut()],
-            E::Quantifier { pred, .. } => vec![pred.as_mut()],
-            _ => vec![],
-        }
-    }
-    if limit == 0 {
+    use super::core_ir::{CtorOwner, Expr as E, QualTarget, VariantKind};
+    if out.len() >= limit {
         return;
     }
-    let mut x = e.clone();
-    match &mut x {
+    match e {
         E::Binary { op, .. } => {
             if let Some(alt) = flip_binop(*op) {
-                let tag = format!("binop-{op:?}-to-{alt:?}");
-                *op = alt;
-                out.push((tag, x));
+                let mut x = e.clone();
+                if let E::Binary { op: xop, .. } = &mut x {
+                    *xop = alt;
+                }
+                out.push((format!("binop-{op:?}-to-{alt:?}"), x));
             }
         }
-        E::If {
-            then_br, else_br, ..
-        } => {
-            std::mem::swap(then_br, else_br);
+        E::If { .. } => {
+            let mut x = e.clone();
+            if let E::If {
+                then_br, else_br, ..
+            } = &mut x
+            {
+                std::mem::swap(then_br, else_br);
+            }
             out.push(("swap-if".into(), x));
         }
-        E::Bool(b, _) => {
-            *b = !*b;
-            out.push(("flip-bool".into(), x));
+        E::Bool(b, ty) => {
+            out.push(("flip-bool".into(), E::Bool(!*b, ty.clone())));
+        }
+        E::Some(_, ty) => {
+            out.push(("some-to-none".into(), E::None(ty.clone())));
+        }
+        E::QualCall {
+            owner: Some(CtorOwner::Enum),
+            target:
+                QualTarget::Ctor {
+                    enum_name,
+                    owner: CtorOwner::Enum,
+                    variant,
+                },
+            args: None,
+            ..
+        } => {
+            if let Some(decl) = core.enums.iter().find(|ed| ed.name == *enum_name) {
+                for sib in &decl.variants {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    if matches!(sib.kind, VariantKind::Unit) && sib.name != *variant {
+                        let mut x = e.clone();
+                        if let E::QualCall { op, target, .. } = &mut x {
+                            op.clone_from(&sib.name);
+                            *target = QualTarget::Ctor {
+                                enum_name: enum_name.clone(),
+                                owner: CtorOwner::Enum,
+                                variant: sib.name.clone(),
+                            };
+                        }
+                        out.push((format!("ctor-{enum_name}-{variant}-to-{}", sib.name), x));
+                    }
+                }
+            }
+        }
+        E::Match { arms, .. } if arms.len() >= 2 => {
+            collect_match_arm_mutations(e, arms, out, limit);
         }
         _ => {}
     }
-    for (i, child) in children(&mut e.clone()).into_iter().enumerate() {
+    for (i, child) in core_expr_children(&mut e.clone()).into_iter().enumerate() {
+        if out.len() >= limit {
+            break;
+        }
         let mut changes = vec![];
-        collect_core_mutations(child, &mut changes, limit.saturating_sub(out.len()));
+        collect_core_mutations(core, child, &mut changes, limit.saturating_sub(out.len()));
         for (tag, value) in changes {
+            if out.len() >= limit {
+                break;
+            }
             let mut y = e.clone();
-            *children(&mut y)[i] = value;
+            *core_expr_children(&mut y)[i] = value;
             out.push((tag, y));
         }
     }
@@ -3077,7 +3330,7 @@ grammar OptG: OptLex <-> OptWrap {
             let core = crate::lang::elaborate_spec(src).expect("elaborate");
             let body = &core.fns.iter().find(|f| f.name == "f").expect("f").body;
             let mut edits = Vec::new();
-            collect_core_mutations(body, &mut edits, usize::MAX);
+            collect_core_mutations(&core, body, &mut edits, usize::MAX);
             assert!(edits.iter().all(|(_, edited)| edited != body), "{edits:?}");
             assert_eq!(edits.iter().map(|(tag, _)| tag.as_str()).collect::<Vec<_>>(), want);
 
@@ -3157,7 +3410,7 @@ grammar OptG: OptLex <-> OptWrap {
         let core = crate::lang::elaborate_spec(IF_SRC).expect("elaborate");
         let edits = |limit| {
             let mut out = Vec::new();
-            collect_core_mutations(&core.fns[0].body, &mut out, limit);
+            collect_core_mutations(&core, &core.fns[0].body, &mut out, limit);
             out
         };
         let all = edits(usize::MAX);
@@ -3242,6 +3495,176 @@ test t1 { impl_big(1, 2) }
             "fn grind(x: U8) -> U8 { x }\n",
         ] {
             assert_eq!(labels(&format!("{Q5_SRC}{extra}")), base, "{extra}");
+        }
+    }
+
+    #[test]
+    fn core_mutator_produces_killable_algebraic_and_state_machine_mutants() {
+        let src = r"
+pub enum PinRead {
+    Unpinned,
+    Present(U8),
+    Dangling,
+}
+pub fn spec_pin_read(p: Option<U8>) -> PinRead {
+    match p {
+        Option::None => PinRead::Unpinned,
+        Option::Some(v) => PinRead::Present(v),
+    }
+}
+pub machine CasSpec {
+    tapes {
+        pinned: Option<U8>,
+    }
+    rule pin(v: U8) {
+        pinned: _ => Option::Some(v),
+    }
+    rule gc_sweep() {
+        pinned: p => p,
+    }
+    rule read_pinned() -> PinRead {
+        pinned: p,
+    } where {
+        spec_pin_read(p)
+    }
+}
+test t_unpinned {
+    assert(CasSpec::init({ pinned: Option::None }).read_pinned().last.tapes.pinned == Option::None);
+    spec_pin_read(Option::None)
+}
+test t_pinned {
+    let t = CasSpec::init({ pinned: Option::None }).pin(7).gc_sweep();
+    assert(t.last.tapes.pinned == Option::Some(7));
+    spec_pin_read(t.last.tapes.pinned)
+}
+";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate CasSpec");
+        let mutants = generate_core_mutants(&core, usize::MAX, &BTreeSet::new());
+        let labels: BTreeSet<&str> = mutants.iter().map(|(l, _)| l.as_str()).collect();
+        assert!(
+            labels.contains("machine.CasSpec.rule.pin.tape.pinned.drop-update"),
+            "{labels:?}"
+        );
+        assert!(
+            labels.contains("machine.CasSpec.rule.pin.tape.pinned.some-to-none"),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.contains("machine.CasSpec.rule.gc_sweep.tape.pinned.drop-update"),
+            "identity tape update must not emit equivalent drop-update mutant: {labels:?}"
+        );
+        assert!(
+            labels.contains("fn.spec_pin_read.match-arm-1-to-0"),
+            "{labels:?}"
+        );
+        assert!(
+            labels.contains("fn.spec_pin_read.ctor-PinRead-Unpinned-to-Dangling"),
+            "{labels:?}"
+        );
+        let scope = MutationScope {
+            spec: BTreeSet::from([
+                (DeclNamespace::Machine, "CasSpec".to_owned()),
+                (DeclNamespace::Value, "spec_pin_read".to_owned()),
+            ]),
+            relation: BTreeSet::new(),
+            impl_decls: BTreeSet::new(),
+        };
+        let reports = run_scoped_mutation_kills(&core, &scope, 16);
+        let spec = &reports[&MutantOrigin::Spec];
+        assert!(spec.total >= 4, "{spec:?}");
+        assert_eq!(spec.killed, spec.total, "all CasSpec mutants must be killed: {spec:?}");
+    }
+
+    #[test]
+    fn match_arm_using_binder_via_eq_var_or_quantifier_is_not_portable() {
+        use crate::lang::core_ir::{
+            CoreTy, CovSite, Expr as CoreExpr, IntWidth, Pat as CorePat, QueryClause, VarId,
+        };
+
+        let src = "fn quant_arm(x: Option<List<U8>>) -> Bool { match x { Option::Some(xs) => (forall elem in xs. elem > 0), Option::None => true } }\ntest t { quant_arm(Option::Some([1])) }";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate quantifier arm");
+        let f = core.fns.iter().find(|f| f.name == "quant_arm").expect("quant_arm");
+        let mut edits = Vec::new();
+        collect_core_mutations(&core, &f.body, &mut edits, usize::MAX);
+        let tags: Vec<&str> = edits.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(!tags.contains(&"match-arm-1-to-0"), "quant_arm arm 0 uses xs: {tags:?}");
+        assert!(tags.contains(&"match-arm-0-to-1"), "quant_arm arm 1 is portable: {tags:?}");
+
+        let var = |id, name: &str| VarId { id, name_hint: name.to_owned() };
+        let (v, other) = (var(7, "v"), var(1, "other"));
+        let u8_ty = CoreTy::Int(IntWidth::U8);
+        let opt_ty = CoreTy::Option(Box::new(u8_ty.clone()));
+        let other_e = || Box::new(CoreExpr::Var(other.clone(), u8_ty.clone()));
+        let b_true = || CoreExpr::Bool(true, CoreTy::Bool);
+        let b_false = || CoreExpr::Bool(false, CoreTy::Bool);
+        let eq_cases = [
+            (
+                "is_pat",
+                CoreExpr::IsPat { expr: other_e(), pat: CorePat::EqVar(v.clone()), result_ty: CoreTy::Bool },
+            ),
+            (
+                "let_pat",
+                CoreExpr::Let {
+                    pat: CorePat::Tuple(Box::new(CorePat::Wild), Box::new(CorePat::EqVar(v.clone()))),
+                    ty: None,
+                    value: Box::new(CoreExpr::Tuple(
+                        Box::new(CoreExpr::Int(0, u8_ty.clone())),
+                        other_e(),
+                        CoreTy::Pair(Box::new(u8_ty.clone()), Box::new(u8_ty.clone())),
+                    )),
+                    body: Box::new(b_true()),
+                    result_ty: CoreTy::Bool,
+                },
+            ),
+            (
+                "match_pat",
+                CoreExpr::Match {
+                    scrutinee: other_e(),
+                    arms: vec![(CorePat::EqVar(v.clone()), b_true()), (CorePat::Wild, b_false())],
+                    result_ty: CoreTy::Bool,
+                    site: CovSite::UNASSIGNED,
+                },
+            ),
+            (
+                "temporal_requires_forall",
+                CoreExpr::TemporalMatch {
+                    trace: other_e(),
+                    s1: var(10, "s1"),
+                    mid: var(11, "mid"),
+                    s2: var(12, "s2"),
+                    clauses: vec![QueryClause::RequiresForall {
+                        var: var(13, "m"),
+                        list_id: v.clone(),
+                        pred: b_true(),
+                    }],
+                    then_br: Box::new(b_true()),
+                    else_br: Box::new(b_false()),
+                    result_ty: CoreTy::Bool,
+                },
+            ),
+        ];
+        let vars = BTreeSet::from([v.id]);
+        for (label, arm0_body) in eq_cases {
+            assert!(expr_uses_any_var(&arm0_body, &vars), "{label}: must detect binder");
+            let arm0_ref = arm0_body.clone();
+            let outer = CoreExpr::Match {
+                scrutinee: Box::new(CoreExpr::Var(other.clone(), opt_ty.clone())),
+                arms: vec![
+                    (CorePat::Some(Box::new(CorePat::Bind(v.clone()))), arm0_body),
+                    (CorePat::None, b_false()),
+                ],
+                result_ty: CoreTy::Bool,
+                site: CovSite::UNASSIGNED,
+            };
+            let mut outer_edits = Vec::new();
+            collect_core_mutations(&core, &outer, &mut outer_edits, usize::MAX);
+            assert!(
+                !outer_edits.iter().any(|(t, m)| {
+                    t == "match-arm-1-to-0"
+                        && matches!(m, CoreExpr::Match { arms, .. } if arms[1].1 == arm0_ref)
+                }),
+                "{label}: outer arm 0 must NOT be copied into arm 1"
+            );
         }
     }
 }

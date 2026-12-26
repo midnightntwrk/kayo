@@ -14,7 +14,7 @@ use kayo_cas_core::ContentDigest;
 use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::{AdmittedStates, ConstNatExpr};
+use crate::lang::ast::{AdmittedStates, ConstNatExpr, ObservationSelection};
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreCrashClause,
     CoreCrashRuleRef, CoreGenericArg, CoreGenericParam, CoreGrammar, CoreGrammarRule,
@@ -3150,7 +3150,13 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
     encode_generic_params(sink, generic_params, &ty_params);
     encode_type_expr(sink, impl_ty, &ty_params);
     encode_type_expr(sink, spec_ty, &ty_params);
-    encode_name_set(sink, observes, true);
+    match observes {
+        ObservationSelection::Default => sink.write_tag(0),
+        ObservationSelection::Explicit(names) => {
+            sink.write_tag(1);
+            encode_name_set(sink, names, true);
+        }
+    }
     encode_name_set(sink, allow_undef, false);
     if let Some(crash) = crash {
         encode_crash_clause(sink, crash);
@@ -3624,10 +3630,6 @@ fn encode_expr(
     renamer: &mut AlphaRenamer,
 ) {
     match expr {
-        Expr::Unconstrained(ty) => {
-            sink.write_tag(40);
-            encode_core_ty(sink, ty, ty_params);
-        }
         Expr::Unit(ty) => {
             sink.write_tag(1);
             encode_core_ty(sink, ty, ty_params);
@@ -4648,7 +4650,6 @@ fn collect_expr_deps(expr: &Expr, deps: &mut DepSink<'_>) {
     collect_core_ty_deps(expr.ty(), deps);
     match expr {
         Expr::Unit(_)
-        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)
@@ -4935,7 +4936,13 @@ fn syntax_rule_digest(nt: &CoreNonTerm, rule: &CoreGrammarRule) -> ContentDigest
     clippy::too_many_lines,
     reason = "covers all four hub-waiver families in one deterministic pass"
 )]
-pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -> String {
+pub fn hub_interface_digest_with_kayo_fmt(
+    program: &CoreProgram,
+    family: &str,
+    target: &str,
+    kayo_tables_digest: &[u8; 32],
+    kayo_fmt_policy_blake3: &str,
+) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"kayo-hub-interface-digest:v2\0");
     h.update(family.as_bytes());
@@ -5033,8 +5040,8 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
         }
         "fmt_2d" => {
             if program.grammars.is_empty() {
-                h.update(&crate::lang::fmt::kayo_lang_tables_digest());
-                h.update(crate::lang::fmt::fmt_policy_blake3().as_bytes());
+                h.update(kayo_tables_digest);
+                h.update(kayo_fmt_policy_blake3.as_bytes());
             } else {
                 for g in &program.grammars {
                     h.update(canon_core_grammar(g).as_bytes());
@@ -5045,7 +5052,7 @@ pub fn hub_interface_digest(program: &CoreProgram, family: &str, target: &str) -
         }
         "fmt_lr" => {
             if target == "kayo-lang" {
-                h.update(&crate::lang::fmt::kayo_lang_tables_digest());
+                h.update(kayo_tables_digest);
             } else if let Some(g) = program.grammars.iter().find(|g| g.name == target) {
                 h.update(canon_core_grammar(g).as_bytes());
             }
@@ -5780,7 +5787,10 @@ grammar G: GLex <-> Expr {
         ] {
             assert_ne!(syntax_rule_digest(nt, &edited), base, "{field}");
         }
-        assert!(hub_interface_digest(&core, "syntax_paths", "G::Expr").starts_with("blake3:"));
+        assert!(
+            hub_interface_digest_with_kayo_fmt(&core, "syntax_paths", "G::Expr", &[0; 32], "")
+                .starts_with("blake3:")
+        );
     }
 
     #[test]

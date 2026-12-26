@@ -1,0 +1,12 @@
+#run M #default () {
+f{}(a{}())
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(X:S{}), \and{S{}}(a{}(), \top{S{}}()))) [priority{}("x")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(P:S{}), \and{S{}}(a{}(), \top{S{}}()))) [priority{}("x")]
+endmodule []

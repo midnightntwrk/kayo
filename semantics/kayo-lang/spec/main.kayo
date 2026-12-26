@@ -77,7 +77,7 @@ pub fn check_kayo_elaboration(elab: Str, src: Str) -> Result<Str, Str> {
 
 // Declarations that the elaborations below use.
 fn elaboration_prelude() -> Str {
-    "struct Word<const N: Nat> { v: Int } enum Opt<T> { No, Yes(T) } fn id<T>(x: T) -> T { x } fn size<T>() -> Int { unconstrained<Int>() } fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { unconstrained<Word<2 * N + 1>>() } fn index<const N: Nat>() -> Int { unconstrained<Int>() } "
+    "struct Word<const N: Nat> { v: Int } enum Opt<T> { No, Yes(T) } fn id<T>(x: T) -> T { x } fn size<T>() -> Int { size::<T>() } fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } fn wide<const N: Nat >= 2>(w: Word<N>) -> Word<2 * N + 1> { wide::<N>(w) } fn index<const N: Nat>() -> Int { index::<N>() } "
 }
 
 // Outcome of `check_kayo_elaboration` with the prelude in both programs.

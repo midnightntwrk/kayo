@@ -2,47 +2,7 @@
 
 A four-package Lean 4.37 refinement chain checked by `lake comparator --paranoid` on six kernels.
 
-```toml
-[[stage]]
-id = 0
-package = "packages/crypto-spec"
-root = "CryptoSpec"
-role = "root constant-time spec"
-
-[[stage]]
-id = 1
-package = "packages/opt-ir"
-root = "OptIrPkg"
-role = "constant folding and dead-code elimination, allow_undef = { div_zero }"
-
-[[stage]]
-id = 2
-package = "packages/batched-rv"
-root = "BatchedRvPkg"
-role = "two-instruction batched emulator, allow_undef = {}"
-
-[[stage]]
-id = 3
-package = "packages/zk-air"
-root = "ZkAirPkg"
-role = "AIR trace verifier with a folded residual check"
-
-[[sidecar]]
-package = "packages/fri-sidecar"
-root = "FriSidecar"
-discharges = "ZkAirPkg.FriFoldingPremise"
-
-[[premise]]
-name = "CryptoSpec.HashROPremise"
-status = "assumed"
-form = "explicit hypothesis h_ro"
-witness = "CryptoSpec.hashRO_satisfiable"
-
-[[premise]]
-name = "ZkAirPkg.FriFoldingPremise"
-status = "proved"
-proof = "FriSidecar.fri_folding"
-```
+[kayo-chain.toml](kayo-chain.toml) lists the stages, sidecar and premises.
 
 ## Model boundary
 

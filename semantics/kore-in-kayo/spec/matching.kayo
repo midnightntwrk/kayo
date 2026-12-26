@@ -15,7 +15,8 @@ import values::{
 };
 import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
-import signature::{has, has_attr, lit_body};
+import signature::{has, has_attr, lit_body, simplification_attr};
+import pretty::{print_pat};
 import builtins_coll::{list_count, write_coll};
 import builtins_rangemap::{choice_unread, element_marked, range_equal, ranged};
 import builtins_token::{buffer_text};
@@ -82,7 +83,7 @@ fn bind_frame(env: Env, frame: KorePattern, t: KorePattern) -> Option<Env> {
 
 fn match_injection(edges: List<(KoreSort, KoreSort)>, f: Str, ss: List<KoreSort>, ps: List<KorePattern>, ts: List<KoreSort>, qs: List<KorePattern>) -> Option<(KorePattern, KorePattern)> {
     match (ss, ts, ps, qs) {
-        ([a, c], [b, d], [x], [y]) => if f == "inj" && c == d && is_subsort(edges, b, a) {
+        ([a, c], [b, d], [x], [y]) => if f == "inj" && c == d && is_subsort(edges, a, c) && is_subsort(edges, b, a) {
             Option::Some((x, KorePattern::App(KoreApp::App("inj", [b, a], [y]))))
         } else {
             Option::None
@@ -177,9 +178,129 @@ fn met_range(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     }
 }
 
+partial fn cc_find(parent: Map<Str, Str>, k: Str, limit: Int) -> Str {
+    if limit <= 0 {
+        k
+    } else {
+        match Map::get(parent, k) {
+            Option::Some(p) => if p == k {
+                k
+            } else {
+                cc_find(parent, p, limit - 1)
+            },
+            Option::None => k,
+        }
+    }
+}
+
+fn cc_union(parent: Map<Str, Str>, a: Str, b: Str) -> (Map<Str, Str>, Bool) {
+    let ra = cc_find(parent, a, 64);
+    let rb = cc_find(parent, b, 64);
+    if ra == rb {
+        (parent, false)
+    } else {
+        (Map::insert(parent, rb, ra), true)
+    }
+}
+
+partial fn cc_collect_apps(p: KorePattern, seen: Set<Str>, acc: List<(Str, Str, List<Str>)>) -> (Set<Str>, List<(Str, Str, List<Str>)>) {
+    match p {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => {
+            let (s1, a1) = List::fold(ps, (seen, acc), |(sn, ls), x| cc_collect_apps(x, sn, ls));
+            let k = print_pat(p);
+            if ps == [] || Set::contains(s1, k) {
+                (s1, a1)
+            } else {
+                (Set::insert(s1, k), List::push(a1, (k, head_key(f, fs), List::map(ps, |x| print_pat(x)))))
+            }
+        },
+        _ => (seen, acc),
+    }
+}
+
+partial fn cc_close(parent: Map<Str, Str>, apps: List<(Str, Str, List<Str>)>, rounds: Int) -> Map<Str, Str> {
+    if rounds <= 0 {
+        parent
+    } else {
+        let (p2, _, moved) = List::fold(apps, (parent, Map::empty(), false), |(par, sigs, chg), (k, hk, args)| {
+            let sig = List::fold(args, hk, |acc, a| acc ++ "|" ++ cc_find(par, a, 64));
+            match Map::get(sigs, sig) {
+                Option::Some(other) => {
+                    let (par2, did) = cc_union(par, k, other);
+                    (par2, sigs, chg || did)
+                },
+                Option::None => (par, Map::insert(sigs, sig, k), chg),
+            }
+        });
+        if moved {
+            cc_close(p2, apps, rounds - 1)
+        } else {
+            p2
+        }
+    }
+}
+
+fn direct_univ_eq_side(l: KorePattern, r: KorePattern, a: KorePattern, b: KorePattern) -> Bool {
+    !has_vars(r) && r == b && match l {
+        KorePattern::App(KoreApp::App(f, fs, [KorePattern::ElemVar(_)])) => match a {
+            KorePattern::App(KoreApp::App(g, gs, [arg])) => f == g && fs == gs && arg == b,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn both_ctor_heads(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
+    match (p, t) {
+        (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => f != g && Set::contains(th.ctors, f) && Set::contains(th.ctors, g),
+        _ => false,
+    }
+}
+
+fn ground_cc_equal(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
+    if !th.equated_on || has_vars(p) || has_vars(t) || both_ctor_heads(th, p, t) {
+        false
+    } else {
+        let univ = List::fold(th.sentences, false, |acc, s| acc || match s {
+            KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => !simplification_attr(attrs) && (direct_univ_eq_side(l, r, p, t) || direct_univ_eq_side(l, r, t, p) || direct_univ_eq_side(r, l, p, t) || direct_univ_eq_side(r, l, t, p)),
+            _ => false,
+        });
+        if univ {
+            true
+        } else {
+            let pairs = List::filter_map(th.sentences, |s| match s {
+                KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => if !simplification_attr(attrs) && !has_vars(l) && !has_vars(r) {
+                    Option::Some((l, r))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            });
+            if pairs == [] {
+                false
+            } else {
+                let init = List::fold(pairs, Map::empty(), |par, (l, r)| {
+                    let (par2, _) = cc_union(par, print_pat(l), print_pat(r));
+                    par2
+                });
+                let (s0, a0) = cc_collect_apps(p, Set::empty(), []);
+                let (s1, a1) = cc_collect_apps(t, s0, a0);
+                let (_, apps) = List::fold(pairs, (s1, a1), |(sn, ls), (l, r)| {
+                    let (sn2, ls2) = cc_collect_apps(l, sn, ls);
+                    cc_collect_apps(r, sn2, ls2)
+                });
+                let closed = cc_close(init, apps, U64::to_int(List::len(apps)) + 1);
+                cc_find(closed, print_pat(p), 64) == cc_find(closed, print_pat(t), 64)
+            }
+        }
+    }
+}
+
 fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     if apart(th, p, t) || hooks_part(th, p, t) {
         none_matched()
+    } else if ground_cc_equal(th, p, t) {
+        Matches::Envs([env])
     } else if ranged(th, p, t) && !has_vars(p) {
         met_range(th, env, p, t)
     } else {

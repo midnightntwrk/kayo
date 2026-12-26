@@ -2,34 +2,35 @@
 //! Wasm 3.0 WebAssembly Component implementation of the IDE semantic provider contract
 //! (`kayo:ide-provider@0.1.0`).
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::sync::{Arc, OnceLock};
 #[cfg(feature = "wasm-hooks")]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "wasm-hooks")]
 use std::borrow::Cow;
 #[cfg(feature = "wasm-hooks")]
-use std::collections::{BTreeSet, VecDeque};
-#[cfg(feature = "wasm-hooks")]
-use std::fmt::Write as _;
+use std::collections::VecDeque;
 #[cfg(feature = "wasm-hooks")]
 use std::fs;
 #[cfg(feature = "wasm-hooks")]
 use std::path::{Path, PathBuf};
 #[cfg(feature = "wasm-hooks")]
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex};
 #[cfg(feature = "wasm-hooks")]
 use std::time::Duration;
 
-use kayo_lang_core::lang::core_ir::CoreProgram;
+use kayo_lang_core::lang::core_ir::{
+    CoreMachine, CoreProgram, FieldDecl, TypeExpr, VariantDecl, VariantKind,
+};
 #[cfg(feature = "wasm-hooks")]
 use kayo_lang_core::lang::core_ir::{
-    BuiltinOp, CalleeTarget, CoreGrammar, CoreMachine, CoreTy, DeclNamespace, Expr, FieldDecl,
-    IntWidth, LawBody, Param, Pat, TypeExpr, VariantDecl, VariantKind, WhereClause,
+    BuiltinOp, CalleeTarget, CoreGrammar, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Param,
+    Pat, WhereClause,
 };
-use kayo_lang_core::lang::ide::IdeHover;
-use kayo_lang_core::lang::ide_contract::{
+use kayo_lang_eval::lang::ide::IdeHover;
+use kayo_lang_eval::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeProviderError, IdeSemanticOutput, IdeSemanticProvider,
 };
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
@@ -46,21 +47,22 @@ use serde_json::Value as JsonValue;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::ide_wit::IDE_PROVIDER_WIT;
 #[cfg(feature = "wasm-hooks")]
-use kayo_hooks::wasm_component::is_epoch_interrupted;
+use kayo_hooks::wasm_component::{WasmEpochHandle, is_epoch_interrupted};
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{
     ComponentVal, DEFAULT_MAX_MEMORY_BYTES, GuestPoolConfig, HookError, WasmComponentDispatcher,
     WasmProfile,
 };
 
+use super::backend::native::types::bare_ident;
 #[cfg(feature = "wasm-hooks")]
-use super::backend::native::types::{bare_ident, prefixed_ident};
+use super::backend::native::types::prefixed_ident;
 #[cfg(feature = "wasm-hooks")]
 use super::backend::native::{emit_json_runner_lib, native_types, pass_owned_args};
 #[cfg(feature = "wasm-hooks")]
 use super::compare::validate_native_lib;
 #[cfg(feature = "wasm-hooks")]
-use super::native_runner::{FLOAT, RUNTIME, rustc_version};
+use super::native_runner::{FLOAT, RUNTIME, U256, rustc_version};
 
 /// Default deterministic Wasmtime fuel ceiling per IDE provider invocation.
 pub const DEFAULT_IDE_WASM_FUEL_PER_CALL: u64 = 1_000_000_000;
@@ -713,18 +715,18 @@ impl IdeSemanticProvider for WasmComponentIdeProvider {
             .map_err(|e| IdeProviderError::SpecError(format!("wasm sandbox unavailable: {e}")))?;
         check_cancel(cancel, expected_gen)?;
         let args = match shape {
-            HoverShape::FilesOffset(_) => {
+            HoverShape::FilesOffset => {
                 vec![docs_to_json(docs), uri.into(), byte_offset.into()]
             }
-            HoverShape::FilesLineCol(..) => {
+            HoverShape::FilesLineCol => {
                 vec![docs_to_json(docs), uri.into(), line.into(), col.into()]
             }
-            HoverShape::TextOffset(_) => vec![text.as_str().into(), byte_offset.into()],
-            HoverShape::TextLineCol(..) => vec![text.as_str().into(), line.into(), col.into()],
-            HoverShape::UriTextOffset(_) => {
+            HoverShape::TextOffset => vec![text.as_str().into(), byte_offset.into()],
+            HoverShape::TextLineCol => vec![text.as_str().into(), line.into(), col.into()],
+            HoverShape::UriTextOffset => {
                 vec![uri.into(), text.as_str().into(), byte_offset.into()]
             }
-            HoverShape::UriTextLineCol(..) => {
+            HoverShape::UriTextLineCol => {
                 vec![uri.into(), text.as_str().into(), line.into(), col.into()]
             }
         };
@@ -845,20 +847,172 @@ fn encode_query_envelope(
 }
 
 #[cfg(feature = "wasm-hooks")]
-struct WatcherGuard {
-    done: Arc<(Mutex<bool>, Condvar)>,
-    handle: Option<std::thread::JoinHandle<()>>,
+#[cfg(feature = "wasm-hooks")]
+enum EpochTarget {
+    Wasm(WasmEpochHandle),
+    #[cfg(test)]
+    Counter(Arc<AtomicU64>),
 }
 
 #[cfg(feature = "wasm-hooks")]
-impl Drop for WatcherGuard {
-    fn drop(&mut self) {
-        if let Ok(mut finished) = self.done.0.lock() {
-            *finished = true;
-            self.done.1.notify_one();
+impl EpochTarget {
+    fn increment_epoch(&self) {
+        match self {
+            Self::Wasm(handle) => handle.increment_epoch(),
+            #[cfg(test)]
+            Self::Counter(counter) => {
+                counter.fetch_add(1, Ordering::AcqRel);
+            }
         }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct ActiveCancelWatch {
+    id: u64,
+    cancel: CancelToken,
+    expected_gen: u64,
+    cancel_flag: Arc<AtomicBool>,
+    target: EpochTarget,
+}
+
+#[cfg(feature = "wasm-hooks")]
+#[derive(Default)]
+struct WatcherState {
+    next_id: u64,
+    watches: Vec<ActiveCancelWatch>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct SharedEpochWatcher {
+    state: Arc<(Mutex<WatcherState>, Condvar)>,
+    #[cfg(test)]
+    thread_id: Arc<OnceLock<std::thread::ThreadId>>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+impl SharedEpochWatcher {
+    fn global() -> Result<&'static Self, String> {
+        static WATCHER: OnceLock<Result<SharedEpochWatcher, String>> = OnceLock::new();
+        WATCHER
+            .get_or_init(|| {
+                let state = Arc::new((Mutex::new(WatcherState::default()), Condvar::new()));
+                let state_bg = Arc::clone(&state);
+                #[cfg(test)]
+                let thread_id = Arc::new(OnceLock::new());
+                #[cfg(test)]
+                let thread_id_bg = Arc::clone(&thread_id);
+                std::thread::Builder::new()
+                    .name("kayo-wasm-epoch".to_owned())
+                    .spawn(move || {
+                        #[cfg(test)]
+                        let _ = thread_id_bg.set(std::thread::current().id());
+                        let (lock, cvar) = &*state_bg;
+                        let mut triggered = Vec::new();
+                        loop {
+                            triggered.clear();
+                            {
+                                let Ok(mut guard) = lock.lock() else {
+                                    return;
+                                };
+                                while guard.watches.is_empty() {
+                                    let Ok(next) = cvar.wait(guard) else {
+                                        return;
+                                    };
+                                    guard = next;
+                                }
+                                for watch in &guard.watches {
+                                    if watch.cancel.is_cancelled()
+                                        || watch.cancel.is_stale(watch.expected_gen)
+                                    {
+                                        watch.cancel_flag.store(true, Ordering::Release);
+                                        triggered.push(match &watch.target {
+                                            EpochTarget::Wasm(handle) => {
+                                                EpochTarget::Wasm(handle.clone())
+                                            }
+                                            #[cfg(test)]
+                                            EpochTarget::Counter(counter) => {
+                                                EpochTarget::Counter(Arc::clone(counter))
+                                            }
+                                        });
+                                    }
+                                }
+                                if triggered.is_empty() {
+                                    let Ok((_guard, _)) =
+                                        cvar.wait_timeout(guard, Duration::from_millis(1))
+                                    else {
+                                        return;
+                                    };
+                                    continue;
+                                }
+                            }
+                            for target in &triggered {
+                                target.increment_epoch();
+                            }
+                            let Ok(guard) = lock.lock() else {
+                                return;
+                            };
+                            if !guard.watches.is_empty() {
+                                let Ok((_guard, _)) =
+                                    cvar.wait_timeout(guard, Duration::from_millis(1))
+                                else {
+                                    return;
+                                };
+                            }
+                        }
+                    })
+                    .map_err(|e| format!("failed to spawn shared wasm epoch watcher thread: {e}"))?;
+                Ok(Self {
+                    state,
+                    #[cfg(test)]
+                    thread_id,
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn register(
+        &'static self,
+        cancel: CancelToken,
+        expected_gen: u64,
+        cancel_flag: Arc<AtomicBool>,
+        target: EpochTarget,
+    ) -> Result<WatchGuard, String> {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "shared wasm epoch watcher mutex poisoned".to_owned())?;
+        let id = guard.next_id;
+        guard.next_id = guard.next_id.wrapping_add(1);
+        let was_empty = guard.watches.is_empty();
+        guard.watches.push(ActiveCancelWatch {
+            id,
+            cancel,
+            expected_gen,
+            cancel_flag,
+            target,
+        });
+        if was_empty {
+            cvar.notify_one();
+        }
+        drop(guard);
+        Ok(WatchGuard { watcher: self, id })
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct WatchGuard {
+    watcher: &'static SharedEpochWatcher,
+    id: u64,
+}
+
+#[cfg(feature = "wasm-hooks")]
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        let (lock, _cvar) = &*self.watcher.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.watches.retain(|w| w.id != self.id);
         }
     }
 }
@@ -876,36 +1030,15 @@ fn invoke_with_cancel_bridge(
     check_cancel(cancel, expected_gen)?;
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let cancel_flag_bg = Arc::clone(&cancel_flag);
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let done_bg = Arc::clone(&done);
-    let cancel_bg = cancel.clone();
-    let epoch_handle = dispatcher.epoch_handle();
-    let watcher = std::thread::Builder::new()
-        .name("kayo-wasm-epoch".to_owned())
-        .spawn(move || {
-            let (lock, cvar) = &*done_bg;
-            let Ok(mut finished) = lock.lock() else {
-                return;
-            };
-            while !*finished {
-                if cancel_bg.is_cancelled() || cancel_bg.is_stale(expected_gen) {
-                    cancel_flag_bg.store(true, Ordering::Release);
-                    epoch_handle.increment_epoch();
-                }
-                let Ok((guard, _)) = cvar.wait_timeout(finished, Duration::from_millis(1)) else {
-                    break;
-                };
-                finished = guard;
-            }
-        })
-        .map_err(|e| {
-            IdeProviderError::SpecError(format!("failed to spawn wasm epoch watcher thread: {e}"))
-        })?;
-    let watcher_guard = WatcherGuard {
-        done,
-        handle: Some(watcher),
-    };
+    let watcher = SharedEpochWatcher::global().map_err(IdeProviderError::SpecError)?;
+    let watcher_guard = watcher
+        .register(
+            cancel.clone(),
+            expected_gen,
+            Arc::clone(&cancel_flag),
+            EpochTarget::Wasm(dispatcher.epoch_handle()),
+        )
+        .map_err(IdeProviderError::SpecError)?;
 
     let call_res = dispatcher.call_interface_func_cancellable(
         IDE_PROVIDER_INTERFACE,
@@ -1044,18 +1177,21 @@ fn dispatcher_cache_insert(
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn ide_wasm_cache_root() -> PathBuf {
-    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
-    kayo_process::env_config::xdg_cache_home()
-        .map(PathBuf::from)
-        .and_then(absolute)
-        .map(|cache| cache.join("kayo").join("ide-wasm"))
-        .or_else(|| {
-            std::env::home_dir()
-                .and_then(absolute)
-                .map(|home| home.join(".cache").join("kayo").join("ide-wasm"))
-        })
-        .unwrap_or_else(|| std::env::temp_dir().join("kayo-ide-wasm"))
+fn ide_wasm_cache_root() -> Result<PathBuf, String> {
+    if let Some(root) = kayo_cas_core::fs::CacheRoot::user_default() {
+        return Ok(root.ide_wasm());
+    }
+    static FALLBACK: std::sync::OnceLock<Result<tempfile::TempDir, String>> =
+        std::sync::OnceLock::new();
+    let dir = FALLBACK.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("kayo-ide-wasm-")
+            .tempdir()
+            .map_err(|e| format!("create private ide-wasm temp dir: {e}"))
+    });
+    dir.as_ref()
+        .map(|d| d.path().to_path_buf())
+        .map_err(Clone::clone)
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -1067,6 +1203,7 @@ fn toolchain_cache_key(rustc_ver: &str) -> String {
         "wit-bindgen=0.57.1",
         RUNTIME,
         FLOAT,
+        U256,
     ] {
         kayo_cas_core::update_len_prefixed(&mut hasher, part.as_bytes());
     }
@@ -1074,13 +1211,14 @@ fn toolchain_cache_key(rustc_ver: &str) -> String {
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn component_cache_key(lib_rs: &str, shim_rs: &str, rustc_ver: &str) -> [u8; 32] {
+pub(crate) fn component_cache_key(lib_rs: &str, shim_rs: &str, rustc_ver: &str) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     kayo_cas_core::update_len_prefixed(&mut hasher, b"kayo-ide-wasm-component/3");
     kayo_cas_core::update_len_prefixed(&mut hasher, lib_rs.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, shim_rs.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, RUNTIME.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, FLOAT.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, U256.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, IDE_PROVIDER_WIT.as_bytes());
     kayo_cas_core::update_len_prefixed(
         &mut hasher,
@@ -1193,6 +1331,8 @@ fn build_wasm_toolchain_stub(
         .map_err(|e| format!("write rt lib.rs: {e}"))?;
     fs::write(rt_src_dir.join("float.rs"), FLOAT)
         .map_err(|e| format!("write rt float.rs: {e}"))?;
+    fs::write(rt_src_dir.join("u256.rs"), U256)
+        .map_err(|e| format!("write rt u256.rs: {e}"))?;
 
     let stub_cargo = "[package]\n\
         name = \"kayo-ide-wasm-deps-stub\"\n\
@@ -1266,7 +1406,7 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
     }
 
     let rustc = kayo_process::tools::resolved_rustc().ok_or("rustc not found")?;
-    let tc_root = ide_wasm_cache_root().join("toolchain");
+    let tc_root = ide_wasm_cache_root()?.join("toolchain");
     fs::create_dir_all(&tc_root).map_err(|e| format!("create toolchain cache dir: {e}"))?;
     let tc_key = toolchain_cache_key(&rustc.version_verbose);
     let tc_dir = tc_root.join(&tc_key);
@@ -1313,15 +1453,11 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
                 target_deps_dir.display()
             ));
         }
-        let ready_tmp = tc_dir.join(format!(".READY.tmp.{}", std::process::id()));
-        if let Err(e) = fs::write(&ready_tmp, b"ok\n") {
-            let _ = fs::remove_file(&ready_tmp);
-            return Err(format!("write READY temp marker: {e}"));
-        }
-        if let Err(e) = fs::rename(&ready_tmp, &ready_marker) {
-            let _ = fs::remove_file(&ready_tmp);
-            return Err(format!("publish READY marker: {e}"));
-        }
+        kayo_cas_core::fs::atomic_replace(
+            kayo_cas_core::fs::ReplaceSpec::new(&ready_marker),
+            b"ok\n",
+        )
+        .map_err(|e| format!("publish READY marker: {e}"))?;
     }
 
     let kayo_native_rt_rlib = find_prefixed_rlib(&target_deps_dir, "kayo_native_rt")
@@ -1347,7 +1483,7 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
 #[cfg(feature = "wasm-hooks")]
 fn prepare_wasm_sources(
     core: &CoreProgram,
-    ide: &IdeManifestSpec,
+    _ide: &IdeManifestSpec,
 ) -> Result<(String, String), String> {
     let sliced = slice_pure_for_native(core)?;
     let program = sliced.executable().map_err(|e| e.to_string())?;
@@ -1357,7 +1493,7 @@ fn prepare_wasm_sources(
         .map_err(|e| e.to_string())?;
     let lib_rs = emit_json_runner_lib(program);
     validate_native_lib(program, &lib_rs).map_err(|e| format!("{e:?}"))?;
-    let shim_rs = emit_ide_component_shim(program, ide);
+    let shim_rs = emit_ide_component_shim(program);
     Ok((lib_rs, shim_rs))
 }
 
@@ -1473,14 +1609,14 @@ fn build_or_load_component_bytes(
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn build_or_load_component_bytes_with_sources(
+pub(crate) fn build_or_load_component_bytes_with_sources(
     cache_key: [u8; 32],
     lib_rs: &str,
     shim_rs: &str,
 ) -> Result<Vec<u8>, String> {
     let hex_key = blake3::Hash::from_bytes(cache_key).to_hex().to_string();
 
-    let comp_dir = ide_wasm_cache_root().join("components");
+    let comp_dir = ide_wasm_cache_root()?.join("components");
     let cached_wasm = comp_dir.join(format!("{hex_key}.wasm"));
     if cached_wasm.is_file()
         && let Ok(bytes) = fs::read(&cached_wasm)
@@ -1510,13 +1646,11 @@ fn build_or_load_component_bytes_with_sources(
     let component_bytes = compile_wasm_component_in_dir(&tc, tmp.path(), lib_rs, shim_rs)?;
 
     // Step 2d: atomically publish `.wasm` component bytes to disk cache.
-    let staged = tmp.path().join("component.wasm");
-    fs::write(&staged, &component_bytes).map_err(|e| format!("write staged component: {e}"))?;
-    if let Err(err) = fs::rename(&staged, &cached_wasm)
-        && !cached_wasm.is_file()
-    {
-        return Err(format!("publish cached wasm component: {err}"));
-    }
+    kayo_cas_core::fs::atomic_replace(
+        kayo_cas_core::fs::ReplaceSpec::new(&cached_wasm),
+        &component_bytes,
+    )
+    .map_err(|e| format!("publish cached wasm component: {e}"))?;
 
     drop(lock_file);
     let _ = tc.rustc_version;
@@ -1563,11 +1697,7 @@ fn load_or_build_dispatcher(
 // ============================================================================
 
 #[cfg(feature = "wasm-hooks")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "emits complete self-contained std WIT component adapter crate"
-)]
-fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String {
+fn emit_ide_component_shim(core: &CoreProgram) -> String {
     let types = native_types(core);
     let mut out = String::with_capacity(16 * 1024);
 
@@ -1582,12 +1712,10 @@ fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String 
         "wit_bindgen::generate!({{\n    inline: {IDE_PROVIDER_WIT:?},\n    world: \"ide-provider\",\n}});\n"
     );
     out.push_str(
-        "use exports::kayo::ide_provider::provider::{\n\
-         \x20   ByteSpan, Diag, DocInput, Guest, Hover, RelatedInfo, SemanticOutput, SymRef, Symbol,\n\
-         };\n\n",
+        "use exports::kayo::ide_provider::provider::{DocInput, Guest};\n\n",
     );
 
-    out.push_str(SHIM_JSON_AND_PROJECTOR_PRELUDE);
+    out.push_str(SHIM_ARG_DECODER_PRELUDE);
 
     // Emit Decode impls for all entry-compatible functions and queries.
     let fn_entries: Vec<_> = core
@@ -1653,107 +1781,8 @@ fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String 
     }
     out.push_str("        _ => None,\n    }\n}\n\n");
 
-    let diag_hook = ide.diag.as_deref().and_then(|n| resolve_hook(core, n));
-    let sym_hook = ide.symbols.as_deref().and_then(|n| resolve_hook(core, n));
-    let ref_hook = ide.refs.as_deref().and_then(|n| resolve_hook(core, n));
-    let hover_hook = ide.hover.as_deref().and_then(|n| resolve_hook(core, n));
-
     out.push_str("struct KayoIdeProviderComponent;\n\n");
     out.push_str("impl Guest for KayoIdeProviderComponent {\n");
-
-    // `analyze`
-    out.push_str(
-        "    fn analyze(docs: Vec<DocInput>, hook_mask: u8) -> Result<SemanticOutput, String> {\n",
-    );
-    out.push_str("        let hooks = spec::__KayoHooks::__evaluation();\n");
-    out.push_str("        let mut diagnostics: Vec<Diag> = Vec::new();\n");
-    out.push_str("        let mut symbols: Vec<Symbol> = Vec::new();\n");
-    out.push_str("        let mut refs: Vec<SymRef> = Vec::new();\n");
-    if let Some(h) = &diag_hook {
-        out.push_str("        if (hook_mask & 1) != 0 {\n");
-        emit_analyze_hook_call(&mut out, core, &types, h, "diagnostics", "project_diags");
-        out.push_str("        }\n");
-    }
-    if let Some(h) = &sym_hook {
-        out.push_str("        if (hook_mask & 2) != 0 {\n");
-        emit_analyze_hook_call(&mut out, core, &types, h, "symbols", "project_symbols");
-        out.push_str("        }\n");
-    }
-    if let Some(h) = &ref_hook {
-        out.push_str("        if (hook_mask & 4) != 0 {\n");
-        emit_analyze_hook_call(&mut out, core, &types, h, "refs", "project_refs");
-        out.push_str("        }\n");
-    }
-    out.push_str(
-        "        Ok(SemanticOutput {\n\
-         \x20           diagnostics,\n\
-         \x20           symbols,\n\
-         \x20           refs,\n\
-         \x20           interface_digests: Vec::new(),\n\
-         \x20       })\n\
-         \x20   }\n\n",
-    );
-
-    // `hover_at`
-    out.push_str(
-        "    fn hover_at(docs: Vec<DocInput>, uri: String, byte_offset: u32) -> Result<Option<Hover>, String> {\n",
-    );
-    if let Some(h) = &hover_hook
-        && let Some(shape) = classify_hover_shape(h)
-    {
-        out.push_str("        let hooks = spec::__KayoHooks::__evaluation();\n");
-        out.push_str("        let Some(doc) = docs.iter().find(|d| d.uri == uri) else {\n");
-        out.push_str("            return Ok(None);\n");
-        out.push_str("        };\n");
-        out.push_str("        let text = doc.text.clone();\n");
-        out.push_str("        let (line, col) = line_col_at(&text, byte_offset as usize);\n");
-        let mut arg_exprs: Vec<String> = match shape {
-            HoverShape::FilesOffset(ty) => vec![
-                "docs.iter().map(|d| (d.uri.clone(), d.text.clone())).collect::<Vec<(String, String)>>()".to_owned(),
-                "uri.clone()".to_owned(),
-                emit_int_expr("u64::from(byte_offset)", &ty),
-            ],
-            HoverShape::FilesLineCol(t1, t2) => vec![
-                "docs.iter().map(|d| (d.uri.clone(), d.text.clone())).collect::<Vec<(String, String)>>()".to_owned(),
-                "uri.clone()".to_owned(),
-                emit_int_expr("line", &t1),
-                emit_int_expr("col", &t2),
-            ],
-            HoverShape::TextOffset(ty) => vec![
-                "text.clone()".to_owned(),
-                emit_int_expr("u64::from(byte_offset)", &ty),
-            ],
-            HoverShape::TextLineCol(t1, t2) => vec![
-                "text.clone()".to_owned(),
-                emit_int_expr("line", &t1),
-                emit_int_expr("col", &t2),
-            ],
-            HoverShape::UriTextOffset(ty) => vec![
-                "uri.clone()".to_owned(),
-                "text.clone()".to_owned(),
-                emit_int_expr("u64::from(byte_offset)", &ty),
-            ],
-            HoverShape::UriTextLineCol(t1, t2) => vec![
-                "uri.clone()".to_owned(),
-                "text.clone()".to_owned(),
-                emit_int_expr("line", &t1),
-                emit_int_expr("col", &t2),
-            ],
-        };
-        let call = format_spec_hook_call(core, &types, h, &mut arg_exprs);
-        let _ = writeln!(
-            out,
-            "        let val = ({call}).map_err(|code| hooks.__format_err(code))?;"
-        );
-        out.push_str("        let mut raw = String::new();\n");
-        out.push_str("        val.kayo_json(&mut raw);\n");
-        out.push_str("        let jv = parse_jval(&raw).ok_or_else(|| String::from(\"invalid JSON from hover hook\"))?;\n");
-        out.push_str("        Ok(project_hover(&jv, &docs, Some(uri.as_str())))\n");
-    } else {
-        out.push_str("        let _ = (docs, uri, byte_offset);\n");
-        out.push_str("        Ok(None)\n");
-    }
-    out.push_str("    }\n\n");
 
     // `eval_query`
     out.push_str(
@@ -1768,229 +1797,14 @@ fn emit_ide_component_shim(core: &CoreProgram, ide: &IdeManifestSpec) -> String 
          \x20       };\n\
          \x20       let res = dispatch_eval(name, rest, &hooks).ok_or_else(|| format!(\"unsupported query `{name}`\"))?;\n\
          \x20       res.map_err(|code| hooks.__format_err(code))\n\
-         \x20   }\n",
+         \x20   }\n\
+         }\n\nexport!(KayoIdeProviderComponent);\n",
     );
-    out.push_str("}\n\nexport!(KayoIdeProviderComponent);\n");
     out
 }
 
-#[cfg(feature = "wasm-hooks")]
-fn format_spec_hook_call(
-    core: &CoreProgram,
-    types: &super::backend::native::types::TypeCtx,
-    hook: &ResolvedHook,
-    arg_exprs: &mut Vec<String>,
-) -> String {
-    match &hook.kind {
-        HookKind::Query => {
-            arg_exprs.push("&hooks".to_owned());
-            format!(
-                "spec::{}({})",
-                prefixed_ident("__kayo_query_", &hook.canonical_name),
-                arg_exprs.join(", ")
-            )
-        }
-        HookKind::Fn => {
-            pass_owned_args(types, &hook.canonical_name, arg_exprs);
-            arg_exprs.push("&hooks".to_owned());
-            if core
-                .fns
-                .iter()
-                .find(|f| f.name == hook.canonical_name)
-                .is_some_and(|f| f.decreases.is_some())
-            {
-                arg_exprs.push("None".to_owned());
-            }
-            format!(
-                "spec::{}({})",
-                prefixed_ident("__kayo_fn_", &hook.canonical_name),
-                arg_exprs.join(", ")
-            )
-        }
-        HookKind::MachineRule { .. } => {
-            format!(
-                "Err(spec::KayoErr::Refused({:?}))",
-                format!("unsupported machine rule hook `{}`", hook.canonical_name)
-            )
-        }
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn emit_analyze_hook_call(
-    out: &mut String,
-    core: &CoreProgram,
-    types: &super::backend::native::types::TypeCtx,
-    hook: &ResolvedHook,
-    target_vec: &str,
-    projector: &str,
-) {
-    let mode = classify_analyze_input_for(hook, |_| false, |_| false);
-    let err_msg = format!("invalid JSON from analyze hook `{}`", hook.canonical_name);
-    match mode {
-        AnalyzeInputMode::FilesList => {
-            out.push_str("        {\n");
-            out.push_str(
-                "            let files: Vec<(String, String)> = docs.iter().map(|d| (d.uri.clone(), d.text.clone())).collect();\n",
-            );
-            let mut args = vec!["files".to_owned()];
-            let call = format_spec_hook_call(core, types, hook, &mut args);
-            let _ = writeln!(
-                out,
-                "            let val = ({call}).map_err(|code| hooks.__format_err(code))?;"
-            );
-            out.push_str("            let mut raw = String::new();\n");
-            out.push_str("            val.kayo_json(&mut raw);\n");
-            let _ = writeln!(
-                out,
-                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
-            );
-            let _ = writeln!(
-                out,
-                "            {target_vec}.extend({projector}(&jv, &docs, None)?);"
-            );
-            out.push_str("        }\n");
-        }
-        AnalyzeInputMode::DocText => {
-            out.push_str("        for doc in &docs {\n");
-            let mut args = vec!["doc.text.clone()".to_owned()];
-            let call = format_spec_hook_call(core, types, hook, &mut args);
-            let _ = writeln!(
-                out,
-                "            let val = ({call}).map_err(|code| hooks.__format_err(code))?;"
-            );
-            out.push_str("            let mut raw = String::new();\n");
-            out.push_str("            val.kayo_json(&mut raw);\n");
-            let _ = writeln!(
-                out,
-                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
-            );
-            let _ = writeln!(
-                out,
-                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str()))?);"
-            );
-            out.push_str("        }\n");
-        }
-        AnalyzeInputMode::UriAndText => {
-            out.push_str("        for doc in &docs {\n");
-            let mut args = vec!["doc.uri.clone()".to_owned(), "doc.text.clone()".to_owned()];
-            let call = format_spec_hook_call(core, types, hook, &mut args);
-            let _ = writeln!(
-                out,
-                "            let val = ({call}).map_err(|code| hooks.__format_err(code))?;"
-            );
-            out.push_str("            let mut raw = String::new();\n");
-            out.push_str("            val.kayo_json(&mut raw);\n");
-            let _ = writeln!(
-                out,
-                "            let jv = parse_jval(&raw).ok_or_else(|| String::from({err_msg:?}))?;"
-            );
-            let _ = writeln!(
-                out,
-                "            {target_vec}.extend({projector}(&jv, &docs, Some(doc.uri.as_str()))?);"
-            );
-            out.push_str("        }\n");
-        }
-        AnalyzeInputMode::GrammarAst
-        | AnalyzeInputMode::GrammarCst
-        | AnalyzeInputMode::Unsupported => {}
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-fn emit_int_expr(u64_expr: &str, ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::U8 => format!("({u64_expr} as u8)"),
-        TypeExpr::U16 => format!("({u64_expr} as u16)"),
-        TypeExpr::U32 => format!("({u64_expr} as u32)"),
-        TypeExpr::I64 => format!("({u64_expr} as i64)"),
-        TypeExpr::Int => format!("spec::KayoInt::from({u64_expr})"),
-        TypeExpr::U256 => format!("spec::KayoU256::from_u64({u64_expr})"),
-        _ => u64_expr.to_owned(),
-    }
-}
-
-#[cfg(feature = "wasm-hooks")]
-const SHIM_JSON_AND_PROJECTOR_PRELUDE: &str = r#"
-fn line_col_at(src: &str, byte_offset: usize) -> (u64, u64) {
-    let clamped = byte_offset.min(src.len());
-    let mut line: u64 = 1;
-    let mut col: u64 = 1;
-    for (idx, ch) in src.char_indices() {
-        if idx >= clamped {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
-}
-
-// --- Lightweight RFC 8259 JSON parser for KayoJson structural projection ---
-
-#[derive(Debug, Clone)]
-enum JVal {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Uint(u64),
-    Float(f64),
-    Str(String),
-    Arr(Vec<JVal>),
-    Obj(Vec<(String, JVal)>),
-}
-
-impl JVal {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    fn as_u32(&self) -> Option<u32> {
-        match self {
-            Self::Uint(u) => u32::try_from(*u).ok(),
-            Self::Int(i) => u32::try_from(*i).ok(),
-            _ => None,
-        }
-    }
-
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Uint(u) => Some(*u),
-            Self::Int(i) => u64::try_from(*i).ok(),
-            _ => None,
-        }
-    }
-
-    fn as_offset(&self) -> Option<u32> {
-        self.as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-    }
-
-    fn as_obj(&self) -> Option<&[(String, JVal)]> {
-        match self {
-            Self::Obj(fs) => Some(fs.as_slice()),
-            _ => None,
-        }
-    }
-
-    fn as_arr(&self) -> Option<&[JVal]> {
-        match self {
-            Self::Arr(xs) => Some(xs.as_slice()),
-            _ => None,
-        }
-    }
-}
-
-fn obj_get<'a>(obj: &'a [(String, JVal)], key: &str) -> Option<&'a JVal> {
-    obj.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-}
-
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
+pub(crate) const SHIM_ARG_DECODER_PRELUDE: &str = r#"
 const JSON_WS: [char; 4] = [' ', '\t', '\r', '\n'];
 
 fn j_hex(input: &mut &str) -> Option<u16> {
@@ -2042,402 +1856,6 @@ fn j_take(input: &mut &str, tok: &str) -> bool {
     } else {
         false
     }
-}
-
-fn j_parse_val(input: &mut &str, depth: usize) -> Option<JVal> {
-    if depth > 512 {
-        return None;
-    }
-    *input = input.trim_start_matches(JSON_WS);
-    if j_take(input, "null") {
-        Some(JVal::Null)
-    } else if j_take(input, "true") {
-        Some(JVal::Bool(true))
-    } else if j_take(input, "false") {
-        Some(JVal::Bool(false))
-    } else if j_take(input, "\"") {
-        Some(JVal::Str(j_str(input)?))
-    } else if j_take(input, "[") {
-        let mut items = Vec::new();
-        if !j_take(input, "]") {
-            loop {
-                items.push(j_parse_val(input, depth + 1)?);
-                if j_take(input, "]") {
-                    break;
-                }
-                if !j_take(input, ",") {
-                    return None;
-                }
-            }
-        }
-        Some(JVal::Arr(items))
-    } else if j_take(input, "{") {
-        let mut fields = Vec::new();
-        if !j_take(input, "}") {
-            loop {
-                if !j_take(input, "\"") {
-                    return None;
-                }
-                let k = j_str(input)?;
-                if !j_take(input, ":") {
-                    return None;
-                }
-                let v = j_parse_val(input, depth + 1)?;
-                fields.push((k, v));
-                if j_take(input, "}") {
-                    break;
-                }
-                if !j_take(input, ",") {
-                    return None;
-                }
-            }
-        }
-        Some(JVal::Obj(fields))
-    } else {
-        let end = input
-            .find(|c: char| !matches!(c, '0'..='9' | '-' | '+' | '.' | 'e' | 'E'))
-            .unwrap_or(input.len());
-        if end == 0 {
-            return None;
-        }
-        let num = &input[..end];
-        *input = &input[end..];
-        if let Ok(u) = num.parse::<u64>() {
-            Some(JVal::Uint(u))
-        } else if let Ok(i) = num.parse::<i64>() {
-            Some(JVal::Int(i))
-        } else if let Ok(f) = num.parse::<f64>() {
-            Some(JVal::Float(f))
-        } else {
-            None
-        }
-    }
-}
-
-fn parse_jval(src: &str) -> Option<JVal> {
-    let mut rest = src;
-    let val = j_parse_val(&mut rest, 0)?;
-    rest.trim_start_matches(JSON_WS).is_empty().then_some(val)
-}
-
-fn unwrap_opt(v: &JVal) -> Option<&JVal> {
-    match v {
-        JVal::Null => None,
-        JVal::Str(s) if s == "None" => None,
-        JVal::Obj(fs) if fs.len() == 1 && fs[0].0 == "Some" => Some(&fs[0].1),
-        other => Some(other),
-    }
-}
-
-fn extract_opt_str(v: Option<&JVal>) -> Option<String> {
-    unwrap_opt(v?)?.as_str().map(str::to_owned)
-}
-
-fn byte_offset_at(src: &str, line: u32, col: u32) -> u32 {
-    let target_line = line.saturating_sub(1);
-    let mut cur_line: u32 = 0;
-    let mut line_start: usize = 0;
-    if target_line > 0 {
-        let mut found = false;
-        for (idx, b) in src.bytes().enumerate() {
-            if b == b'\n' {
-                cur_line += 1;
-                if cur_line == target_line {
-                    line_start = idx + 1;
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if !found {
-            return u32::try_from(src.len()).unwrap_or(u32::MAX);
-        }
-    }
-    let line_end = src[line_start..]
-        .find('\n')
-        .map_or(src.len(), |rel| line_start + rel);
-    let steps = col.saturating_sub(1) as usize;
-    let byte_off = src[line_start..line_end]
-        .char_indices()
-        .nth(steps)
-        .map_or(line_end, |(rel, _)| line_start + rel);
-    u32::try_from(byte_off).unwrap_or(u32::MAX)
-}
-
-fn doc_text_for<'a>(
-    docs: &'a [DocInput],
-    uri: Option<&str>,
-    default_uri: Option<&str>,
-) -> Option<&'a str> {
-    if let Some(u) = uri
-        && !u.is_empty()
-    {
-        return docs.iter().find(|d| d.uri == u).map(|d| d.text.as_str());
-    }
-    if let Some(u) = default_uri
-        && let Some(d) = docs.iter().find(|d| d.uri == u)
-    {
-        return Some(d.text.as_str());
-    }
-    if docs.len() == 1 {
-        return Some(docs[0].text.as_str());
-    }
-    None
-}
-
-// `byte-span` cannot carry a line/col range without document text; such spans are unresolved here.
-fn extract_span_val(v: &JVal, doc_text: Option<&str>) -> Option<ByteSpan> {
-    let v = unwrap_opt(v)?;
-    match v {
-        JVal::Obj(fs) => {
-            if let (Some(sl), Some(sc), Some(el), Some(ec)) = (
-                obj_get(fs, "start_line").and_then(JVal::as_u32),
-                obj_get(fs, "start_col").and_then(JVal::as_u32),
-                obj_get(fs, "end_line").and_then(JVal::as_u32),
-                obj_get(fs, "end_col").and_then(JVal::as_u32),
-            ) {
-                let text = doc_text?;
-                let start = byte_offset_at(text, sl.max(1), sc.max(1));
-                let end = byte_offset_at(text, el.max(1), ec.max(1));
-                return Some(ByteSpan {
-                    start,
-                    end: end.max(start),
-                });
-            }
-            if let Some(start) = obj_get(fs, "start")
-                .or_else(|| obj_get(fs, "start_byte"))
-                .and_then(JVal::as_offset)
-            {
-                let end = obj_get(fs, "end")
-                    .or_else(|| obj_get(fs, "end_byte"))
-                    .and_then(JVal::as_offset)
-                    .unwrap_or(start);
-                if start == 0
-                    && end == 0
-                    && let Some(line) = obj_get(fs, "line").and_then(JVal::as_u32)
-                {
-                    let col = obj_get(fs, "col").and_then(JVal::as_u32).unwrap_or(1);
-                    if (line > 1 || col > 1)
-                        && let Some(text) = doc_text
-                    {
-                        let off = byte_offset_at(text, line.max(1), col.max(1));
-                        return Some(ByteSpan { start: off, end: off });
-                    }
-                }
-                return Some(ByteSpan {
-                    start,
-                    end: end.max(start),
-                });
-            }
-            None
-        }
-        JVal::Arr(xs) if xs.len() >= 2 => {
-            let start = xs[0].as_offset()?;
-            let end = xs[1].as_offset()?;
-            Some(ByteSpan { start, end: end.max(start) })
-        }
-        _ => None,
-    }
-}
-
-fn extract_span_field(
-    obj: &[(String, JVal)],
-    field: &str,
-    doc_text: Option<&str>,
-) -> Option<ByteSpan> {
-    if let Some(sv) = obj_get(obj, field)
-        && let Some(sp) = extract_span_val(sv, doc_text)
-    {
-        return Some(sp);
-    }
-    if field == "span" {
-        if let Some(start) = obj_get(obj, "start").and_then(JVal::as_offset) {
-            let end = obj_get(obj, "end").and_then(JVal::as_offset).unwrap_or(start);
-            if start == 0
-                && end == 0
-                && let Some(line) = obj_get(obj, "line").and_then(JVal::as_u32)
-            {
-                let col = obj_get(obj, "col").and_then(JVal::as_u32).unwrap_or(1);
-                if (line > 1 || col > 1)
-                    && let Some(text) = doc_text
-                {
-                    let off = byte_offset_at(text, line.max(1), col.max(1));
-                    return Some(ByteSpan { start: off, end: off });
-                }
-            }
-            return Some(ByteSpan { start, end: end.max(start) });
-        }
-    }
-    None
-}
-
-fn extract_severity(v: Option<&JVal>) -> String {
-    let Some(v) = v.and_then(unwrap_opt) else {
-        return String::from("error");
-    };
-    if let Some(s) = v.as_str() {
-        return s.to_owned();
-    }
-    if let Some(obj) = v.as_obj()
-        && let Some(var) = obj_get(obj, "variant").and_then(JVal::as_str)
-    {
-        return var.to_owned();
-    }
-    match v.as_u64() {
-        Some(2) => String::from("warning"),
-        Some(3 | 4) => String::from("information"),
-        _ => String::from("error"),
-    }
-}
-
-fn validate_array_or_null<'a>(v: &'a JVal, hook_role: &str) -> Result<Option<&'a [JVal]>, String> {
-    match unwrap_opt(v) {
-        None => Ok(None),
-        Some(JVal::Arr(items)) => Ok(Some(items.as_slice())),
-        Some(_) => Err(format!(
-            "IDE `{hook_role}` hook returned malformed non-array value"
-        )),
-    }
-}
-
-fn project_diags(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<Diag>, String> {
-    let Some(items) = validate_array_or_null(v, "diag")? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(obj) = unwrap_opt(item).and_then(JVal::as_obj) else {
-            continue;
-        };
-        let Some(message) = obj_get(obj, "message").and_then(JVal::as_str) else {
-            continue;
-        };
-        let uri = extract_opt_str(obj_get(obj, "uri"));
-        let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
-        let span = extract_span_field(obj, "span", doc_text).unwrap_or(ByteSpan { start: 0, end: 0 });
-        let severity = extract_severity(obj_get(obj, "severity"));
-        let code = extract_opt_str(obj_get(obj, "code"));
-        let hint = extract_opt_str(obj_get(obj, "hint"));
-        let related = obj_get(obj, "related")
-            .and_then(unwrap_opt)
-            .and_then(JVal::as_arr)
-            .map(|rel_items| {
-                rel_items
-                    .iter()
-                    .filter_map(|r| {
-                        let robj = unwrap_opt(r)?.as_obj()?;
-                        let rmsg = obj_get(robj, "message")?.as_str()?.to_owned();
-                        let ruri = extract_opt_str(obj_get(robj, "uri"));
-                        let rtext = doc_text_for(
-                            docs,
-                            ruri.as_deref().or(uri.as_deref()),
-                            default_uri,
-                        );
-                        let rspan = extract_span_field(robj, "span", rtext)
-                            .unwrap_or(ByteSpan { start: 0, end: 0 });
-                        Some(RelatedInfo {
-                            uri: ruri,
-                            span: rspan,
-                            message: rmsg,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.push(Diag {
-            uri,
-            span,
-            severity,
-            code,
-            message: message.to_owned(),
-            hint,
-            related,
-        });
-    }
-    Ok(out)
-}
-
-fn project_symbols(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<Symbol>, String> {
-    let Some(items) = validate_array_or_null(v, "symbols")? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(obj) = unwrap_opt(item).and_then(JVal::as_obj) else {
-            continue;
-        };
-        let Some(name) = obj_get(obj, "name").and_then(JVal::as_str) else {
-            continue;
-        };
-        let uri = extract_opt_str(obj_get(obj, "uri"));
-        let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
-        let kind = obj_get(obj, "kind")
-            .and_then(JVal::as_str)
-            .unwrap_or("symbol")
-            .to_owned();
-        let span = extract_span_field(obj, "span", doc_text).unwrap_or(ByteSpan { start: 0, end: 0 });
-        let selection_span = extract_span_field(obj, "selection_span", doc_text);
-        let detail = extract_opt_str(obj_get(obj, "detail"));
-        let container = extract_opt_str(obj_get(obj, "container"));
-        out.push(Symbol {
-            uri,
-            name: name.to_owned(),
-            kind,
-            span,
-            selection_span,
-            detail,
-            container,
-        });
-    }
-    Ok(out)
-}
-
-fn project_refs(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Result<Vec<SymRef>, String> {
-    let Some(items) = validate_array_or_null(v, "refs")? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(obj) = unwrap_opt(item).and_then(JVal::as_obj) else {
-            continue;
-        };
-        let use_uri = extract_opt_str(obj_get(obj, "use_uri"));
-        let def_uri = extract_opt_str(obj_get(obj, "def_uri"));
-        let use_text = doc_text_for(docs, use_uri.as_deref(), default_uri);
-        let def_text = doc_text_for(
-            docs,
-            def_uri.as_deref().or(use_uri.as_deref()),
-            default_uri,
-        );
-        let Some(use_span) = extract_span_field(obj, "use_span", use_text) else {
-            continue;
-        };
-        let Some(def_span) = extract_span_field(obj, "def_span", def_text) else {
-            continue;
-        };
-        out.push(SymRef {
-            use_uri,
-            use_span,
-            def_uri,
-            def_span,
-            name: extract_opt_str(obj_get(obj, "name")),
-            kind: extract_opt_str(obj_get(obj, "kind")),
-        });
-    }
-    Ok(out)
-}
-
-fn project_hover(v: &JVal, docs: &[DocInput], default_uri: Option<&str>) -> Option<Hover> {
-    let obj = unwrap_opt(v)?.as_obj()?;
-    let markdown = obj_get(obj, "markdown")?.as_str()?.to_owned();
-    let uri = extract_opt_str(obj_get(obj, "uri"));
-    let doc_text = doc_text_for(docs, uri.as_deref(), default_uri);
-    let span = extract_span_field(obj, "span", doc_text);
-    Some(Hover {
-        uri,
-        span,
-        markdown,
-    })
 }
 
 // --- Tagged-JSON argument decoder for `eval-query` ---
@@ -2707,13 +2125,14 @@ impl AnalyzeInputMode {
 }
 
 #[cfg(feature = "wasm-hooks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoverShape {
-    FilesOffset(TypeExpr),
-    FilesLineCol(TypeExpr, TypeExpr),
-    TextOffset(TypeExpr),
-    TextLineCol(TypeExpr, TypeExpr),
-    UriTextOffset(TypeExpr),
-    UriTextLineCol(TypeExpr, TypeExpr),
+    FilesOffset,
+    FilesLineCol,
+    TextOffset,
+    TextLineCol,
+    UriTextOffset,
+    UriTextLineCol,
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -2742,7 +2161,7 @@ fn classify_hover_shape(hook: &ResolvedHook) -> Option<HoverShape> {
                 && matches!(p1.ty, TypeExpr::Str)
                 && is_int_type(&p2.ty) =>
         {
-            Some(HoverShape::FilesOffset(p2.ty.clone()))
+            Some(HoverShape::FilesOffset)
         }
         [p0, p1, p2, p3]
             if is_files_list_type(&p0.ty)
@@ -2750,28 +2169,28 @@ fn classify_hover_shape(hook: &ResolvedHook) -> Option<HoverShape> {
                 && is_int_type(&p2.ty)
                 && is_int_type(&p3.ty) =>
         {
-            Some(HoverShape::FilesLineCol(p2.ty.clone(), p3.ty.clone()))
+            Some(HoverShape::FilesLineCol)
         }
         [p0, p1] if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) => {
-            Some(HoverShape::TextOffset(p1.ty.clone()))
+            Some(HoverShape::TextOffset)
         }
         [p0, p1, p2]
             if matches!(p0.ty, TypeExpr::Str) && is_int_type(&p1.ty) && is_int_type(&p2.ty) =>
         {
-            Some(HoverShape::TextLineCol(p1.ty.clone(), p2.ty.clone()))
+            Some(HoverShape::TextLineCol)
         }
         [p0, p1, p2]
             if matches!((&p0.ty, &p1.ty), (TypeExpr::Str, TypeExpr::Str))
                 && is_int_type(&p2.ty) =>
         {
-            Some(HoverShape::UriTextOffset(p2.ty.clone()))
+            Some(HoverShape::UriTextOffset)
         }
         [p0, p1, p2, p3]
             if matches!((&p0.ty, &p1.ty), (TypeExpr::Str, TypeExpr::Str))
                 && is_int_type(&p2.ty)
                 && is_int_type(&p3.ty) =>
         {
-            Some(HoverShape::UriTextLineCol(p2.ty.clone(), p3.ty.clone()))
+            Some(HoverShape::UriTextLineCol)
         }
         _ => None,
     }
@@ -3119,7 +2538,7 @@ fn hook_is_wasm_entry(core: &CoreProgram, hook: &ResolvedHook) -> bool {
     }
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 enum Data<'a> {
     Struct {
         params: Vec<String>,
@@ -3134,7 +2553,7 @@ enum Data<'a> {
     Step(&'a CoreMachine),
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn builtin_span_fields() -> &'static [FieldDecl] {
     static FIELDS: OnceLock<[FieldDecl; 4]> = OnceLock::new();
     FIELDS.get_or_init(|| {
@@ -3159,7 +2578,7 @@ fn builtin_span_fields() -> &'static [FieldDecl] {
     })
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum DataKey {
     User(String),
@@ -3169,7 +2588,7 @@ enum DataKey {
     BuiltinSpan,
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn resolve_data_key(core: &CoreProgram, name: &str) -> Option<DataKey> {
     if core.structs.iter().any(|s| s.name == name) || core.enums.iter().any(|e| e.name == name) {
         return Some(DataKey::User(name.to_owned()));
@@ -3192,7 +2611,7 @@ fn resolve_data_key(core: &CoreProgram, name: &str) -> Option<DataKey> {
     (name == "Span").then_some(DataKey::BuiltinSpan)
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn lookup_data_by_key<'a>(core: &'a CoreProgram, key: &DataKey) -> Option<Data<'a>> {
     match key {
         DataKey::User(name) => {
@@ -3237,13 +2656,13 @@ fn lookup_data_by_key<'a>(core: &'a CoreProgram, key: &DataKey) -> Option<Data<'
     }
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 #[derive(Default)]
-struct DataTypes(BTreeSet<DataKey>);
+pub(crate) struct DataTypes(BTreeSet<DataKey>);
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 impl DataTypes {
-    fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> bool {
+    pub(crate) fn add(&mut self, core: &CoreProgram, ty: &TypeExpr) -> bool {
         let mut keys = self.0.clone();
         let supported = collect_data_types(core, ty, &[], &mut keys);
         if supported {
@@ -3252,7 +2671,7 @@ impl DataTypes {
         supported
     }
 
-    fn emit(&self, core: &CoreProgram, out: &mut String) {
+    pub(crate) fn emit(&self, core: &CoreProgram, out: &mut String) {
         for key in &self.0 {
             let Some(data) = lookup_data_by_key(core, key) else {
                 continue;
@@ -3262,7 +2681,7 @@ impl DataTypes {
     }
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn collect_data_key(core: &CoreProgram, key: DataKey, keys: &mut BTreeSet<DataKey>) -> bool {
     let Some(data) = lookup_data_by_key(core, &key) else {
         return false;
@@ -3300,7 +2719,7 @@ fn collect_data_key(core: &CoreProgram, key: DataKey, keys: &mut BTreeSet<DataKe
     }
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn collect_data_types(
     core: &CoreProgram,
     ty: &TypeExpr,
@@ -3347,7 +2766,7 @@ fn collect_data_types(
     }
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn field_inits<'a>(names: impl Iterator<Item = &'a str>) -> (String, usize) {
     let names: BTreeSet<&str> = names.collect();
     let inits = names
@@ -3359,7 +2778,7 @@ fn field_inits<'a>(names: impl Iterator<Item = &'a str>) -> (String, usize) {
     (format!("{{ {inits} }}"), names.len())
 }
 
-#[cfg(feature = "wasm-hooks")]
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
 fn emit_data_decoder(out: &mut String, key: &DataKey, data: &Data<'_>) {
     let params = match data {
         Data::Struct { params, .. } | Data::Variants { params, .. } => params.as_slice(),
@@ -3417,52 +2836,55 @@ fn emit_data_decoder(out: &mut String, key: &DataKey, data: &Data<'_>) {
         }
         Data::Variants {
             owner, variants, ..
-        } => {
-            let _ = writeln!(
-                out,
-                "        if let Some([Arg::Text(variant), fields @ ..]) = named(value, \"ctor_struct\", {owner:?}) {{\n            return match (variant.as_str(), fields.len()) {{"
-            );
-            for v in *variants {
-                if let VariantKind::Struct(fs) = &v.kind {
-                    let (inits, count) = field_inits(fs.iter().map(|f| f.name.as_str()));
-                    let _ = writeln!(
-                        out,
-                        "                ({:?}, {count}) => Some(Self::{} {inits}),",
-                        v.name, v.name
-                    );
-                }
-            }
-            let _ = writeln!(
-                out,
-                "                _ => None,\n            }};\n        }}\n        let [Arg::Text(variant), args @ ..] = named(value, \"ctor\", {owner:?})? else {{ return None }};\n        match (variant.as_str(), args) {{"
-            );
-            for v in *variants {
-                let count = match &v.kind {
-                    VariantKind::Unit => {
-                        let _ = writeln!(
-                            out,
-                            "            ({:?}, []) => Some(Self::{}),",
-                            v.name, v.name
-                        );
-                        continue;
-                    }
-                    VariantKind::Tuple(ts) => ts.len(),
-                    VariantKind::Struct(_) => continue,
-                };
-                let list = |f: fn(usize) -> String| (0..count).map(f).collect::<Vec<_>>().join(", ");
-                let _ = writeln!(
-                    out,
-                    "            ({:?}, [{}]) => Some(Self::{}({})),",
-                    v.name,
-                    list(|i| format!("a{i}")),
-                    v.name,
-                    list(|i| format!("Decode::decode(a{i})?"))
-                );
-            }
-            out.push_str("            _ => None,\n        }\n");
-        }
+        } => emit_variants_decoder(out, owner, variants),
     }
     out.push_str("    }\n}\n");
+}
+
+#[cfg_attr(not(feature = "wasm-hooks"), allow(dead_code))]
+fn emit_variants_decoder(out: &mut String, owner: &str, variants: &[VariantDecl]) {
+    let _ = writeln!(
+        out,
+        "        if let Some([Arg::Text(variant), fields @ ..]) = named(value, \"ctor_struct\", {owner:?}) {{\n            return match (variant.as_str(), fields.len()) {{"
+    );
+    for v in variants {
+        if let VariantKind::Struct(fs) = &v.kind {
+            let (inits, count) = field_inits(fs.iter().map(|f| f.name.as_str()));
+            let _ = writeln!(
+                out,
+                "                ({:?}, {count}) => Some(Self::{} {inits}),",
+                v.name, v.name
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "                _ => None,\n            }};\n        }}\n        let [Arg::Text(variant), args @ ..] = named(value, \"ctor\", {owner:?})? else {{ return None }};\n        match (variant.as_str(), args) {{"
+    );
+    for v in variants {
+        let count = match &v.kind {
+            VariantKind::Unit => {
+                let _ = writeln!(
+                    out,
+                    "            ({:?}, []) => Some(Self::{}),",
+                    v.name, v.name
+                );
+                continue;
+            }
+            VariantKind::Tuple(ts) => ts.len(),
+            VariantKind::Struct(_) => continue,
+        };
+        let list = |f: fn(usize) -> String| (0..count).map(f).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(
+            out,
+            "            ({:?}, [{}]) => Some(Self::{}({})),",
+            v.name,
+            list(|i| format!("a{i}")),
+            v.name,
+            list(|i| format!("Decode::decode(a{i})?"))
+        );
+    }
+    out.push_str("            _ => None,\n        }\n");
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -3571,7 +2993,7 @@ mod tests {
     use crate::lang::elaborate_spec;
     use crate::lang::ide_native::NativeIdeProvider;
     use crate::lang::project;
-    use kayo_lang_core::lang::ide::IdeRange;
+    use kayo_lang_eval::lang::ide::IdeRange;
     use serde_json::json;
 
     fn load_ide_fixture(
@@ -4715,85 +4137,6 @@ pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
         assert!(wasm.ran_in_wasm());
     }
 
-    fn encode_doc_inputs(docs: &BTreeMap<String, String>) -> ComponentVal {
-        ComponentVal::List(
-            docs.iter()
-                .map(|(uri, text)| {
-                    ComponentVal::Record(vec![
-                        ("uri".to_owned(), ComponentVal::String(uri.clone())),
-                        ("text".to_owned(), ComponentVal::String(text.clone())),
-                    ])
-                })
-                .collect(),
-        )
-    }
-
-    fn wit_field<'a>(val: &'a ComponentVal, name: &str) -> &'a ComponentVal {
-        let ComponentVal::Record(fields) = val else {
-            panic!("expected record, got {val:?}");
-        };
-        &fields.iter().find(|(k, _)| k == name).expect("record field").1
-    }
-
-    fn wit_list(val: &ComponentVal) -> &[ComponentVal] {
-        let ComponentVal::List(items) = val else {
-            panic!("expected list, got {val:?}");
-        };
-        items
-    }
-
-    fn wit_span(val: &ComponentVal) -> (u32, u32) {
-        let (ComponentVal::U32(start), ComponentVal::U32(end)) =
-            (wit_field(val, "start"), wit_field(val, "end"))
-        else {
-            panic!("expected byte-span, got {val:?}");
-        };
-        (*start, *end)
-    }
-
-    #[test]
-    fn wasm_component_analyze_export_uses_explicit_uri_and_saturates() {
-        let (_, _, wasm) = shapes_providers();
-        let dispatcher = wasm.warm_dispatcher().expect("dispatcher");
-        let cancel = CancelToken::new();
-        let docs = BTreeMap::from([(SHAPES_A.to_owned(), "abc\nxyz\n".to_owned())]);
-        let raw = invoke_with_cancel_bridge(
-            dispatcher,
-            "analyze",
-            &[encode_doc_inputs(&docs), ComponentVal::U8(7)],
-            DEFAULT_IDE_WASM_FUEL_PER_CALL,
-            DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
-            &cancel,
-            cancel.snapshot_gen(),
-        )
-        .expect("analyze export");
-        let out = unwrap_wit_result(raw).expect("analyze ok");
-
-        let diags = wit_list(wit_field(&out, "diagnostics"));
-        let related = wit_list(wit_field(&diags[0], "related"));
-        let related_spans: Vec<_> = related.iter().map(|r| wit_span(wit_field(r, "span"))).collect();
-        assert_eq!(related_spans, [(0, 0), (0, 0), (1, 2)]);
-        let huge: Vec<_> = diags[3..].iter().map(|d| wit_span(wit_field(d, "span"))).collect();
-        assert_eq!(huge, [(2, u32::MAX), (u32::MAX, u32::MAX)]);
-
-        let symbols: Vec<_> = wit_list(wit_field(&out, "symbols"))
-            .iter()
-            .map(|s| wit_span(wit_field(s, "span")))
-            .collect();
-        assert_eq!(symbols, [(1, 3), (5, 5), (1, u32::MAX), (0, 0), (0, 0), (0, 0)]);
-
-        let refs: Vec<_> = wit_list(wit_field(&out, "refs"))
-            .iter()
-            .map(|r| wit_field(r, "name").clone())
-            .collect();
-        assert_eq!(
-            refs,
-            [ComponentVal::Option(Some(Box::new(ComponentVal::String(
-                "closed-point".to_owned()
-            ))))]
-        );
-    }
-
     #[test]
     fn wasm_ide_provider_mixed_backend_per_hook_routing_and_strict_sandbox_on_toy_lang_tools() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5449,5 +4792,97 @@ test o1_queries { check_o1("foo + 42") }
             "{core_outcomes:?}"
         );
         assert_eq!(native_outcomes, core_outcomes);
+    }
+
+    #[test]
+    fn ungated_shim_arg_decoder_prelude_and_data_types_emit_decoders() {
+        use super::{DataTypes, SHIM_ARG_DECODER_PRELUDE};
+        use kayo_lang_core::lang::core_ir::TypeExpr;
+
+        assert!(SHIM_ARG_DECODER_PRELUDE.contains("fn parse_arg("));
+        assert!(SHIM_ARG_DECODER_PRELUDE.contains("trait Decode: Sized"));
+        assert!(!SHIM_ARG_DECODER_PRELUDE.contains("enum JVal"));
+        assert!(!SHIM_ARG_DECODER_PRELUDE.contains("fn project_diags"));
+
+        let core = elaborate_spec(
+            r"
+pub struct Point { x: U64, y: U64 }
+pub enum Shape { Dot, Rect(Point) }
+pub fn inspect(s: Shape) -> U64 {
+    match s {
+        Shape::Dot => 0,
+        Shape::Rect(p) => p.x + p.y,
+    }
+}
+",
+        )
+        .expect("elaborate");
+        let mut data = DataTypes::default();
+        assert!(data.add(
+            &core,
+            &TypeExpr::Named("Shape".to_owned(), Vec::new())
+        ));
+        let mut emitted = String::new();
+        data.emit(&core, &mut emitted);
+        assert!(emitted.contains("impl Decode for spec::"), "{emitted}");
+        assert!(emitted.contains("Shape"), "{emitted}");
+        assert!(emitted.contains("Point"), "{emitted}");
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn shared_epoch_watcher_reuses_one_thread_and_triggers_cancel() {
+        use super::{CancelToken, EpochTarget, SharedEpochWatcher};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::time::{Duration, Instant};
+
+        let watcher_a = SharedEpochWatcher::global().expect("start shared watcher");
+        let watcher_b = SharedEpochWatcher::global().expect("reuse shared watcher");
+        assert!(std::ptr::eq(watcher_a, watcher_b));
+
+        let cancel = CancelToken::new();
+        let expected_gen = cancel.snapshot_gen();
+        let flag = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicU64::new(0));
+
+        let guard = watcher_a
+            .register(
+                cancel.clone(),
+                expected_gen,
+                Arc::clone(&flag),
+                EpochTarget::Counter(Arc::clone(&ticks)),
+            )
+            .expect("register watch");
+
+        assert!(!flag.load(Ordering::Acquire));
+        cancel.cancel();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!flag.load(Ordering::Acquire) || ticks.load(Ordering::Acquire) == 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(flag.load(Ordering::Acquire), "cancel flag must flip");
+        assert!(ticks.load(Ordering::Acquire) > 0, "epoch must tick");
+
+        let tid_first = *watcher_a.thread_id.get().expect("watcher thread started");
+        drop(guard);
+
+        let guard2 = watcher_b
+            .register(
+                CancelToken::new(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+                EpochTarget::Counter(Arc::new(AtomicU64::new(0))),
+            )
+            .expect("register second watch");
+        assert_eq!(
+            watcher_b.thread_id.get().copied(),
+            Some(tid_first),
+            "subsequent calls must reuse the same background epoch thread"
+        );
+        drop(guard2);
     }
 }

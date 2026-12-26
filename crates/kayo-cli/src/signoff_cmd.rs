@@ -1,32 +1,20 @@
-//! `kayo sign-off`: the four deterministic, strictly mechanical sign-off artifacts.
+//! `kayo sign-off`: deterministic, strictly mechanical sign-off artifacts.
 //!
 //! 1. `trust-ledger.toml` (Proved / Assumed / Anchored);
 //! 2. `contract-diff.kayo` (with `--base`): Reviewed contract items only;
 //! 3. `chain.html`: self-contained report, byte-identical across runs over the same inputs;
-//! 4. with `--crdt-dir`, an immutable `signoffs/<blake3>.toml` [`SignOffRecord`] for the
-//!    [`kayo_cas_core::v2::EdgeCert`] of the comparator run, appended to the persisted
-//!    transparency log, which is anchored to `<crdt-dir>/checkpoint.toml` and any `kayo.lock`
-//!    `min_checkpoint`; the checkpoint is advanced after the append. A log with no anchor (a
-//!    fresh CRDT directory) is refused unless `--allow-unanchored-log` is given, and the anchor is
-//!    checked before any Lean runs. The CRDT directory's revocations (never its unauthenticated
-//!    `signoffs/*.toml`) are first merged into the log under an exclusive lock, and the sign-off
-//!    is refused when the certificate or its verdict is revoked in the log, when the run is not
-//!    an accepted, sandboxed, 6-kernel live run, when a root refinement of a `.kayo` subject lacks
-//!    or fails a `Q0`–`Q7` gate, when a certified law of a `.kayo` subject fails the Z3 law `Q1`
-//!    (refuted, vacuous, or a guarded law without non-vacuity evidence), when a `.kayo` slice
-//!    without a refinement lacks `--law-only`, or when the subject is a comparator JSON (which
-//!    has no `.kayo` source to compute `Q0`–`Q6` from) without `--raw-lean-gate`.
+//! 4. with `--log`, appends a [`SignOffRecord`] for the [`EdgeCert`] of the comparator run to
+//!    the persisted transparency log (anchored to its sibling `checkpoint.toml` and any
+//!    `kayo.lock` `min_checkpoint`) and advances the checkpoint monotonically.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use kayo_cas_core::v2::{
-    EdgeCert, LogEvent, SignOffRecord, TransparencyLog, V2Error, read_crdt_dir,
-    write_signoff_crdt_toml,
-};
 use kayo_dsl::lang::core_ir::DeclNamespace;
 use kayo_dsl::lang::lockfile::CheckpointPin;
+use kayo_lang_verify::lang::adequacy::resolve_as_of_date;
+use kayo_lang_verify::lang::v2_store::{EdgeCert, LogEvent, SignOffRecord, TransparencyLog, V2Error};
 use serde::Serialize;
 
 use crate::CliError;
@@ -36,7 +24,7 @@ use crate::comparator_gate::sandbox_problem;
 use crate::contract_diff::{ContractDiff, contract_diff};
 use crate::refine_cmd::{EvaluateOptions, Subject, SubjectArgs, evaluate_with, is_gate};
 use crate::tlog_cmd::{
-    CHECKPOINT_FILE, WriteLock, advance_checkpoint, log_err, log_path, log_pins, open_log,
+    CHECKPOINT_FILE, WriteLock, advance_checkpoint, log_err, log_pins, open_log, resolve_log_file,
 };
 use crate::trust_ledger::{
     LedgerInputs, LedgerSummary, TrustLedger, build_ledger, load_anchors, qualified_premise,
@@ -59,32 +47,32 @@ pub struct SignOffArgs {
     /// `anchor.toml` file(s) with `[[anchor]]` records.
     #[arg(long)]
     pub anchor: Vec<PathBuf>,
-    /// Git/jj CRDT directory receiving `signoffs/<blake3>.toml`.
+    /// Transparency log file (or directory containing `transparency-log.ndjson`) receiving the
+    /// sign-off event.
     #[arg(long)]
-    pub crdt_dir: Option<PathBuf>,
-    /// Transparency log (default `<crdt-dir>/transparency-log.ndjson`).
-    #[arg(long, requires = "crdt_dir")]
     pub log: Option<PathBuf>,
-    /// Signer identity recorded in the CRDT sign-off.
+    /// Signer identity recorded in the transparency-log sign-off.
     #[arg(long, default_value = "kayo-sign-off")]
     pub signer: String,
-    /// Allow a CRDT sign-off while some `[[anchor]]` is stale.
+    /// Allow a logged sign-off while some `[[anchor]]` is stale.
     #[arg(long)]
     pub allow_stale_anchors: bool,
-    /// Allow a CRDT sign-off on a transparency log that no `checkpoint.toml` or `kayo.lock`
-    /// `min_checkpoint` anchors (the first sign-off of a fresh CRDT directory). An existing
-    /// anchor is always enforced.
-    #[arg(long, requires = "crdt_dir")]
+    /// Allow a logged sign-off on a transparency log that no `checkpoint.toml` or `kayo.lock`
+    /// `min_checkpoint` anchors (the first sign-off of a fresh log). An existing anchor is always
+    /// enforced.
+    #[arg(long, requires = "log")]
     pub allow_unanchored_log: bool,
-    /// Allow a CRDT sign-off of a comparator JSON subject, which has no `.kayo` source and so no
-    /// `Q0`–`Q7` adequacy evidence; the sign-off record says so.
-    #[arg(long, requires = "crdt_dir")]
+    /// Allow a logged sign-off of a comparator JSON subject, which has no `.kayo` source and so
+    /// no refinement adequacy evidence; the sign-off record says so.
+    #[arg(long, requires = "log")]
     pub raw_lean_gate: bool,
-    /// Allow a CRDT sign-off of a `.kayo` package whose certified slice has no refinement, so
-    /// no `Q0`–`Q7` refinement adequacy applies; its laws still need the Z3 law `Q1` (no law
-    /// refuted or vacuous, every guarded law with non-vacuity evidence).
-    #[arg(long, requires = "crdt_dir")]
+    /// Allow a logged sign-off of a `.kayo` package whose certified slice has no refinement, so
+    /// no refinement adequacy applies; its laws still need Z3 law non-vacuity checks.
+    #[arg(long, requires = "log")]
     pub law_only: bool,
+    /// Reference date (`YYYY-MM-DD`, UTC) for waiver expiry checks; defaults to today UTC.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub as_of: Option<String>,
 }
 
 /// One written artifact.
@@ -118,9 +106,9 @@ pub struct SignOffReport {
     /// Transparency-log checkpoint after the sign-off (`<tree_size>:<sha256 root hex>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
-    /// CRDT sign-off record path.
+    /// Transparency-log sequence number of the recorded sign-off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub signoff: Option<PathBuf>,
+    pub log_seq: Option<u64>,
     /// Contract diff summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract_diff: Option<ContractDiff>,
@@ -143,7 +131,7 @@ fn write(dir: &Path, name: &str, text: &str, out: &mut Vec<Artifact>) -> Result<
 
 /// Conditions of the certificate: qualified premises (`pkg::group::premise`), executed hooks
 /// (`hook:pkg::Effect`), and unproved laws and refinements.
-fn cert_premises(ledger: &TrustLedger) -> Vec<String> {
+pub(crate) fn cert_premises(ledger: &TrustLedger) -> Vec<String> {
     let mut out = Vec::new();
     for a in &ledger.assumed {
         match a.kind.as_str() {
@@ -170,7 +158,7 @@ fn cert_premises(ledger: &TrustLedger) -> Vec<String> {
     out
 }
 
-fn edge_cert(subject: &Subject, ledger: &TrustLedger) -> Option<EdgeCert> {
+pub(crate) fn edge_cert(subject: &Subject, ledger: &TrustLedger) -> Option<EdgeCert> {
     let run = subject.comparator.as_deref().filter(|r| r.accepted)?;
     let six = run.six?;
     Some(six.to_edge_cert(
@@ -181,12 +169,11 @@ fn edge_cert(subject: &Subject, ledger: &TrustLedger) -> Option<EdgeCert> {
     ))
 }
 
-/// Fails closed before anything is written when a CRDT sign-off is not allowed.
-fn check_crdt(
+/// Fails closed before anything is written when a logged sign-off is not allowed.
+fn check_log_policy(
     args: &SignOffArgs,
     subject: &Subject,
     log: &TransparencyLog,
-    crdt: &Path,
     cert: Option<&EdgeCert>,
     ledger: &TrustLedger,
 ) -> Result<(), CliError> {
@@ -194,16 +181,12 @@ fn check_crdt(
     check_adequacy(args, subject)?;
     let Some(cert) = cert else {
         return refuse(
-            "CRDT sign-off requires an accepted live comparator run with a frozen 6-tuple"
+            "logged sign-off requires an accepted live comparator run with a frozen 6-tuple"
                 .to_owned(),
         );
     };
-    let snapshot = read_crdt_dir(crdt)
-        .map_err(|e| CliError::PolicyViolation(format!("CRDT directory: {e}")))?;
-    log.merge_revocations_crdt(&snapshot)
-        .map_err(|e| log_err(&e))?;
     log.refresh().map_err(|e| log_err(&e))?;
-    if log.is_cert_revoked(cert) || snapshot.revocations.iter().any(|r| r.revokes(cert)) {
+    if log.is_cert_revoked(cert) {
         return refuse(format!(
             "certificate {} (verdict {}) is permanently revoked; refusing to sign off",
             cert.digest(),
@@ -211,14 +194,14 @@ fn check_crdt(
         ));
     }
     let Some(run) = subject.comparator.as_deref() else {
-        return refuse("CRDT sign-off requires a comparator run".to_owned());
+        return refuse("logged sign-off requires a comparator run".to_owned());
     };
     if let Some(p) = sandbox_problem(run.sandboxed) {
-        return refuse(format!("CRDT sign-off requires a sandboxed run: {p}"));
+        return refuse(format!("logged sign-off requires a sandboxed run: {p}"));
     }
     if !run.signable() {
         return refuse(format!(
-            "CRDT sign-off requires an accepted, sandboxed, paranoid 6-kernel live run (mode={}, paranoid={}, kernels {})",
+            "logged sign-off requires an accepted, sandboxed, paranoid 6-kernel live run (mode={}, paranoid={}, kernels {})",
             run.mode, run.paranoid, run.kernel_score
         ));
     }
@@ -231,10 +214,6 @@ fn check_crdt(
     Ok(())
 }
 
-/// Refuses a CRDT sign-off whose refinements or laws lack complete adequacy evidence: a
-/// comparator JSON subject has no `.kayo` source (unless `--raw-lean-gate`); every certified law
-/// of a `.kayo` subject must pass the Z3 law `Q1`; a slice without a refinement needs
-/// `--law-only`; and every root refinement must have a complete `Q0`–`Q7` result.
 fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError> {
     let refuse = |why: String| Err(CliError::PolicyViolation(why));
     let Some(_) = subject.package.as_deref() else {
@@ -242,7 +221,7 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
             return Ok(());
         }
         return refuse(
-            "CRDT sign-off of a comparator JSON subject has no .kayo source, so its Q0-Q7 adequacy cannot be computed; sign off the .kayo package with --comparator <gate>/comparator.json, or pass --raw-lean-gate to sign the raw Lean gate without adequacy evidence"
+            "logged sign-off of a comparator JSON subject has no .kayo source, so its Q0-Q7 adequacy cannot be computed; sign off the .kayo package with --comparator <gate>/comparator.json, or pass --raw-lean-gate to sign the raw Lean gate without adequacy evidence"
                 .to_owned(),
         );
     };
@@ -253,7 +232,7 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
         .count();
     if refinements == 0 && !args.law_only {
         return refuse(
-            "CRDT sign-off of a .kayo package whose certified slice has no refinement has no Q0-Q7 refinement adequacy; pass --law-only to sign off its laws on the Z3 law Q1 alone"
+            "logged sign-off of a .kayo package whose certified slice has no refinement has no Q0-Q7 refinement adequacy; pass --law-only to sign off its laws on the Z3 law Q1 alone"
                 .to_owned(),
         );
     }
@@ -266,13 +245,13 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
         Some(q1) if q1.complete => {}
         Some(q1) => {
             return refuse(format!(
-                "CRDT sign-off requires the Z3 law Q1 of every certified law: {}",
+                "logged sign-off requires the Z3 law Q1 of every certified law: {}",
                 q1.failures.join("; ")
             ));
         }
         None => {
             return refuse(
-                "CRDT sign-off requires the Z3 law Q1 of the certified slice, and none was computed"
+                "logged sign-off requires the Z3 law Q1 of the certified slice, and none was computed"
                     .to_owned(),
             );
         }
@@ -284,7 +263,7 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
     {
         let Some(a) = subject.adequacy.iter().find(|a| &a.refinement == name) else {
             return refuse(format!(
-                "CRDT sign-off requires Q0-Q7 adequacy evidence for refinement `{name}`, and none was computed"
+                "logged sign-off requires Q0-Q7 adequacy evidence for refinement `{name}`, and none was computed"
             ));
         };
         if !a.complete {
@@ -295,7 +274,7 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
                 .map(|g| format!("{} {}: {}", g.gate, g.status, g.detail))
                 .collect();
             return refuse(format!(
-                "CRDT sign-off requires every Q0-Q7 adequacy gate of refinement `{}`: {}",
+                "logged sign-off requires every Q0-Q7 adequacy gate of refinement `{}`: {}",
                 a.refinement,
                 open.join("; ")
             ));
@@ -304,7 +283,6 @@ fn check_adequacy(args: &SignOffArgs, subject: &Subject) -> Result<(), CliError>
     Ok(())
 }
 
-/// Adequacy summary recorded in the sign-off comment.
 fn adequacy_note(subject: &Subject) -> String {
     if subject.package.is_none() {
         return "adequacy=raw-lean-gate(no .kayo source; Q0-Q7 not computed)".to_owned();
@@ -341,19 +319,16 @@ fn adequacy_note(subject: &Subject) -> String {
     }
 }
 
-/// Anchor pins of the CRDT log, refusing an unanchored log without `--allow-unanchored-log`.
-fn anchor_pins(args: &SignOffArgs, crdt: &Path) -> Result<Vec<CheckpointPin>, CliError> {
-    let pins = log_pins(crdt, Some(&args.subject.path))?;
+fn anchor_pins(args: &SignOffArgs, log_file: &Path) -> Result<Vec<CheckpointPin>, CliError> {
+    let pins = log_pins(log_file, Some(&args.subject.path))?;
     if pins.is_empty() && !args.allow_unanchored_log {
         return Err(CliError::PolicyViolation(format!(
-            "the transparency log is unanchored: neither <crdt-dir>/{CHECKPOINT_FILE} nor kayo.lock min_checkpoint pins it, so a fresh or substituted log would forget every revocation; restore {CHECKPOINT_FILE} or pass --allow-unanchored-log for the first sign-off of a new CRDT directory"
+            "the transparency log is unanchored: neither {CHECKPOINT_FILE} nor kayo.lock min_checkpoint pins it, so a fresh or substituted log would forget every revocation; restore {CHECKPOINT_FILE} or pass --allow-unanchored-log for the first sign-off of a new log"
         )));
     }
     Ok(pins)
 }
 
-/// Refuses an unanchored or non-extending log before any Lean runs; the check is repeated
-/// under the write lock.
 fn precheck_anchor(args: &SignOffArgs) -> Result<(), CliError> {
     if args.law_only && is_gate(&args.subject.path) {
         return Err(CliError::InvalidArgument(
@@ -365,25 +340,23 @@ fn precheck_anchor(args: &SignOffArgs) -> Result<(), CliError> {
             "--raw-lean-gate only applies to a comparator JSON subject; a .kayo package is signed with its Q0-Q7 adequacy".to_owned(),
         ));
     }
-    if let Some(dir) = &args.crdt_dir {
-        let pins = anchor_pins(args, dir)?;
+    if let Some(log_arg) = &args.log {
+        let log_file = resolve_log_file(log_arg);
+        let pins = anchor_pins(args, &log_file)?;
         if !pins.is_empty() {
-            drop(open_log(&log_path(dir, args.log.as_deref()), &pins)?);
+            drop(open_log(&log_file, &pins)?);
         }
     }
     Ok(())
 }
 
-/// Writes the immutable `signoffs/<blake3>.toml` record binding `cert` to the artifacts and
-/// appends it to the transparency log.
-fn write_signoff(
-    crdt: &Path,
+fn append_signoff(
     log: &TransparencyLog,
     signer: &str,
     cert: &EdgeCert,
     artifacts: &[Artifact],
     note: &str,
-) -> Result<PathBuf, CliError> {
+) -> Result<u64, CliError> {
     let mut comment = note.to_owned();
     for a in artifacts {
         if !comment.is_empty() {
@@ -392,10 +365,18 @@ fn write_signoff(
         let _ = write!(comment, "{}={}", a.file, a.digest);
     }
     let record = SignOffRecord::new(cert, signer, comment);
-    let path = write_signoff_crdt_toml(crdt, &record)
-        .map_err(|e| CliError::InvalidArgument(format!("CRDT sign-off: {e}")))?;
+    let record_digest = record.digest();
     match log.append(LogEvent::SignOff(record)) {
-        Ok(_) | Err(V2Error::Duplicate(_)) => Ok(path),
+        Ok(entry) => Ok(entry.seq),
+        Err(V2Error::Duplicate(_)) => {
+            let seq = log
+                .entries()
+                .map_err(|e| log_err(&e))?
+                .into_iter()
+                .find(|e| e.event.record_digest() == Some(record_digest))
+                .map_or(0, |e| e.seq);
+            Ok(seq)
+        }
         Err(e) => Err(log_err(&e)),
     }
 }
@@ -403,16 +384,18 @@ fn write_signoff(
 /// Builds and writes the sign-off artifacts.
 ///
 /// # Errors
-/// Returns [`CliError::PolicyViolation`] when a CRDT sign-off is requested for a revoked
+/// Returns [`CliError::PolicyViolation`] when a logged sign-off is requested for a revoked
 /// certificate, without an accepted comparator run, or over stale anchors; other
 /// [`CliError`]s on elaboration, gate, or I/O failure.
 pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
+    let as_of = resolve_as_of_date(args.as_of.as_deref()).map_err(CliError::InvalidArgument)?;
     precheck_anchor(args)?;
     let subject = evaluate_with(
         &args.subject,
         EvaluateOptions {
             default_paranoid: true,
-            harness_q7: args.crdt_dir.is_some(),
+            harness_q7: args.log.is_some(),
+            as_of: Some(&as_of),
         },
     )?;
     let anchors = args
@@ -440,13 +423,13 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
     let cert = edge_cert(&subject, &ledger);
     let cert_digest = cert.as_ref().map(|c| c.digest().to_string());
     let verdict_digest = cert.as_ref().map(|c| c.verdict_digest().to_string());
-    let crdt = match &args.crdt_dir {
-        Some(dir) => {
-            let path = log_path(dir, args.log.as_deref());
-            let lock = WriteLock::acquire(&path)?;
-            let log = open_log(&path, &anchor_pins(args, dir)?)?;
-            check_crdt(args, &subject, &log, dir, cert.as_ref(), &ledger)?;
-            Some((dir, log, lock))
+    let tlog = match &args.log {
+        Some(log_arg) => {
+            let log_file = resolve_log_file(log_arg);
+            let lock = WriteLock::acquire(&log_file)?;
+            let log = open_log(&log_file, &anchor_pins(args, &log_file)?)?;
+            check_log_policy(args, &subject, &log, cert.as_ref(), &ledger)?;
+            Some((log_file, log, lock))
         }
         None => None,
     };
@@ -474,21 +457,20 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
     write(&args.out_dir, "chain.html", &html, &mut artifacts)?;
     artifacts.sort_by(|a, b| a.file.cmp(&b.file));
 
-    let (signoff, checkpoint) = match (&crdt, &cert) {
-        (Some((dir, log, _lock)), Some(cert)) => (
-            Some(write_signoff(
-                dir,
+    let (log_seq, checkpoint) = match (&tlog, &cert) {
+        (Some((log_file, log, _lock)), Some(cert)) => (
+            Some(append_signoff(
                 log,
                 &args.signer,
                 cert,
                 &artifacts,
                 &adequacy_note(&subject),
             )?),
-            Some(advance_checkpoint(dir, log)?),
+            Some(advance_checkpoint(log_file, log)?),
         ),
         _ => (None, None),
     };
-    drop(crdt);
+    drop(tlog);
     Ok(SignOffReport {
         schema: "kayo-v2-signoff",
         subject: title,
@@ -498,7 +480,7 @@ pub fn build(args: &SignOffArgs) -> Result<SignOffReport, CliError> {
         cert_digest,
         verdict_digest,
         checkpoint,
-        signoff,
+        log_seq,
         contract_diff: diff,
         adequacy: subject.adequacy,
         law_q1: subject.law_q1,
@@ -541,8 +523,8 @@ pub fn run(args: &SignOffArgs, json_output: bool) -> Result<(bool, String), CliE
     if let Some(c) = &report.checkpoint {
         let _ = writeln!(out, "  log checkpoint {c}");
     }
-    if let Some(p) = &report.signoff {
-        let _ = writeln!(out, "  CRDT sign-off {}", p.display());
+    if let Some(seq) = report.log_seq {
+        let _ = writeln!(out, "  log entry seq={seq}");
     }
     for a in &report.adequacy {
         for g in &a.gates {
@@ -599,6 +581,7 @@ mod tests {
             EvaluateOptions {
                 default_paranoid: false,
                 harness_q7: false,
+                as_of: None,
             },
         )
         .expect("evaluate");

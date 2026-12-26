@@ -280,8 +280,7 @@ def Width (sig : Signature) (choice : Choice) (s : KSort) (w : Nat) : Prop :=
     s.ground = true ∧ ∃ x, sig.sorts[n]? = some x ∧ x.params.length = ts.length ∧
       (ts = [] ∨ compound sig = true) ∧ Marked sig choice s n ts x w
 
-/-- A word value occupies its width in bits. A wider sort has no
-    executable width, so no value of it is ever built. -/
+/-- Allocation bound for operations that materialize a word. -/
 def maxWidth : Nat := 65536
 
 def widthWith? (literals : KSort → Option Nat) (sig : Signature) (rs : Readings) (s : KSort) :
@@ -294,16 +293,16 @@ def widthWith? (literals : KSort → Option Nat) (sig : Signature) (rs : Reading
     let x ← sig.sorts[n]?
     guard (s.ground = true ∧ x.params.length = ts.length ∧ (ts = [] ∨ compound sig = true))
     let w ← markedWith (literals s) rs n ts x
-    guard (0 < w ∧ w ≤ maxWidth)
+    guard (0 < w)
     return w
   | _ => none
 
-def width? (sig : Signature) (rs : Readings) (s : KSort) : Option Nat :=
+def semanticWidth? (sig : Signature) (rs : Readings) (s : KSort) : Option Nat :=
   widthWith? (literals? sig) sig rs s
 
-theorem width_sound {sig : Signature} {choice : Choice} {rs : Readings} {s : KSort} {w : Nat}
-    (ext : ExtendsReadings choice rs) (ok : width? sig rs s = some w) : Width sig choice s w := by
-  unfold width? widthWith? at ok
+theorem semanticWidth_sound {sig : Signature} {choice : Choice} {rs : Readings} {s : KSort} {w : Nat}
+    (ext : ExtendsReadings choice rs) (ok : semanticWidth? sig rs s = some w) : Width sig choice s w := by
+  unfold semanticWidth? widthWith? at ok
   split at ok
   next m n ts =>
     obtain ⟨mode, rest⟩ := guard_some ok
@@ -312,33 +311,29 @@ theorem width_sound {sig : Signature} {choice : Choice} {rs : Readings} {s : KSo
     obtain ⟨x, hx, rest⟩ := bind_some rest
     obtain ⟨⟨ground,arity,shape⟩, rest⟩ := guard_some rest
     obtain ⟨k, found, rest⟩ := bind_some rest
-    obtain ⟨⟨pos, _⟩, value⟩ := guard_some rest
+    obtain ⟨pos, value⟩ := guard_some rest
     have eq : k = w := Option.some.inj value
     subst k
     exact ⟨pos, ext _ _ mode, m, n, d, ts, rfl, hd, params, hook, ground, x, hx, arity, shape, marked_sound ext found⟩
   next => contradiction
 
+def executableWidth? (sig : Signature) (rs : Readings) (s : KSort) : Option Nat :=
+  (semanticWidth? sig rs s).filter (· ≤ maxWidth)
+
+abbrev width? := executableWidth?
+
+theorem width_sound {sig : Signature} {choice : Choice} {rs : Readings} {s : KSort} {w : Nat}
+    (ext : ExtendsReadings choice rs) (ok : executableWidth? sig rs s = some w) : Width sig choice s w :=
+  semanticWidth_sound ext (Option.filter_eq_some_iff.mp ok).1
+
 theorem width_bounded {sig : Signature} {rs : Readings} {s : KSort} {w : Nat}
-    (ok : width? sig rs s = some w) : w ≤ maxWidth := by
-  unfold width? widthWith? at ok
-  split at ok
-  next m n ts =>
-    obtain ⟨_, rest⟩ := guard_some ok
-    obtain ⟨_, _, rest⟩ := bind_some rest
-    obtain ⟨_, rest⟩ := guard_some rest
-    obtain ⟨_, _, rest⟩ := bind_some rest
-    obtain ⟨_, rest⟩ := guard_some rest
-    obtain ⟨k, _, rest⟩ := bind_some rest
-    obtain ⟨⟨_, bounded⟩, value⟩ := guard_some rest
-    have eq : k = w := Option.some.inj value
-    subst k
-    exact bounded
-  next => contradiction
+    (ok : executableWidth? sig rs s = some w) : w ≤ maxWidth :=
+  of_decide_eq_true (Option.filter_eq_some_iff.mp ok).2
 
 /-- The width the request writes at a sort. The suffixes of the written
     start join those of the text, before any alias in the start is expanded. -/
 def requestWidth? (start : Pat) (sig : Signature) (rs : Readings) (s : KSort) : Option Nat :=
-  widthWith? (fun t => one? (startCensus sig start t ++ textCensus sig t)) sig rs s
+  (widthWith? (fun t => one? (startCensus sig start t ++ textCensus sig t)) sig rs s).filter (· ≤ maxWidth)
 
 def literalKeys (sig : Signature) : Pat → List KSort := Pat.fold fun p xs =>
   match p with
@@ -362,7 +357,7 @@ def unsettled (x : Request) : List KSort :=
   | [] => []
   | keys =>
     ((families sig).flatMap fun m => keys.map fun k => KSort.app m [k]).filter fun s =>
-      let previous := widthWith? (fun t => one? (textCensus sig t)) sig x.readings s
+      let previous := (widthWith? (fun t => one? (textCensus sig t)) sig x.readings s).filter (· ≤ maxWidth)
       previous.isSome && previous != requestWidth? x.start sig x.readings s
 
 /-- Use a text width only where the written start preserves it. -/

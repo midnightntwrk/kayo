@@ -2,9 +2,11 @@
 //! `kayo-lang` operational evaluation layer built atop [`kayo_lang_core`].
 
 pub use kayo_lang_core::lang::*;
+pub use kayo_lang_fmt as fmt;
 
-pub mod bisect;
 pub mod core_eval;
+pub mod ide;
+pub mod ide_contract;
 pub mod ide_provider;
 pub mod project;
 pub mod reduce;

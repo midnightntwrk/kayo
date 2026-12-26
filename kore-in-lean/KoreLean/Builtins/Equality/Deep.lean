@@ -17,12 +17,24 @@ def rows? (u : Runtime) (k : Kind) (r : Roles) (p : Pat) : Option (Rows Pat) :=
   | some rows => if status k u.compare rows = some true then some rows else none
   | none => none
 
+def rowsIndexed? (u : Runtime) (k : Kind) (r : Roles) (p : Pat) : Option (Rows Pat) :=
+  match read k r (u.accept item) p with
+  | some rows =>
+    if (if k = .list then some true else Collections.KeyBuckets.uniqueIndexed u.index rows) =
+        some true then some rows else none
+  | none => none
+
+@[csimp] theorem rows_eq_indexed : rows? = rowsIndexed? := by
+  funext u k r p
+  simp only [rowsIndexed?, Collections.KeyBuckets.uniqueIndexed_eq, rows?, status]
+  rfl
+
 def literal? (u : Runtime) (p : Pat) : Option (Kind × Roles × Rows Pat) :=
   match u.sig.result? p with
   | none => none
   | some s =>
     [Kind.list, .set, .map].findSome? fun k =>
-      match roles? u.sig k s with
+      match u.cache.roles.val u.sig k s with
       | some r => (rows? u k r p).map fun rows => (k, r, rows)
       | none => none
 
@@ -40,11 +52,99 @@ def rowsApart (k : Kind) (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) 
     (decide (k = .list) && (xs.zip ys).any fun e => cmp e.1.1 e.2.1 == some false) ||
     xs.any fun e => ys.all fun f => cmp e.1 f.1 == some false || cmp e.2 f.2 == some false
 
+private def diagonalApart (cmp : Pat → Pat → Option Bool) : Rows Pat → Rows Pat → Bool
+  | [], [] => false
+  | (x, _) :: xs, (y, _) :: ys => cmp x y == some false || diagonalApart cmp xs ys
+  | _, _ => true
+
+private theorem diagonalApart_eq (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) :
+    diagonalApart cmp xs ys =
+      (xs.length != ys.length || (xs.zip ys).any (fun e => cmp e.1.1 e.2.1 == some false)) := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> rfl
+  | cons x xs ih =>
+    cases ys with
+    | nil => rfl
+    | cons y ys =>
+      obtain ⟨x, v⟩ := x
+      obtain ⟨y, w⟩ := y
+      simp [diagonalApart, ih, Bool.or_left_comm]
+
+def rowsApartFast (k : Kind) (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) : Bool :=
+  (if k = .list then diagonalApart cmp xs ys else xs.length != ys.length) ||
+    xs.any fun e => ys.all fun f => cmp e.1 f.1 == some false || cmp e.2 f.2 == some false
+
+@[csimp] theorem rowsApart_eq_fast : rowsApart = rowsApartFast := by
+  funext k cmp xs ys
+  cases k <;> simp [rowsApart, rowsApartFast, diagonalApart_eq]
+
+private def misses (cmp : Pat → Pat → Option Bool) (e : Pat × Pat) (ys : Rows Pat) :=
+  ys.all fun f => cmp e.1 f.1 == some false || cmp e.2 f.2 == some false
+
+private def missesIn {cmp : Pat → Pat → Option Bool} {i : Collections.KeyIndex cmp}
+    {ys : Rows Pat} (b : Collections.KeyBuckets i ys) (e : Pat × Pat) :=
+  match i.key e.1 with
+  | some k => misses cmp e (b.table.getD k [])
+  | none => misses cmp e ys
+
+private theorem missesIn_eq {cmp : Pat → Pat → Option Bool} {i : Collections.KeyIndex cmp}
+    {ys : Rows Pat} (b : Collections.KeyBuckets i ys) :
+    missesIn b = fun e => misses cmp e ys := by
+  funext e
+  unfold missesIn
+  split
+  next k hk =>
+    rw [b.valid]
+    rw [Bool.eq_iff_iff]
+    simp only [misses, List.all_eq_true, List.mem_filter]
+    constructor
+    · intro all f mem
+      obtain ⟨j,hj⟩ := b.covered f mem
+      by_cases h : k = j
+      · exact all f ⟨mem, by simp [hj,h]⟩
+      · simp [i.apart _ _ _ _ hk hj h]
+    · exact fun all f mem => all f mem.1
+  · rfl
+
+private def disjointRow (u : Runtime) (xs ys : Rows Pat) : Bool :=
+  let plain := fun _ : Unit => xs.any fun e => misses u.compare e ys
+  match ys with
+  | (p,_) :: _ :: _ =>
+    match u.index p with
+    | none => plain ()
+    | some i =>
+      match Collections.KeyBuckets.build i ys with
+      | none => plain ()
+      | some b => xs.any (missesIn b)
+  | _ => plain ()
+
+private theorem disjointRow_eq (u : Runtime) (xs ys : Rows Pat) :
+    disjointRow u xs ys = xs.any (fun e => misses u.compare e ys) := by
+  unfold disjointRow
+  dsimp only
+  split
+  · split
+    · rfl
+    · split
+      · rfl
+      · rw [missesIn_eq]
+  · rfl
+
+def rowsApartIndexed (u : Runtime) (k : Kind) (xs ys : Rows Pat) : Bool :=
+  (if k = .list then diagonalApart u.compare xs ys else xs.length != ys.length) ||
+    disjointRow u xs ys
+
+theorem rowsApartIndexed_eq (u : Runtime) (k : Kind) :
+    rowsApartIndexed u k = rowsApart k u.compare := by
+  funext xs ys
+  rw [rowsApart_eq_fast, rowsApartIndexed, disjointRow_eq]
+  rfl
+
 def collApart (u : Runtime) (p q : Pat) : Bool :=
   match literal? u p with
   | some (k, r, xs) =>
     match rows? u k r q with
-    | some ys => rowsApart k u.compare xs ys
+    | some ys => rowsApartIndexed u k xs ys
     | none => false
   | none => false
 
@@ -65,7 +165,7 @@ def castApart (u : Runtime) (h : Head) (ps : List Pat) (k : Head) (qs : List Pat
     of how many trailing copies of the default are explicitly stored. -/
 def arrayFirst? (u : Runtime) : List Pat → Option Pat
   | [l, _, d] => do
-    let r ← roles? u.sig .list (← u.sig.result? l)
+    let r ← u.cache.roles.val u.sig .list (← u.sig.result? l)
     let rows ← rows? u .list r l
     return (rows.head?.map Prod.fst).getD d
   | _ => none
@@ -94,6 +194,17 @@ def accept (u : Runtime) (p : Pat) : Bool :=
 def compare (u : Runtime) (p q : Pat) : Option Bool :=
   if p == q || u.agree p q then some true
   else if apart u p q then some false else none
+
+theorem compare_false (u : Runtime) (p q : Pat) (h : u.compare p q = some false) :
+    compare u p q = some false := by
+  obtain ⟨ne,neg,pos⟩ := (u.compare_false_iff p q).mp h
+  have yes : apart u p q = true := by
+    cases p <;> cases q <;> simp only [apart, pos, Bool.true_or]
+  simp [compare, ne, neg, yes]
+
+def index (u : Runtime) : Collections.Indexer (compare u) := fun p =>
+  (u.index p).map fun i =>
+    ⟨i.key, fun x y a b hx hy ne => compare_false u x y (i.apart x y a b hx hy ne)⟩
 
 def equalUsing (u : Runtime) (test : Pat → Bool) (negated : Bool) (c : Call) : Result :=
   match c.args with
@@ -137,6 +248,7 @@ theorem literal_sound {p : Pat} {k : Kind} {r : Roles} {rows : Rows Pat}
     (hit : literal? u p = some (k, r, rows)) :
     (∃ s, roles? u.sig k s = some r) ∧ rows? u k r p = some rows := by
   unfold literal? at hit
+  rw [u.cache.roles.property] at hit
   split at hit
   · contradiction
   next s _ =>
@@ -259,6 +371,7 @@ theorem rowsApart_sound {k : Kind} (a : Items M ρ (u.accept item) u.compare) {x
 theorem collApart_sound (f : Facts u choice M ρ) {p q : Pat} (ok : collApart u p q = true)
     (z : M.Val) (hp : M.denotes ρ p z) (hq : M.denotes ρ q z) : False := by
   unfold collApart at ok
+  simp only [rowsApartIndexed_eq] at ok
   split at ok
   next k r xs hit =>
     split at ok

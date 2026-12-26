@@ -1,17 +1,12 @@
 #![forbid(unsafe_code)]
 //! Unified facade over the acyclic `kayo-lang` crate stack (`kayo-lang-core`, `kayo-lang-eval`,
-//! `kayo-lang-verify`, `kayo-lang-flow`) plus the browser-safe JSON playground facade.
+//! `kayo-lang-verify`, `kayo-lang-flow`).
 
-pub use kayo_browser as browser;
 /// Re-exported `kayo-lang` modules across core, eval, verify, and flow layers.
 pub mod lang {
     pub use kayo_lang_flow::lang::*;
 }
 
-pub use browser::{
-    BROWSER_DEFAULT_MAX_POLLS, BROWSER_DEFAULT_MAX_STEPS, BrowserCheckReport, BrowserRunReport,
-    check_kayo_source_json, run_kayo_snippet_json, run_kayo_snippet_json_with_budget,
-};
 pub use lang::{
     CompiledSpec, DIAGNOSTIC_CATALOG, DiagnosticCategory, DiagnosticContext, DiagnosticDoc,
     DiagnosticLabel, DiagnosticPhase, EmitReport, LangError, Span, StructuredDiagnostic,

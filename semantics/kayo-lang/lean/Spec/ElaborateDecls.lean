@@ -1,10 +1,5 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
-public import Spec.HelpersDecls
-public import Spec.TyformsDecls
 public import Spec.UsefulnessDecls
-public import Spec.VerifyDecls
 
 @[expose] public section
 set_option autoImplicit false

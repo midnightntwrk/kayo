@@ -1,22 +1,2 @@
 module
-public import Spec.Types
-public import Spec.Ast
-public import Spec.Check
-public import Spec.CheckEqns
-public import Spec.Elaborate
-public import Spec.ElaborateEqns
-public import Spec.Eval
-public import Spec.EvalEqns
-public import Spec.EvalBase
-public import Spec.EvalBaseEqns
-public import Spec.Helpers
-public import Spec.HelpersEqns
-public import Spec.Limits
-public import Spec.LowerToCore
-public import Spec.LowerToCoreEqns
 public import Spec.Main
-public import Spec.Syntax
-public import Spec.Tyforms
-public import Spec.Usefulness
-public import Spec.UsefulnessEqns
-public import Spec.Verify

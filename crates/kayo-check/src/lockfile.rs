@@ -1,4 +1,4 @@
-//! Canonical serde lockfile (`kayo.lock`) and mutable search hints (`.kayo/hints.json`).
+//! Canonical serde lockfile (`flow-verdicts.lock`) and mutable search hints (`.kayo/hints.json`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -10,13 +10,16 @@ use serde::{Deserialize, Serialize};
 use crate::cas::{atomic_write, parse_digest_hex};
 use crate::model::{CaseId, CheckError, VerdictKind};
 
-/// Current schema version for `kayo.lock`.
+/// Default filename for the flow-check verdict lockfile (distinct from workspace `kayo.lock`).
+pub const DEFAULT_LOCKFILE: &str = "flow-verdicts.lock";
+
+/// Current schema version for `flow-verdicts.lock`.
 pub const LOCKFILE_SCHEMA_VERSION: u32 = 1;
 
 /// Current schema version for `.kayo/hints.json`.
 pub const HINTS_SCHEMA_VERSION: u32 = 1;
 
-/// Reachable assumed-total and underspecified rule counts recorded in `kayo.lock`.
+/// Reachable assumed-total and underspecified rule counts recorded in `flow-verdicts.lock`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReachableAssumptions {
     /// Count of reachable rules relying on assumed totality.
@@ -41,7 +44,7 @@ impl ReachableAssumptions {
     }
 }
 
-/// Canonical CI verdict entry stored inside a `kayo.lock` section.
+/// Canonical CI verdict entry stored inside a `flow-verdicts.lock` section.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockVerdictEntry {
     /// Recorded verdict classification.
@@ -57,7 +60,7 @@ pub struct LockVerdictEntry {
     pub assumptions: ReachableAssumptions,
 }
 
-/// Diff of a single `kayo.lock` section for `--locked` verification.
+/// Diff of a single `flow-verdicts.lock` section for `--locked` verification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockSectionDiff {
     /// Keys present in the candidate lockfile that were absent from the expected lockfile.
@@ -103,7 +106,7 @@ impl LockDiff {
     }
 }
 
-/// Deterministic, serde-canonical `kayo.lock` persisting CI verdicts, waivers,
+/// Deterministic, serde-canonical `flow-verdicts.lock` persisting CI verdicts, waivers,
 /// and reachable assumption counts cleanly separated from mutable search hints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lockfile {
@@ -280,7 +283,7 @@ pub struct CaseHint {
 }
 
 /// Mutable search budgets and fastest-killer ordering stored in `.kayo/hints.json`
-/// so scheduling updates never dirty `kayo.lock` in version control.
+/// so scheduling updates never dirty `flow-verdicts.lock` in version control.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintsFile {
     /// Hints schema version.
@@ -371,7 +374,7 @@ mod tests {
     #[test]
     fn lockfile_deterministic_toml_roundtrip_and_diff() {
         let dir = tempdir().expect("create tempdir");
-        let path = dir.path().join("kayo.lock");
+        let path = dir.path().join(super::DEFAULT_LOCKFILE);
         let digest = ContentDigest::from_bytes([0xab_u8; 32]).to_string();
 
         let mut lock_a = Lockfile {

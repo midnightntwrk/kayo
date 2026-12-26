@@ -42,6 +42,7 @@ private theorem live (host : Builtin.Host) :
   have hit := recognized true host
   change (true && ((Context.make (request true) host).total op.head ||
     (Context.make (request true) host).hostSingleton op.head [.top s])) = true
+  unfold Context.functional at hit
   rw [Context.total, hit] <;> rfl
 
 /-- This uses the actual runtime catalogue. The output pattern denotes

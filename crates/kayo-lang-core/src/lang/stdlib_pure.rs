@@ -105,7 +105,7 @@ pub fn eval_builtin_qual(op: B, args: &[Val], program: &CoreProgram) -> EvalFlow
 
 /// Evaluate a pure `BuiltinOp` with owned arguments.
 ///
-/// List-updating builtins consume their list argument,
+/// Collection-updating builtins consume their collection argument,
 /// so a uniquely owned buffer is updated in place instead of being copied.
 #[must_use]
 pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> EvalFlow {
@@ -140,6 +140,21 @@ pub fn eval_builtin_owned(op: B, mut args: Vec<Val>, program: &CoreProgram) -> E
                 Arc::make_mut(&mut out).insert(std::mem::replace(v, Val::Unit));
             }
             EvalFlow::Ok(Val::Set(out))
+        }
+        (B::MapInsert, [Val::Map(m), k, v]) => {
+            let mut out = std::mem::take(m);
+            Arc::make_mut(&mut out).insert(
+                std::mem::replace(k, Val::Unit),
+                std::mem::replace(v, Val::Unit),
+            );
+            EvalFlow::Ok(Val::Map(out))
+        }
+        (B::MapRemove, [Val::Map(m), k]) => {
+            let mut out = std::mem::take(m);
+            if out.contains_key(k) {
+                Arc::make_mut(&mut out).remove(k);
+            }
+            EvalFlow::Ok(Val::Map(out))
         }
         _ => eval_builtin_qual(op, &args, program),
     }
@@ -1293,13 +1308,14 @@ pub fn val_eq(a: &Val, b: &Val) -> bool {
 mod tests {
     use super::{
         BYTES_ALLOC_LIMIT_REASON, MAX_BYTES_ALLOC, MAX_LIST_ALLOC, apply_binop, concat_over_cap,
-        coerce_type, eval_builtin_owned, eval_builtin_qual, eval_bytes_qual, eval_str_and_num_qual,
+        coerce_type, eval_builtin_owned, eval_builtin_qual, eval_bytes_qual, eval_collection_qual,
+        eval_str_and_num_qual,
     };
     use crate::lang::core_ir::{BinOp, BuiltinOp as B, IntWidth, TypeExpr};
     use crate::lang::u256::KayoU256;
     use crate::lang::val::{EvalFlow, FixedIntTag, ListVal, Val};
     use kayo_native_rt::KayoInt;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     fn is_alloc_limit(flow: Option<&EvalFlow>) -> bool {
@@ -1433,6 +1449,84 @@ mod tests {
         assert!(Arc::ptr_eq(&insert(Arc::clone(&grown), int(1)), &grown));
         let borrowed = eval_builtin_qual(B::SetInsert, &[Val::Set(grown), int(3)], &program);
         assert!(matches!(borrowed, EvalFlow::Ok(Val::Set(s)) if s == copied));
+    }
+
+    #[test]
+    fn map_insert_mutates_unique_in_place_and_matches_eval_collection_qual() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let int = |n| Val::Int(IntWidth::U8, n);
+        let owned_insert = |m: Arc<BTreeMap<Val, Val>>, k: Val, v: Val| {
+            match eval_builtin_owned(B::MapInsert, vec![Val::Map(m), k, v], &program) {
+                EvalFlow::Ok(Val::Map(m)) => m,
+                _ => panic!("expected Ok(Map)"),
+            }
+        };
+        let borrowed_insert = |m: &Arc<BTreeMap<Val, Val>>, k: Val, v: Val| {
+            match eval_collection_qual(B::MapInsert, &[Val::Map(Arc::clone(m)), k, v], &program) {
+                Some(EvalFlow::Ok(Val::Map(m))) => m,
+                _ => panic!("expected Some(Ok(Map))"),
+            }
+        };
+
+        let base = Arc::new(BTreeMap::from([(int(1), int(10))]));
+        let addr = Arc::as_ptr(&base);
+        let expected_new = borrowed_insert(&base, int(2), int(20));
+        let grown = owned_insert(base, int(2), int(20));
+        assert_eq!(Arc::as_ptr(&grown), addr);
+        assert_eq!(grown, expected_new);
+
+        let expected_overwrite = borrowed_insert(&grown, int(1), int(99));
+        let overwritten = owned_insert(grown, int(1), int(99));
+        assert_eq!(Arc::as_ptr(&overwritten), addr);
+        assert_eq!(overwritten, expected_overwrite);
+
+        let shared = Arc::clone(&overwritten);
+        let expected_shared = borrowed_insert(&overwritten, int(3), int(30));
+        let copied = owned_insert(Arc::clone(&overwritten), int(3), int(30));
+        assert!(!Arc::ptr_eq(&copied, &overwritten));
+        assert_eq!(copied, expected_shared);
+        assert_eq!(overwritten, shared);
+        assert!(!overwritten.contains_key(&int(3)));
+    }
+
+    #[test]
+    fn map_remove_mutates_unique_in_place_and_matches_eval_collection_qual() {
+        let program = crate::lang::elaborate_spec("fn f(x: Int) -> Int { x }").expect("spec");
+        let int = |n| Val::Int(IntWidth::U8, n);
+        let owned_remove = |m: Arc<BTreeMap<Val, Val>>, k: Val| {
+            match eval_builtin_owned(B::MapRemove, vec![Val::Map(m), k], &program) {
+                EvalFlow::Ok(Val::Map(m)) => m,
+                _ => panic!("expected Ok(Map)"),
+            }
+        };
+        let borrowed_remove = |m: &Arc<BTreeMap<Val, Val>>, k: Val| {
+            match eval_collection_qual(B::MapRemove, &[Val::Map(Arc::clone(m)), k], &program) {
+                Some(EvalFlow::Ok(Val::Map(m))) => m,
+                _ => panic!("expected Some(Ok(Map))"),
+            }
+        };
+
+        let base = Arc::new(BTreeMap::from([(int(1), int(10)), (int(2), int(20))]));
+        let addr = Arc::as_ptr(&base);
+        let expected_missing = borrowed_remove(&base, int(9));
+        let unchanged = owned_remove(base, int(9));
+        assert_eq!(Arc::as_ptr(&unchanged), addr);
+        assert_eq!(unchanged, expected_missing);
+
+        let expected_removed = borrowed_remove(&unchanged, int(1));
+        let shrunk = owned_remove(unchanged, int(1));
+        assert_eq!(Arc::as_ptr(&shrunk), addr);
+        assert_eq!(shrunk, expected_removed);
+
+        let shared_missing = owned_remove(Arc::clone(&shrunk), int(9));
+        assert!(Arc::ptr_eq(&shared_missing, &shrunk));
+
+        let expected_cow = borrowed_remove(&shrunk, int(2));
+        let copied = owned_remove(Arc::clone(&shrunk), int(2));
+        assert!(!Arc::ptr_eq(&copied, &shrunk));
+        assert_eq!(copied, expected_cow);
+        assert_eq!(shrunk.get(&int(2)), Some(&int(20)));
+        assert!(copied.is_empty());
     }
 
     #[test]

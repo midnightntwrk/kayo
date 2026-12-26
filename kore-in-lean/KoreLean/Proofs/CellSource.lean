@@ -16,7 +16,7 @@ variable {b : Backend} {text root start : String} {rs : Readings} {budget : Nat}
 
 theorem observed {answer : Option Exec.Report}
     (ran : run b text root start rs budget = .ok (x, answer)) :
-    FromText text root start rs x ∧ b.runSource text root start rs budget = .ok answer := by
+    FromText text root start rs x ∧ Exec.runSourceWith b.host text root start rs budget = .ok answer := by
   unfold run at ran
   cases got : read text root start rs with
   | error _ => rw [got] at ran; contradiction
@@ -26,7 +26,7 @@ theorem observed {answer : Option Exec.Report}
       Except.ok.inj ran
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
     have loaded := from_text got
-    exact ⟨loaded, by rw [Backend.runSource, Exec.runSourceWith, loaded.normal] <;> rfl⟩
+    exact ⟨loaded, by rw [Exec.runSourceWith, loaded.normal] <;> rfl⟩
 
 /-- Positive answers give exact finals in every model of the source
     standard. No model existence conclusion follows just from replay. -/
@@ -35,7 +35,7 @@ theorem finals (sound : b.Sound) (supports : b.Supports base)
     (answer : report.answer = .finals fs) :
     FromText text root start rs x ∧
     (∃ rows, report = ⟨.finals fs, .graph rows⟩) ∧
-    b.verifySource text root start rs report = true ∧
+    Exec.verifySourceWith b.host text root start rs report = true ∧
     P1.Spec.Admissible x.request ∧ Writable x.request fs ∧ P2 (x.standard base) x.request fs := by
   obtain ⟨input, seen⟩ := observed ran
   have hooks : b.Supports (x.standard base) := supports
@@ -49,9 +49,9 @@ theorem finals (sound : b.Sound) (supports : b.Supports base)
     certificate produced independently of the search. -/
 theorem graph {rows : Exec.Certificate} (sound : b.Sound) (supports : b.Supports base)
     (input : FromText text root start rs x)
-    (checked : b.verifySource text root start rs ⟨.finals fs, .graph rows⟩ = true) :
+    (checked : Exec.verifySourceWith b.host text root start rs ⟨.finals fs, .graph rows⟩ = true) :
     P1.Spec.Admissible x.request ∧ Writable x.request fs ∧ P2 (x.standard base) x.request fs := by
-  rw [Backend.verifySource, Exec.verifySourceWith, input.normal] at checked
+  rw [Exec.verifySourceWith, input.normal] at checked
   exact sound.graph (std := x.standard base) supports checked
 
 end KoreLean.CellErratum.Source

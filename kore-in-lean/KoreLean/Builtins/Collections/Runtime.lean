@@ -20,6 +20,60 @@ theorem liftRows_length {α β : Type} (f : α → β) (xs : Rows α) :
     (liftRows f xs).length = xs.length := by
   simp only [liftRows, List.length_map]
 
+private def spineHeight (concat : Head) : Pat → Nat
+  | .app h [p,q] =>
+    if h = concat then max (spineHeight concat p) (spineHeight concat q) + 1 else 1
+  | _ => 1
+
+private theorem unpack_height (k : Kind) (r : Roles) (accept : Pat → Bool)
+    (n m : Nat) (p : Pat) (enough : spineHeight r.concat p ≤ n) (extra : spineHeight r.concat p ≤ m) :
+    unpack k r accept n p = unpack k r accept m p := by
+  induction n generalizing p m with
+  | zero =>
+    unfold spineHeight at enough
+    split at enough
+    · split at enough <;> omega
+    · contradiction
+  | succ n ih =>
+    rcases m with _ | m
+    · unfold spineHeight at extra
+      split at extra
+      · split at extra <;> omega
+      · contradiction
+    cases p with
+    | app h ps =>
+      rcases ps with _ | ⟨p, _ | ⟨q, _ | ⟨v,ps⟩⟩⟩
+      · rfl
+      · rfl
+      · by_cases eq : h = r.concat
+        · simp only [spineHeight,eq,ite_true,Nat.add_le_add_iff_right,Nat.max_le] at enough extra
+          simp only [eq,ite_true,unpack]
+          rw [ih m p enough.1 extra.1, ih m q enough.2 extra.2]
+        · simp [eq,unpack]
+      · rfl
+    | _ => rfl
+
+private theorem height_le (concat : Head) (p : Pat) :
+    spineHeight concat p ≤ p.fold (fun _ ns => ns.foldl max 0 + 1) := by
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨v,ps⟩⟩⟩
+    · exact Nat.le_refl _
+    · simp [spineHeight,Pat.fold]
+    · simp only [spineHeight, Pat.fold, Pat.foldList, List.foldl_cons, List.foldl_nil, Nat.zero_max]
+      have ha := height_le concat a
+      have hb := height_le concat b
+      split <;> omega
+    · simp [spineHeight,Pat.fold]
+  | _ => simp [spineHeight,Pat.fold]
+
+def readSpine (k : Kind) (r : Roles) (accept : Pat → Bool) (p : Pat) :=
+  unpack k r accept (spineHeight r.concat p) p
+
+@[csimp] theorem read_eq_spine : read = readSpine := by
+  funext k r accept p
+  exact unpack_height k r accept _ _ p (height_le _ _) (Nat.le_refl _)
+
 namespace Runtime
 
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
@@ -28,30 +82,35 @@ def checkKeys (u : Runtime) (k : Kind) (xs : Rows Pat) := status k u.cmp xs
 
 def indexedKeys (u : Runtime) (k : Kind) (xs : Rows Pat) : Option Bool :=
   if k = .list then some true else
-    match xs with
-    | (p,_) :: _ :: _ :: _ =>
-      if (u.index p).any (fun i => i.distinct {} xs) then some true else unique u.cmp xs
-    | _ => unique u.cmp xs
+    KeyBuckets.uniqueIndexed u.index xs
 
 @[csimp] theorem checkKeys_eq_indexed : @checkKeys = @indexedKeys := by
   funext u k xs
-  unfold checkKeys status indexedKeys
-  split
-  · rfl
-  split
-  · split
-    next hit =>
-      simp only [Option.any_eq_true] at hit
-      obtain ⟨i,_,ok⟩ := hit
-      exact i.unique_of_distinct _ _ ok
-    · rfl
-  · rfl
+  simp only [checkKeys, status, indexedKeys, KeyBuckets.uniqueIndexed_eq]
 
 private def inOrder (a b : Pat × Pat) : Bool :=
   !PatternOrder.before (PatternOrder.key b.1) (PatternOrder.key a.1)
 
 def ordered (k : Kind) (xs : Rows Pat) : Rows Pat :=
   if k = .list then xs else xs.mergeSort inOrder
+
+private def decorate (x : Pat × Pat) := (PatternOrder.key x.1, x)
+
+def orderedFast (k : Kind) (xs : Rows Pat) : Rows Pat :=
+  if k = .list then xs else
+    ((xs.map decorate).mergeSort (fun a b => !PatternOrder.before b.1 a.1)).map Prod.snd
+
+@[csimp] theorem ordered_eq_fast : @ordered = @orderedFast := by
+  funext k xs
+  unfold ordered orderedFast
+  split
+  · rfl
+  · rw [List.map_mergeSort (s := inOrder)]
+    · simp [List.map_map, Function.comp_def, decorate]
+    · intro a ha b hb
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp ha
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp hb
+      rfl
 
 theorem ordered_perm (k : Kind) (xs : Rows Pat) : (ordered k xs).Perm xs := by
   unfold ordered
@@ -86,8 +145,9 @@ theorem ordered_sound {k : Kind} {r : Roles} {accept : Pat → Bool} {compare : 
       ((congrArg (· = z) same).to_iff.trans
         ((and_iff_right valid').symm.trans (write_sound g a ready' z).symm)))
 
-def normalize (u : Runtime) (k : Kind) (c : Call) : Result :=
-  match roles? u.sig k c.op.result with
+def normalizeUsing (resolve : Signature → Kind → KSort → Option Roles)
+    (u : Runtime) (k : Kind) (c : Call) : Result :=
+  match resolve u.sig k c.op.result with
   | none => .unknown
   | some r =>
     match read k r u.accept (.app c.op.head c.args) with
@@ -98,9 +158,11 @@ def normalize (u : Runtime) (k : Kind) (c : Call) : Result :=
       | some true => .singleton (write k r (ordered k xs))
       | none => .value (write k r xs)
 
+def normalize := normalizeUsing roles?
+
 theorem normalize_correct (b : Basis u choice M ρ c) (k : Kind) :
     CorrectResult M ρ c (u.normalize k c) := by
-  unfold normalize checkKeys
+  unfold normalize normalizeUsing checkKeys
   cases role : roles? u.sig k c.op.result with
   | none => exact True.intro
   | some r =>
@@ -158,13 +220,12 @@ theorem withRows_correct (b : Basis u choice M ρ c) {k : Kind} {s : KSort} {p :
       next => exact True.intro
 
 def sizeWord (u : Runtime) (c : Call) (s : KSort) (p : Pat) : Result :=
-  match MInt.width? u.sig u.rs c.op.result with
+  match MInt.semanticWidth? u.sig u.rs c.op.result with
   | none => .unknown
   | some w =>
     u.withRows .list s p fun xs =>
-      let x := BitVec.ofNat w xs.length
-      if x.toNat = xs.length then MInt.emit u.rs c.op.result x
-      else if 2^w ≤ xs.length ∧ absentWord u.rs = true then .undefined else .unknown
+      if MInt.smallUnsignedFits xs.length w then MInt.emitSmallUnsigned c.op.result w xs.length
+      else if absentWord u.rs then .undefined else .unknown
 
 theorem sizeWord_correct (b : Basis u choice M ρ c) {s : KSort} {p : Pat}
     (hk : c.key = "LIST.sizeMInt") (types : c.op.args = [s]) (args : c.args = [p]) :
@@ -176,25 +237,27 @@ theorem sizeWord_correct (b : Basis u choice M ρ c) {s : KSort} {p : Pat}
     apply withRows_correct b
     intro r sort g xs _ usable value
     subst s
+    have width := MInt.semanticWidth_sound b.selected resolved
     obtain ⟨rep, law⟩ := g.sizeWord rfl _ _ (named_for b.checked types rfl hk)
-      w (MInt.width_sound b.selected resolved)
-    dsimp only
+      w width
     split
-    next fits =>
-      apply MInt.emit_sound b.selected rep
-      intro z
+    next =>
+      apply MInt.emitSmallUnsigned_sound b.selected rep
+      intro x fits z
       rw [args]
       apply (value.unary _ z).trans
       exact law _ usable _ (by rw [liftRows_length]; exact fits) z
-    split
-    next off =>
-      have empty := g.sizeOverflow rfl _ _ (named_for b.checked types rfl hk)
-        w (MInt.width_sound b.selected resolved) (absentWord_sound b.selected off.2)
-        _ usable (by rw [liftRows_length]; exact off.1)
-      rintro ⟨z,hz⟩
-      rw [args] at hz
-      exact empty z ((value.unary _ z).mp hz)
-    · exact True.intro
+    next large =>
+      have overflow := Nat.not_lt.mp (mt (MInt.smallUnsignedFits_iff width.1).mpr large)
+      split
+      next off =>
+        have empty := g.sizeOverflow rfl _ _ (named_for b.checked types rfl hk)
+          w width (absentWord_sound b.selected off)
+          _ usable (by rw [liftRows_length]; exact overflow)
+        rintro ⟨z,hz⟩
+        rw [args] at hz
+        exact empty z ((value.unary _ z).mp hz)
+      · exact True.intro
 
 def size (u : Runtime) (k : Kind) (c : Call) (s : KSort) (p : Pat) : Result :=
   if domainName? u.sig c.op.result = some integers.hook then
@@ -222,7 +285,7 @@ theorem size_correct (b : Basis u choice M ρ c) {k : Kind} {s : KSort} {p : Pat
 def member (u : Runtime) (k : Kind) (c : Call) (s : KSort) (q p : Pat) : Result :=
   if domainName? u.sig c.op.result = some booleans.hook ∧ u.accept q = true then
     u.withRows k s p fun xs =>
-      match find u.cmp q xs with
+      match KeyBuckets.findOne u.index q xs with
       | none => .unknown
       | some hit => .value (.dv c.op.result (toString hit.isSome))
   else .unknown
@@ -239,6 +302,7 @@ theorem member_correct (b : Basis u choice M ρ c) {k : Kind} {s t : KSort} {q p
     intro r sort g xs good usable val
     subst s
     subst t
+    rw [KeyBuckets.findOne_eq]
     cases test : find u.cmp q xs with
     | none => exact True.intro
     | some hit =>

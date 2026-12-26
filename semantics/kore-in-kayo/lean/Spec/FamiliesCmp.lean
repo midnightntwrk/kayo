@@ -1,14 +1,6 @@
 module
 public import Spec.FamiliesDecls
 public import Spec.AnywhereCmp
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false

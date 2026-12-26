@@ -1,6 +1,6 @@
 //! Certify concrete traces against the emitted `definition.kore` / `trace.kore`
-//! via `kore-lean --verify --eval-mode=cbv`, `KoreLean.CLI.evaluate_sound`,
-//! `kayo-symbolic`, `CoreEval`, and Lean kernel replay.
+//! via executable replay. The full symbolic driver has a conditional P2 theorem.
+//! A separate fixed-input lowering supports a closed stationary theorem.
 
 use super::{
     CoreMachine, CoreProgram, LangError, LeanBackend, LeanEmitCtx, LeanMonad, TOOLCHAIN, TypeCtx,
@@ -24,13 +24,11 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 mod effects;
-
-static CERTIFY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+mod stationary;
 
 fn error(e: impl Into<String>) -> LangError {
     LangError::Backend {
@@ -39,20 +37,36 @@ fn error(e: impl Into<String>) -> LangError {
     }
 }
 
-/// Scope of the generated certification evidence.
+/// Emission only establishes executable agreement. Higher grades require Lean.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceGrade {
+    /// Symbolic and KORE results agree. `CoreEval` supplied the same number of rows.
+    ExecutableAgreement,
+    /// The generated trace and encoding theorems compiled.
+    CompiledTrace,
+    /// Bridge isolation, emission and trace dependencies passed audit.
+    AuditedTrace,
+    /// A source-bound P2 theorem passed the kernel and dependency checks.
+    ClosedKernelP2,
+}
+
+/// Scope of the generated certification evidence, independent of its grade.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CertificateEvidence {
-    /// Concrete trace verified against the emitted `definition.kore` / `trace.kore`
-    /// via `kore-lean --verify --eval-mode=cbv` and `KoreLean.CLI.evaluate_sound`.
+    /// Executable replay of the generated symbolic driver.
     KoreLeanVerified,
     /// Verified trace plus conditional compositional effect-handler simulations.
     EffectComposition,
 }
 
 /// A complete Lake project, including the emitted `definition.kore`, `trace.kore`,
-/// `start.kore`, Lean spec proofs, and `CLI.evaluate_sound` P2 certificate.
+/// `start.kore` and Lean proof sources.
 pub struct Certification {
-    /// Strength and scope of the generated certificate.
+    /// Grade attained before writing the Lake project.
+    pub grade: EvidenceGrade,
+    /// Whether the package includes a closed theorem candidate for stationary/trace.kore.
+    pub stationary: bool,
+    /// Scope of the generated certificate.
     pub evidence: CertificateEvidence,
     /// Number of certified transitions, including handled inputs.
     pub steps: usize,
@@ -162,57 +176,48 @@ fn execute_symbolic(def: &Definition) -> Result<Pattern, LangError> {
 }
 
 fn execute_kore_lean(kore_lean: &Path, trace_kore: &str, start_kore: &str) -> Result<Pattern, LangError> {
-    let tmp = std::env::temp_dir().join(format!(
-        "kayo-certify-kore-lean-{}-{}",
-        std::process::id(),
-        CERTIFY_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&tmp).map_err(|e| error(format!("temp dir: {e}")))?;
-    let def_path = tmp.join("trace.kore");
-    let start_path = tmp.join("start.kore");
-    let res = (|| {
-        fs::write(&def_path, trace_kore).map_err(|e| error(format!("write trace.kore: {e}")))?;
-        fs::write(&start_path, start_kore).map_err(|e| error(format!("write start.kore: {e}")))?;
-        let out = kayo_process::run(
-            &ProcessSpec::new(kore_lean)
-                .arg(&def_path)
-                .arg("KAYO-SPEC")
-                .arg(&start_path)
-                .arg("--eval-mode=cbv")
-                .arg("--verify")
-                .arg("--json")
-                .arg(format!("--budget={KORE_LEAN_BUDGET}"))
-                .args(KORE_LEAN_READINGS)
-                .timeout(Duration::from_secs(120)),
-        )
-        .map_err(|e| error(format!("kore-lean invocation failed: {e}")))?;
-        if !out.success() {
-            return Err(error(format!(
-                "kore-lean --verify failed (exit {:?}): {}{}",
-                out.status.code(),
-                out.stdout_lossy(),
-                out.stderr_lossy()
-            )));
-        }
-        let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .map_err(|e| error(format!("kore-lean JSON parse failed: {e}")))?;
-        let finals = json
-            .get("finals")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| error(format!("kore-lean did not return finals: {json}")))?;
-        if finals.len() != 1 {
-            return Err(error(format!(
-                "expected 1 kore-lean final, got {}",
-                finals.len()
-            )));
-        }
-        let raw = finals[0]
-            .as_str()
-            .ok_or_else(|| error("kore-lean final entry is not a string"))?;
-        parse_pattern(raw).map_err(|e| error(format!("kore-lean final parse failed: {e}")))
-    })();
-    let _ = fs::remove_dir_all(&tmp);
-    res
+    let tmp = tempfile::tempdir().map_err(|e| error(format!("temp dir: {e}")))?;
+    let def_path = tmp.path().join("trace.kore");
+    let start_path = tmp.path().join("start.kore");
+    fs::write(&def_path, trace_kore).map_err(|e| error(format!("write trace.kore: {e}")))?;
+    fs::write(&start_path, start_kore).map_err(|e| error(format!("write start.kore: {e}")))?;
+    let out = kayo_process::run(
+        &ProcessSpec::new(kore_lean)
+            .arg(&def_path)
+            .arg("KAYO-SPEC")
+            .arg(&start_path)
+            .arg("--eval-mode=cbv")
+            .arg("--verify")
+            .arg("--json")
+            .arg(format!("--budget={KORE_LEAN_BUDGET}"))
+            .args(KORE_LEAN_READINGS)
+            .timeout(Duration::from_secs(120)),
+    )
+    .map_err(|e| error(format!("kore-lean invocation failed: {e}")))?;
+    if !out.success() {
+        return Err(error(format!(
+            "kore-lean --verify failed (exit {:?}): {}{}",
+            out.status.code(),
+            out.stdout_lossy(),
+            out.stderr_lossy()
+        )));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| error(format!("kore-lean JSON parse failed: {e}")))?;
+    let finals = json
+        .get("finals")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| error(format!("kore-lean did not return finals: {json}")))?;
+    if finals.len() != 1 {
+        return Err(error(format!(
+            "expected 1 kore-lean final, got {}",
+            finals.len()
+        )));
+    }
+    let raw = finals[0]
+        .as_str()
+        .ok_or_else(|| error("kore-lean final entry is not a string"))?;
+    parse_pattern(raw).map_err(|e| error(format!("kore-lean final parse failed: {e}")))
 }
 
 fn app<'a>(p: &'a Pattern, head: &str) -> Result<&'a [Pattern], LangError> {
@@ -258,7 +263,7 @@ fn ground(p: &Pattern) -> Result<String, LangError> {
     }
 }
 
-fn symbolic_rows(p: &Pattern, name: &str) -> Result<Vec<String>, LangError> {
+fn symbolic_rows<'a>(p: &'a Pattern, name: &str) -> Result<Vec<&'a Pattern>, LangError> {
     let [head] = app(p, "LblVList")? else {
         return Err(error("invalid symbolic trace"));
     };
@@ -272,7 +277,7 @@ fn symbolic_rows(p: &Pattern, name: &str) -> Result<Vec<String>, LangError> {
         {
             return Err(error("wrong symbolic machine"));
         }
-        rows.push(ground(step)?);
+        rows.push(step);
         chain = tail;
     }
     if !app(chain, "LblLNil")?.is_empty() {
@@ -547,39 +552,41 @@ instance : ToKore {name}StepRec where
     }
 }
 
+const VAL: &str = "SortVal";
+const INT: &str = "SortInt";
+const BOOL: &str = "SortBool";
+const STR: &str = "SortString";
+const CFG: &str = "SortMCfg";
+
+const CONSTRUCTORS: &[(&str, &[&str], &str)] = &[
+    ("LblVInt", &[INT, INT], VAL),
+    ("LblVF32", &[INT], VAL),
+    ("LblVF64", &[INT], VAL),
+    ("LblVU256", &[INT], VAL),
+    ("LblVBool", &[BOOL], VAL),
+    ("LblVStr", &[STR], VAL),
+    ("LblVUnit", &[], VAL),
+    ("LblVTuple", &[VAL, VAL], VAL),
+    ("LblVSome", &[VAL], VAL),
+    ("LblVNone", &[], VAL),
+    ("LblVOk", &[VAL], VAL),
+    ("LblVErr", &[VAL], VAL),
+    ("LblLNil", &[], VAL),
+    ("LblLCons", &[VAL, VAL], VAL),
+    ("LblVList", &[VAL], VAL),
+    ("LblFNil", &[], VAL),
+    ("LblFCons", &[STR, VAL, VAL], VAL),
+    ("LblVStruct", &[STR, VAL], VAL),
+    ("LblVCtor", &[STR, STR, VAL], VAL),
+    ("LblVCtorS", &[STR, STR, VAL], VAL),
+    ("LblVStep", &[STR, VAL, VAL, VAL], VAL),
+    ("LblHNil", &[], VAL),
+    ("LblMCfg", &[STR, VAL, VAL, VAL], CFG),
+];
+
 fn check_constructors(def: &Definition) -> Result<usize, LangError> {
-    let val = Sort::concrete("SortVal");
-    let int = Sort::concrete("SortInt");
-    let boolean = Sort::concrete("SortBool");
-    let string = Sort::concrete("SortString");
-    let cfg = Sort::concrete("SortMCfg");
-    let profiles: &[(&str, &[&Sort], &Sort)] = &[
-        ("LblVInt", &[&int, &int], &val),
-        ("LblVF32", &[&int], &val),
-        ("LblVF64", &[&int], &val),
-        ("LblVU256", &[&int], &val),
-        ("LblVBool", &[&boolean], &val),
-        ("LblVStr", &[&string], &val),
-        ("LblVUnit", &[], &val),
-        ("LblVTuple", &[&val, &val], &val),
-        ("LblVSome", &[&val], &val),
-        ("LblVNone", &[], &val),
-        ("LblVOk", &[&val], &val),
-        ("LblVErr", &[&val], &val),
-        ("LblLNil", &[], &val),
-        ("LblLCons", &[&val, &val], &val),
-        ("LblVList", &[&val], &val),
-        ("LblFNil", &[], &val),
-        ("LblFCons", &[&string, &val, &val], &val),
-        ("LblVStruct", &[&string, &val], &val),
-        ("LblVCtor", &[&string, &string, &val], &val),
-        ("LblVCtorS", &[&string, &string, &val], &val),
-        ("LblVStep", &[&string, &val, &val, &val], &val),
-        ("LblHNil", &[], &val),
-        ("LblMCfg", &[&string, &val, &val, &val], &cfg),
-    ];
-    for &(name, params, result) in profiles {
-        let allowed_modules: &[&str] = if result == &cfg {
+    for &(name, params, result) in CONSTRUCTORS {
+        let allowed_modules: &[&str] = if result == CFG {
             &["KAYO-MACHINE"]
         } else {
             &["KAYO-SPEC", "KAYO-PRELUDE"]
@@ -602,8 +609,9 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
                 };
                 symbol.as_str() == name
                     && sort_vars.is_empty()
-                    && arg_sorts.iter().eq(params.iter().copied())
-                    && result_sort == result
+                    && arg_sorts.len() == params.len()
+                    && arg_sorts.iter().zip(params).all(|(ty, s)| *ty == Sort::concrete(*s))
+                    && *result_sort == Sort::concrete(result)
                     && ["constructor", "functional", "injective"]
                         .iter()
                         .all(|a| attributes.find_by_symbol(a).is_some())
@@ -615,7 +623,27 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
             )));
         }
     }
-    Ok(profiles.len())
+    Ok(CONSTRUCTORS.len())
+}
+
+fn trace_definitions(core: &CoreProgram, name: &str, trace: &[Val]) -> Result<String, LangError> {
+    let mut definitions = String::new();
+    for (i, value) in trace.iter().enumerate() {
+        let _ = writeln!(
+            definitions,
+            "def traceRecord{i} : {name}StepRec := {}",
+            literal(core, value)?
+        );
+    }
+    let _ = write!(definitions, "\ndef trace : List {name}StepRec :=\n  [");
+    for i in 0..trace.len() {
+        if i != 0 {
+            definitions.push_str(", ");
+        }
+        let _ = write!(definitions, "traceRecord{i}");
+    }
+    definitions.push(']');
+    Ok(definitions)
 }
 
 fn proofs(
@@ -627,11 +655,7 @@ fn proofs(
 ) -> Result<String, LangError> {
     let name = &m.name;
     let n = trace.len() - 1;
-    let records = trace
-        .iter()
-        .map(|x| literal(core, x))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(",\n   ");
+    let definitions = trace_definitions(core, name, trace)?;
     let types = TypeCtx::from_core(core);
     let mut ctx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
     let test = &core.tests[0];
@@ -668,8 +692,7 @@ def handle (c : {name}Cfg) : Outcome (Option ({name}Cfg × Option {ev})) := do
   let (_, _, k) ← setup
   k c
 
-def trace : List {name}StepRec :=
-  [{records}]
+{definitions}
 
 theorem run_checked : (do
     let (h, t, k) ← setup
@@ -782,11 +805,17 @@ impl Evidence {
     }
 }
 
-fn certificates(name: &str, evidence: &Evidence) -> String {
+/// Keep the conditional symbolic theorem separate from the closed fixed-input proof.
+fn certificates(name: &str, evidence: &Evidence, stationary: &str) -> String {
+    let source_import = if stationary.is_empty() {
+        ""
+    } else {
+        "import KoreLean.Proofs.SourceProof\n"
+    };
     let module = evidence.module(name);
     format!(
         r"import KayoBridge.Certificates
-import {module}
+{source_import}import {module}
 
 set_option autoImplicit false
 set_option maxRecDepth 16384
@@ -794,9 +823,8 @@ set_option maxHeartbeats 8000000
 open KayoBridge KayoBridge.Certificates KoreLean KoreLean.Bridge KoreLean.Rulings
 namespace Bridge.{name}
 
-/-- Conditional real `P2` over the actual parsed KORE text (`trace.kore` / `definition.kore`),
-    discharged via `KoreLean.CLI.evaluate_sound` from a replay-verified
-    `kore-lean --verify --eval-mode=cbv` run. -/
+/-- Conditional P2. Executable agreement alone does not discharge the
+    evaluation hypothesis for the full symbolic driver. -/
 theorem p2_from_kore_lean (priority : Choice → Formula → Option Nat) (rules : Judgments)
     {{koreText startText : String}} {{limit : Option Nat}}
     (ok : CLI.evaluate koreText {root} startText strictReadings limit true .cbv =
@@ -819,7 +847,7 @@ theorem finals_unique {{koreText startText : String}} {{n m : Nat}} {{other : Pa
   rw [trace_encodes]
   exact (verified_finals_unique h₁ h₂).symm
 
-end Bridge.{name}
+{stationary}end Bridge.{name}
 ",
         root = lean_str_lit("KAYO-SPEC")
     )
@@ -829,8 +857,43 @@ end Bridge.{name}
     clippy::too_many_lines,
     reason = "emits the self-contained AuditBridge.lean script in one template"
 )]
-fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
+fn audit(name: &str, evidence: &Evidence, kore_lean: &Path, stationary: bool) -> String {
+    let closed = if stationary {
+        format!(", `Bridge.{name}.p2_closed")
+    } else {
+        String::new()
+    };
+    let grade = if stationary {
+        "ClosedKernelP2 for stationary/trace.kore and start.kore"
+    } else {
+        "P2 for trace.kore remains conditional on CLI.evaluate"
+    };
     let core_module = evidence.module(name);
+    let (audit_module, check_source) = if stationary {
+        (
+            format!("Bridge.{name}Certificates"),
+            format!(
+                r#"open KayoBridge KayoBridge.Certificates KoreLean.Rulings Bridge.{name} in
+example (priority : Choice → Formula → Option Nat) :
+    ∃ x y, Parser.SourceRequest Stationary.body "KAYO-SPEC" Stationary.initial strictReadings x ∧
+      P1.Answerable y ∧ (Parser.RuleAliases.written Stationary.body x).meaning = some y ∧
+      Writable {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] ∧
+      P2 (Structural.deployed priority) {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] :=
+  p2_closed priority
+
+private def checkSource : IO Unit := do
+  unless (← IO.FS.readFile "stationary/trace.kore") == Bridge.{name}.Stationary.body &&
+      (← IO.FS.readFile "start.kore") == Bridge.{name}.Stationary.initial do
+    throw <| IO.userError "stationary certificate source mismatch"
+"#
+            ),
+        )
+    } else {
+        (
+            core_module.clone(),
+            "private def checkSource : IO Unit := pure ()".to_owned(),
+        )
+    };
     let extra = evidence.theorems(name);
     let kore_lean_lit = lean_str_lit(&kore_lean.to_string_lossy());
     let readings_args = KORE_LEAN_READINGS
@@ -848,7 +911,7 @@ fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
     };
     let banner = match evidence {
         Evidence::KoreLeanVerified => {
-            "Three-leg trace agreement verified on emitted definition.kore via kore-lean --verify and CLI.evaluate_sound"
+            "Three-leg trace agreement checked against trace.kore via kore-lean --verify"
         }
         Evidence::Effect(_) => {
             "Three-leg trace agreement (kore-lean --verify) and effect-composition certificate passed"
@@ -857,11 +920,12 @@ fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
     format!(
         r#"import Lean
 import Lean.Data.Json
-import {core_module}
+import {audit_module}
 import KoreLean.Parser
 
 open Lean KoreLean
 
+{check_source}
 private def signature (file : String) : IO Signature := do
   let .ok d := Parser.definition (← IO.FS.readFile file)
     | throw <| IO.userError s!"KORE parse failed for {{file}}"
@@ -938,13 +1002,18 @@ def checkProofs : CoreM Unit := do
     names := names ++ data.constNames
   for thm in [`Bridge.{name}.run_checked, `Bridge.{name}.steps, `Bridge.{name}.stopped,
       `Bridge.{name}.trace_encodes, `Bridge.{name}.p2_from_kore_lean,
-      `Bridge.{name}.finals_unique{extra}] do
+      `Bridge.{name}.finals_unique{extra}{closed}] do
     unless names.contains thm && (env.find? thm).any (·.isTheorem) do
       throwError "missing theorem {{thm}}"
+    for dep in ← collectAxioms thm do
+      unless [`propext, `Classical.choice, `Quot.sound].contains dep do
+        throwError "unexpected dependency {{dep}} in {{thm}}"
   IO.println s!"{{names.size}} declarations checked"
+  IO.println "ExecutableAgreement, CompiledTrace and AuditedTrace passed. {grade}. P3 unassessed."
   IO.println "{banner}"
 
 def main : IO Unit := do
+  checkSource
   checkEmission
   initSearchPath (← findSysroot)
   let logic ← importModules #[{{ module := `KoreLean.Logic }}] {{}}
@@ -969,7 +1038,23 @@ def main : IO Unit := do
     )
 }
 
-fn lakefile(name: &str, evidence: &Evidence, prelude: &Path, bridge: &Path) -> String {
+fn lakefile(
+    name: &str,
+    evidence: &Evidence,
+    prelude: &Path,
+    bridge: &Path,
+    stationary: bool,
+) -> String {
+    let (extra, needs) = if stationary {
+        (
+            r#"input_file stationaryKore where
+  path := "stationary/trace.kore"
+"#,
+            ", stationaryKore",
+        )
+    } else {
+        ("", "")
+    };
     let core_roots = match evidence {
         Evidence::KoreLeanVerified => format!("`Bridge.{name}"),
         Evidence::Effect(_) => format!("`Bridge.{name}, `{}", evidence.module(name)),
@@ -987,7 +1072,7 @@ require «kayo-spec» from "Spec"
 @[default_target] lean_lib SpecBridge where
   roots := #[{core_roots}]
 
-input_file definitionKore where
+{extra}input_file definitionKore where
   path := "definition.kore"
 input_file traceKore where
   path := "trace.kore"
@@ -995,7 +1080,7 @@ input_file startKore where
   path := "start.kore"
 
 @[default_target] lean_lib SpecCertificates where
-  needs := #[definitionKore, traceKore, startKore]
+  needs := #[definitionKore, traceKore, startKore{needs}]
   roots := #[`Bridge.{name}Certificates]
 "#,
         lean_str_lit(&prelude.to_string_lossy()),
@@ -1010,6 +1095,19 @@ fn resolve_kore_lean_for_certify() -> Result<PathBuf, LangError> {
         })?
         .canonicalize()
         .map_err(|e| error(format!("canonicalize kore-lean: {e}")))
+}
+
+/// The bridge requires Spec as a local Lake dependency, including its manifest.
+fn spec_files(core: &CoreProgram, prelude: &Path) -> Result<Vec<EmittedFile>, LangError> {
+    let mut files = LeanBackend::emit_modular(core, prelude)?.files;
+    for f in &mut files {
+        f.path = format!("Spec/{}", f.path);
+    }
+    files.push(EmittedFile {
+        path: "Spec/lake-manifest.json".into(),
+        contents: super::v2::prelude_manifest("kayo-spec", prelude, None)?,
+    });
+    Ok(files)
 }
 
 /// Generate a certification package for the first matching test, or supply a closed
@@ -1037,10 +1135,7 @@ pub fn certify(
     let kore_lean = resolve_kore_lean_for_certify()?;
     let prelude = lean.join("kayo-prelude");
     let bridge = lean.join("kayo-bridge");
-    let mut files = LeanBackend::emit_modular(core, &prelude)?.files;
-    for f in &mut files {
-        f.path = format!("Spec/{}", f.path);
-    }
+    let mut files = spec_files(core, &prelude)?;
     let (kore, def) = definition(core)?;
     let enc = Encoders::machine(core, m)?;
     let constructors = check_constructors(&def)?;
@@ -1069,6 +1164,15 @@ pub fn certify(
             rows.len()
         )));
     }
+    let driver = stationary::lower(m, &program.tests[0], &rows, &trace)?;
+    let stationary = if let Some(driver) = &driver {
+        if execute_kore_lean(&kore_lean, &driver.source, start_kore)? != symbolic_result {
+            return Err(error("stationary driver disagrees with symbolic trace"));
+        }
+        driver.certificate(name)
+    } else {
+        String::new()
+    };
     let evidence = Evidence::select(core, m);
     let kind = match &evidence {
         Evidence::KoreLeanVerified => CertificateEvidence::KoreLeanVerified,
@@ -1081,10 +1185,11 @@ pub fn certify(
         });
     };
     add("lean-toolchain", format!("{TOOLCHAIN}\n"));
-    add(
-        "lakefile.lean",
-        lakefile(name, &evidence, &prelude, &bridge),
-    );
+    let lake = lakefile(name, &evidence, &prelude, &bridge, driver.is_some());
+    if let Some(driver) = driver {
+        add("stationary/trace.kore", driver.source);
+    }
+    add("lakefile.lean", lake);
     add("definition.kore", kore);
     add("trace.kore", driver_kore);
     add("start.kore", start_kore.to_owned());
@@ -1094,13 +1199,18 @@ pub fn certify(
     );
     add(
         &format!("Bridge/{name}Certificates.lean"),
-        certificates(name, &evidence),
+        certificates(name, &evidence, &stationary),
     );
-    add("tools/AuditBridge.lean", audit(name, &evidence, &kore_lean));
+    add(
+        "tools/AuditBridge.lean",
+        audit(name, &evidence, &kore_lean, !stationary.is_empty()),
+    );
     if let Evidence::Effect(proof) = evidence {
         add(&format!("Bridge/{name}EffectCert.lean"), proof);
     }
     Ok(Certification {
+        grade: EvidenceGrade::ExecutableAgreement,
+        stationary: !stationary.is_empty(),
         evidence: kind,
         steps: rows.len() - 1,
         constructors,
@@ -1112,6 +1222,74 @@ pub fn certify(
 #[expect(clippy::unwrap_used, reason = "test fixtures assert expected success directly")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_stationary_arithmetic_boolean_and_enum_steps() {
+        let core = crate::lang::elaborate_spec(
+            "enum Phase { Begin, Active, End }
+             machine Demo {
+               tapes { flag: Bool, phase: Phase, x: U64, }
+               rule start {
+                 flag: false => true,
+                 phase: Phase::Begin => Phase::Active,
+                 x: n => n + 1,
+               }
+               rule finish {
+                 flag: true => false,
+                 phase: Phase::Active => Phase::End,
+                 x: n => n * 2,
+               }
+             }
+             test run_demo { Demo::run({ flag: false, phase: Phase::Begin, x: 2 }) }",
+        )
+        .expect("two autonomous steps");
+        let bundle = certify(&core, "Demo", None).expect("executable agreement");
+        assert!(bundle.stationary);
+        assert_eq!(bundle.steps, 2);
+        let certificate = &bundle
+            .files
+            .iter()
+            .find(|file| file.path == "Bridge/DemoCertificates.lean")
+            .expect("closed certificate")
+            .contents;
+        assert_eq!(
+            certificate
+                .matches("have part := splitIncluded remaining")
+                .count(),
+            3
+        );
+        assert!(!certificate.contains("simp [ss]"));
+        assert!(certificate.contains(".compute (advance traceRecord1) rfl rfl"));
+        assert!(!certificate.contains("(row "));
+        let dir = tempfile::tempdir().unwrap();
+        bundle.write(dir.path()).unwrap();
+
+        let lake = |args: &[&str]| {
+            let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(dir.path()).args(args))
+                .expect("run Lake");
+            (out.success(), format!("{}{}", out.stdout_lossy(), out.stderr_lossy()))
+        };
+        let (ok, log) = lake(&["--wfail", "build"]);
+        assert!(ok && !log.contains("warning:"), "{log}");
+        let audit = || lake(&["env", "lean", "--run", "tools/AuditBridge.lean"]);
+        let (ok, log) = audit();
+        assert!(ok && log.contains("ClosedKernelP2 for stationary/trace.kore"), "{log}");
+        fs::write(
+            dir.path().join("Check.lean"),
+            "import Bridge.DemoCertificates\n#print axioms Bridge.Demo.p2_closed\n",
+        )
+        .unwrap();
+        let (ok, log) = lake(&["env", "lean", "Check.lean"]);
+        assert!(ok && log.contains("[propext, Classical.choice, Quot.sound]"), "{log}");
+
+        let path = dir.path().join("stationary/trace.kore");
+        let mut source = fs::read(&path).unwrap();
+        let pos = source.windows(3).rposition(|w| w == b"\"6\"").unwrap();
+        source[pos + 1] = b'7';
+        fs::write(path, source).unwrap();
+        let (ok, log) = audit();
+        assert!(!ok && log.contains("stationary certificate source mismatch"), "{log}");
+    }
 
     #[test]
     fn lakefile_disables_auto_implicit_for_the_bridge_package() {
@@ -1128,6 +1306,7 @@ mod tests {
                 &evidence,
                 Path::new("/p/kayo-prelude"),
                 Path::new("/p/kayo-bridge"),
+                false,
             );
             assert!(
                 text.contains(

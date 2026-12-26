@@ -1,6 +1,6 @@
 import KoreLean.Proofs.Local
 import KoreLean.Proofs.Uniqueness
-import KoreLean.Interpreter.Step
+import KoreLean.Interpreter.Conditions
 import KoreLean.Proofs.Guards
 import KoreLean.Proofs.Sorting
 import KoreLean.Validity

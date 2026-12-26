@@ -96,16 +96,16 @@ impl CoreTier {
 /// [`GuestHookDispatch::invoke`] call inside a fresh, fuel-metered, memory-limited
 /// [`wasmtime::Store`] instantiated from a cached [`InstancePre`].
 pub struct WasmGuestDispatcher {
-    primary: CoreTier,
+    primary: Arc<CoreTier>,
     primary_is_pooled: bool,
-    on_demand: OnceLock<Result<CoreTier, HookError>>,
+    on_demand: Arc<OnceLock<Result<CoreTier, HookError>>>,
     config: GuestPoolConfig,
-    wasm_bytes: Vec<u8>,
+    wasm_bytes: Arc<[u8]>,
     module_identity: [u8; 32],
     runtime_digest: [u8; 32],
     supported_entries: Option<BTreeSet<EntryIndex>>,
     memory_pool: Arc<ByteBudget>,
-    active_calls: AtomicU32,
+    active_calls: Arc<AtomicU32>,
     invocations: AtomicU64,
     tape: SharedHookTape,
 }
@@ -140,16 +140,16 @@ impl WasmGuestDispatcher {
             guest_module_identity(GUEST_ENGINE_ID, CORE_ENGINE_PROFILE, &[wasm_bytes]);
 
         Ok(Self {
-            primary,
+            primary: Arc::new(primary),
             primary_is_pooled,
-            on_demand: OnceLock::new(),
+            on_demand: Arc::new(OnceLock::new()),
             config,
-            wasm_bytes: wasm_bytes.to_vec(),
+            wasm_bytes: Arc::from(wasm_bytes),
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &config, &[]),
             supported_entries: None,
             memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
-            active_calls: AtomicU32::new(0),
+            active_calls: Arc::new(AtomicU32::new(0)),
             invocations: AtomicU64::new(0),
             tape: SharedHookTape::default(),
         })
@@ -244,6 +244,26 @@ impl WasmGuestDispatcher {
     /// Replaces the hook tape.
     pub fn set_hook_tape(&mut self, tape: SharedHookTape) {
         self.tape = tape;
+    }
+
+    /// Returns a lightweight clone sharing the compiled tiers, module bytes, and pool limits
+    /// with `self`, but bound to `tape`.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        Self {
+            primary: Arc::clone(&self.primary),
+            primary_is_pooled: self.primary_is_pooled,
+            on_demand: Arc::clone(&self.on_demand),
+            config: self.config,
+            wasm_bytes: Arc::clone(&self.wasm_bytes),
+            module_identity: self.module_identity,
+            runtime_digest: self.runtime_digest,
+            supported_entries: self.supported_entries.clone(),
+            memory_pool: Arc::clone(&self.memory_pool),
+            active_calls: Arc::clone(&self.active_calls),
+            invocations: AtomicU64::new(0),
+            tape,
+        }
     }
 
     /// Borrows the hook tape of this dispatcher.
@@ -1313,5 +1333,72 @@ mod tests {
             matches!(err, HookError::GuestResourceExhausted(_)),
             "expected GuestResourceExhausted for wasmi table bomb, got: {err:?}"
         );
+    }
+
+    #[test]
+    fn clone_with_hook_tape_shares_compiled_tiers_and_pool_limits_with_independent_tape() {
+        let wasm = build_concrete_dispatch_wasm();
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            max_memory_bytes: WASM_PAGE_BYTES,
+            fallback_to_ondemand: false,
+            fuel_per_call: 100_000,
+        };
+        let orig = WasmGuestDispatcher::from_wasm_bytes(&wasm, config)
+            .expect("loads")
+            .with_supported_entries([EntryIndex(0), EntryIndex(3)])
+            .with_tape_mode(TapeMode::FullCassette);
+
+        let resp0 = orig.invoke(EntryIndex(0), &[1]).expect("orig entry 0");
+        assert_eq!(resp0.payload, vec![1, 1, 1, 2, 0, 0, 0, b'4', b'2']);
+        let cassette = orig.hook_tape().cassette().expect("recorded cassette");
+        assert_eq!(cassette.calls.len(), 1);
+
+        let replayer = orig.clone_with_hook_tape(SharedHookTape::replaying(cassette));
+        assert!(std::sync::Arc::ptr_eq(&orig.primary, &replayer.primary));
+        assert!(std::sync::Arc::ptr_eq(&orig.on_demand, &replayer.on_demand));
+        assert!(std::sync::Arc::ptr_eq(&orig.wasm_bytes, &replayer.wasm_bytes));
+        assert!(std::sync::Arc::ptr_eq(&orig.memory_pool, &replayer.memory_pool));
+        assert!(std::sync::Arc::ptr_eq(&orig.active_calls, &replayer.active_calls));
+        assert_eq!(orig.module_identity(), replayer.module_identity());
+        assert_eq!(orig.runtime_digest(), replayer.runtime_digest());
+        assert!(!replayer.supports_entry(EntryIndex(1)));
+
+        assert_eq!(
+            replayer
+                .invoke(EntryIndex(0), &[1])
+                .expect("replayed entry 0")
+                .payload,
+            resp0.payload
+        );
+        assert_eq!(replayer.hook_tape().finish_replay(), Ok(()));
+        assert_eq!(replayer.invocation_count(), 0, "replay bypasses guest execution");
+
+        // Recording on a second clone does not mutate the original's tape.
+        let recorder = orig.clone_with_hook_tape(SharedHookTape::new(TapeMode::FullCassette));
+        assert_eq!(
+            recorder.invoke(EntryIndex(3), &[1]).expect("recorder call").payload,
+            vec![1]
+        );
+        assert_eq!(recorder.hook_tape().snapshot().map(|s| s.total_calls), Some(1));
+        assert_eq!(orig.hook_tape().snapshot().map(|s| s.total_calls), Some(1));
+
+        // Pool active-call ceiling is enforced across clones.
+        orig.active_calls
+            .store(config.max_instances, std::sync::atomic::Ordering::SeqCst);
+        let err = recorder
+            .invoke(EntryIndex(3), &[1])
+            .expect_err("shared max_instances ceiling must apply to clones");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+        orig.active_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        // WasmHookRuntime::clone_with_hook_tape delegates to CoreModule without recompiling.
+        let rt = echo_runtime(TapeMode::FullCassette);
+        assert_eq!(call_echo(&rt, 0, &[1, 2, 3]), Ok(vec![1, 2, 3]));
+        let rt_cassette = rt.hook_tape().and_then(SharedHookTape::cassette).expect("cassette");
+        let rt_replay = rt.clone_with_hook_tape(SharedHookTape::replaying(rt_cassette));
+        assert_eq!(call_echo(&rt_replay, 0, &[1, 2, 3]), Ok(vec![1, 2, 3]));
+        assert_eq!(rt_replay.finish_replay(), Ok(()));
+        assert_eq!(rt.tape_snapshot().map(|s| s.total_calls), Some(1));
     }
 }

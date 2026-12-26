@@ -144,6 +144,100 @@ theorem converges (valid : P1.Answerable x) (hw : w.Realizes std x)
         obtain ⟨path, final⟩ := (next.2 y edge hy z).mpr hz
         exact ⟨.cons edge path, final⟩
 
+/-- A live peer consumes the whole source. Each other peer with a value
+    enables itself under either blocking convention. -/
+theorem peerImage (valid : P1.Answerable x) (hw : w.Realizes std x)
+    (b : Basis (Context.make x host) w.M) (sorted : η.Sorted w.sig KSort.var)
+    (rules : List Ranked) (p : Pat) (plan : Schedule.Correct w s rules)
+    (typed : Checked w.sig [] s p) (hit : (Context.make x host).peerCover rules p = true) :
+    SoundRow w s η ⟨p, ⟨[], (Context.peers rules p).map (·.row.rhs)⟩⟩ := by
+  let ctx := Context.make x host
+  have sig : w.sig = ctx.sig := hw.2.1
+  have hp : Checked ctx.sig [] s p := by rw [← sig]; exact typed
+  have ty : w.sig.sortOK [] s = true := by rw [sig]; exact b.sort _ _ hp
+  have data := fun i hi => staticRow valid hw b sorted ty (plan.source i hi).2
+  have hη : η.Sorted ctx.sig KSort.var := by rw [← sig]; exact sorted
+  simp only [Context.peerCover, Bool.and_eq_true, List.all_eq_true, List.any_eq_true,
+    beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq] at hit
+  obtain ⟨⟨⟨⟨⟨_, closed⟩, live⟩, j, hj, cover⟩, peers⟩, others⟩ := hit
+  let rank := Context.peerRank rules p
+  have member : ∀ i ∈ Context.peers rules p, i ∈ rules ∧ i.rank = rank ∧ i.row.lhs = p := by
+    simp only [Context.peers, List.mem_filter, Bool.and_eq_true, beq_iff_eq]
+    exact fun _ h => h
+  obtain ⟨offset, labels⟩ := plan.labels
+  have relevant : ∀ i ∈ rules, ∀ a, w.M.denotes η p a → w.Applies s i.rule a →
+      i ∈ Context.peers rules p ∨ rank < i.rank := by
+    intro i hi a ha app
+    rcases (others i hi) with near | far
+    · rcases near with later | same
+      · exact Or.inr later
+      · exact Or.inl (List.mem_filter.mpr ⟨hi,by simp [same.1,same.2]⟩)
+    obtain ⟨fixed, apart⟩ := far
+    obtain ⟨σ,ρ,m,_⟩ := app
+    obtain ⟨eq,real,left,_⟩ := data i hi
+    have fit := fits (plan.source i hi).2 (.inl (.inl fixed)) m
+    obtain ⟨μ,hμ,lhs,_⟩ := real.emit σ ρ a fit (by rw [eq]; exact m)
+    have here : w.M.denotes μ p a := by
+      rw [Model.denotes, Model.denote_closed _ μ η (P1.binderKinds_of_nodes typed.2) closed]
+      exact ha
+    rw [sig] at hμ
+    exact False.elim (separates valid hw b.tokens _ _ _ left hp μ hμ apart a lhs here)
+  have image : ∀ i ∈ Context.peers rules p, ∀ a, w.M.denotes η p a → ∀ y, w.M.denotes η i.row.rhs y →
+      w.Applies s i.rule a ∧ w.M.step s a y := by
+    intro i hi a ha y hy
+    obtain ⟨mem,tie,lhs⟩ := member i hi
+    obtain ⟨eq, real, _, right, _⟩ := data i mem
+    obtain ⟨⟨⟨guard, _⟩, one⟩, _⟩ := peers i hi
+    obtain ⟨ν, matched, obs⟩ := real.recover η a sorted (by rw [lhs]; exact ha)
+    rw [eq] at matched
+    have app : w.Applies s i.rule a :=
+      ⟨_, ν, matched, .inr ⟨y, by rw [obs.blocker, guard]; exact hy⟩⟩
+    have en : w.Enabled s i.rule a := by
+      refine ⟨app, ?_⟩
+      intro r lt applied
+      obtain ⟨k, hk, rfl⟩ := plan.complete r a applied
+      rw [labels k hk, labels i mem, tie] at lt
+      rcases relevant k hk a ha applied with peer | later
+      · rw [(member _ peer).2.1] at lt
+        exact Int.lt_irrefl _ lt
+      · omega
+    refine ⟨app, Frame.step_of_unique hw.2.2.2 en matched ?_ ?_⟩
+    · rw [obs.rhs]; exact hy
+    · intro z hz
+      rw [obs.rhs] at hz
+      rw [eq] at one
+      exact imageBound b hη right one z y hz hy
+  have covers : ∀ a, w.M.denotes η p a → w.Applies s j.rule a := by
+    intro a ha
+    obtain ⟨y,hy⟩ := b.inhabited η hη _ (data j (member _ hj).1).2.2.2.1.2 cover
+    exact (image j hj a ha y hy).1
+  refine .inl ⟨?_, ?_⟩
+  · intro a
+    refine ⟨fun ⟨_, h, _⟩ => False.elim (List.not_mem_nil h), ?_⟩
+    rintro ⟨ha, final⟩
+    exact False.elim (final j.rule (covers a ha))
+  · intro y
+    change w.M.unionOf η ((Context.peers rules p).map (·.row.rhs)) y ↔ _
+    constructor
+    · rintro ⟨q, hq, hy⟩
+      obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hq
+      obtain ⟨a, ha⟩ := b.inhabited η hη _ hp.2 live
+      exact ⟨a, ha, (image i hi a ha y hy).2⟩
+    · rintro ⟨a, ha, edge⟩
+      obtain ⟨r, σ, ρ, en, m, out⟩ := hw.2.2.2.closure _ _ _ edge
+      obtain ⟨i, hi, rfl⟩ := plan.complete r a en.1
+      obtain ⟨eq, real, _, right, _⟩ := data i hi
+      have peer := (relevant i hi a ha en.1).resolve_right fun later =>
+        en.2 j.rule (by
+          rw [labels j (member _ hj).1, labels i hi, (member _ hj).2.1]
+          omega) (covers a ha)
+      obtain ⟨⟨⟨_, closed⟩, _⟩, fixed⟩ := peers i peer
+      have fit := fits (plan.source i hi).2 (.inl (.inl fixed)) m
+      obtain ⟨μ, _, _, obs⟩ := real.emit σ ρ a fit (by rw [eq]; exact m)
+      have same : w.M.denotes μ i.row.rhs = w.M.denotes η i.row.rhs :=
+        Model.denote_closed _ μ η (P1.binderKinds_of_nodes right.2) closed
+      exact ⟨_, List.mem_map.mpr ⟨i, peer, rfl⟩, same ▸ obs.rhs y out⟩
+
 theorem common (valid : P1.Answerable x) (hw : w.Realizes std x)
     (b : Basis (Context.make x host) w.M) (sorted : η.Sorted w.sig KSort.var)
     (rules : List Ranked) (p q : Pat) (plan : Schedule.Indexed w s rules)
@@ -277,7 +371,8 @@ theorem Sweep.valid_of_basis (valid : P1.Answerable x)
   have eqs : Equations (Context.make x host) w.M := indexes valid hw
   exact ⟨Contribution.local_sound valid hw b sorted, norm.sources sorted,
     Contribution.prunes b sep eqs own, Contribution.trap valid hw b sorted,
-    Contribution.common valid hw b sorted, Contribution.splits b sep eqs hw.2.1 own⟩
+    Contribution.common valid hw b sorted, Contribution.peerImage valid hw b sorted,
+    Contribution.splits b sep eqs hw.2.1 own⟩
 
 end KoreLean.Exec
 

@@ -73,6 +73,29 @@ private def answer (law : String) : String :=
 #guard answer setLaw == "nomodel = [\"kk:t35-set-concat-overlap\"]"
 #guard answer otherLaw == "nomodel = [\"kk:t836-written-facts-no-denotation\"]"
 
+-- t396 (4) applies across readings to a tie of function equations.
+-- A constructor equality or a lower priority alternative must not
+-- produce this contradiction.
+private def tie (lastAttrs extra : String) : Option End := do
+  let decls := r#"  sort S{} []
+  symbol a{}() : S{} [constructor{}()]
+  symbol b{}() : S{} [constructor{}()]
+  symbol f{}(S{}) : S{} [function{}(), total{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, a{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, b{}())) [functional{}()]
+  axiom{R} \implies{R} (\top{R}(), \equals{S{}, R} (f{}(X:S{}), a{}())) []
+  axiom{R} \implies{R} (\top{R}(), \equals{S{}, R} (f{}(X:S{}), b{}())) "# ++ lastAttrs ++ "\n" ++ extra
+  let .answer e true := CLI.evaluate (text decls) "TEST" "f{}(a{}())" [] (some 200) true | none
+  return e
+
+#guard (tie "[]" "").any fun
+  | .noModel ids => ids.entries.contains "kk:t396-ctor-attribute-alone" &&
+      ids.entries.contains "kk:t836-written-facts-no-denotation"
+  | _ => false
+#guard (tie "[]" r#"  axiom{R} \equals{S{}, R} (a{}(), b{}()) []"#).any fun e =>
+  !(e matches .noModel ..)
+#guard (tie r#"[priority{}("70")]"# "").any fun e => !(e matches .noModel ..)
+
 private def request (law : String) : Request :=
   match Parser.request (text (sets ++ law)) "TEST" start with
   | .ok x => { x with writtenCensus := [x.start] }

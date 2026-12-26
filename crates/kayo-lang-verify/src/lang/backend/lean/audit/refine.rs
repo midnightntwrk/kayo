@@ -38,7 +38,7 @@ use super::{
 };
 use crate::lang::cache::FrozenSixTuple;
 use crate::lang::span::LangError;
-use kayo_cas_core::v2::ToolchainDigest;
+use crate::lang::v2_store::ToolchainDigest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -673,9 +673,10 @@ fn package_lean_path(dir: &Path) -> io::Result<OsString> {
     std::env::join_paths(lean_path).map_err(Error::other)
 }
 
-/// Start of a Lean program that prints a name as the JSON array read by [`LeanName`].
-pub(super) const NAME_PARTS_HEADER: &str = "import Lean
-open Lean
+pub(super) const TRUSTED_IMPORTS: &str = "import Init\nimport Std\nimport Lean\n";
+
+/// Prints a name as the JSON array read by [`LeanName`].
+pub(super) const NAME_PARTS_HEADER: &str = "open Lean
 
 partial def kayoNameParts : Name → Array Json
   | .anonymous => #[]
@@ -691,22 +692,25 @@ const PACKAGE_OWNED_MARKER: &str = "KAYO_PACKAGE_OWNED ";
 /// plugins, so no code of the package runs, and prints every constant of each imported module
 /// whose `.olean` resolves strictly inside `.lake/build/lib/lean` of the working directory, as
 /// name component lists.
-const PACKAGE_OWNED_PROBE: &str = r#"
-#eval show IO Unit from do
+pub(super) const PACKAGE_OWNED_PROBE: &str = r#"
+#eval show CoreM Unit from do
+  let trusted ← kayoTrusted (← getEnv)
   let some text ← IO.getEnv "KAYO_OWNED_MODULE"
-    | throw <| IO.userError "KAYO_OWNED_MODULE is not set"
+    | throwError "KAYO_OWNED_MODULE is not set"
+  let some path ← IO.getEnv "KAYO_OWNED_SEARCH_PATH"
+    | throwError "KAYO_OWNED_SEARCH_PATH is not set"
+  initSearchPath (← getBuildDir) (System.SearchPath.parse path)
   let root := text.toName
   let lib ← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build" / "lib" / "lean")
   let libPrefix := lib.toString ++ System.FilePath.pathSeparator.toString
   let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
+  let origins ← kayoCheckOrigins trusted env
   let mut rootOwned := false
   let mut constants : Array Json := #[]
-  for i in [0:env.header.moduleNames.size] do
-    let m := env.header.moduleNames[i]!
-    let olean ← IO.FS.realPath (← findOLean m)
-    if olean.toString.startsWith libPrefix then
+  for m in env.header.moduleNames, data in env.header.moduleData, origin in origins do
+    if origin.canonical.toString.startsWith libPrefix then
       rootOwned := rootOwned || m == root
-      for c in env.header.moduleData[i]!.constNames do
+      for c in data.constNames do
         constants := constants.push (Json.arr (kayoNameParts c))
   IO.println ("KAYO_PACKAGE_OWNED " ++
     (Json.mkObj [("root_owned", toJson rootOwned), ("constants", Json.arr constants)]).compress)
@@ -718,8 +722,8 @@ const PACKAGE_OWNED_PROBE: &str = r#"
 /// a dependency, whose artifacts live in their own package directories.
 ///
 /// The probe runs the pinned `lean` inside the read-only `bwrap` profile of the v2 harness with
-/// nothing writable and the `LEAN_PATH` that [`export_chain_gate_digests`] uses, and loads no
-/// environment extension, so neither `initialize` nor any other package code runs.
+/// nothing writable. It installs the package search path after the toolchain header is loaded
+/// and imports the package without environment extensions, so no package code runs.
 ///
 /// # Errors
 /// Fails closed when the sandbox is required and unavailable, the probe fails, or `module`
@@ -733,7 +737,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let dir = dir.canonicalize()?;
     let mounts = LakeMounts {
         env: vec![
-            ("LEAN_PATH".to_owned(), package_lean_path(&dir)?),
+            ("KAYO_OWNED_SEARCH_PATH".to_owned(), package_lean_path(&dir)?),
             ("KAYO_OWNED_MODULE".to_owned(), module.into()),
         ],
         ..LakeMounts::default()
@@ -741,7 +745,16 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let lean = toolchain_bin()?.join("lean");
     let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
     let out = spec
-        .stdin_bytes([NAME_PARTS_HEADER, PACKAGE_OWNED_PROBE].concat())
+        .env_remove("LEAN_PATH")
+        .stdin_bytes(
+            [
+                TRUSTED_IMPORTS,
+                NAME_PARTS_HEADER,
+                super::PROVENANCE,
+                PACKAGE_OWNED_PROBE,
+            ]
+            .concat(),
+        )
         .timeout(std::time::Duration::from_secs(600))
         .run()
         .map_err(proc_err)?;
@@ -1799,10 +1812,53 @@ def kayoNameRoots (n : Name) : List String :=
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one end-to-end scenario: live package, six-kernel judgement, and frozen-statement drift checks"
-    )]
+    fn comparator_rejects_native_decide_in_sidecar() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        write(
+            dir,
+            "Toy/Sidecar/Proofs/Fast.lean",
+            &SIDECAR.replace(
+                "PROOF",
+                "by\n  have : (2 : Nat) ^ 10 = 1024 := by native_decide\n  exact True.intro",
+            ),
+        );
+        let policy = verify_refine_challenge(dir, true, None)
+            .expect_err("native_decide must be rejected by policy")
+            .to_string();
+        assert!(policy.contains("native_decide"), "{policy}");
+        let raw = timed("native_decide, raw paranoid comparator", || {
+            raw_refine_comparator(dir, true)
+        })
+        .expect_err("the comparator itself must reject native_decide")
+        .to_string();
+        assert!(
+            raw.contains("Illegal axiom detected") && raw.contains("native_decide"),
+            "native_decide rejected for another reason: {raw}"
+        );
+    }
+
+    #[test]
+    fn comparator_rejects_reflexive_simulation_in_place_of_refinement() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        edit(
+            dir,
+            "Toy/Proofs.lean",
+            &format!("KayoPrelude.Refines Toy.A.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Toy.B.sem) := {REFINES_PROOF}"),
+            "Nonempty (KayoPrelude.SimUp Toy.A.sem Toy.A.sem) := ⟨KayoPrelude.SimUp.refl _⟩",
+        );
+        let err = raw_refine_comparator(dir, true)
+            .expect_err("a reflexive simulation cannot discharge the challenge")
+            .to_string();
+        assert!(err.contains("statement do not match: 'Toy.Challenge.refines'"), "{err}");
+    }
+
+    #[test]
     fn v2_refinement_is_judged_by_six_sandboxed_kernels_and_freezes_its_statement() {
         let _lock = lake_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1884,33 +1940,6 @@ def kayoNameRoots (n : Name) : List String :=
             "statement drift rejected for another reason: {stmt}"
         );
         fs::write(dir.join("Toy/Proofs.lean"), proofs_src).expect("restore Proofs");
-
-        write(
-            dir,
-            "Toy/Sidecar/Proofs/Fast.lean",
-            &SIDECAR.replace(
-                "PROOF",
-                "by\n  have : 2 + 2 = 4 := by native_decide\n  exact True.intro",
-            ),
-        );
-        let policy = verify_refine_challenge(dir, true, None)
-            .expect_err("native_decide must be rejected by policy")
-            .to_string();
-        assert!(policy.contains("native_decide"), "{policy}");
-        let raw = timed("native_decide, raw paranoid comparator", || {
-            raw_refine_comparator(dir, true)
-        })
-        .expect_err("the comparator itself must reject native_decide")
-        .to_string();
-        assert!(
-            raw.contains("Illegal axiom detected") && raw.contains("native_decide"),
-            "native_decide rejected for another reason: {raw}"
-        );
-        write(
-            dir,
-            "Toy/Sidecar/Proofs/Fast.lean",
-            &SIDECAR.replace("PROOF", "True.intro"),
-        );
 
         timed("Toy.Gen build", || {
             build_v2_modules(dir, &["Toy.Gen".to_owned()])

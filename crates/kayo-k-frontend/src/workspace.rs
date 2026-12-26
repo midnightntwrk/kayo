@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use blake3::Hasher;
-use kayo_bundle::{
+use crate::bundle::{
     BundleManifest, ColdProvenanceTable, CompiledBundle, HotBundlePayload, SentenceProvenance,
     StageTimer, TelemetrySink, encode_payload,
 };
@@ -26,8 +26,7 @@ use crate::lower::{
 use crate::outer::{BubbleKind, OuterModule, OuterSentence, RuleBubble, parse_outer_file};
 use crate::sort_dag::SortDag;
 use crate::{
-    CompileOptions, CompileProfile, FrontendError, FrontendWorkspace, PatchFallbackReason,
-    PatchOutcome, RulePatch,
+    CompileOptions, CompileProfile, FrontendError, PatchFallbackReason, PatchOutcome, RulePatch,
 };
 
 const PATCHED_PAYLOAD_CHECKSUM_DOMAIN: &[u8] = b"kayo-k-frontend:v1:patched-payload-checksum";
@@ -760,21 +759,6 @@ impl CompiledWorkspace {
     }
 }
 
-impl FrontendWorkspace for CompiledWorkspace {
-    fn manifest(&self) -> &BundleManifest {
-        Self::manifest(self)
-    }
-
-    fn patch_rules(
-        &self,
-        patches: &[RulePatch],
-        telemetry: &dyn TelemetrySink,
-    ) -> Result<PatchOutcome, FrontendError> {
-        let (outcome, _) = self.patch_rules_to_workspace(patches, telemetry)?;
-        Ok(outcome)
-    }
-}
-
 struct ValidatedPatch {
     rule_idx: usize,
     bubble: RuleBubble,
@@ -1037,15 +1021,14 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use kayo_bundle::{CollectingTelemetrySink, NullTelemetrySink, encode_payload};
+    use crate::bundle::{CollectingTelemetrySink, NullTelemetrySink, encode_payload};
     use kayo_hooks::lookup_hook;
     use kayo_kore::{digest_bytes, validate_definition};
 
     use super::CompiledWorkspace;
     use crate::lower::SourceFile;
     use crate::{
-        CompileOptions, CompileProfile, FrontendWorkspace, PatchFallbackReason, PatchOutcome,
-        RulePatch,
+        CompileOptions, CompileProfile, PatchFallbackReason, PatchOutcome, RulePatch,
     };
 
     const BASE_K: &str = r#"
@@ -1229,23 +1212,6 @@ mod tests {
             mutated_step,
         );
         assert_eq!(patched.definition_digest(), fresh.definition_digest());
-
-        let as_trait: &dyn FrontendWorkspace = &original;
-        let trait_outcome = as_trait
-            .patch_rules(
-                &[RulePatch {
-                    sentence_index: step_idx,
-                    replacement_source: mutated_step.to_owned(),
-                }],
-                &NullTelemetrySink,
-            )
-            .expect("trait patch_rules succeeds");
-        assert_eq!(
-            trait_outcome,
-            PatchOutcome::Applied {
-                reemitted_sentences: 1,
-            }
-        );
     }
 
     #[test]
@@ -1646,11 +1612,6 @@ mod tests {
             patched.manifest().payload_checksum,
             digest_bytes(&encoded),
             "patched manifest checksum must be the digest of the encoded patched payload"
-        );
-        let as_trait: &dyn FrontendWorkspace = &patched;
-        assert_eq!(
-            as_trait.manifest().payload_checksum,
-            patched.manifest().payload_checksum
         );
     }
 

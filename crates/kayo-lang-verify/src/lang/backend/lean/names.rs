@@ -199,6 +199,33 @@ pub(super) const DISPATCHED: Roles = &[
     ("kayo_", "_step_eq"),
     ("kayo_", "_fuel_mono"),
 ];
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Equation {
+    Zero,
+    RawSucc,
+    Succ,
+    Dispatch,
+    ReturnTag,
+    RequestEval,
+    RequestRun,
+}
+
+impl Equation {
+    pub(super) fn include(self, selected: &mut BTreeSet<Self>) {
+        if !selected.insert(self) {
+            return;
+        }
+        match self {
+            Self::Zero | Self::RawSucc => (),
+            Self::Succ => Self::RawSucc.include(selected),
+            Self::Dispatch => Self::Succ.include(selected),
+            Self::ReturnTag | Self::RequestEval => Self::Dispatch.include(selected),
+            Self::RequestRun => Self::RequestEval.include(selected),
+        }
+    }
+}
+
 /// Equations of a function of a group that a dispatcher with fuel runs.
 pub(super) const DISPATCH_EQUATIONS: Roles = &[
     ("", "_zero"),

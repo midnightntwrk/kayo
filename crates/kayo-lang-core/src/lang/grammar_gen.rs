@@ -562,7 +562,7 @@ fn push_sym_tokens(
 /// Synthesizes minimal Purdom '72 $k=1$ sentences covering all reachable productions of `rt`,
 /// verifying each sentence parses cleanly under `rt` and tracking which productions fired.
 #[must_use]
-pub(crate) fn synthesize_purdom_report(
+#[doc(hidden)] pub fn synthesize_purdom_report(
     rt: &CompiledGrammarRuntime,
     trailing_newline: bool,
 ) -> PurdomSynthesisReport {

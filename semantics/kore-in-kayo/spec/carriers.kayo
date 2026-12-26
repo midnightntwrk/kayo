@@ -1,0 +1,246 @@
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSentence, KoreSort};
+import theory::{Eqn, Rule, Theory, direct_children, has_vars, prio_value, reading, unique_pats, var_key};
+import matching::{Env, empty_env, subst_env};
+import signature::{SymInfo, result_in, simplification_attr};
+import values::{apart, one_value};
+import premises::{flat_conds, member_term};
+
+partial fn disjuncts(p: KorePattern) -> List<KorePattern> {
+    match p {
+        KorePattern::Or(_, xs) => List::fold(xs, [], |acc, x| List::concat(acc, disjuncts(x))),
+        KorePattern::Exists(_, _, x) => disjuncts(x),
+        KorePattern::Bottom(_) => [],
+        _ => [p],
+    }
+}
+
+fn written_covers(th: Theory, s: KoreSort) -> List<List<KorePattern>> {
+    List::filter_map(th.sentences, |x| match x {
+        KoreSentence::Axiom(_, KorePattern::Or(t, xs), attrs) => if t == s && !simplification_attr(attrs) {
+            Option::Some(disjuncts(KorePattern::Or(t, xs)))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn free_term(syms: Map<Str, SymInfo>, f: Str) -> Option<KorePattern> {
+    match Map::get(syms, f) {
+        Option::Some(SymInfo::Sym([], args, _)) => Option::Some(KorePattern::App(KoreApp::App(f, [], List::map(args, |a| KorePattern::ElemVar(KoreElemVar::ElemVar("X", a)))))),
+        _ => Option::None,
+    }
+}
+
+fn marked_cover(th: Theory, s: KoreSort) -> List<List<KorePattern>> {
+    if List::fold(th.subsorts, false, |acc, (_, up)| acc || up == s) {
+        []
+    } else {
+        let made = List::filter(List::map(Map::entries(th.syms), |(k, _)| k), |f| Set::contains(th.ctors, f) && match Map::get(th.syms, f) {
+            Option::Some(SymInfo::Sym(_, _, r)) => r == s,
+            Option::None => false,
+        });
+        if made == [] {
+            []
+        } else {
+            [List::filter_map(made, |f| free_term(th.syms, f))]
+        }
+    }
+}
+
+fn plain_args(ps: List<KorePattern>) -> Bool {
+    List::fold(ps, true, |acc, p| acc && match p {
+        KorePattern::ElemVar(_) => true,
+        _ => false,
+    })
+}
+
+fn within(p: KorePattern, whole: KorePattern) -> Bool {
+    p == whole || match (p, whole) {
+        (_, KorePattern::Top(_)) => true,
+        (_, KorePattern::ElemVar(_)) => true,
+        (KorePattern::App(KoreApp::App(f, fs, _)), KorePattern::App(KoreApp::App(g, gs, ys))) => f == g && fs == gs && ys != [] && plain_args(ys),
+        _ => false,
+    }
+}
+
+fn gives_none(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Bottom(_) => true,
+        KorePattern::And(_, xs) => List::fold(xs, false, |acc, x| acc || match x {
+            KorePattern::Bottom(_) => true,
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn region(e: Eqn) -> Option<(Int, KorePattern)> {
+    match e {
+        Eqn::Eqn(p, KorePattern::App(KoreApp::App(_, _, [l])), conds, rhs, []) => if !gives_none(rhs) {
+            Option::None
+        } else {
+            match (l, flat_conds(conds)) {
+                (_, []) => Option::Some((prio_value(p), l)),
+                (KorePattern::ElemVar(_), [c]) => match member_term(l, c) {
+                    Option::Some(t) => Option::Some((prio_value(p), t)),
+                    Option::None => Option::None,
+                },
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn meets(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
+    if within(a, b) || within(b, a) {
+        Option::Some(true)
+    } else if apart(th, a, b) {
+        Option::Some(false)
+    } else {
+        Option::None
+    }
+}
+
+fn standing_regions(th: Theory, rs: List<(Int, KorePattern)>) -> Option<List<KorePattern>> {
+    List::fold(rs, Option::Some([]), |acc, (n, r)| match acc {
+        Option::None => acc,
+        Option::Some(done) => {
+            let above = List::map(List::filter(rs, |(m, _)| m < n), |(_, q)| meets(th, q, r));
+            if List::fold(above, false, |b, m| b || m == Option::Some(true)) {
+                acc
+            } else if List::fold(above, false, |b, m| b || m == Option::None) {
+                Option::None
+            } else {
+                Option::Some(List::push(done, r))
+            }
+        },
+    })
+}
+
+fn covered(covers: List<List<KorePattern>>, live: List<KorePattern>) -> Bool {
+    List::fold(covers, false, |acc, c| acc || List::fold(c, true, |all, g| all && List::fold(live, false, |b, r| b || within(g, r))))
+}
+
+pub fn emptied_call(th: Theory, eqs: List<Eqn>, app: KorePattern) -> Option<KorePattern> {
+    let rs = List::filter_map(eqs, |e| region(e));
+    match app {
+        KorePattern::App(KoreApp::App(f, _, [x])) => if Set::contains(th.total, f) || Map::contains(th.hooks, f) || has_vars(x) || !one_value(th, x) || List::len(rs) != List::len(eqs) {
+            Option::None
+        } else {
+            match (standing_regions(th, rs), result_in(th.syms, x), result_in(th.syms, app)) {
+                (Option::Some(live), Option::Some(d), Option::Some(s)) => {
+                    if covered(written_covers(th, d), live) {
+                        Option::Some(KorePattern::Bottom(s))
+                    } else if !covered(marked_cover(th, d), live) {
+                        Option::Some(app)
+                    } else {
+                        match reading(th, "constructor-attribute-meaning") {
+                            Option::None => Option::None,
+                            Option::Some(v) => if v == "constructors-unless-equated" {
+                                Option::Some(KorePattern::Bottom(s))
+                            } else {
+                                Option::Some(app)
+                            },
+                        }
+                    }
+                },
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn carrier(th: Theory, s: KoreSort) -> Option<List<KorePattern>> {
+    List::fold(written_covers(th, s), Option::None, |acc, c| if !List::fold(c, true, |all, g| all && !has_vars(g) && one_value(th, g) && direct_children(g) == []) {
+        acc
+    } else {
+        match acc {
+            Option::Some(best) => if List::len(best) <= List::len(c) {
+                acc
+            } else {
+                Option::Some(c)
+            },
+            Option::None => Option::Some(c),
+        }
+    })
+}
+
+partial fn bare_body(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Exists(_, v, x) => if List::fold(elem_vars(x), false, |acc, w| acc || w == v) {
+            p
+        } else {
+            bare_body(x)
+        },
+        _ => p,
+    }
+}
+
+partial fn elem_vars(p: KorePattern) -> List<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(v) => [v],
+        KorePattern::Exists(_, v, x) => List::filter(elem_vars(x), |w| w != v),
+        _ => List::fold(direct_children(p), [], |acc, x| List::concat(acc, elem_vars(x))),
+    }
+}
+
+partial fn each_value(th: Theory, r: Rule) -> List<Rule> {
+    let Rule::Rule(p, l, cs, x, ps, w) = r;
+    let read = List::fold(List::push(List::concat(cs, ps), l), [], |acc, q| List::concat(acc, elem_vars(q)));
+    let free = List::filter(elem_vars(x), |v| !List::fold(read, false, |acc, u| acc || u == v));
+    match free {
+        [KoreElemVar::ElemVar(n, s), ..] => match carrier(th, s) {
+            Option::Some(vs) => List::fold(vs, [], |acc, v| List::concat(acc, each_value(th, Rule::Rule(p, l, cs, bare_body(subst_env(new Env { ..empty_env(), terms: Map::insert(Map::empty(), var_key(n, s), v) }, x)), ps, w)))),
+            Option::None => [r],
+        },
+        [] => [r],
+    }
+}
+
+fn written_equal(th: Theory, f: Str, v: KorePattern) -> Bool {
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(g, _, _)), r), attrs) => g == f && r == v && !simplification_attr(attrs),
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, KorePattern::App(KoreApp::App(g, _, _))), attrs) => g == f && l == v && !simplification_attr(attrs),
+        _ => false,
+    })
+}
+
+fn counts_read(th: Theory) -> Bool {
+    reading(th, "functional-attribute-meaning") == Option::Some("functional-axiom") && reading(th, "constructor-term-value-count") == Option::Some("one-value")
+}
+
+fn whole_value(th: Theory, l: KorePattern) -> KorePattern {
+    match l {
+        KorePattern::App(KoreApp::App(f, fs, xs)) => if Set::contains(th.funcs, f) || xs == [] || !plain_args(xs) {
+            l
+        } else {
+            List::fold(Map::get_or(th.eqns, f, []), l, |acc, e| match e {
+                Eqn::Eqn(_, KorePattern::App(KoreApp::App(_, gs, ys)), [], v, []) => if acc == l && gs == fs && plain_args(ys) && List::len(unique_pats(ys)) == List::len(ys) && !has_vars(v) && (counts_read(th) || written_equal(th, f, v)) {
+                    v
+                } else {
+                    acc
+                },
+                _ => acc,
+            })
+        },
+        _ => l,
+    }
+}
+
+fn whole_left(th: Theory, r: Rule) -> Rule {
+    match r {
+        Rule::Rule(p, l, [], x, [], w) => if has_vars(x) {
+            r
+        } else {
+            Rule::Rule(p, whole_value(th, l), [], x, [], w)
+        },
+        _ => r,
+    }
+}
+
+pub fn valued_rules(th: Theory) -> Theory {
+    new Theory { ..th, rules: List::fold(th.rules, [], |acc, r| List::concat(acc, each_value(th, whole_left(th, r)))) }
+}

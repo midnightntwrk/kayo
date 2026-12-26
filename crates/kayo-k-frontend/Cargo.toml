@@ -13,22 +13,27 @@ embedded-k-prelude = ["dep:kayo-k-prelude"]
 
 [dependencies]
 blake3 = { workspace = true }
-kayo-bundle = { workspace = true }
+kayo-cas-core = { workspace = true, features = ["zstd"] }
 kayo-hooks = { workspace = true }
 kayo-k-prelude = { workspace = true, optional = true }
 kayo-kore = { workspace = true }
 kayo-par = { workspace = true }
+kayo-telemetry = { workspace = true }
+postcard = { workspace = true }
 regex-automata = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
+zstd = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = { workspace = true }
 
 [dev-dependencies]
 kayo-k-prelude = { workspace = true }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

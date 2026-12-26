@@ -18,8 +18,8 @@ use super::prelude::{and_all, rf};
 use kayo_lang_core::lang::boundary::PropTarget;
 use kayo_lang_core::lang::core_ir::CoreProgram;
 use kayo_lang_core::lang::core_ir::{
-    BinOp, BitField, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat, QualTarget,
-    QueryClause, QueryDecl, TypeExpr, UnOp, VariantKind,
+    BinOp, BitField, BuiltinOp, Expr, FieldPat, FnDecl, HookBind, LawBody, LawDecl, Pat,
+    QualTarget, QueryClause, QueryDecl, TypeExpr, UnOp, VariantKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -348,7 +348,6 @@ fn walk_hook_binds(hbs: &[HookBind], out: &mut BTreeSet<String>) {
 fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
     match e {
         Expr::Unit(_)
-        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)
@@ -929,7 +928,6 @@ impl<'a> Lowerer<'a> {
         let nt = cx.non_tail();
         let cx = &nt;
         match e {
-            Expr::Unconstrained(_) => rf("unconstrained"),
             Expr::Unit(_) => "VUnit()".to_owned(),
             Expr::Int(n, _) => Self::number(e, n),
             Expr::BigInt(n, _) => Self::number(e, n),
@@ -1293,11 +1291,143 @@ impl<'a> Lowerer<'a> {
             }
             return format!("WCtor({en}, {}, {})", lit_str(variant), wl(&items));
         }
+        if let Some(QualTarget::Builtin(builtin_op)) = target {
+            return self.lower_builtin(*builtin_op, ns, op, &items);
+        }
         let sym = super::prelude::qc_symbol(ns, op);
         if self.u.has(&sym) {
             return format!("{sym}({}, h)", wl(&items));
         }
         format!("QC({}, {}, {}, h)", lit_str(ns), lit_str(op), wl(&items))
+    }
+
+    fn lower_builtin(
+        &mut self,
+        op: BuiltinOp,
+        ns: &str,
+        op_name: &str,
+        items: &[String],
+    ) -> String {
+        match op {
+            BuiltinOp::MapEmpty
+            | BuiltinOp::MapInsert
+            | BuiltinOp::MapGet
+            | BuiltinOp::MapGetOr
+            | BuiltinOp::MapContains
+            | BuiltinOp::MapRemove
+            | BuiltinOp::MapEntries
+            | BuiltinOp::SetEmpty
+            | BuiltinOp::SetInsert
+            | BuiltinOp::SetContains
+            | BuiltinOp::ListLen
+            | BuiltinOp::ListPush
+            | BuiltinOp::ListGet
+            | BuiltinOp::ListGetOr
+            | BuiltinOp::ListSet
+            | BuiltinOp::ListTake
+            | BuiltinOp::ListDrop
+            | BuiltinOp::ListReverse
+            | BuiltinOp::ListConcat
+            | BuiltinOp::StrLen
+            | BuiltinOp::StrConcat
+            | BuiltinOp::StrStartsWith
+            | BuiltinOp::StrEndsWith
+            | BuiltinOp::StrStripPrefix
+            | BuiltinOp::StrStripSuffix
+            | BuiltinOp::StrSlice
+            | BuiltinOp::StrByteAt
+            | BuiltinOp::StrUnescapeLit
+            | BuiltinOp::BytesEmpty
+            | BuiltinOp::BytesFromU8
+            | BuiltinOp::BytesFromList
+            | BuiltinOp::BytesZeros
+            | BuiltinOp::BytesLen
+            | BuiltinOp::BytesGet
+            | BuiltinOp::BytesGetOr
+            | BuiltinOp::BytesSlice
+            | BuiltinOp::BytesConcat
+            | BuiltinOp::BytesToU256Be
+            | BuiltinOp::BytesFromU256Be
+            | BuiltinOp::U256ToHex
+            | BuiltinOp::U256FromHex
+            | BuiltinOp::IntWrappingAdd(_)
+            | BuiltinOp::IntWrappingSub(_)
+            | BuiltinOp::IntWrappingMul(_)
+            | BuiltinOp::IntCheckedAdd(_)
+            | BuiltinOp::IntCheckedSub(_)
+            | BuiltinOp::IntCheckedMul(_)
+            | BuiltinOp::IntCheckedDiv(_)
+            | BuiltinOp::IntCheckedRem(_)
+            | BuiltinOp::IntTruncDiv(_)
+            | BuiltinOp::IntTruncRem(_)
+            | BuiltinOp::IntSaturatingAdd(_)
+            | BuiltinOp::IntSaturatingSub(_)
+            | BuiltinOp::IntSaturatingMul(_)
+            | BuiltinOp::IntToStr(_)
+            | BuiltinOp::IntCast(_, _)
+            | BuiltinOp::IntClz(_)
+            | BuiltinOp::IntCtz(_)
+            | BuiltinOp::IntPopcnt(_)
+            | BuiltinOp::IntRotl(_)
+            | BuiltinOp::IntRotr(_)
+            | BuiltinOp::IntLtS(_)
+            | BuiltinOp::IntLeS(_)
+            | BuiltinOp::IntGtS(_)
+            | BuiltinOp::IntGeS(_)
+            | BuiltinOp::IntDivS(_)
+            | BuiltinOp::IntRemS(_)
+            | BuiltinOp::IntCheckedDivS(_)
+            | BuiltinOp::IntCheckedRemS(_)
+            | BuiltinOp::IntShrSMasked(_)
+            | BuiltinOp::IntShrSSat(_)
+            | BuiltinOp::IntSext(_) => {
+                let sym = super::prelude::qc_symbol(ns, op_name);
+                if self.u.has(&sym) {
+                    format!("{sym}({}, h)", wl(items))
+                } else {
+                    self.fail(format!(
+                        "builtin `{ns}::{op_name}` ({op:?}) has no equation in KAYO-PRELUDE"
+                    ));
+                    format!("Seq({}, {})", wl(items), rf("unsupported-builtin"))
+                }
+            }
+            BuiltinOp::FloatFromBits(_)
+            | BuiltinOp::FloatToBits(_)
+            | BuiltinOp::FloatIsNaN(_)
+            | BuiltinOp::FloatIsInfinite(_)
+            | BuiltinOp::FloatNeg(_)
+            | BuiltinOp::FloatAbs(_)
+            | BuiltinOp::FloatAdd(_)
+            | BuiltinOp::FloatSub(_)
+            | BuiltinOp::FloatMul(_)
+            | BuiltinOp::FloatDiv(_)
+            | BuiltinOp::FloatRem(_)
+            | BuiltinOp::FloatSqrt(_)
+            | BuiltinOp::FloatIeeeEq(_)
+            | BuiltinOp::FloatIeeeLt(_)
+            | BuiltinOp::FloatIeeeLe(_)
+            | BuiltinOp::FloatIeeeGt(_)
+            | BuiltinOp::FloatIeeeGe(_)
+            | BuiltinOp::FloatCast(_, _) => {
+                format!("QC({}, {}, {}, h)", lit_str(ns), lit_str(op_name), wl(items))
+            }
+            BuiltinOp::SpanOf
+            | BuiltinOp::SyntaxArenaRoot
+            | BuiltinOp::SyntaxArenaNodeCount
+            | BuiltinOp::SyntaxArenaNodeKind
+            | BuiltinOp::SyntaxArenaNodeIsLeaf
+            | BuiltinOp::SyntaxArenaNodeSpan
+            | BuiltinOp::SyntaxArenaChildren
+            | BuiltinOp::SyntaxArenaChildCount
+            | BuiltinOp::SyntaxArenaChildAt
+            | BuiltinOp::SyntaxArenaLeafText
+            | BuiltinOp::SyntaxArenaSource => {
+                self.fail(format!(
+                    "builtin `{ns}::{op_name}` ({op:?}) is unsupported by SymbolicBackend"
+                ));
+                format!("Seq({}, {})", wl(items), rf("unsupported-builtin"))
+            }
+        }
     }
 
     fn call(
@@ -3159,5 +3289,29 @@ mod tests {
         };
         assert!(depth_args("assert(n > 0); go(n)"));
         assert!(!depth_args("if (n > 0) { go(n) } else { n }"));
+    }
+
+    #[test]
+    fn syntax_arena_builtins_are_explicitly_refused_not_vctor() {
+        let core = elaborate_spec(
+            r"
+            fn count(a: SyntaxArena) -> U64 { SyntaxArena::node_count(a) }
+            fn root_of(a: SyntaxArena) -> U64 { SyntaxArena::root(a) }
+            ",
+        )
+        .expect("elaborates");
+        let prelude = prelude_unit().expect("prelude");
+        for f in &core.fns {
+            let mut lw = Lowerer::new(&core, &prelude, KoreProfile::Default);
+            lw.lower_fn(f);
+            let err = lw
+                .error()
+                .expect("SyntaxArena builtin must fail lowering explicitly");
+            assert!(
+                err.contains("SyntaxArena::") && err.contains("unsupported by SymbolicBackend"),
+                "unexpected error for {}: {err}",
+                f.name
+            );
+        }
     }
 }

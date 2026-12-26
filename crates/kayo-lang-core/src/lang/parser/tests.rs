@@ -155,7 +155,6 @@ fn vignette_b_abi_const_nat_machine_and_standalone_refinement() {
     assert_eq!(abi.name, "GbAbi");
     assert!(abi.generic_params.is_empty());
     assert_eq!(abi.fns.len(), 1);
-    assert!(!abi.fns[0].functional);
     assert_eq!(abi.rules.len(), 1);
     assert_eq!(abi.rules[0].name, "cycle");
     assert!(abi.rules[0].params.is_empty() && abi.rules[0].ret_ty.is_none());
@@ -585,10 +584,6 @@ fn retired_v1_inheritance_is_refused_with_migration_hint() {
         "machine B { tapes { n: U8 } override rule step() { n: x => x, } }",
         "machine B { tapes { n: U8 } rule step() { n: x => x, } remove rule step; }",
     ] {
-        assert!(
-            !crate::lang::fmt::parse_kayo_cst(src).is_ok(),
-            "syntax.kayo must reject {src}"
-        );
         let err = parse_program(src).expect_err("v1 inheritance must be refused");
         assert_eq!(err.refusal_code(), Some("retired-v1-refines"), "{src}: {err}");
         let msg = err.to_string();
@@ -663,7 +658,8 @@ fn v2_declaration_refusals() {
         ("refinement R : A => B { } using g@\"1\"", "expected `;`"),
         ("pub use law_group m::g@\"1\";", "cannot be marked `pub`"),
         ("use law_group g@\"1\";", "expected `use law_group"),
-        ("abi A { #[functional] fn f() -> U8; }", "no attributes"),
+        ("abi A { #[attr] fn f() -> U8; }", "no attributes"),
+        ("effect E { #[functional] fn f() -> U8; }", "expected `fn`, `law`, or `premise` inside `effect`"),
         ("abi A { tapes { } }", "inside `abi`"),
         ("machine M<> { }", "empty generic parameter list"),
         ("machine M<const N: Int> { }", "expected `Nat`"),
@@ -684,34 +680,7 @@ fn v2_declaration_refusals() {
 }
 
 #[test]
-fn v2_vignettes_format_idempotently_through_syntax_kayo_tables() {
-    for src in [
-        VIGNETTE_A,
-        VIGNETTE_B,
-        VIGNETTE_C,
-        "fn f(x: List<BitVec<32>>, z: BitVec<N + 1>, w: BitVec<2 * N - 1>) -> U8 { x >> 2 }\n",
-        "pub refinement Lift<S1: StepAbi, S2: StepAbi, R: S1 => S2> : System<S1> => System<S2> { map = R; allow_undef = { div_zero }; } using g@\"1.0.0\" except { a, b };\n",
-        "machine M<S: StepAbi, const N: Nat> : StepAbi<S, N> [Bus] emits Ev { }\n",
-        "pub #[decreases(n)] transparent partial fn b(n: U8) -> U8 { 0 }\n",
-        "relation r(x: U8);\nuse law_group m::g@\"0.1.0\";\nimport p::m;\n",
-        "pub import sub::{a, b};\nimport m::{c};\npub import p::m::{d};\n",
-    ] {
-        let once = crate::lang::fmt::format_source(src)
-            .unwrap_or_else(|e| panic!("format failed: {e:?}\n{src}"));
-        let twice = crate::lang::fmt::format_source(&once).expect("reformat");
-        assert_eq!(once, twice, "formatter not idempotent:\n{once}");
-        let before = parse(src);
-        let after = parse(&once);
-        assert_eq!(
-            crate::lang::hash::canon_surface(&before),
-            crate::lang::hash::canon_surface(&after),
-            "formatting changed the AST:\n{src}\n---\n{once}"
-        );
-    }
-}
-
-#[test]
-fn pub_import_marks_the_import_and_formats_canonically() {
+fn pub_import_marks_the_import() {
     let prog = parse("pub import sub::{a, b};\npub import p::m::{c};\nimport q::{d};\n");
     let flags: Vec<_> = prog
         .items
@@ -728,21 +697,8 @@ fn pub_import_marks_the_import_and_formats_canonically() {
         [(true, None), (true, Some("p".to_owned())), (false, None)]
     );
     assert!(prog.pub_decls.is_empty(), "re-exports are not declarations");
-    assert_eq!(
-        crate::lang::fmt::format_source("pub   import sub::{ a,b } ;\npub import p :: m::{c};\n")
-            .expect("formats"),
-        "pub import sub::{a, b};\npub import p::m::{c};\n"
-    );
     let err = parse_program("pub use law_group m::g@\"1\";\n").expect_err("pub use");
     assert!(err.to_string().contains("cannot be marked `pub`"), "{err}");
-}
-
-#[test]
-fn v2_headers_format_to_canonical_layout() {
-    let src = "pub   refinement Lift<S1:StepAbi,S2:StepAbi,R:S1=>S2>:System<S1>=>System<S2>{map=R;allow_undef={div_zero};}using g@\"1.0.0\" except {a,b};\n\
-               machine M<const N:Nat>:Abi<N + 1>[Bus]{}\n";
-    let want = "pub refinement Lift<S1: StepAbi, S2: StepAbi, R: S1 => S2> : System<S1> => System<S2> {\n    map = R;\n    allow_undef = { div_zero };\n} using g@\"1.0.0\" except { a, b };\n\nmachine M<const N: Nat> : Abi<N + 1> [Bus] {}\n";
-    assert_eq!(crate::lang::fmt::format_source(src).expect("formats"), want);
 }
 
 /// Elaborates `ast.kayo` and `syntax.kayo` alone, without the checker and evaluator modules.
@@ -760,7 +716,7 @@ fn elaborate_grammar_alone() -> crate::lang::core_ir::CoreProgram {
 }
 
 #[test]
-fn syntax_kayo_alone_is_conflict_free_and_matches_committed_tables() {
+fn syntax_kayo_alone_is_conflict_free() {
     let core = elaborate_grammar_alone();
     let g = core
         .grammars
@@ -771,11 +727,6 @@ fn syntax_kayo_alone_is_conflict_free_and_matches_committed_tables() {
     assert!(table.conflicts.is_empty(), "{:#?}", table.conflicts);
     assert!(table.lexical_clashes.is_empty(), "{:#?}", table.lexical_clashes);
     assert!(!table.state_limit_exceeded);
-    let encoded = crate::lang::fmt::kayo_tables::encode_kayo_lang_tables(g);
-    assert!(
-        encoded == crate::lang::fmt::kayo_tables::KAYO_LANG_TABLES_BIN,
-        "kayo_lang_tables.bin is stale relative to syntax.kayo"
-    );
 }
 
 fn const_nat(name: &str, min: u64) -> (String, Option<u64>) {
@@ -832,7 +783,7 @@ fn every_declaration_takes_unified_generic_params() {
 
 #[test]
 fn const_param_bounds_and_turbofish_refusals() {
-    for (src, needle, grammar_rejects) in [
+    for (src, needle, _grammar_rejects) in [
         ("fn f<const N: Nat >= K>() -> Int { 0 }", "must be a decimal literal", true),
         ("fn f<const N: Nat >= -1>() -> Int { 0 }", "must be a decimal literal", true),
         ("fn f<const N: Nat >= 1 + 1>() -> Int { 0 }", "expected `>`", true),
@@ -845,17 +796,11 @@ fn const_param_bounds_and_turbofish_refusals() {
     ] {
         let err = parse_err(src);
         assert!(err.contains(needle), "`{src}`: expected `{needle}` in `{err}`");
-        assert_eq!(
-            !crate::lang::fmt::parse_kayo_cst(src).is_ok(),
-            grammar_rejects,
-            "syntax.kayo verdict for {src}"
-        );
     }
     for src in [
         "struct S<const N: Nat >= 9223372036854775808> { }",
         "struct S<const N: Nat >= 999999999999999999999999999999999999999999> { }",
     ] {
-        assert!(crate::lang::fmt::parse_kayo_cst(src).is_ok(), "{src}");
         assert!(parse_program(src).is_ok(), "parser stays bidirectional with syntax.kayo for {src}");
         let err = crate::lang::elaborate_spec(src)
             .expect_err(src)
@@ -971,46 +916,7 @@ fn desugar_normalizes_const_params_of_struct_enum_fn_and_rule_bodies() {
 }
 
 #[test]
-fn generic_params_and_turbofish_format_canonically() {
-    let src = "struct Boxed<T,>{inner:T,}\n\
-        pub fn tail<const N:Nat>=1>(w:Word<N>)->Word<N - 1>{if f :: < 3 >()<x{List::<U8>::empty()}else{new Word::<4>{bits:[true]}}}\n\
-        fn mk()->Int{let a=Fifo::<4>::init({n:0});let b=Fifo::<4>::run({n:0});Opt::<1,2>::None}\n\
-        law l:forall [x,y] in Fifo::<4>::steps.true;\n";
-    let once = crate::lang::fmt::format_source(src).expect("formats");
-    for want in [
-        "tail<const N: Nat >= 1>(w: Word<N>)",
-        "if f::<3>() < x {",
-        "List::<U8>::empty()",
-        "new Word::<4> { bits: [true] }",
-        "Fifo::<4>::init({ n: 0 })",
-        "Fifo::<4>::run({ n: 0 })",
-        "Opt::<1, 2>::None",
-        "forall [x, y] in Fifo::<4>::steps. true;",
-    ] {
-        assert!(once.contains(want), "expected `{want}` in\n{once}");
-    }
-    assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
-    assert_eq!(
-        crate::lang::hash::canon_surface(&parse(src)),
-        crate::lang::hash::canon_surface(&parse(&once))
-    );
-    let variant = "fn g() -> O {\n    Opt::<1, 2>::Some { a: 1 }\n}\n";
-    assert_eq!(crate::lang::fmt::format_source(variant).expect("formats"), variant);
-}
-
-#[test]
-fn trailing_comma_in_generic_params_and_turbofish_formats_inline() {
-    let src = "struct Boxed<T,> {}\n\n\
-               abi A<T, const N: Nat >= 1,> {}\n\n\
-               machine M<T,> {}\n\n\
-               fn g() -> Int {\n    f::<U8, 3,>()\n}\n";
-    let messy = src.replace(", ", ",").replace(" {}", "{}");
-    assert_eq!(crate::lang::fmt::format_source(&messy).expect("formats"), src);
-    assert_eq!(crate::lang::fmt::format_source(src).expect("reformats"), src);
-}
-
-#[test]
-fn machine_state_types_parse_and_format_canonically() {
+fn machine_state_types_parse_canonically() {
     let states = |base: TypeExpr, names: &[&str]| {
         TypeExpr::MachineStates(Box::new(base), names.iter().map(|&n| n.to_owned()).collect())
     };
@@ -1042,47 +948,15 @@ fn machine_state_types_parse_and_format_canonically() {
         ),
     ] {
         let source = |ty: &str| format!("fn f(c: {ty}) -> {ty} {{\n    c\n}}\n");
-        let formatted = crate::lang::fmt::format_source(&source(messy)).expect("formats");
-        assert_eq!(formatted, source(canonical));
-        assert_eq!(
-            crate::lang::fmt::format_source(&formatted).expect("reformats"),
-            formatted
-        );
-        for src in [source(messy), formatted] {
+        for src in [source(messy), source(canonical)] {
             let TopItem::Fn(f) = &parse(&src).items[0] else {
                 panic!("expected a fn");
             };
             assert_eq!((&f.params[0].ty, &f.ret_ty), (&ty, &ty), "{src}");
         }
     }
-    let commented = "fn f(c: Conn::{\n    A, // first\n    B,\n}) -> Int {\n    1\n}\n";
-    let once = crate::lang::fmt::format_source(commented).expect("formats");
-    assert!(once.contains("A, // first"), "{once}");
-    assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
     for ty in ["Conn::{}", "Conn::{,}", "Conn::A::B", "U8::A", "Conn::"] {
         assert!(parse_program(&format!("fn f(c: {ty}) -> Int {{ 1 }}")).is_err(), "{ty}");
-    }
-}
-
-#[test]
-fn crash_clause_formats_canonically_and_idempotently() {
-    for (src, want) in [
-        (
-            "refinement R:A=>B{map=m;crash={persist=disk.power_loss;faults=disk . crash_faults;barrier=disk.sync_all;reboot=Scan;};}",
-            "refinement R : A => B {\n    map = m;\n    crash = {\n        persist = disk.power_loss;\n        faults = disk.crash_faults;\n        barrier = disk.sync_all;\n        reboot = Scan;\n    };\n}\n",
-        ),
-        (
-            "refinement R:A=>B{crash={persist={a.p,b.p};reboot=S};}",
-            "refinement R : A => B {\n    crash = {\n        persist = { a.p, b.p };\n        reboot = S\n    };\n}\n",
-        ),
-    ] {
-        let once = crate::lang::fmt::format_source(src).expect("formats");
-        assert_eq!(once, want);
-        assert_eq!(crate::lang::fmt::format_source(&once).expect("reformats"), once);
-        assert_eq!(
-            crate::lang::hash::canon_surface(&parse(src)),
-            crate::lang::hash::canon_surface(&parse(&once))
-        );
     }
 }
 

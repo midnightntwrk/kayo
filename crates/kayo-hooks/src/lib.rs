@@ -9,13 +9,12 @@ pub mod ide_wit;
 pub mod mint;
 pub mod registry;
 pub mod small_int;
+pub mod step_driver_wit;
 pub mod tape;
 #[cfg(feature = "wasm-components")]
 pub mod wasm_component;
 #[cfg(not(feature = "wasm-components"))]
 pub mod wasm_disabled;
-#[cfg(feature = "wasm-components")]
-pub mod wast_oracle;
 #[cfg(feature = "wasm-hooks")]
 pub mod wasm_guest;
 #[cfg(feature = "wasm-hooks")]
@@ -61,16 +60,11 @@ pub use tape::{
 };
 #[cfg(feature = "wasm-components")]
 pub use wasm_component::{
-    CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
-    run_core_wasm_export, run_core_wasm_sequence,
+    WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
 };
-#[cfg(feature = "wasm-components")]
-pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
 #[cfg(not(feature = "wasm-components"))]
 pub use wasm_disabled::{
-    CoreWasmVal, WasmComponentDispatcher, WasmHookRuntime, WastActionOutcome, WastOracleVal,
-    componentize_core_module, run_core_wasm_export, run_core_wasm_sequence,
-    run_wast_script_oracle,
+    WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
 };
 
 /// Validates a WIT document string with `wit-parser` (gated on `wit-validate`, independent of `wasm-hooks`).
@@ -142,5 +136,25 @@ pub enum HookError {
     GuestResourceExhausted(String),
     /// A pure hook returned different results for the same arguments on the hook tape.
     #[error("pure hook tape Ackermann violation: {0}")]
-    AckermannViolation(Box<AckermannViolation>),
+    AckermannViolation(#[source] Box<AckermannViolation>),
+}
+
+#[cfg(test)]
+mod error_source_tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn ackermann_violation_exposes_error_source() {
+        let inner = AckermannViolation {
+            fn_id: 1,
+            args_hash: [0u8; 32],
+            first_ret_hash: [1u8; 32],
+            conflicting_ret_hash: [2u8; 32],
+            first_index: 0,
+            conflicting_index: 1,
+        };
+        let err = HookError::AckermannViolation(Box::new(inner));
+        assert!(err.source().is_some(), "HookError::AckermannViolation must expose Error::source");
+    }
 }

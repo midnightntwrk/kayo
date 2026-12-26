@@ -36,7 +36,7 @@ pub enum MetaKind {
 /// Conclusion stated by the theorems of a generated module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetaVerdict {
-    /// The module states the requested property.
+    /// The generator supplied proof terms for the requested property. Compilation and audit are separate.
     Proof,
     /// The module states a witness that refutes the requested property.
     Counterexample,
@@ -1938,34 +1938,15 @@ theorem secure_labeled (h : __KayoHooks) {{a b : {n}Cfg}} {{lbl : {n}Label}}
   have eq_out := {n}_labeled_deterministic q' q
   exact eq_out ▸ hobs
 
-theorem liftStar {{σ ω : Type}} {{R : σ → σ → Prop}} {{obs : σ → ω}}
-    (sim : ∀ {{a b x}}, obs a = obs b → R a x → ∃ y, R b y ∧ obs x = obs y)
-    (det : Deterministic R) : NonInterferent R obs (fun a b => obs a = obs b) := by
-  intro a b x y eq p q tx ty
-  induction p generalizing b with
-  | refl =>
-    cases q with
-    | refl => exact eq
-    | step s _ =>
-      obtain ⟨_, r, _⟩ := sim eq.symm s
-      exact False.elim (tx r)
-  | step s _ ih =>
-    obtain ⟨b', t, he⟩ := sim eq s
-    cases q with
-    | refl => exact False.elim (ty t)
-    | step u rest =>
-      cases det t u
-      exact ih he rest tx
-
 theorem secure (h : __KayoHooks) : NonInterferent ({n}StepRel h) Public EqPub := by
-  apply liftStar _ ({n}_deterministic h)
+  refine (StepNonInterferent.of_forward ?_).to_noninterferent ({n}_deterministic h)
   rintro a b x eq ⟨e, p⟩
   obtain ⟨y, q, he⟩ := forward h eq p
   exact ⟨y, ⟨e, q⟩, he⟩
 
 theorem secure_events (h : __KayoHooks) :
     NonInterferent (LoggedStep h) Obs (fun a b => Obs a = Obs b) := by
-  apply liftStar
+  refine (StepNonInterferent.of_forward ?_).to_noninterferent ?_
   · rintro a b x eq ⟨e, p, hx⟩
     obtain ⟨ha, hb⟩ := Prod.mk.inj eq
     obtain ⟨y, q, he⟩ := forward h ha p
@@ -1992,7 +1973,7 @@ fn refinement_module(core: &CoreProgram, name: &str) -> Result<MetaModule, LangE
         source: format!(
             "-- kayo:file {REFINEMENT_PACKAGE}/Challenge.lean\n{challenge}\n-- kayo:file {REFINEMENT_PACKAGE}/Proofs.lean\n{scaffold}"
         ),
-        verdict: MetaVerdict::Proof,
+        verdict: MetaVerdict::Inconclusive,
         reachability: None,
     })
 }

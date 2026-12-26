@@ -1,15 +1,7 @@
 module
 public import Spec.BuiltinsCollDecls
-public import Spec.AstCmp
 public import Spec.BuiltinsFloatCmp
-public import Spec.BuiltinsIntCmp
 public import Spec.BuiltinsScalarCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false

@@ -13,7 +13,7 @@ use kayo_lang_core::lang::core_ir::{
     CalleeTarget, CoreGrammar, CoreProgram, CoreTy, Expr, FnDecl, FnOrigin, GrammarOp,
     GrammarSourceKind, IfaceKind, Param, TypeExpr, VarId,
 };
-use kayo_lang_core::lang::ide::WorkspaceEngine;
+use kayo_lang_eval::lang::ide::WorkspaceEngine;
 use kayo_lang_core::lang::parser::parse_program;
 use kayo_lang_core::lang::resolve::{OccurrenceKind, ResolvedTarget, resolve_program_index};
 use kayo_lang_core::lang::span::{LangError, Span};
@@ -349,7 +349,7 @@ pub struct ToolJudgeConfig {
     pub backends: Vec<ToolVerifyBackend>,
     /// Normative resource limits for tool invocations.
     pub limits: NormativeLimits,
-    /// Override whether the handler's target language is Kayo (`None` auto-detects `KayoLang`).
+    /// Whether the handler's target language is Kayo (defaults to `false`).
     pub target_is_kayo: Option<bool>,
     /// Whether `judge_ide_core_handler` runs the `WorkspaceEngine::rename_edits` capture-rejection
     /// check.
@@ -743,7 +743,7 @@ fn line_col_to_byte_offset(src: &str, line: u32, col: u32) -> Option<usize> {
 
 fn apply_ide_edits(
     src: &str,
-    edits: &[(kayo_lang_core::lang::ide::IdeRange, String)],
+    edits: &[(kayo_lang_eval::lang::ide::IdeRange, String)],
 ) -> Option<String> {
     let mut byte_edits: Vec<(usize, usize, &str)> = Vec::with_capacity(edits.len());
     for (range, replacement) in edits {
@@ -784,13 +784,7 @@ pub fn judge_ide_core_handler(
     samples: &[(String, String)],
     config: &ToolJudgeConfig,
 ) -> Result<ToolJudgeReport, LangError> {
-    let is_kayo = config.target_is_kayo.unwrap_or_else(|| {
-        handler
-            .core
-            .grammars
-            .iter()
-            .any(|g| g.name == "KayoLang")
-    });
+    let is_kayo = config.target_is_kayo.unwrap_or(false);
     let owned_samples;
     let effective_samples: &[(String, String)] = if samples.is_empty() {
         owned_samples = default_ide_samples(handler, is_kayo);

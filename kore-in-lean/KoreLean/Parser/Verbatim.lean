@@ -16,6 +16,12 @@ def literal (body : List Char) : Except String String := do
 def tokens (text : String) : Except String (List Token) :=
   scanWith literal [] [] .normal text.toList
 
+private def tokensFast (text : String) := lexWith literal text
+
+@[csimp] theorem tokens_eq_fast : @tokens = @tokensFast := by
+  funext text
+  exact (lexWith_eq literal text).symm
+
 /-- Preserve every variadic operand list, including the empty list.
     Ordinary logical nodes retain their own syntax constructors. -/
 def build (name : String) (ss : List KSort) (args : List Pat) : P Pat :=
@@ -46,5 +52,28 @@ theorem literal_preserves {body : List Char} {s : String} (ok : literal body = .
     rw [read] at ok
     change (Except.ok (String.ofList ('"' :: (body ++ ['"']))) : Except String _) = .ok s at ok
     rw [← Except.ok.inj ok, String.toList_ofList]
+
+private theorem build_ok : Fast.Builds build build false := by
+  intro w ss args p tail _ ok
+  have hc : Fast.Constant (build w ss args) := by
+    unfold build
+    split <;> first | exact Fast.constant_pure _ | exact Fast.constant_retain _ _ _
+  exact ⟨hc p tail ok, by simp [Fast.Safe]⟩
+
+def definitionFast (text : String) :=
+  match Fast.tryDefinition literal build text with
+  | some d => Except.ok d
+  | none => definition text
+
+@[csimp] theorem definition_eq_fast : @definition = @definitionFast := by
+  funext text
+  unfold definitionFast
+  split
+  next d h =>
+    obtain ⟨ts,lexed,parsed⟩ := Fast.tryDefinition_ok build_ok h
+    unfold definition tokens
+    rw [lexed]
+    exact parsed
+  · rfl
 
 end KoreLean.Parser.Verbatim

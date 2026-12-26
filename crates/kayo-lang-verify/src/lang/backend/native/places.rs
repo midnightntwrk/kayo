@@ -395,8 +395,7 @@ impl<'a> LastUses<'a> {
     )]
     fn value(&mut self, expr: &Expr) {
         match expr {
-            Expr::Unconstrained(_)
-            | Expr::Unit(_)
+            Expr::Unit(_)
             | Expr::Int(..)
             | Expr::BigInt(..)
             | Expr::Float(..)

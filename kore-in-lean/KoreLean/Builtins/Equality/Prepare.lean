@@ -13,7 +13,7 @@ private def comparisons (sig : Signature) (rs : Readings) : Facts :=
   let clean := unopposed sig
   let mode := selected rs Point.constructorMeaning
   let edges := (sig.axioms.flatMap subPairs).eraseDups
-  { functions := .ofList (bodies.filterMap writtenFunction?)
+  { functions := .ofList (bodies.filterMap functionalFact?)
     injections := .ofList (bodies.filterMap writtenInjection?)
     apart := .ofList (bodies.filterMap writtenApart?)
     covers := []
@@ -22,6 +22,7 @@ private def comparisons (sig : Signature) (rs : Readings) : Facts :=
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
     uniqueCast := uniqueInjection sig
     overloads := familyIndex sig
+    uncontested := uncontested sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := .mk fun _ => {}

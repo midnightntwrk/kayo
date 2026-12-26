@@ -59,7 +59,7 @@ struct LspSession {
 impl LspSession {
     fn spawn_native() -> Self {
         let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-            .args(["lsp", "--stdio"])
+            .args(["serve", "lsp", "--stdio"])
             .stderr_mode(StderrMode::default())
             .timeout(Duration::from_secs(60));
         Self::spawn_process(&spec)
@@ -68,6 +68,7 @@ impl LspSession {
     fn spawn_spec(spec_manifest: &Path) -> Self {
         let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "lsp",
                 "--stdio",
                 "--spec",
@@ -81,6 +82,7 @@ impl LspSession {
     fn spawn_spec_core(spec_manifest: &Path) -> Self {
         let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "lsp",
                 "--stdio",
                 "--sandbox",

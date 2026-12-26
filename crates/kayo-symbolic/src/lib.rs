@@ -11,11 +11,8 @@ pub mod request;
 pub use config::{
     ObservationalConfig, RequestCacheKey, RuntimeConfig, SmtMode, TelemetryVerbosity,
 };
-pub use engine::{RecordedRun, ScriptedSymbolicEngine, SymbolicEngine};
-pub use external_hooks::{
-    ExternalHookFn, ExternalHookRegistry, ExternalHookValue, decode_guest_hook_args,
-    decode_guest_hook_response, encode_guest_hook_args, encode_guest_hook_response,
-};
+pub use engine::SymbolicEngine;
+pub use external_hooks::{ExternalHookFn, ExternalHookRegistry, ExternalHookValue};
 pub use native::native_engine::{
     NativeSymbolicEngine, internalize_kore_definition, internalize_kore_pattern,
 };
@@ -33,11 +30,12 @@ mod tests {
     use kayo_kore::{Identifier, Pattern, Sort, digest_bytes};
     use kayo_telemetry::{NullTelemetrySink, TelemetryEvent, TelemetrySink};
 
+    use crate::engine::ScriptedSymbolicEngine;
     use crate::{
         ConsultedBucket, CoverageConfig, EvalTrace, ExecutionBudget, ObservationalConfig,
         ReadingPolicy, RequestCacheKey, RunOutcome, RunRequest, RuntimeConfig,
-        ScriptedSymbolicEngine, SearchMode, SmtMode, StopReason,
-        SymbolicEngine, SymbolicError, TelemetryVerbosity, TheoryKind,
+        SearchMode, SmtMode, StopReason, SymbolicEngine, SymbolicError, TelemetryVerbosity,
+        TheoryKind,
     };
 
     struct RecordingTelemetrySink {

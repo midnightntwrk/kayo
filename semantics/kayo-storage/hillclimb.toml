@@ -1,0 +1,66 @@
+[spec]
+entry = "kayo.toml"
+driver = "kayo-tests"
+
+[[subject]]
+kind = "core-eval"
+
+[hillclimb]
+title = "Kayo Storage (KvDisk & CAS Crash Refinement)"
+allowed_effects = []
+require_signed_off = false
+fail_on_bounds_warnings = false
+
+[[case]]
+id = "kv-disk-sync-and-power-loss"
+file = "kv_disk_sync_and_power_loss"
+
+[[case]]
+id = "kv-disk-scoped-sync"
+file = "kv_disk_scoped_sync"
+
+[[case]]
+id = "cas-spec-pin-and-sweep"
+file = "cas_spec_pin_and_sweep"
+
+[[case]]
+id = "cas-durable-pin-roundtrip"
+file = "cas_durable_pin_roundtrip"
+
+[[case]]
+id = "cas-gc-sweep-roundtrip"
+file = "cas_gc_sweep_roundtrip"
+
+[[case]]
+id = "cas-refinement-witnesses"
+file = "cas_refinement_witnesses"
+
+[[case]]
+id = "cas-read-pinned-unpinned-and-dangling"
+file = "cas_read_pinned_unpinned_and_dangling"
+
+[[case]]
+id = "cas-gc-sweep-lease-boot-repin-and-live-root"
+file = "cas_gc_sweep_lease_boot_repin_and_live_root"
+
+[[obligation]]
+id = "kv-disk-fault-model"
+category = "Storage Fault Model"
+description = "KvDisk LWW crash fault enumeration, scoped sync, full barrier sync, and pending read overlay"
+cases = [
+    "kv-disk-sync-and-power-loss",
+    "kv-disk-scoped-sync",
+]
+
+[[obligation]]
+id = "cas-durability-and-gc-safety"
+category = "CAS Crash Refinement"
+description = "CasDurablePin barrier ordering and CasGcSweepOrder lease-and-root-checked sweep refine CasSpec across crashes"
+cases = [
+    "cas-spec-pin-and-sweep",
+    "cas-durable-pin-roundtrip",
+    "cas-gc-sweep-roundtrip",
+    "cas-refinement-witnesses",
+    "cas-read-pinned-unpinned-and-dangling",
+    "cas-gc-sweep-lease-boot-repin-and-live-root",
+]

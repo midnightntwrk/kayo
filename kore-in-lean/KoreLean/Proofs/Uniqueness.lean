@@ -1,4 +1,4 @@
-import KoreLean.Interpreter.Normalize
+import KoreLean.Interpreter.Normalize.Values
 import KoreLean.Semantics.Applications
 
 namespace KoreLean

@@ -1,9 +1,6 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.BuiltinsIntDecls
 public import Spec.HookViewsDecls
-public import Spec.SignatureDecls
 
 @[expose] public section
 set_option autoImplicit false

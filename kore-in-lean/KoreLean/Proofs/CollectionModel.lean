@@ -157,17 +157,17 @@ theorem sort {n d} (hit : (sig b).sorts[n]? = some d) :
 theorem domain {s k} (hit : domainName? (sig b) s = some k) :
     s = bag ∧ k = "SET.Set" := by
   cases s with
-  | var => contradiction
+  | var => change (none : Option String) = some k at hit; cases hit
   | app n ts =>
     cases ts with
-    | cons => contradiction
+    | cons => change (none : Option String) = some k at hit; cases hit
     | nil =>
       rw [domainName?] at hit
       obtain ⟨d,found,rest⟩ := CheckedCall.bind_some hit
       obtain ⟨_,attr⟩ := CheckedCall.guard_some rest
       change hookName? d.attrs = some k at attr
       rcases (sort b found).1 with absent | ⟨rfl,rfl⟩
-      · rw [absent] at attr; contradiction
+      · rw [absent] at attr; cases attr
       · exact ⟨rfl,(Option.some.inj attr).symm⟩
 
 theorem only : SetOnly (sig b) where
@@ -183,8 +183,8 @@ theorem only : SetOnly (sig b) where
       rw [← Option.some.inj hk]; decide
     · change some "SET.concat" = some k at hk
       rw [← Option.some.inj hk]; decide
-    · contradiction
-    · contradiction
+    · change (none : Option String) = some k at hk; cases hk
+    · change (none : Option String) = some k at hk; cases hk
   noToken := by
     intro s
     cases s with
@@ -199,12 +199,12 @@ theorem only : SetOnly (sig b) where
   noFamily := by
     intro _ _ hit hk
     rcases (sort b hit).1 with no|⟨rfl,_⟩
-    · rw [no] at hk; contradiction
+    · rw [no] at hk; cases hk
     · exact (by decide : hookName? decl.attrs ≠ some "MINT.MInt") hk
   noWidth := by
     rintro _ _ _ ⟨_,_,_,_,_,_,_,hit,_,hk,_⟩
     rcases (sort b hit).1 with no|⟨rfl,_⟩
-    · rw [no] at hk; contradiction
+    · rw [no] at hk; cases hk
     · exact (by decide : hookName? decl.attrs ≠ some "MINT.MInt") hk
   index := fun _ _ found _ => symbol b found
 

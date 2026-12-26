@@ -6,27 +6,6 @@ import KoreLean.Builtins.MInt.Width
 
 namespace KoreLean.Exec
 
-def simpleVars? (ps : List Pat) : Option (List Var) := do
-  let xs ← ps.mapM fun
-    | .var x => if x.isSet then none else some x
-    | _ => none
-  guard (xs.eraseDups.length == xs.length)
-  return xs
-
-def writtenFunction? (p : Pat) : Option Head := do
-  let .bind .ex _ x (.cmp .eq _ _ (.var y) (.app h args)) := p | none
-  guard (x == y && !x.isSet && h.sorts.all KSort.ground)
-  let xs ← simpleVars? args
-  guard (!xs.contains x && xs.all fun v => v.ty.ground)
-  return h
-
-def writtenApart? (p : Pat) : Option (Head × Head) := do
-  let .un .neg _ (.bin .conj _ (.app h xs) (.app g ys)) := p | none
-  guard (h.sorts.all KSort.ground && g.sorts.all KSort.ground)
-  let vs ← simpleVars? (xs ++ ys)
-  guard (vs.all fun v => v.ty.ground)
-  return (h, g)
-
 def writtenInjection? (p : Pat) : Option Head := do
   let .bin .imp _ (.bin .conj _ (.app a xs) (.app b ys)) (.app c zs) := p | none
   guard (a == b && b == c && a.sorts.all KSort.ground)
@@ -91,6 +70,42 @@ def buildOverloads (sig : Signature) (rs : Readings) (groups : EquationOrder.Fam
   let p := CellErratum.plan sig
   (sig.axioms.filter fun f => p.retained f && EquationOrder.direct rs groups f).foldl
     (overloadStep sig (selected rs)) {}
+
+private def overloadIf (sig : Signature) (q : Priority.Consult) (keep : Formula → Bool)
+    (m : OverloadIndex) (f : Formula) : OverloadIndex :=
+  match overloadPairs f with
+  | [(small, big)] =>
+    if !keep f then m else
+    let options := (Equation.candidate? q (.ax f)).toList ++ Equation.derived sig q f ++
+      Equation.mirrored sig q f
+    match options.find? fun eqn => eqn.head.name == big && overloadTarget eqn == some small with
+    | some eqn => m.insert big ((small, eqn) :: m.getD big [])
+    | none => m
+  | _ => m
+
+private theorem overloadIf_eq (sig : Signature) (q : Priority.Consult) (keep : Formula → Bool)
+    (m : OverloadIndex) (f : Formula) :
+    overloadIf sig q keep m f = if keep f then overloadStep sig q m f else m := by
+  unfold overloadIf overloadStep
+  split <;> cases keep f <;> rfl
+
+private def buildOverloadsFast (sig : Signature) (rs : Readings) (groups : EquationOrder.Families) :
+    OverloadIndex :=
+  let p := CellErratum.plan sig
+  sig.axioms.foldl (overloadIf sig (selected rs) fun f =>
+    p.retained f && EquationOrder.direct rs groups f) {}
+
+@[csimp] theorem buildOverloads_eq_fast : @buildOverloads = @buildOverloadsFast := by
+  funext sig rs groups
+  unfold buildOverloads buildOverloadsFast
+  dsimp only
+  generalize sig.axioms = fs
+  generalize ({} : OverloadIndex) = m
+  induction fs generalizing m with
+  | nil => rfl
+  | cons f fs ih =>
+    rw [List.filter_cons, List.foldl_cons, overloadIf_eq]
+    split <;> simp [ih]
 
 def overloadIndex (sig : Signature) (rs : Readings) : OverloadIndex :=
   buildOverloads sig rs (EquationOrder.families sig)
@@ -221,9 +236,11 @@ structure Facts where
   uniqueCast : Bool
   overloads : List (String × String)
   rigid : Bool
+  uncontested : Bool
   clean : Bool
   plain : Std.HashMap String SymbolDecl
   equationTable : Thunk Equation.Index
+  dispatch : Thunk (Std.HashMap String (Thunk Equation.Family)) := .mk fun _ => {}
   overloadTable : Thunk OverloadIndex
   unsettled : List KSort := []
   /-- A refutation is traced once without t401's scoped productions, to
@@ -261,6 +278,12 @@ def collapseForm : Pat → Bool
   | .app _ ps => (simpleVars? ps).isSome
   | _ => false
 
+def functionalFact? : Pat → Option Head
+  | .bin .disj _ a b => if a == b then writtenFunction? a else none
+  | .bin .conj _ a b => writtenFunction? a <|> writtenFunction? b
+  | .bin .imp _ (.top _) b => writtenFunction? b
+  | p => writtenFunction? p
+
 def facts (sig : Signature) (readings : Readings) : Facts :=
   let axioms := sig.axioms
   let groups := Thunk.mk fun _ => EquationOrder.families sig
@@ -270,7 +293,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
   let edges := (axioms.flatMap subPairs).eraseDups
   let equations := Thunk.mk fun _ => Equation.semanticIndex sig readings groups.get
   let covers := bodies.filterMap writtenCover?
-  { functions := .ofList (bodies.filterMap writtenFunction?)
+  { functions := .ofList (bodies.filterMap functionalFact?)
     injections := .ofList (bodies.filterMap writtenInjection?)
     apart := .ofList (bodies.filterMap writtenApart?)
     covers := covers
@@ -292,9 +315,11 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
     uniqueCast := uniqueInjection sig
     overloads := familyIndex sig
+    uncontested := uncontested sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := equations
+    dispatch := .mk fun _ => equations.get.map fun _ es => .mk fun _ => Equation.family es
     overloadTable := .mk fun _ => buildOverloads sig readings groups.get
     plain := declarationIndex sig }
 
@@ -400,17 +425,21 @@ def uniqueOutput (ctx : Context) (h : Head) : Bool :=
   (ctx.info.plain[h.name]?).any fun d => bare d.attrs "injective" &&
     selected ctx.readings (injectivePoint d) == some "unique-output"
 
-def functional (ctx : Context) (h : Head) : Bool :=
-  ctx.info.functions.contains h || ctx.composite h || ctx.paired h ||
+def otherFunctional (ctx : Context) (h : Head) : Bool :=
+  ctx.info.functions.contains h || ctx.composite h ||
     (ctx.marked h "functional" && selected ctx.readings Point.functional == some "functional-axiom") ||
     ctx.uniqueOutput h ||
     (selected ctx.readings Point.cardinality == some "one-value" &&
       (ctx.info.plain[h.name]?).any constructorTerm)
 
-/-- t464 only supplies an existence test. A written or independent
+def functional (ctx : Context) (h : Head) : Bool :=
+  ctx.paired h || ctx.otherFunctional h
+
+/-- t465 establishes totality directly on a paired declaration.
+    t464 only supplies an existence test. A written or independent
     constructor law still applies if the total attribute states nothing. -/
 def total (ctx : Context) (h : Head) : Bool :=
-  ctx.functional h || (ctx.info.plain[h.name]?).any constructorTerm ||
+  (ctx.paired h || ctx.otherFunctional h) || (ctx.info.plain[h.name]?).any constructorTerm ||
     (ctx.info.rigid && ctx.constructorHead h) ||
     (selected ctx.readings Point.total == some "at-least-one" && ctx.marked h "total")
 
@@ -466,7 +495,7 @@ def injectiveMark (ctx : Context) (h : Head) : Bool :=
     (selected ctx.readings (injectivePoint d)).any (statesInjectivity ctx.sig ctx.info.clean d)
 
 def rigidMono (ctx : Context) (h : Head) :=
-  ctx.info.rigid && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
+  (ctx.info.rigid || ctx.info.uncontested) && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
 
 def identityMono (ctx : Context) (h : Head) :=
   ctx.marked h "anywhere" && selected ctx.readings Point.anywhereApart == some "congruence-apart" &&

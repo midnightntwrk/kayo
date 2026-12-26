@@ -1,6 +1,6 @@
-import ast::{KoreApp, KoreEnd, KorePattern, KoreSentence, KoreSort};
-import signature::{SymInfo, has, lit_body, subst_sort};
-import theory::{Theory};
+import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
+import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr, subst_sort};
+import theory::{Theory, reading};
 import values::{apart, dv_domain, held, holds_array, is_value, one_value, one_way_head, same_value, surely_valued};
 import builtins_scalar::{HookResult, call_hook, encode, off_enum_sorts, signature_passes};
 import builtins_int::{HVal, bool_literal};
@@ -9,7 +9,7 @@ import builtins_mint::{is_word_key, word_hook};
 import builtins_json::{JwOut};
 import builtins_world::{jw_hook};
 import hook_views::{jw_key};
-import builtins_float::{FloatOut, float_hook, float_sort, is_float_key, literals_agree, nan_literal, respell_floats};
+import builtins_float::{FloatOut, float_hook, float_sort, is_float_key, literals_agree, nan_items_same, nan_literal, respell_floats};
 import pretty::{lit_codes};
 import builtins_rangemap::{RangeOut, choice_equal, range_hook};
 import builtins_token::{is_token_key, token_hook};
@@ -86,7 +86,7 @@ fn kequal(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> HookOut {
 fn ite(th: Theory, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
     match (Map::get(th.syms, f), args) {
         (Option::Some(SymInfo::Sym(ps, [c, x, y], r)), [k, a, b]) => {
-            let ok = Map::get(th.sort_hooks, match c {
+            let ok = Map::get(th.sort_hooks, match subst_sort(ps, ss, c) {
                 KoreSort::App(n, []) => n,
                 _ => "",
             }) == Option::Some("BOOL.Bool") && subst_sort(ps, ss, x) == subst_sort(ps, ss, r) && subst_sort(ps, ss, y) == subst_sort(ps, ss, r);
@@ -392,6 +392,13 @@ partial fn choice_args(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>,
     }
 }
 
+fn float_dvs_equal(th: Theory, x: Str, y: Str) -> Option<Bool> {
+    match literals_agree(th, x, y) {
+        Option::Some(b) => Option::Some(b),
+        Option::None => nan_items_same(x, y),
+    }
+}
+
 partial fn floats_equal(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     if a == b {
         if holds_format(th, a) || is_value(th, a) {
@@ -402,7 +409,7 @@ partial fn floats_equal(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bo
     } else {
         match (a, b) {
             (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => if s == t && float_sort(th, s) {
-                literals_agree(th, x, y)
+                float_dvs_equal(th, x, y)
             } else {
                 same_value(th, a, b)
             },
@@ -436,10 +443,31 @@ partial fn float_args(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>, 
     }
 }
 
+fn dv_outside_sort(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, ss), _) => (ss != [] || !Map::contains(th.sort_hooks, n)) && !List::fold(th.sentences, false, |acc, s| acc || match s {
+            KoreSentence::SortDecl(m, _, attrs) => m == n && has_attr(attrs, "hasDomainValues"),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 fn scalar_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
     let out = from_scalar(call_hook(th.syms, th.funcs, th.hooks, th.sort_hooks, th.readings, key, f, ss, args));
-    if out == HookOut::Unknown && no_literal_value(th, key, args) {
+    if out == HookOut::Stop(KoreEnd::Unsupported("hook")) && th.explicit && List::fold(args, false, |acc, a| acc || dv_outside_sort(th, a)) {
+        HookOut::Unknown
+    } else if out == HookOut::Unknown && no_literal_value(th, key, args) {
         HookOut::Undefined
+    } else if out == HookOut::Unknown && key == "BYTES.concat" {
+        match args {
+            [a, b] => if byte_count(th, a) != Option::None && byte_count(th, b) != Option::None {
+                HookOut::Itself
+            } else {
+                out
+            },
+            _ => out,
+        }
     } else if out == HookOut::Unknown && key == "BYTES.length" {
         match (List::fold(args, Option::None, |_, a| byte_count(th, a)), result_sort(th, f, ss)) {
             (Option::Some(n), Option::Some(r)) => HookOut::Value(encode(r, HVal::I(n))),
@@ -531,6 +559,7 @@ fn valued_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<Ko
             RangeOut::Val(v) => HookOut::Value(v),
             RangeOut::NoVal => HookOut::Undefined,
             RangeOut::Stuck => HookOut::Unknown,
+            RangeOut::Halt(e) => HookOut::Stop(e),
         }
     } else {
         scalar_answer(th, key, f, ss, args)
@@ -592,33 +621,86 @@ pub partial fn held_arg(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+fn unnamed_fallback(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>, out: HookOut) -> HookOut {
+    match answer(new Theory { ..th, readings: naming(th.readings) }, key, f, ss, args) {
+        HookOut::Value(_) => HookOut::Raw,
+        HookOut::Undefined => HookOut::Raw,
+        _ => out,
+    }
+}
+
 partial fn unnamed_here(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>, out: HookOut) -> HookOut {
-    let stuck = match out {
-        HookOut::Unknown => true,
-        HookOut::Itself => List::fold(args, false, |acc, x| acc || held_arg(th, x)),
-        HookOut::Stop(KoreEnd::Unsupported(_)) => true,
-        _ => false,
-    };
     if !Map::contains(th.readings, UNNAMED) {
         out
     } else if !carried_here(th, f, key) {
         HookOut::Raw
-    } else if !stuck {
-        out
-    } else if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
-        HookOut::Raw
     } else {
-        match answer(new Theory { ..th, readings: naming(th.readings) }, key, f, ss, args) {
-            HookOut::Value(_) => HookOut::Raw,
-            HookOut::Undefined => HookOut::Raw,
+        match out {
+            HookOut::Itself => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                out
+            },
+            HookOut::Unknown => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                unnamed_fallback(th, key, f, ss, args, out)
+            },
+            HookOut::Stop(KoreEnd::Unsupported(_)) => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                unnamed_fallback(th, key, f, ss, args, out)
+            },
             _ => out,
         }
     }
 }
 
+fn written_one_value(th: Theory, f: Str) -> Bool {
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(g, _, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
+        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(g, _, _)), KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
+        _ => false,
+    })
+}
+
+fn decl_has_attr(th: Theory, f: Str, attr: Str) -> Bool {
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, attr),
+        KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, attr),
+        _ => false,
+    })
+}
+
+fn claimed_now(th: Theory, f: Str) -> Bool {
+    Set::contains(th.claimed, f) && (written_one_value(th, f) || (decl_has_attr(th, f, "functional") && reading(th, "functional-attribute-meaning") == Option::Some("functional-axiom")) || (decl_has_attr(th, f, "total") && reading(th, "total-attribute-meaning") == Option::Some("at-least-one")))
+}
+
+fn claimed_ids(th: Theory, f: Str) -> List<Str> {
+    if decl_has_attr(th, f, "function") && decl_has_attr(th, f, "total") {
+        if written_one_value(th, f) {
+            ["kk:t465-total-with-function", "kk:t836-written-facts-no-denotation"]
+        } else {
+            ["kk:t465-total-with-function"]
+        }
+    } else {
+        ["kk:t836-written-facts-no-denotation"]
+    }
+}
+
+fn plain_undefined(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> Bool {
+    answer(new Theory { ..th, readings: Map::empty() }, key, f, ss, args) == HookOut::Undefined
+}
+
 pub partial fn dispatch(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
     match unnamed_here(th, key, f, ss, args, answer(th, key, f, ss, args)) {
-        HookOut::Undefined => if Set::contains(th.claimed, f) {
+        HookOut::Undefined => if claimed_now(th, f) {
+            if th.explicit {
+                HookOut::Stop(KoreEnd::NoModel(claimed_ids(th, f)))
+            } else {
+                HookOut::Stop(KoreEnd::Unsupported("hook-claimed-value"))
+            }
+        } else if Set::contains(th.claimed, f) && th.explicit && !plain_undefined(th, key, f, ss, args) {
             HookOut::Stop(KoreEnd::Unsupported("hook-claimed-value"))
         } else {
             HookOut::Undefined

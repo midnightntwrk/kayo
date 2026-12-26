@@ -1,6 +1,7 @@
 module
 
 public import KayoPrelude.Arithmetic
+public import Std.Data.HashSet.Lemmas
 
 @[expose] public section
 namespace KayoSpec
@@ -154,6 +155,69 @@ def KayoSet.insert {α : Type} [BEq α] [KayoKeyOrd α] (s : KayoSet α) (x : α
 def KayoSet.contains {α : Type} [BEq α] (s : KayoSet α) (x : α) : Bool :=
   s.elems.any (fun y => y == x)
 
+namespace KayoSet
+
+def addSeen (state : KayoSet String × Bool) (x : String) : KayoSet String × Bool :=
+  if state.1.contains x then (state.1, false) else (state.1.insert x, state.2)
+
+def allUniqueStrings (xs : List String) : Bool :=
+  (xs.foldl addSeen (empty, true)).2
+
+theorem contains_insert (s : KayoSet String) (x y : String) :
+    (s.insert x).contains y = (x == y || s.contains y) := by
+  unfold contains insert
+  induction s.elems with
+  | nil => rfl
+  | cons z zs ih =>
+    simp only [insert.go, List.any_cons] at *
+    split
+    · rename_i h
+      rw [beq_iff_eq] at h
+      subst z
+      simp
+    split
+    · rfl
+    · rw [List.any_cons, ih, Bool.or_left_comm]
+
+-- Standalone emission strips imports. Keep the fold there and specialize when Std is loaded.
+section
+local macro "withHashSet " cmds:command* "endHashSet" : command => do
+  if ← Lean.Macro.hasDecl `Std.HashSet.contains_insert then
+    return ⟨Lean.mkNullNode (cmds.map (·.raw))⟩
+  return ⟨Lean.mkNullNode #[]⟩
+
+withHashSet
+def uniqueGo : Std.HashSet String → List String → Bool
+  | _, [] => true
+  | seen, x :: xs =>
+    if seen.contains x then false else uniqueGo (seen.insert x) xs
+
+theorem unique_aux (xs : List String) (s : KayoSet String) (t : Std.HashSet String)
+    (ok : Bool) (h : ∀ x, s.contains x = t.contains x) :
+    (xs.foldl addSeen (s, ok)).2 = (ok && uniqueGo t xs) := by
+  induction xs generalizing s t ok with
+  | nil => simp [uniqueGo]
+  | cons x xs ih =>
+    simp only [List.foldl_cons, addSeen, uniqueGo, h]
+    split
+    · simp [ih s t false h]
+    · have hi : ∀ y, (s.insert x).contains y = (t.insert x).contains y := by
+        intro y
+        rw [contains_insert, Std.HashSet.contains_insert, h]
+      exact ih _ _ ok hi
+
+def allUniqueStringsFast (xs : List String) : Bool := uniqueGo ∅ xs
+
+@[csimp] theorem allUniqueStrings_eq_fast : allUniqueStrings = allUniqueStringsFast := by
+  funext xs
+  have h : ∀ x, (empty : KayoSet String).contains x = (∅ : Std.HashSet String).contains x :=
+    fun x => by rw [Std.HashSet.contains_empty]; rfl
+  simp [allUniqueStrings, allUniqueStringsFast, unique_aux xs empty ∅ true h]
+endHashSet
+end
+
+end KayoSet
+
 def KayoSet.len {α : Type} (s : KayoSet α) : UInt64 := UInt64.ofNat s.elems.length
 
 instance {α : Type} [KayoCanon α] : KayoCanon (KayoSet α) where
@@ -202,6 +266,39 @@ def KayoBytes.slice (b : KayoBytes) (off len : UInt64) : KayoBytes := ⟨(b.data
 def KayoBytes.concat (a b : KayoBytes) : KayoBytes := ⟨a.data ++ b.data⟩
 def KayoBytes.toU256Be (b : KayoBytes) : KayoU256 :=
   KayoU256.ofNat (b.data.foldl (fun acc x => acc * 256 + x.toNat) 0)
+
+def KayoBytes.toU256BeFast (b : KayoBytes) : KayoU256 :=
+  KayoU256.ofNat ((b.data.drop (b.data.length - 32)).foldl (fun acc x => acc * 256 + x.toNat) 0)
+
+private theorem foldBytes_add (xs : List UInt8) (a d : Nat) :
+    xs.foldl (fun acc x => acc * 256 + x.toNat) (a + d) =
+      xs.foldl (fun acc x => acc * 256 + x.toNat) a + d * 256 ^ xs.length := by
+  induction xs generalizing a d with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldl_cons, List.length_cons, Nat.add_mul, Nat.pow_succ]
+    rw [show a * 256 + d * 256 + x.toNat = (a * 256 + x.toNat) + d * 256 by omega, ih]
+    ac_rfl
+
+@[csimp] theorem KayoBytes.toU256Be_eq_fast : @toU256Be = @toU256BeFast := by
+  funext b
+  unfold toU256BeFast
+  by_cases h : b.data.length ≤ 32
+  · simp [toU256Be, Nat.sub_eq_zero_of_le h]
+  · let n := b.data.length - 32
+    let suffix := b.data.drop n
+    have hs : suffix.length = 32 := by
+      simp only [suffix, n, List.length_drop]
+      omega
+    apply KayoU256.eq_of_val_eq
+    change (b.data.foldl (fun acc x => acc * 256 + x.toNat) 0) % 2^256 =
+      (suffix.foldl (fun acc x => acc * 256 + x.toNat) 0) % 2^256
+    conv => lhs; rw [← List.take_append_drop n b.data, List.foldl_append]
+    rw [← show 0 + (b.data.take n).foldl (fun acc x => acc * 256 + x.toNat) 0 =
+      (b.data.take n).foldl (fun acc x => acc * 256 + x.toNat) 0 by simp]
+    change (suffix.foldl _ (0 + _)) % _ = _
+    rw [foldBytes_add, hs, show (256 : Nat)^32 = 2^256 by decide, Nat.add_mul_mod_self_right]
+
 def KayoBytes.fromU256Be (w : KayoU256) : KayoBytes :=
   let rec go : Nat → Nat → List UInt8 → List UInt8
     | 0, _, acc => acc
@@ -246,6 +343,50 @@ def kayoTemporalScan {α β : Type} (xs : List α) (chk : α → List α → α 
       | none => scanI rest
   scanI xs
 
+def kayoTemporalScanEndpoints {α β : Type} (xs : List α) (chk : α → α → KayoRes (Option β)) :
+    KayoRes (Option β) :=
+  scanI xs
+where
+  scanJ (a : α) : List α → KayoRes (Option β)
+    | [] => .ok none
+    | b :: rest =>
+      match chk a b with
+      | .ok none => scanJ a rest
+      | .ok (some v) => .ok (some v)
+      | .refused code => .refused code
+  scanI : List α → KayoRes (Option β)
+    | [] => .ok none
+    | a :: rest =>
+      match scanJ a rest with
+      | .ok none => scanI rest
+      | .ok (some v) => .ok (some v)
+      | .refused code => .refused code
+
+theorem kayoTemporalScanEndpoints_eq {α β : Type} (xs : List α)
+    (chk : α → α → KayoRes (Option β)) :
+    kayoTemporalScanEndpoints xs chk = kayoTemporalScan xs (fun a _ b => chk a b) := by
+  have h (a : α) (mid ys : List α) :
+      kayoTemporalScanEndpoints.scanJ chk a ys =
+        kayoTemporalScan.scanJ (fun a _ b => chk a b) a mid ys := by
+    induction ys generalizing mid with
+    | nil => rfl
+    | cons b rest ih =>
+      simp only [kayoTemporalScanEndpoints.scanJ, kayoTemporalScan.scanJ, Bind.bind]
+      cases chk a b with
+      | refused code => rfl
+      | ok v =>
+        cases v with
+        | none => exact ih (mid ++ [b])
+        | some v => rfl
+  unfold kayoTemporalScanEndpoints kayoTemporalScan
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [kayoTemporalScanEndpoints.scanI, kayoTemporalScan.scanI, h a [], Bind.bind]
+    cases kayoTemporalScan.scanJ (fun a _ b => chk a b) a [] rest with
+    | refused code => rfl
+    | ok v => cases v <;> simp [KayoRes.bind, Pure.pure, ih]
+
 def kayoParseIntTok (s : String) : Option Int :=
   let rec goHex (acc : Nat) (seen : Bool) : List Char → Option Nat
     | [] => if seen then some acc else none
@@ -286,6 +427,13 @@ def kayoStrSlice (s : String) (startPos endPos : UInt64) : String :=
 def kayoStrByteAt (s : String) (idx : UInt64) : Option UInt8 :=
   let bs := s.toUTF8
   if h : idx.toNat < bs.size then some bs[idx.toNat] else none
+
+def kayoStrByteAtFast (s : @& String) (idx : UInt64) : Option UInt8 :=
+  let pos : String.Pos.Raw := ⟨idx.toNat⟩
+  if h : pos < s.rawEndPos then some (s.getUTF8Byte pos h) else none
+
+@[csimp] theorem kayoStrByteAt_eq_fast : kayoStrByteAt = kayoStrByteAtFast := rfl
+
 def kayoStrUnescapeLit (s : String) : String :=
   let cs0 := s.toList
   let inner :=

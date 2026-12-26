@@ -20,6 +20,7 @@ fn ide_fixture_dir(rel: &str) -> PathBuf {
 fn run_acme_audit_call(spec_arg: &str, payload_args: &str, sandbox: &str) -> kayo_process::ProcessOutput {
     ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
         .args([
+            "inspect",
             "tools",
             "call",
             "--spec",
@@ -45,7 +46,7 @@ fn acme_audit_third_party_tool_list_and_call_end_to_end() {
     let spec_arg = app_manifest.to_str().expect("utf8 path");
 
     let list_out = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-        .args(["tools", "list", "--spec", spec_arg, "--json"])
+        .args(["inspect", "tools", "list", "--spec", spec_arg, "--json"])
         .timeout(Duration::from_secs(60))
         .run()
         .expect("run kayo tools list");
@@ -212,6 +213,7 @@ impl McpSubprocess {
     fn spawn(spec: &Path, sandbox: &str) -> Self {
         let proc_spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "mcp",
                 "--stdio",
                 "--spec",
@@ -275,7 +277,7 @@ fn mcp_bridges_acme_audit_custom_tool_with_wasm_sandbox_drift_and_reload() {
     copy_tree(&ide_fixture_dir("acme_audit"), &ws_copy);
     let app_manifest = ws_copy.join("app/kayo.toml");
 
-    // 2. Pure IDE-only `[tools]` spec (`toy_lang_tools`) must still expose the EXACT 6 core tools.
+    // 2. Pure IDE-only `[tools]` spec (`toy_lang_tools`) must still expose the EXACT 11 core tools.
     let toy_tools_manifest = ide_fixture_dir("toy_lang_tools/kayo.toml");
     let mut ide_only_client = McpSubprocess::spawn(&toy_tools_manifest, "core");
     let _ = ide_only_client.request(1, "initialize", &json!({"protocolVersion": "2025-11-25"}));
@@ -295,8 +297,13 @@ fn mcp_bridges_acme_audit_custom_tool_with_wasm_sandbox_drift_and_reload() {
             "kayo_query",
             "kayo_try_law",
             "kayo_diff_spec",
+            "kayo_trace_summary",
+            "kayo_trace_bisect",
+            "kayo_trace_watch",
+            "kayo_trace_step",
+            "kayo_trace_replay_probe",
         ],
-        "IDE-only [tools] spec must keep exact 6 core MCP tools"
+        "IDE-only [tools] spec must keep exact 11 core MCP tools"
     );
     ide_only_client.close();
 
@@ -318,7 +325,7 @@ fn mcp_bridges_acme_audit_custom_tool_with_wasm_sandbox_drift_and_reload() {
 
     let list = client.request(2, "tools/list", &json!({}));
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 7, "expected 6 core + 1 custom tool: {tools:?}");
+    assert_eq!(tools.len(), 12, "expected 11 core + 1 custom tool: {tools:?}");
     let audit_tool = tools
         .iter()
         .find(|t| t["name"] == "tool__ToyAudit__audit")

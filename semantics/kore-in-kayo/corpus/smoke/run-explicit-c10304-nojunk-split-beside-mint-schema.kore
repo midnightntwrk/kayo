@@ -1,0 +1,34 @@
+#run C10304-NOJUNK-SPLIT-BESIDE-MINT-SCHEMA #explicit () {
+Lblplus{}(Lblx{}(), Lblx{}())
+
+}
+[]
+module C10304-NOJUNK-SPLIT-BESIDE-MINT-SCHEMA
+  // c99-kerr-t100-unit-unruled's text, with MINT.integer's one-value schema at SortMInt{W} beside it
+  // (KILLERS lane C5, the killer of MUTATIONS.toml wtbase2-nojunk-at-sort-var-dropped)
+  sort SortExp{} []
+  symbol Lbl'Stop'E{}() : SortExp{} []
+  symbol Lblplus{}(SortExp{}, SortExp{}) : SortExp{} [unit{}(Lbl'Stop'E{}())]
+  symbol Lblx{}() : SortExp{} []
+  axiom{R} \exists{R} (Val:SortExp{}, \equals{SortExp{}, R} (Val:SortExp{}, Lbl'Stop'E{}())) [functional{}()]
+  // t100 [ruling.kore] (4)(a), the conjuncts exchanged: an erratum
+  axiom{}\not{SortExp{}} (\and{SortExp{}} (Lbl'Stop'E{}(), Lblplus{}(Y0:SortExp{}, Y1:SortExp{}))) [constructor{}()]
+  // neither .E nor x carries unit{}(): a fact
+  axiom{}\not{SortExp{}} (\and{SortExp{}} (Lbl'Stop'E{}(), Lblx{}())) [constructor{}()]
+  axiom{R} \exists{R} (Val:SortExp{}, \equals{SortExp{}, R} (Val:SortExp{}, Lblplus{}(K0:SortExp{}, K1:SortExp{}))) [functional{}()]
+  // t100 (4)(b): an erratum
+  axiom{}\implies{SortExp{}} (\and{SortExp{}} (Lblplus{}(X0:SortExp{}, X1:SortExp{}), Lblplus{}(Y0:SortExp{}, Y1:SortExp{})), Lblplus{}(\and{SortExp{}} (X0:SortExp{}, Y0:SortExp{}), \and{SortExp{}} (X1:SortExp{}, Y1:SortExp{}))) [constructor{}()]
+  // t100 (4)(a): an erratum
+  axiom{}\not{SortExp{}} (\and{SortExp{}} (Lblplus{}(X0:SortExp{}, X1:SortExp{}), Lblx{}())) [constructor{}()]
+  axiom{R} \exists{R} (Val:SortExp{}, \equals{SortExp{}, R} (Val:SortExp{}, Lblx{}())) [functional{}()]
+  // no junk at Exp
+  axiom{} \or{SortExp{}} (Lbl'Stop'E{}(), \exists{SortExp{}} (X0:SortExp{}, \exists{SortExp{}} (X1:SortExp{}, Lblplus{}(X0:SortExp{}, X1:SortExp{}))), Lblx{}(), \bottom{SortExp{}}()) [constructor{}()]
+  // one rewrite axiom, x => .E; the start is plus(x, x)
+  axiom{} \rewrites{SortExp{}} (Lblx{}(), Lbl'Stop'E{}()) []
+  // the machine integers, apart from Exp: no sentence applies a symbol of Exp and one of these
+  hooked-sort SortInt{} [hasDomainValues{}(), hook{}("INT.Int")]
+  hooked-sort SortMInt{W} [hasDomainValues{}(), hook{}("MINT.MInt")]
+  hooked-symbol LblInt2MInt{W}(SortInt{}) : SortMInt{W} [function{}(), hook{}("MINT.integer")]
+  // Int2MInt one valued at every instance of W: a schema with the sort variable W at its element sort
+  axiom{R, W} \exists{R} (Val:SortMInt{W}, \equals{SortMInt{W}, R} (Val:SortMInt{W}, LblInt2MInt{W}(K0:SortInt{}))) []
+endmodule []

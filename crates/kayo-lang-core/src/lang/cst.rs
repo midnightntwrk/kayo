@@ -21,29 +21,12 @@ use crate::lang::core_ir::{
 };
 use crate::lang::cst_runtime::{ArenaTriviaSpan, CompiledGrammarRuntime, PackedAction};
 use crate::lang::grammar_lr::{
-    CfgAction, CfgTerm, LrAction, LrTable, cached_lalr1_table, scan_next_token_context_aware,
-    try_skip_grammar_trivia_for_grammar,
+    CfgAction, CfgTerm, LrTable, try_skip_grammar_trivia_for_grammar,
 };
 use crate::lang::syntax_tree::{
     ARENA_NO_LR_STATE, ARENA_NO_TOKEN, ArenaChild, ArenaToken, NodeId, SyntaxArena, SyntaxKind,
     TokenId,
     offset_to_line_col,
-};
-
-pub use crate::lang::fmt::generic::{
-    FmtDirectiveKind, FmtTriviaShape, GenericFmtCoverage, GenericFmtMutantKind,
-    GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_source,
-    format_grammar_source_detailed, format_grammar_source_detailed_with_lr_hits,
-    format_grammar_source_cow_with_lints, format_grammar_source_with_lints,
-    format_grammar_source_with_mutant,
-    grammar_applicable_fmt_mutants, grammar_applicable_trivia_shapes,
-    grammar_directive_trivia_pairs, grammar_formable_merge_hazards,
-    grammar_format_directive_keys,
-    grammar_lr_spacing_boundaries, grammar_observed_spacing_boundaries,
-    grammar_observed_terminal_pairs, grammar_positive_resolved_conflicts,
-    grammar_production_ctor_map, grammar_production_labels, lint_grammar_smashed_lines,
-    reachable_terminal_pairs,
-    try_format_grammar_source_detailed_with_lr_hits,
 };
 
 /// Byte + 1-based `(line, col)` span attached automatically to CST/AST nodes.
@@ -101,19 +84,6 @@ impl NodeSpan {
 pub fn line_col_at(src: &str, byte_offset: usize) -> (usize, usize) {
     let (line, col) = offset_to_line_col(src, byte_offset);
     (line as usize, col as usize)
-}
-
-/// Single lossless concrete token with its exact leading trivia (whitespace & comments).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CstToken {
-    /// Exact byte slice of leading whitespace/comments before this token.
-    pub leading_trivia: String,
-    /// Exact token text slice.
-    pub text: String,
-    /// Token start byte offset.
-    pub start: usize,
-    /// Token end byte offset.
-    pub end: usize,
 }
 
 /// Single CST provenance node storing its exact source span, ordered child node IDs,
@@ -174,39 +144,6 @@ impl CstSpanNode {
     }
 }
 
-/// Lossless Concrete Syntax Tree paired with its clean AST and node-ID `Span` provenance tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CstTree {
-    /// Grammar name that produced this tree.
-    pub grammar: String,
-    /// All concrete tokens in source order with exact leading trivia.
-    pub tokens: Vec<CstToken>,
-    /// Exact trailing trivia (whitespace/comments) after the final token before EOF.
-    pub trailing_trivia: String,
-    /// Root AST node span.
-    pub root_span: NodeSpan,
-    /// Clean AST value (zero `span` field pollution).
-    pub ast: Val,
-    /// Root node ID in [`Self::nodes`].
-    pub root_id: u64,
-    /// Node-ID indexed CST provenance tree (immune to value-equality collisions).
-    pub nodes: BTreeMap<u64, CstSpanNode>,
-    /// User grammar production keys (`grammar::<G>::<label>`) reduced while building this CST.
-    pub fired_productions: Vec<String>,
-}
-
-/// Reconstruct the exact original source byte-for-byte from a [`CstTree`].
-#[must_use]
-pub fn unparse_cst(cst: &CstTree) -> String {
-    let mut out = String::new();
-    for tok in &cst.tokens {
-        out.push_str(&tok.leading_trivia);
-        out.push_str(&tok.text);
-    }
-    out.push_str(&cst.trailing_trivia);
-    out
-}
-
 fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -> Option<Val> {
     match &table.cfg.terms[tid] {
         CfgTerm::Eof => Some(Val::Unit),
@@ -216,257 +153,6 @@ fn token_val_for_cst(g: &CoreGrammar, table: &LrTable, tid: usize, text: &str) -
                 return crate::lang::grammar_lr::parse_token_val_for_type(&spec.ty, text);
             }
             Some(Val::str(text))
-        }
-    }
-}
-
-fn push_cst_node(
-    nodes: &mut BTreeMap<u64, CstSpanNode>,
-    next_id: &mut u64,
-    span: NodeSpan,
-    children: Vec<u64>,
-    fields: BTreeMap<String, u64>,
-) -> u64 {
-    let id = *next_id;
-    *next_id += 1;
-    nodes.insert(id, CstSpanNode::new(span, children, fields));
-    id
-}
-
-/// Parse `src` with `g` using the Van Wyk Context-Aware `LR(1)` automaton, returning a lossless
-/// [`CstTree`] preserving all trivia and recording exact [`NodeSpan`]s keyed by unique CST node ID.
-#[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "context-aware LR(1) shift-reduce CST & node-ID span recorder"
-)]
-pub fn parse_cst_lr(g: &CoreGrammar, src: &str) -> Option<CstTree> {
-    let table = cached_lalr1_table(g);
-    let mut state_stack: Vec<usize> = vec![0];
-    let mut val_stack: Vec<(Val, usize, usize, u64)> = Vec::new();
-    let mut tokens: Vec<CstToken> = Vec::new();
-    let mut nodes: BTreeMap<u64, CstSpanNode> = BTreeMap::new();
-    let mut next_id: u64 = 1;
-    let mut fired_productions: Vec<String> = Vec::new();
-    let mut byte_pos = 0usize;
-
-    loop {
-        let state = *state_stack.last()?;
-        let (lookahead_tid, lookahead_text, tok_start, next_byte_pos) =
-            scan_next_token_context_aware(g, &table, state, src, byte_pos)?;
-
-        match table.actions[state].get(&lookahead_tid).copied()? {
-            LrAction::Shift(next_state) => {
-                let leading_trivia = src[byte_pos..tok_start].to_owned();
-                tokens.push(CstToken {
-                    leading_trivia,
-                    text: lookahead_text.clone(),
-                    start: tok_start,
-                    end: next_byte_pos,
-                });
-                let tok_val = token_val_for_cst(g, &table, lookahead_tid, &lookahead_text)?;
-                let id = push_cst_node(
-                    &mut nodes,
-                    &mut next_id,
-                    NodeSpan::from_bytes(src, tok_start, next_byte_pos),
-                    Vec::new(),
-                    BTreeMap::new(),
-                );
-                state_stack.push(next_state);
-                val_stack.push((tok_val, tok_start, next_byte_pos, id));
-                byte_pos = next_byte_pos;
-            }
-            LrAction::Reduce(prod_idx) => {
-                let prod = &table.cfg.prods[prod_idx];
-                let pop_n = prod.rhs.len();
-                if state_stack.len() <= pop_n || val_stack.len() < pop_n {
-                    return None;
-                }
-                let start_idx = val_stack.len() - pop_n;
-                let children: Vec<(Val, usize, usize, u64)> = val_stack.drain(start_idx..).collect();
-                state_stack.truncate(state_stack.len() - pop_n);
-
-                let (span_start, span_end) = if let (Some((_, s, _, _)), Some((_, _, e, _))) =
-                    (children.first(), children.last())
-                {
-                    (*s, *e)
-                } else {
-                    let p = try_skip_grammar_trivia_for_grammar(g, src, byte_pos).ok()?;
-                    (p, p)
-                };
-
-                let node_span = NodeSpan::from_bytes(src, span_start, span_end);
-                let (reduced, reduced_id) = match &prod.action {
-                    CfgAction::Accept => {
-                        let (ast, rs, re, root_id) = children.into_iter().next()?;
-                        let trailing_trivia = src[byte_pos..].to_owned();
-                        let root_span = NodeSpan::from_bytes(src, rs, re);
-                        return Some(CstTree {
-                            grammar: g.name.clone(),
-                            tokens,
-                            trailing_trivia,
-                            root_span,
-                            ast,
-                            root_id,
-                            nodes,
-                            fired_productions,
-                        });
-                    }
-                    CfgAction::OptNone => {
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            Vec::new(),
-                            BTreeMap::new(),
-                        );
-                        (Val::None, id)
-                    }
-                    CfgAction::OptSome => {
-                        let (v, _, _, cid) = children.into_iter().next()?;
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            vec![cid],
-                            BTreeMap::new(),
-                        );
-                        (Val::Some(Box::new(v)), id)
-                    }
-                    CfgAction::ListEmpty => {
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            Vec::new(),
-                            BTreeMap::new(),
-                        );
-                        (Val::List(super::val::ListVal::new()), id)
-                    }
-                    CfgAction::ListSingle => {
-                        let (v, _, _, cid) = children.into_iter().next()?;
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            vec![cid],
-                            BTreeMap::new(),
-                        );
-                        (Val::List(vec![v].into()), id)
-                    }
-                    CfgAction::ListPush => {
-                        let mut it = children.into_iter();
-                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
-                            return None;
-                        };
-                        let (el, _, _, el_id) = it.next()?;
-                        xs.push(el);
-                        let mut cids = nodes
-                            .get(&list_id)
-                            .map(|n| n.child_slice().to_vec())
-                            .unwrap_or_default();
-                        cids.push(el_id);
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            cids,
-                            BTreeMap::new(),
-                        );
-                        (Val::List(xs), id)
-                    }
-                    CfgAction::ListSepPush => {
-                        let mut it = children.into_iter();
-                        let (Val::List(mut xs), _, _, list_id) = it.next()? else {
-                            return None;
-                        };
-                        let _sep = it.next()?;
-                        let (el, _, _, el_id) = it.next()?;
-                        xs.push(el);
-                        let mut cids = nodes
-                            .get(&list_id)
-                            .map(|n| n.child_slice().to_vec())
-                            .unwrap_or_default();
-                        cids.push(el_id);
-                        let id = push_cst_node(
-                            &mut nodes,
-                            &mut next_id,
-                            node_span,
-                            cids,
-                            BTreeMap::new(),
-                        );
-                        (Val::List(xs), id)
-                    }
-                    CfgAction::PassThrough => {
-                        let (v, _, _, cid) = children.into_iter().next()?;
-                        (v, cid)
-                    }
-                    CfgAction::UserRule { rhs, arg_slots } => {
-                        let (val, child_ids, fields) = match rhs {
-                            GrammarRhs::BracketVar(_) => {
-                                let slot = *arg_slots.first()?;
-                                let (v, _, _, cid) = children.get(slot)?.clone();
-                                let (cids, flds) = nodes
-                                    .get(&cid)
-                                    .map(|n| (n.child_slice().to_vec(), n.fields.clone()))
-                                    .unwrap_or_default();
-                                (v, cids, flds)
-                            }
-                            GrammarRhs::UnitCtor { enum_name, variant } => (
-                                Val::ctor(enum_name.clone(), variant.clone(), Vec::new()),
-                                Vec::new(),
-                                BTreeMap::new(),
-                            ),
-                            GrammarRhs::Ctor {
-                                enum_name,
-                                variant,
-                                args: arg_names,
-                            } => {
-                                let mut args = Vec::with_capacity(arg_slots.len());
-                                let mut cids = Vec::with_capacity(arg_slots.len());
-                                let mut flds = BTreeMap::new();
-                                for (idx, &slot) in arg_slots.iter().enumerate() {
-                                    let c = children.get(slot)?;
-                                    args.push(c.0.clone());
-                                    cids.push(c.3);
-                                    if let Some(name) = arg_names.get(idx) {
-                                        flds.insert(name.clone(), c.3);
-                                    }
-                                }
-                                (
-                                    Val::ctor(enum_name.clone(), variant.clone(), args),
-                                    cids,
-                                    flds,
-                                )
-                            }
-                        };
-                        fired_productions.push(format!("grammar::{}::{}", g.name, prod.label));
-                        let id = push_cst_node(&mut nodes, &mut next_id, node_span, child_ids, fields);
-                        (val, id)
-                    }
-                };
-
-                let top_state = *state_stack.last()?;
-                let next_state = *table.gotos[top_state].get(&prod.lhs)?;
-                state_stack.push(next_state);
-                val_stack.push((reduced, span_start, span_end, reduced_id));
-            }
-            LrAction::Accept => {
-                let (ast, rs, re, root_id) = val_stack.pop()?;
-                let trailing_trivia = src[byte_pos..].to_owned();
-                let root_span = NodeSpan::from_bytes(src, rs, re);
-                return Some(CstTree {
-                    grammar: g.name.clone(),
-                    tokens,
-                    trailing_trivia,
-                    root_span,
-                    ast,
-                    root_id,
-                    nodes,
-                    fired_productions,
-                });
-            }
-            LrAction::NonAssocError => return None,
         }
     }
 }
@@ -2173,16 +1859,27 @@ pub fn parse_grammar_cst_with_options(
     parse_grammar_cst_with_runtime(&rt, src, build_ast)
 }
 
-/// Builds the [`CstTree`] that [`parse_cst_lr`] returns for `src`
-/// from the compiled green-arena parse instead of a second LR driver.
+/// Parsed AST paired with its node-ID `Span` provenance tree built directly from [`SyntaxArena`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedAstWithSpans {
+    /// Root AST node span.
+    pub root_span: NodeSpan,
+    /// Clean AST value (zero `span` field pollution).
+    pub ast: Val,
+    /// Root node ID in [`Self::nodes`].
+    pub root_id: u64,
+    /// Node-ID indexed provenance tree (immune to value-equality collisions).
+    pub nodes: BTreeMap<u64, CstSpanNode>,
+    /// User grammar production keys (`grammar::<G>::<label>`) reduced during parsing.
+    pub fired_productions: Vec<String>,
+}
+
+/// Parses `src` with `g` via [`SyntaxArena`] (`parse_grammar_cst_with_runtime`) and builds the
+/// clean AST plus [`CstSpanNode`] provenance tree for `CoreEval`'s `G_parse_cst` / `span_of`.
 ///
-/// Node IDs, spans, token trivia, the AST and `fired_productions`
-/// replay the shift/reduce order of [`parse_cst_lr`]:
-/// an LR parse reduces in tree post-order,
-/// so a left-to-right post-order walk of the arena visits every shift and reduce in the same sequence.
-/// Returns `None` whenever the green parse needed error recovery.
+/// Returns `None` whenever the grammar is Tier B/C or the arena parse needed error recovery.
 #[must_use]
-pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
+pub fn parse_ast_with_spans(g: &CoreGrammar, src: &str) -> Option<ParsedAstWithSpans> {
     if g.scanner_machine().is_some()
         || g.is_data_dependent()
         || matches!(g.source_kind, GrammarSourceKind::Bytes)
@@ -2195,12 +1892,11 @@ pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
         return None;
     }
     let arena = &parsed.arena;
-    let mut builder = GreenCstBuilder {
+    let mut builder = ArenaAstBuilder {
         g,
         table: rt.table.as_ref(),
         arena,
         src,
-        tokens: Vec::new(),
         nodes: BTreeMap::new(),
         next_id: 1,
         fired_productions: Vec::new(),
@@ -2213,10 +1909,7 @@ pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
         .filter(|c| c.as_token().is_none_or(|t| arena.token(t).kind != GRAMMAR_EOF_KIND))
         .collect();
     let (ast, rs, re, root_id) = builder.walk(&roots)?.into_iter().next()?;
-    Some(CstTree {
-        grammar: g.name.clone(),
-        trailing_trivia: src.get(builder.last_end..)?.to_owned(),
-        tokens: builder.tokens,
+    Some(ParsedAstWithSpans {
         root_span: NodeSpan::from_bytes(src, rs, re),
         ast,
         root_id,
@@ -2227,12 +1920,11 @@ pub fn cst_tree_from_green(g: &CoreGrammar, src: &str) -> Option<CstTree> {
 
 type BuiltCst = (Val, usize, usize, u64);
 
-struct GreenCstBuilder<'a> {
+struct ArenaAstBuilder<'a> {
     g: &'a CoreGrammar,
     table: &'a LrTable,
     arena: &'a SyntaxArena,
     src: &'a str,
-    tokens: Vec<CstToken>,
     nodes: BTreeMap<u64, CstSpanNode>,
     next_id: u64,
     fired_productions: Vec<String>,
@@ -2244,7 +1936,7 @@ enum GreenVisit {
     Exit(NodeId, usize),
 }
 
-impl GreenCstBuilder<'_> {
+impl ArenaAstBuilder<'_> {
     fn walk(&mut self, roots: &[ArenaChild]) -> Option<Vec<BuiltCst>> {
         let mut work: Vec<GreenVisit> = roots.iter().rev().copied().map(GreenVisit::Enter).collect();
         let mut built: Vec<BuiltCst> = Vec::new();
@@ -2297,12 +1989,6 @@ impl GreenCstBuilder<'_> {
         let end = start + t.text_len as usize;
         let text = self.src.get(start..end)?;
         let val = token_val_for_cst(self.g, self.table, usize::from(t.term_id), text)?;
-        self.tokens.push(CstToken {
-            leading_trivia: self.src.get(self.last_end..start)?.to_owned(),
-            text: text.to_owned(),
-            start,
-            end,
-        });
         self.last_end = end;
         let id = self.fresh_node(
             NodeSpan::from_bytes(self.src, start, end),
@@ -2417,7 +2103,7 @@ impl GreenCstBuilder<'_> {
 /// Core compiled shift-reduce parser building a flat index-based [`SyntaxArena`] directly
 /// (4 `Vec` allocations total per file, zero `Arc`/`Box<str>` per node/token, strict LR stack
 /// lockstep `child_stack.len() + 1 == state_stack.len()`, and FIRST-set declaration-sync fallback).
-pub(crate) fn parse_grammar_cst_with_runtime(
+#[doc(hidden)] pub fn parse_grammar_cst_with_runtime(
     rt: &CompiledGrammarRuntime,
     src: &str,
     build_ast: bool,
@@ -2434,7 +2120,7 @@ fn lr_step_budget(rt: &CompiledGrammarRuntime, byte_len: usize) -> usize {
 /// `PackedAction::Error` or missing `goto` with ZERO `SyntaxArena` allocation and ZERO 500-node
 /// CPCT+ error recovery BFS (`GGEN-1` / `GGEN-4` negative probe & mutant classification fast path).
 #[must_use]
-pub(crate) fn accepts_grammar_str(rt: &CompiledGrammarRuntime, src: &str) -> bool {
+#[doc(hidden)] pub fn accepts_grammar_str(rt: &CompiledGrammarRuntime, src: &str) -> bool {
     if rt.unsupported_dfa_error.is_some() {
         return false;
     }
@@ -2510,7 +2196,7 @@ pub fn grammar_accepts_str(g: &CoreGrammar, src: &str) -> bool {
     clippy::too_many_lines,
     reason = "shift-reduce flat-arena CST builder with lookahead cache, CPCT+ recovery, and FIRST-set sync"
 )]
-pub(crate) fn parse_grammar_cst_with_runtime_and_lr_hits(
+#[doc(hidden)] pub fn parse_grammar_cst_with_runtime_and_lr_hits(
     rt: &CompiledGrammarRuntime,
     src: &str,
     build_ast: bool,
@@ -3145,7 +2831,7 @@ fn push_eof_arena_token(
 /// a token lacks a recorded LR state, when a synthetic token appears anywhere but the final EOF
 /// slot, or when any token in `formatted` is missing, moved, merged, split, re-classified, or
 /// preceded by an unterminated block comment.
-pub(crate) fn rebuild_cst_for_trivia_rewrite(
+#[doc(hidden)] pub fn rebuild_cst_for_trivia_rewrite(
     rt: &CompiledGrammarRuntime,
     before: &GrammarCstResult,
     formatted: &str,
@@ -3902,17 +3588,6 @@ pub fn expected_terminals_at(
     by_label.into_values().collect()
 }
 
-/// Overload of [`expected_terminals_at`] accepting a parsed lossless [`CstTree`].
-#[must_use]
-pub fn expected_terminals_at_cst(
-    grammar: &CoreGrammar,
-    cst: &CstTree,
-    byte_offset: usize,
-) -> Vec<CompletionCandidate> {
-    let src = unparse_cst(cst);
-    expected_terminals_at(grammar, &src, byte_offset)
-}
-
 struct VecLrStack<'a>(&'a mut Vec<usize>);
 
 impl LrStack for VecLrStack<'_> {
@@ -4096,18 +3771,13 @@ grammar Arith: Lex <-> Expr {
     }
 
     #[test]
-    fn grammar_resilient_cst_is_lossless_recovers_with_cpct_and_formats_generically() {
+    fn grammar_resilient_cst_is_lossless_and_recovers_with_cpct() {
         let g = sample_arith_grammar();
-        // 1. Valid input with comments & messy spacing: lossless CST + generic formatting!
+        // 1. Valid input with comments & messy spacing: lossless CST!
         let messy = "/* header */ 1   +  (2  *   3) // trailing\n";
         let ok = parse_grammar_cst_resilient(&g, messy);
         assert!(ok.is_ok(), "diagnostics: {:?}", ok.diagnostics);
         assert_eq!(ok.arena.full_text(), messy, "valid CST must be 100% lossless");
-
-        let formatted = format_grammar_source(&g, messy).expect("generic format");
-        assert!(formatted.contains("1 + (2 * 3)"), "got: {formatted}");
-        assert!(formatted.contains("/* header */"), "got: {formatted}");
-        assert!(formatted.contains("// trailing"), "got: {formatted}");
 
         // 2. Broken input (`1 + + 2`): CPCT+ recovers cleanly and preserves every byte losslessly!
         let broken = "1 + + 2\n";
@@ -4209,15 +3879,6 @@ grammar G: Lex <-> Ty {
             );
         }
         assert_eq!(closers, 2);
-    }
-
-    #[test]
-    fn fmt32_formatter_keeps_space_between_closing_angles_and_output_reparses() {
-        let g = first_grammar(FMT32_SPEC);
-        let rt = g.runtime_cache.runtime(&g);
-        let out = format_grammar_source(&g, "A<B<C> >\n").expect("format");
-        assert!(out.contains("> >"), "closing angles must stay split: {out:?}");
-        assert!(parse_grammar_cst_with_runtime(&rt, &out, false).is_ok(), "{out:?}");
     }
 
     #[test]
@@ -4333,40 +3994,16 @@ grammar G: Lex <-> E {
             .expect("one grammar")
     }
 
-    fn assert_green_matches_lr(g: &CoreGrammar, src: &str) {
-        let reference = parse_cst_lr(g, src);
-        let green = cst_tree_from_green(g, src);
-        assert_eq!(
-            green.is_some(),
-            reference.is_some(),
-            "acceptance differs on {src:?}"
-        );
-        let (Some(reference), Some(green)) = (reference, green) else {
-            return;
-        };
-        assert_eq!(green.tokens, reference.tokens, "tokens/trivia differ on {src:?}");
-        assert_eq!(green.trailing_trivia, reference.trailing_trivia, "trailing trivia on {src:?}");
-        assert_eq!(green.ast, reference.ast, "AST differs on {src:?}");
-        let multiset = |v: &[String]| {
-            let mut m: BTreeMap<String, usize> = BTreeMap::new();
-            for k in v {
-                *m.entry(k.clone()).or_default() += 1;
-            }
-            m
-        };
-        assert_eq!(
-            multiset(&green.fired_productions),
-            multiset(&reference.fired_productions),
-            "fired production multiset differs on {src:?}"
-        );
-        assert_eq!(green.root_span, reference.root_span, "root span on {src:?}");
-        assert_eq!(green.nodes, reference.nodes, "node spans differ on {src:?}");
-        assert_eq!(green, reference, "CstTree differs on {src:?}");
-        assert_eq!(unparse_cst(&green), src);
+    fn assert_arena_parse_roundtrip(g: &CoreGrammar, src: &str) {
+        let parsed = parse_grammar_cst_resilient(g, src);
+        assert!(parsed.is_ok(), "arena parse refused {src:?}");
+        assert_eq!(parsed.arena.full_text(), src, "lossless full_text mismatch on {src:?}");
+        let built = parse_ast_with_spans(g, src).expect("parse_ast_with_spans succeeds");
+        assert!(built.nodes.contains_key(&built.root_id), "root node missing on {src:?}");
     }
 
     #[test]
-    fn green_cst_adapter_is_zero_diff_against_parse_cst_lr() {
+    fn arena_cst_roundtrip_and_ast_builder_succeed_on_representative_grammars() {
         let arith = sample_arith_grammar();
         for src in [
             "1",
@@ -4378,7 +4015,7 @@ grammar G: Lex <-> E {
             "1 /* a */ + /* b */ 2 // c",
             "\n\n 42 \n",
         ] {
-            assert_green_matches_lr(&arith, src);
+            assert_arena_parse_roundtrip(&arith, src);
         }
 
         let kore = first_grammar(DIFF_KORE_SPEC);
@@ -4388,7 +4025,7 @@ grammar G: Lex <-> E {
             "module M axiom{R}()[] endmodule",
             "module M axiom{R}(x)[\"only\"] sort T endmodule",
         ] {
-            assert_green_matches_lr(&kore, src);
+            assert_arena_parse_roundtrip(&kore, src);
         }
 
         let ml = first_grammar(DIFF_ML_SPEC);
@@ -4399,26 +4036,24 @@ grammar G: Lex <-> E {
             "val f = let x = 1 in x + y + 2 ; # tail\n",
             "val a = 1; val b = a + a; val c = let q = b in q;",
         ] {
-            assert_green_matches_lr(&ml, src);
+            assert_arena_parse_roundtrip(&ml, src);
         }
         let mut long = String::new();
         for i in 0..2_000 {
             let _ = std::fmt::Write::write_fmt(&mut long, format_args!("val v{i} = {i} + v{i};\n"));
         }
-        assert_green_matches_lr(&ml, &long);
+        assert_arena_parse_roundtrip(&ml, &long);
     }
 
     #[test]
-    fn green_cst_adapter_refuses_exactly_where_parse_cst_lr_refuses() {
+    fn arena_ast_builder_refuses_invalid_inputs() {
         let arith = sample_arith_grammar();
         for src in ["1 + + 2", "1 + /* unterminated", "(1", "1 2", "", "+"] {
-            assert_green_matches_lr(&arith, src);
-            assert!(cst_tree_from_green(&arith, src).is_none(), "{src:?} must be refused");
+            assert!(parse_ast_with_spans(&arith, src).is_none(), "{src:?} must be refused");
         }
         let ml = first_grammar(DIFF_ML_SPEC);
         for src in ["val = 1;", "val x = 1", "val x = let in 2;"] {
-            assert_green_matches_lr(&ml, src);
-            assert!(cst_tree_from_green(&ml, src).is_none(), "{src:?} must be refused");
+            assert!(parse_ast_with_spans(&ml, src).is_none(), "{src:?} must be refused");
         }
     }
 
@@ -4483,20 +4118,6 @@ grammar Kore: KoreLex <-> KoreDef {
             "World-2 fmt_policy_blake3 must change when format block changes"
         );
 
-        let messy = "module  M  import  A  import  B  sort  S  axiom { R } ( x , y ) [ \"a\" , \"b\" ]  endmodule\n";
-        let det = format_grammar_source_detailed(g_with_fmt, messy).expect("format KORE");
-        assert!(det.formatted.contains("import A\nimport B\n\nsort S\n"), "{}", det.formatted);
-        assert!(det.formatted.contains("axiom{R}(x, y) [\"a\", \"b\"]"), "{}", det.formatted);
-        let axiom_key = grammar_production_labels(g_with_fmt)
-            .into_iter()
-            .find(|k| k.contains("\"axiom\"") && k.ends_with("=> Axiom"))
-            .expect("per-production coverage key for the `axiom` rule");
-        assert!(
-            det.coverage.prods_hit.contains(&axiom_key),
-            "{axiom_key:?} not in {:?}",
-            det.coverage.prods_hit
-        );
-
         // Static validation: invalid constructor / field in `format { ... }` must be refused!
         let bad_fmt = format!(
             "{base_spec}
@@ -4511,101 +4132,6 @@ grammar Kore: KoreLex <-> KoreDef {
             err.to_string().contains("invalid-format-target")
                 || err.to_string().contains("unknown constructor"),
             "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn format_block_validates_brace_free_ml_grammar() {
-        let ml_spec = r#"
-enum MlMod { Mod(List<MlDecl>) }
-enum MlDecl { Val(Str, MlExpr) }
-enum MlExpr {
-    Var(Str),
-    Int(Int),
-    Add(MlExpr, MlExpr),
-    Let(Str, MlExpr, MlExpr),
-    If(MlExpr, MlExpr, MlExpr),
-}
-tokens MlLex {
-    #[skip] Ws = "[ \t\r\n]+",
-    Num: Int = "[0-9]+",
-    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
-}
-grammar MiniML: MlLex <-> MlMod {
-    MlMod {
-        decls:MlDecl* <-> MlMod::Mod(decls);
-    }
-    MlDecl {
-        "val" Ident(n) "=" body:MlExpr ";" <-> MlDecl::Val(n, body);
-    }
-    MlExpr {
-        Num(n) <-> MlExpr::Int(n);
-        Ident(x) <-> MlExpr::Var(x);
-        a "+" b <-> MlExpr::Add(a, b);
-        "let" Ident(x) "=" val:MlExpr "in" body:MlExpr <-> MlExpr::Let(x, val, body);
-        "if" c:MlExpr "then" then_br:MlExpr "else" else_br:MlExpr <-> MlExpr::If(c, then_br, else_br);
-        precedence {
-            left MlExpr::Add;
-            right MlExpr::Let, MlExpr::If;
-        }
-    }
-    format {
-        blank_line MlMod::Mod.decls;
-        indent MlExpr::Let.body, MlExpr::If.then_br, MlExpr::If.else_br;
-        tight_before ";";
-    }
-}
-"#;
-        let core = elaborate_spec(ml_spec).expect("elaborate MiniML");
-        let g = &core.grammars[0];
-        let messy = "val  f  =  let  x  =  1  in  if  x  then  x  +  1  else  2 ;  val  g  =  3 ;\n";
-        let out = format_grammar_source(g, messy).expect("format MiniML");
-        assert!(
-            out.contains("let x = 1 in\n    if x then\n        x + 1\n    else\n        2"),
-            "expected indented brace-free ML layout, got:\n{out}"
-        );
-        assert!(out.contains(";\n\nval g = 3;\n"), "expected blank line between decls:\n{out}");
-        assert!(
-            !reachable_terminal_pairs(g).is_empty(),
-            "LR(1) reachable terminal pairs must be populated"
-        );
-    }
-
-    #[test]
-    fn non_c_style_hash_and_dash_comments_are_never_silently_dropped() {
-        let hash_spec = r##"
-enum Stmt { Let(Str, Int) }
-enum Mod { Prog(List<Stmt>) }
-tokens PyLex {
-    #[skip] Ws = "[ \t\r\n]+",
-    #[skip] #[highlight(comment)] HashComment = "#[^\n]*",
-    Ident : Str = "[a-zA-Z_][a-zA-Z0-9_]*",
-    Num : Int = "[0-9]+",
-}
-grammar PyLang : PyLex <-> Mod {
-    Mod {
-        stmts:Stmt* <-> Mod::Prog(stmts);
-    }
-    Stmt {
-        "val" Ident(n) "=" Num(v) ";" <-> Stmt::Let(n, v);
-    }
-    format {
-        line Mod::Prog.stmts;
-        tight_before ";";
-    }
-}
-"##;
-        let core = elaborate_spec(hash_spec).expect("elaborate PyLang");
-        let g = &core.grammars[0];
-        let src = "# important invariant\nval   x  =  1 ; # trailing note\nval y = 2;\n";
-        let out = format_grammar_source(g, src).expect("format PyLang");
-        assert!(
-            out.contains("# important invariant") && out.contains("# trailing note"),
-            "hash comments must be preserved verbatim, got:\n{out}"
-        );
-        assert_eq!(
-            out,
-            "# important invariant\nval x = 1; # trailing note\nval y = 2;\n"
         );
     }
 
@@ -4919,9 +4445,9 @@ grammar NG: NLex <-> Ex {{
             )
         };
         let g = first_grammar(&src(r#""(" Id(x) ")" <-> Tail::Call(x);"#));
-        let ast = parse_cst_lr(&g, "a && (b || c)").expect("parses").ast;
+        let ast = parse_ast_with_spans(&g, "a && (b || c)").expect("parses").ast;
         let text = unparse_ast(&g, &ast).expect("unparses");
-        assert_eq!(parse_cst_lr(&g, &text).expect("reparses").ast, ast, "{text}");
+        assert_eq!(parse_ast_with_spans(&g, &text).expect("reparses").ast, ast, "{text}");
 
         let wider = first_grammar(&src(r#""<" Id(x) ">" <-> Tail::Call(x);"#));
         assert_eq!(find_bracket_delims(&wider, &wider.nonterms[0]), None);
@@ -5225,12 +4751,10 @@ grammar SG: SLex <-> Root {
     }
 
     #[test]
-    fn cst_span_node_fields_populate_named_children_and_match_between_drivers() {
+    fn cst_span_node_fields_populate_named_children() {
         let ml = first_grammar(DIFF_ML_SPEC);
         let src = "val f = let x = 1 in x + 2;";
-        let green = cst_tree_from_green(&ml, src).expect("green CST parse");
-        let lr = parse_cst_lr(&ml, src).expect("LR CST parse");
-        assert_eq!(green, lr, "green and LR CST drivers must produce identical fields");
+        let green = parse_ast_with_spans(&ml, src).expect("arena CST parse");
 
         let root = green.nodes.get(&green.root_id).expect("root node");
         let decls_id = *root.fields.get("decls").expect("MlMod::Mod.decls field");
@@ -5259,7 +4783,7 @@ grammar SG: SLex <-> Root {
         // Grouping parentheses via `BracketVar` preserve inner constructor field bindings.
         let arith = sample_arith_grammar();
         let paren_src = "(10 + 20)";
-        let paren_cst = cst_tree_from_green(&arith, paren_src).expect("paren CST");
+        let paren_cst = parse_ast_with_spans(&arith, paren_src).expect("paren CST");
         let paren_root = paren_cst.nodes.get(&paren_cst.root_id).expect("paren root");
         let a_id = *paren_root.fields.get("a").expect("Expr::Add.a preserved through parens");
         let b_id = *paren_root.fields.get("b").expect("Expr::Add.b preserved through parens");
@@ -5354,7 +4878,7 @@ grammar TG: TLex <-> Tie {
             .as_deref()
             .expect("expected syntactically valid repaired_source for missing `)`");
         assert!(
-            cst_tree_from_green(&arith, rep_src).is_some(),
+            parse_ast_with_spans(&arith, rep_src).is_some(),
             "repaired_source must parse cleanly with G_parse_cst: {rep_src:?}"
         );
 
@@ -5367,12 +4891,12 @@ grammar TG: TLex <-> Tie {
             .as_deref()
             .expect("expected valid repaired_source after deleting `@`");
         assert!(
-            cst_tree_from_green(&arith, del_rep).is_some(),
+            parse_ast_with_spans(&arith, del_rep).is_some(),
             "repaired_source must parse cleanly: {del_rep:?}"
         );
 
         // Multi-declaration DSL with a broken middle declaration: healthy slices preserve original
-        // byte offsets and parse cleanly with `cst_tree_from_green`!
+        // byte offsets and parse cleanly with `parse_ast_with_spans`!
         let ml = first_grammar(DIFF_ML_SPEC);
         let ml_src = "val a = 1;\nval b = @ @ @ @;\nval c = 3;\n";
         let ml_view = extract_resilient_source_view(&ml, ml_src);
@@ -5384,7 +4908,7 @@ grammar TG: TLex <-> Tie {
         for (start, end, slice) in &ml_view.healthy_slices {
             assert_eq!(&ml_src[*start..*end], slice.as_str());
             assert!(
-                cst_tree_from_green(&ml, slice).is_some(),
+                parse_ast_with_spans(&ml, slice).is_some(),
                 "each healthy slice must parse cleanly: {slice:?}"
             );
         }
@@ -5421,13 +4945,6 @@ grammar TG: TLex <-> Tie {
         // Inside `"(1 + 2 "` WITH an open `"("`: `")"` MUST be accepted!
         let with_paren = expected_terminals_at(&arith, "(1 + 2 ", 7);
         assert_eq!(labels(&with_paren), vec![")", "*", "+"]);
-
-        // Overload accepting `&CstTree` matches `expected_terminals_at` on the same source.
-        let tree = cst_tree_from_green(&arith, "(1 + 2)").expect("valid CST");
-        assert_eq!(
-            expected_terminals_at_cst(&arith, &tree, 6),
-            expected_terminals_at(&arith, "(1 + 2)", 6)
-        );
 
         // Multi-nonterminal grammar with EBNF (`__many0_*`) and partial keyword at cursor:
         let kore = first_grammar(DIFF_KORE_SPEC);

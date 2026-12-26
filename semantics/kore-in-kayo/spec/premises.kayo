@@ -1,0 +1,130 @@
+import ast::{KoreApp, KorePattern, KoreSort};
+import theory::{Theory, flatten_and, has_vars, subst_sort_pat};
+import signature::{annotated};
+import values::{canon, one_value, same_value};
+import builtins_float::{respell_floats};
+
+pub const BRANCH_VOID: Str = "branch-void";
+
+pub const PLACE: Str = "R";
+
+pub fn placed(s: KoreSort, p: KorePattern) -> KorePattern {
+    subst_sort_pat([PLACE], [s], p)
+}
+
+pub fn assuming(th: Theory, ps: List<KorePattern>) -> Theory {
+    new Theory { ..th, assumed: ps }
+}
+
+fn told_other(th: Theory, told: KorePattern, asked: KorePattern) -> Option<Bool> {
+    if told == asked {
+        Option::Some(true)
+    } else {
+        match same_value(th, told, asked) {
+            Option::Some(false) => match (told, asked) {
+                (KorePattern::Dv(_, _), KorePattern::Dv(_, _)) => Option::Some(false),
+                _ => Option::None,
+            },
+            other => other,
+        }
+    }
+}
+
+fn assumed_sides(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+    List::fold(th.assumed, Option::None, |acc, p| match (acc, p) {
+        (Option::Some(_), _) => acc,
+        (_, KorePattern::Equals(_, _, u, v)) => if u == x || v == x {
+            told_other(th, if u == x {
+                v
+            } else {
+                u
+            }, y)
+        } else if u == y || v == y {
+            told_other(th, if u == y {
+                v
+            } else {
+                u
+            }, x)
+        } else {
+            Option::None
+        },
+        (_, _) => acc,
+    })
+}
+
+fn assumed_whole(th: Theory, q: KorePattern) -> Option<Bool> {
+    List::fold(th.assumed, Option::None, |acc, p| match acc {
+        Option::Some(_) => acc,
+        Option::None => match annotated(p) {
+            Option::None => Option::None,
+            Option::Some(s) => {
+                let here = placed(s, q);
+                if p == here {
+                    Option::Some(true)
+                } else if p == KorePattern::Not(s, here) {
+                    Option::Some(false)
+                } else {
+                    Option::None
+                }
+            },
+        },
+    })
+}
+
+pub fn assumed_truth(th: Theory, q: KorePattern) -> Option<Bool> {
+    match assumed_whole(th, q) {
+        Option::Some(b) => Option::Some(b),
+        Option::None => match q {
+            KorePattern::Equals(_, _, x, y) => assumed_sides(th, x, y),
+            _ => Option::None,
+        },
+    }
+}
+
+pub fn names_one(th: Theory, p: KorePattern) -> Bool {
+    !has_vars(p) && one_value(th, p)
+}
+
+pub fn spelled(th: Theory, p: KorePattern) -> KorePattern {
+    respell_floats(th, canon(th, p))
+}
+
+pub fn member_term(me: KorePattern, c: KorePattern) -> Option<KorePattern> {
+    match c {
+        KorePattern::In(_, _, x, y) => if x == me {
+            Option::Some(y)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn point_term(me: KorePattern, c: KorePattern) -> Option<KorePattern> {
+    match c {
+        KorePattern::Equals(_, _, x, y) => if x == me {
+            Option::Some(y)
+        } else if y == me {
+            Option::Some(x)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn whole_member(me: KorePattern, cs: List<KorePattern>, t: KorePattern) -> Bool {
+    List::fold(cs, true, |acc, c| acc && (member_term(me, c) == Option::Some(t) || point_term(me, c) == Option::Some(t)))
+}
+
+pub fn flat_conds(cs: List<KorePattern>) -> List<KorePattern> {
+    List::fold(cs, [], |acc, c| List::concat(acc, flatten_and(c)))
+}
+
+pub partial fn right_chain(s: KoreSort, xs: List<KorePattern>) -> KorePattern {
+    match xs {
+        [] => KorePattern::Top(s),
+        [x] => x,
+        [x, rest @ ..] => KorePattern::And(s, [x, right_chain(s, rest)]),
+    }
+}

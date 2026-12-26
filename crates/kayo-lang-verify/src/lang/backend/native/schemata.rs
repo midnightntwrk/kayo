@@ -24,7 +24,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
     use crate::lang::core_ir::{CoreMachine, CoreProgramData};
 
     let CoreProgramData {
-        smt: _,
         semantic_digest: _,
         structs: b_structs,
         enums: b_enums,
@@ -54,7 +53,6 @@ fn compatible(base: &CoreProgram, other: &CoreProgram) -> bool {
         origins: _,
     } = &**base;
     let CoreProgramData {
-        smt: _,
         semantic_digest: _,
         structs: o_structs,
         enums: o_enums,

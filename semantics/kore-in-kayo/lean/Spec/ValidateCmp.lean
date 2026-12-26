@@ -1,10 +1,7 @@
 module
 public import Spec.ValidateDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.HookViewsCmp
 public import Spec.MintWidthCmp
-public import Spec.SignatureCmp
+public import Spec.NormalizeCmp
 
 @[expose] public section
 set_option autoImplicit false

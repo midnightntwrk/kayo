@@ -105,10 +105,8 @@ pub fn prod_label(tag: Str) -> Str {
         "JSONObject"
     } else if tag == "array" {
         "JSONList"
-    } else if tag == "cons" {
-        "JSONs"
     } else {
-        ""
+        "JSONs"
     }
 }
 
@@ -196,19 +194,22 @@ fn extended(by_id: Bool, ds: List<Decl>, ss: List<KoreSentence>) -> Bool {
     })
 }
 
+fn sort_decl_attrs(s: KoreSentence) -> Option<(Str, List<KoreApp>)> {
+    match s {
+        KoreSentence::SortDecl(n, [], attrs) => Option::Some((n, attrs)),
+        KoreSentence::HookedSortDecl(n, [], attrs) => Option::Some((n, attrs)),
+        _ => Option::None,
+    }
+}
+
 fn sort_names_of(ss: List<KoreSentence>, strict: Bool) -> Set<Str> {
-    List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::SortDecl(n, [], attrs) => if List::len(hook_strings(attrs)) == 0 && (!strict || !has_domain_values(attrs)) {
+    List::fold(ss, Set::empty(), |acc, s| match sort_decl_attrs(s) {
+        Option::Some((n, attrs)) => if List::len(hook_strings(attrs)) == 0 && (!strict || !has_domain_values(attrs)) {
             Set::insert(acc, n)
         } else {
             acc
         },
-        KoreSentence::HookedSortDecl(n, [], attrs) => if List::len(hook_strings(attrs)) == 0 && (!strict || !has_domain_values(attrs)) {
-            Set::insert(acc, n)
-        } else {
-            acc
-        },
-        _ => acc,
+        Option::None => acc,
     })
 }
 

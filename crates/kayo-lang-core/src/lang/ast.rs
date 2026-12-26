@@ -1291,9 +1291,6 @@ pub struct HookFnSig {
     pub params: Vec<Param>,
     /// Return type.
     pub ret_ty: TypeExpr,
-    /// `#[functional]`: the operation is a deterministic function of its arguments, so it may
-    /// appear in the condition of a rule-local `requires … else` / `let … else` clause.
-    pub functional: bool,
     /// Source span.
     pub span: Span,
 }
@@ -1397,6 +1394,69 @@ pub struct CrashClause {
     pub span: Span,
 }
 
+/// Interface observation policy of a refinement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ObservationSelection {
+    /// Observe every row answer and emitted variant.
+    #[default]
+    Default,
+    /// Observe exactly these members.
+    Explicit(Vec<String>),
+}
+
+impl ObservationSelection {
+    /// The lowerer retains the selection while the CLI report takes a list of explicit names.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Clone is derived. The legacy CLI report still requires a Vec at this call site."
+    )]
+    #[must_use]
+    pub fn clone<T: From<Self>>(&self) -> T {
+        Clone::clone(self).into()
+    }
+}
+
+impl From<ObservationSelection> for Vec<String> {
+    fn from(selection: ObservationSelection) -> Self {
+        match selection {
+            ObservationSelection::Default => Vec::new(),
+            ObservationSelection::Explicit(names) => names,
+        }
+    }
+}
+
+impl std::ops::Deref for ObservationSelection {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        match self {
+            Self::Default => &[],
+            Self::Explicit(names) => names,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a ObservationSelection {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<const N: usize> PartialEq<[&str; N]> for ObservationSelection {
+    fn eq(&self, names: &[&str; N]) -> bool {
+        matches!(self, Self::Explicit(selected) if selected == names)
+    }
+}
+
+impl PartialEq<Vec<&str>> for ObservationSelection {
+    fn eq(&self, names: &Vec<&str>) -> bool {
+        matches!(self, Self::Explicit(selected) if selected == names)
+    }
+}
+
 /// `refinement Name<Generics> : Impl => Spec { map = ...; observes = { ... }; allow_undef = { ... }; crash = { ... }; } [using ...];`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefinementDecl {
@@ -1411,7 +1471,7 @@ pub struct RefinementDecl {
     /// Optional `map = expr;` state abstraction.
     pub map_expr: Option<Expr>,
     /// `observes = { ... };` observed interface members.
-    pub observes: Vec<String>,
+    pub observes: ObservationSelection,
     /// `allow_undef = { ... };` permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
     /// `crash = { ... };` crash-recovery specification.
@@ -2301,8 +2361,6 @@ pub enum BinOp {
 /// Expression AST node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Expr {
-    /// Explicit symbolic choice.
-    Unconstrained(TypeExpr, Span),
     /// `()`
     Unit(Span),
     /// Integer literal.
@@ -2700,7 +2758,6 @@ impl Expr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Unit(s)
-            | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
             | Self::Float(_, s)
@@ -2745,7 +2802,6 @@ impl Expr {
     pub(crate) const fn span_mut(&mut self) -> &mut Span {
         match self {
             Self::Unit(s)
-            | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
             | Self::Float(_, s)
@@ -2853,7 +2909,6 @@ impl NodeIdStamper {
         self.stamp(expr.span_mut());
         match expr {
             Expr::Unit(_)
-            | Expr::Unconstrained(..)
             | Expr::Int(..)
             | Expr::BigInt(..)
             | Expr::Float(..)
@@ -3260,8 +3315,7 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
-        | Expr::Var(..)
-        | Expr::Unconstrained(..) => {}
+        | Expr::Var(..) => {}
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
@@ -3369,8 +3423,7 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)
 )]
 pub fn for_each_expr_child(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
     match expr {
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(_, _)
         | Expr::BigInt(_, _)
         | Expr::Float(_, _)
@@ -3929,7 +3982,6 @@ impl<'a> DepthWalk<'a> {
             | Expr::Str(..)
             | Expr::Var(..)
             | Expr::None(_) => {}
-            Expr::Unconstrained(ty, span) => self.ty(ty, next, *span),
             Expr::Some(x, _)
             | Expr::Ok(x, _)
             | Expr::Err(x, _)

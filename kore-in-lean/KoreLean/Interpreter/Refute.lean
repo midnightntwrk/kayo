@@ -12,8 +12,6 @@ namespace KoreLean.Exec
 
 abbrev HostCompiler := Request → Builtin.Host
 
-def defaultCompiler : HostCompiler := fun _ => Builtin.defaultHost
-
 def contextFor (compile : HostCompiler) (x : Request) : Context :=
   Context.make x (compile x)
 
@@ -48,6 +46,57 @@ def written (x : Request) (b : Bounds := {}) : List Pat :=
       Pat.closed).eraseDups
   else []
 
+private def writtenAxioms (plan : CellErratum.Plan) (fs : List Formula)
+    (fuel : Nat) (acc : List Pat) : Option (List Pat) :=
+  match fs with
+  | [] => some acc.reverse
+  | f :: rest =>
+    if plan.retained f then
+      match Conflict.applicationsWithin f.body fuel with
+      | some (left, apps) => writtenAxioms plan rest left (apps.reverseAux acc)
+      | none => none
+    else writtenAxioms plan rest fuel acc
+
+private theorem fits_subtract {a b fuel : Nat} (first : a ≤ fuel) :
+    b ≤ fuel - a ↔ a + b ≤ fuel := by omega
+
+private theorem writtenAxioms_spec (plan : CellErratum.Plan) (fs : List Formula)
+    (fuel : Nat) (acc : List Pat) :
+    writtenAxioms plan fs fuel acc =
+      let apps := (fs.filter plan.retained).flatMap fun f => Conflict.applications f.body
+      if (apps.map Pat.nodeCount).sum ≤ fuel then some (acc.reverse ++ apps) else none := by
+  induction fs generalizing fuel acc with
+  | nil => simp [writtenAxioms]
+  | cons f fs ih =>
+    by_cases keep : plan.retained f = true
+    · simp only [writtenAxioms, keep, ite_true, List.filter_cons_of_pos keep, List.flatMap_cons,
+        List.map_append, List.sum_append, Conflict.applicationsWithin_spec]
+      by_cases first : ((Conflict.applications f.body).map Pat.nodeCount).sum ≤ fuel
+      · simp [first, ih, fits_subtract first, List.reverseAux_eq, List.reverse_append,
+          List.append_assoc]
+      · simp [first, show ¬ _ + _ ≤ fuel from fun total =>
+          first (Nat.le_trans (Nat.le_add_right _ _) total)]
+    · simp [writtenAxioms, keep, ih]
+
+private def writtenFast (x : Request) (b : Bounds) : List Pat :=
+  match Conflict.applicationsWithin x.start b.nodes with
+  | none => []
+  | some (left, start) =>
+    let sig := x.signature
+    match writtenAxioms (CellErratum.plan sig) sig.axioms left [] with
+    | none => []
+    | some axioms => (start ++ axioms.filter Pat.closed).eraseDups
+
+@[csimp] private theorem written_eq_fast : @written = @writtenFast := by
+  funext x b
+  simp only [written, writtenFast, Conflict.applicationsWithin_spec, writtenAxioms_spec,
+    List.map_append, List.sum_append, List.drop_left, List.reverse_nil, List.nil_append]
+  by_cases first : ((Conflict.applications x.start).map Pat.nodeCount).sum ≤ b.nodes
+  · simp only [first, ite_true, fits_subtract first]
+    split <;> rfl
+  · simp [first, show ¬ _ + _ ≤ b.nodes from fun total =>
+      first (Nat.le_trans (Nat.le_add_right _ _) total)]
+
 private def queryHash : Pat → UInt64 := Pat.fold fun p children =>
   let seed := match p with
     | .app h _ => hash h
@@ -58,15 +107,46 @@ private def queryHash : Pat → UInt64 := Pat.fold fun p children =>
 
 local instance : Hashable Pat := ⟨queryHash⟩
 
-private def distinctQueries (ps : List Pat) : List Pat := Id.run do
-  if ps.length ≤ 48 then return ps.eraseDups
-  let mut seen : Std.HashSet Pat := {}
-  let mut out := []
-  for p in ps do
-    unless seen.contains p do
-      seen := seen.insert p
-      out := p :: out
-  return out.reverse
+private def distinctAux : List Pat → Std.HashSet Pat → List Pat → List Pat
+  | [], _, acc => acc.reverse
+  | p :: ps, seen, acc =>
+    let hit := seen.containsThenInsert p
+    distinctAux ps hit.2 (if hit.1 then acc else p :: acc)
+
+private theorem distinctAux_eq (ps : List Pat) (seen : Std.HashSet Pat) (acc : List Pat)
+    (members : ∀ p, seen.contains p = acc.contains p) :
+    distinctAux ps seen acc = List.eraseDupsBy.loop (· == ·) ps acc := by
+  induction ps generalizing seen acc with
+  | nil => rfl
+  | cons p ps ih =>
+    simp only [distinctAux, List.eraseDupsBy.loop, List.any_beq,
+      Std.HashSet.containsThenInsert_fst, Std.HashSet.containsThenInsert_snd, members]
+    cases h : acc.contains p with
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      apply ih
+      intro q
+      rw [Std.HashSet.contains_insert, members, BEq.comm, List.contains_cons]
+    | true =>
+      simp only [ite_true]
+      apply ih
+      intro q
+      rw [Std.HashSet.contains_insert, members, BEq.comm]
+      by_cases e : p = q
+      · subst q; rw [h]; simp
+      · simp [Ne.symm e]
+
+private def distinctQueries (ps : List Pat) := ps.eraseDups
+
+private def distinctQueriesFast (ps : List Pat) :=
+  if ps.length ≤ 48 then ps.eraseDups else distinctAux ps {} []
+
+@[csimp] private theorem distinctQueries_eq : @distinctQueries = @distinctQueriesFast := by
+  funext ps
+  unfold distinctQueriesFast
+  split
+  · rfl
+  · exact (distinctAux_eq ps _ [] (fun _ => by simp)).symm
 
 /-- The applications that assertions write with element variables. -/
 def schematic (sig : Signature) : List Pat :=
@@ -153,6 +233,32 @@ def queries (x : Request) : List Pat :=
   let open_ := schematic x.signature
   if closed.isEmpty && open_.length > ({} : Bounds).schemas then open_ else
     distinctQueries (closed ++ instantiateQueries x closed open_ {} ++ open_)
+
+private structure QueryPlan where
+  sig : Signature
+  facts : CellErratum.Plan
+  hasFacts : Thunk Bool
+  closed : Thunk (List Pat)
+  openTerms : Thunk (List Pat)
+  instances : Thunk (List Pat)
+  atoms : Thunk (List Pat)
+
+private def queryPlan (x : Request) : QueryPlan :=
+  let sig := x.signature
+  let facts := CellErratum.plan sig
+  let closed := Thunk.mk fun _ => written x
+  let openTerms := Thunk.mk fun _ => schematic sig
+  ⟨sig, facts, .mk fun _ => sig.axioms.any facts.fact, closed, openTerms,
+    .mk fun _ => instantiateQueries x closed.get openTerms.get {},
+    .mk fun _ => constants sig⟩
+
+private def QueryPlan.queries (q : QueryPlan) : List Pat :=
+  let closed := q.closed.get
+  let open_ := q.openTerms.get
+  if closed.isEmpty && open_.length > ({} : Bounds).schemas then open_ else
+    distinctQueries (closed ++ q.instances.get ++ open_)
+
+private theorem queries_eq (x : Request) : queries x = (queryPlan x).queries := rfl
 
 def findings (ctx : Context) (qs : List Pat) : List Finding :=
   qs.filterMap fun p => (Conflict.inspect ctx p).map (Finding.mk p)
@@ -263,6 +369,7 @@ def bridge (ctx : Context) : Pat → Bool
 def broken (ctx : Context) : Pat → Bool
   | .cmp .eq _ _ (.bin .disj _ a b) d => ctx.atMostOne d && ctx.inhabited a &&
     ctx.inhabited b && Conflict.disjoint ctx a b
+  | .cmp .eq _ _ a b => Conflict.incompatible ctx a b
   | .test .floor s _ p =>
     P1.patternOK ctx.sig [] p && ctx.sig.result? p == some s && voidPattern (ctx.normalize p)
   | _ => false
@@ -299,7 +406,7 @@ def premiseTests (ctx : Context) (sig : Signature) (t : KSort) (room : Nat)
   let atoms := (constants sig).filter ctx.singleton
   let pool := fun s => atoms.filter fun p => sig.result? p == some s
   let plan := CellErratum.plan sig
-  let eligible := sig.axioms.filterMap fun f =>
+  let eligible := Thunk.mk fun _ => sig.axioms.filterMap fun f =>
     match f.body with
     | .bin .imp _ _ _ =>
       if plan.fact f then
@@ -308,8 +415,8 @@ def premiseTests (ctx : Context) (sig : Signature) (t : KSort) (room : Nat)
         if count != 0 && count ≤ b.perLaw then some (f,body.freeVars.eraseDups,count) else none
       else none
     | _ => none
-  if atoms.length ≤ b.terms && (eligible.map fun law => law.2.2).sum ≤ room then
-    eligible.flatMap fun (f,vs,_) => (assignments pool vs).filterMap fun chosen =>
+  if atoms.length ≤ b.terms && (eligible.get.map fun law => law.2.2).sum ≤ room then
+    eligible.get.flatMap fun (f,vs,_) => (assignments pool vs).filterMap fun chosen =>
       let i : Instance := ⟨f,t,chosen,none⟩
       match i.ground with
       | .bin .imp s p _ =>
@@ -319,21 +426,21 @@ def premiseTests (ctx : Context) (sig : Signature) (t : KSort) (room : Nat)
 
 /-- A law past its own bound is left out whole. A sentence of alternatives
     at a fixed sort is also read at each written term of that sort. -/
-def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
-  let sig := x.signature
-  let plan := CellErratum.plan sig
-  if !sig.axioms.any plan.fact then [] else
+private def candidatesWith (q : QueryPlan) (ctx : Context) (x : Request) (b : Bounds) : List Instance :=
+  let sig := q.sig
+  let plan := q.facts
+  if !q.hasFacts.get then [] else
   match sig.result? x.start with
   | none => []
   | some t =>
-    let closed := (written x ++ constants sig).eraseDups.filter Pat.closed
+    let closed := (q.closed.get ++ q.atoms.get).eraseDups.filter Pat.closed
     let terms := closed.filter ctx.singleton
-    let extra := (tokens x).filter ctx.singleton
+    let extra := Thunk.mk fun _ => (tokens x).filter ctx.singleton
     let pool := fun s =>
       let matchesSort := fun p => sig.result? p == some s
       let plain := terms.filter matchesSort
-      if plain.isEmpty then extra.filter matchesSort else plain
-    let laws := sig.axioms.filterMap fun f =>
+      if plain.isEmpty then extra.get.filter matchesSort else plain
+    let laws := Thunk.mk fun _ => sig.axioms.filterMap fun f =>
       if plan.fact f then
         let body := opened (f.body.instantiate fun _ => t)
         let vars := body.freeVars.eraseDups
@@ -346,43 +453,71 @@ def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance 
         let size := (vars.map fun v => (pool v.ty).length).foldl (· * ·) 1 * (meets.length + 1)
         if size != 0 && size ≤ b.perLaw then some (f, vars, meets, size) else none
       else none
-    if terms.length ≤ b.terms && (laws.map fun law => law.2.2.2).sum ≤ b.lapses then
-      let direct := laws.flatMap fun law => (assignments pool law.2.1).flatMap fun chosen =>
+    if terms.length ≤ b.terms && (laws.get.map fun law => law.2.2.2).sum ≤ b.lapses then
+      let direct := laws.get.flatMap fun law => (assignments pool law.2.1).flatMap fun chosen =>
         ⟨law.1, t, chosen, none⟩ :: law.2.2.1.map fun m => ⟨law.1, t, chosen, some m⟩
       direct ++ premiseTests ctx sig t (b.lapses - direct.length) b
     else []
 
+def candidates (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
+  candidatesWith (queryPlan x) ctx x b
+
+private def collectReached (q : QueryPlan) (ctx : Context) (t : KSort) (b : Bounds)
+    (instances : List Pat) : List Instance :=
+  let sig := q.sig
+  let plan := q.facts
+  let closed := q.closed.get
+  let plain := (closed ++ q.atoms.get).eraseDups
+  let more := instances.filter fun q =>
+    q.closed && !plain.contains q && ctx.inhabited q
+  let found := sig.axioms.flatMap fun f =>
+    match f.params, opened f.body, sig.result? f.body with
+    | [], .bin .disj .., some s =>
+      if plan.fact f && (opened f.body).freeVars.isEmpty then
+        (more.filter fun q => sig.result? q == some s).map fun q =>
+          (⟨f, t, [], some (s, q)⟩ : Instance)
+      else []
+    | _, _, _ => []
+  if found.length ≤ b.lapses then found else []
+
+private def collectReachedFast (q : QueryPlan) (ctx : Context) (t : KSort) (b : Bounds)
+    (instances : List Pat) : List Instance :=
+  if instances.isEmpty then [] else collectReached q ctx t b instances
+
+@[csimp] private theorem collectReached_eq : @collectReached = @collectReachedFast := by
+  funext q ctx t b instances
+  cases instances with
+  | cons => rfl
+  | nil =>
+    unfold collectReachedFast collectReached
+    simp only [List.isEmpty_nil, ite_true, List.filter_nil, List.map_nil, ite_self]
+    apply ite_eq_right_iff.mpr
+    intro _
+    apply List.flatMap_eq_nil_iff.mpr
+    intro f _
+    split <;> rfl
+
 /-- A closed sentence of alternatives is also read at each instance of an
     application the text writes with variables. -/
-def reached (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
-  let sig := x.signature
-  let plan := CellErratum.plan sig
-  if !sig.axioms.any plan.fact then [] else
+private def reachedWith (q : QueryPlan) (ctx : Context) (x : Request) (b : Bounds) : List Instance :=
+  let sig := q.sig
+  if !q.hasFacts.get then [] else
   match sig.result? x.start with
   | none => []
   | some t =>
-    let closed := written x
-    let plain := (closed ++ constants sig).eraseDups
-    let more := (instantiated x closed).filter fun q =>
-      q.closed && !plain.contains q && ctx.inhabited q
-    let found := sig.axioms.flatMap fun f =>
-      match f.params, opened f.body, sig.result? f.body with
-      | [], .bin .disj .., some s =>
-        if plan.fact f && (opened f.body).freeVars.isEmpty then
-          (more.filter fun q => sig.result? q == some s).map fun q =>
-            (⟨f, t, [], some (s, q)⟩ : Instance)
-        else []
-      | _, _, _ => []
-    if found.length ≤ b.lapses then found else []
+    collectReached q ctx t b q.instances.get
+
+def reached (ctx : Context) (x : Request) (b : Bounds := {}) : List Instance :=
+  reachedWith (queryPlan x) ctx x b
 
 def copies (ctx : Context) (x : Request) : List Instance :=
   let sig := ctx.sig
-  let atoms := (constants sig).filter ctx.singleton
-  let pool := fun s => atoms.filter fun p => sig.result? p == some s
   match sig.result? x.start with
   | none => []
   | some t =>
     if sig.axioms.length > 48 then [] else
+    let atoms := (constants sig).filter ctx.singleton
+    let pool := fun s => atoms.filter fun p => sig.result? p == some s
     sig.axioms.flatMap fun f =>
       if (EquationOrder.lhs? f.body).isSome && duplicate sig f then
         let body := f.body.instantiate fun _ => t
@@ -409,12 +544,12 @@ def diagonal (ctx : Context) (x : Request) : List Instance := Id.run do
 
 /-- Probe equality axioms with singleton casts in the overload family.
     A finite search budget limits discovery only. Replay checks each instance. -/
-def castInstances (ctx : Context) (x : Request) : List Instance := Id.run do
+private def castInstancesWith (q : QueryPlan) (ctx : Context) (x : Request) : List Instance := Id.run do
   let some t := ctx.sig.result? x.start | return []
   let sig := ctx.sig
   if sig.axioms.length > 32 then return []
   let castTerms := if ctx.info.overloads.isEmpty then [] else
-    (instantiated x (written x)).filter fun
+    q.instances.get.filter fun
       | p@(.app h _) => ctx.directInjection h && ctx.singleton p
       | _ => false
   if castTerms.isEmpty then return []
@@ -428,9 +563,33 @@ def castInstances (ctx : Context) (x : Request) : List Instance := Id.run do
     if demand pool body > 32 then return []
     return (assignments pool body.freeVars.eraseDups).map fun chosen => ⟨f,t,chosen,none⟩
 
+def castInstances (ctx : Context) (x : Request) : List Instance :=
+  castInstancesWith (queryPlan x) ctx x
+
+/-- An equality of disjoint images fails already at a sorted valuation.
+    No closed singleton spelling of its arguments is needed. -/
+def schematicClashes (ctx : Context) (x : Request) : List Instance := Id.run do
+  let some t := ctx.sig.result? x.start | return []
+  return ctx.sig.axioms.filterMap fun f => match f.body with
+    | .cmp .eq _ _ (.app a _) (.app b _) =>
+      if ctx.separated a b && factAxiom ctx.sig f then some ⟨f,t,[],none⟩ else none
+    | _ => none
+
 def lapses (ctx : Context) (x : Request) : List Instance :=
-  (candidates ctx x ++ reached ctx x ++ copies ctx x ++ diagonal ctx x ++ castInstances ctx x).filter fun i =>
-    (x.signature.axioms.any fun f => decide (f = i.law)) && i.lapses ctx
+  let axioms := x.signature.axioms
+  (candidates ctx x ++ reached ctx x ++ copies ctx x ++ diagonal ctx x ++ castInstances ctx x ++
+    schematicClashes ctx x).filter fun i =>
+    (axioms.any fun f => decide (f = i.law)) && i.lapses ctx
+
+private def lapsesWith (q : QueryPlan) (ctx : Context) (x : Request)
+    (duplicates : List Instance) : List Instance :=
+  let axioms := q.sig.axioms
+  (candidatesWith q ctx x {} ++ reachedWith q ctx x {} ++ duplicates ++ diagonal ctx x ++
+    castInstancesWith q ctx x ++ schematicClashes ctx x).filter fun i =>
+    (axioms.any fun f => decide (f = i.law)) && i.lapses ctx
+
+private theorem lapses_eq (ctx : Context) (x : Request) :
+    lapses ctx x = lapsesWith (queryPlan x) ctx x (copies ctx x) := rfl
 
 /-- Of any elements the quantifiers name, two are one or one is a term's. -/
 def alternatives : Pat → Bool
@@ -462,8 +621,7 @@ def Fork.check (ctx : Context) (w : Fork) : Bool :=
   w.assigns ctx w.first w.left && w.assigns ctx w.second w.right &&
     Conflict.incompatible ctx (ctx.normalize w.left) (ctx.normalize w.right)
 
-def fork? (ctx : Context) (x : Request) : Option Fork := do
-  let instances := copies ctx x
+private def forkFrom? (ctx : Context) (instances : List Instance) : Option Fork := do
   guard (instances.length ≤ 48)
   instances.findSome? fun i => do
     let .bin .imp t (.top _) (.cmp .eq s _ lhs a) := i.pattern | none
@@ -474,12 +632,24 @@ def fork? (ctx : Context) (x : Request) : Option Fork := do
       guard (w.check ctx)
       return w
 
+def fork? (ctx : Context) (x : Request) : Option Fork :=
+  forkFrom? ctx (copies ctx x)
+
+private def enabled (feature : Unit → Bool) (withinLimit : Bool) :=
+  feature () && withinLimit
+
+@[inline] private def enabledFast (feature : Unit → Bool) (withinLimit : Bool) :=
+  withinLimit && feature ()
+
+@[csimp] private theorem enabled_eq : @enabled = @enabledFast := by
+  funext feature withinLimit
+  exact Bool.and_comm _ _
+
 /-- A reassociation of four arguments can expose incompatible middle
     arguments of an injective operation even when a triple cannot. -/
-def regroup (ctx : Context) : List Pat := Id.run do
-  if !ctx.sig.axioms.any (fun f => bare f.attrs "assoc") then return []
-  let atoms := constants ctx.sig
-  if atoms.length > 16 then return []
+private def regroupWith (ctx : Context) (atoms : List Pat) : List Pat := Id.run do
+  if !enabled (fun _ => ctx.sig.axioms.any (fun f => bare f.attrs "assoc")) (atoms.length ≤ 16) then
+    return []
   return ctx.sig.axioms.flatMap fun f => Id.run do
     let .cmp .eq s _ (.app h [_,_]) _ := f.body | return []
     if !bare f.attrs "assoc" || !ctx.injective h then return []
@@ -490,12 +660,13 @@ def regroup (ctx : Context) : List Pat := Id.run do
         [.app h [pair,pair], .app h [.app h [pair,a],b], .app h [a,.app h [b,pair]]]
       else []
 
+def regroup (ctx : Context) : List Pat := regroupWith ctx (constants ctx.sig)
+
 /-- Instantiate a polymorphic nullary symbol at the unit's sort and
     compare the two unit equations at this instance. -/
 def unitInstances (ctx : Context) : List Pat := Id.run do
-  if !ctx.sig.axioms.any Entry.variant then return []
   let ds := ctx.sig.declarations
-  if ds.length > 32 then return []
+  if !enabled (fun _ => ctx.sig.axioms.any Entry.variant) (ds.length ≤ 32) then return []
   return ds.flatMap fun d => Id.run do
     let [n] := d.attrs.filterMap unitForm | return []
     let e := Head.mk n []
@@ -663,7 +834,12 @@ def reproduces (ctx : Context) : Cause → Bool
 /-- The route is lost without the convention, and the convention's own
     law carries it where the text also writes that law. -/
 def restsOn (compile : HostCompiler) (x : Request) (r : Cause) (c : Convention) : Bool :=
-  c.entry.bears x.signature && c.reads r && !reproduces (contextFor compile (c.without x)) r &&
+  c.entry.bears x.signature && c.reads r &&
+    (let ctx := contextFor compile (c.without x)
+     -- Removing a reading alone leaves t396 (4)'s unconditional law.
+     let stripped := if c == .constructorApart then
+       { ctx with info := { ctx.info with uncontested := false } } else ctx
+     !reproduces stripped r) &&
     (c.marks.isEmpty || !x.signature.axioms.any (c.dropped x.signature) ||
       reproduces (contextFor compile (c.unwritten x)) r)
 
@@ -801,10 +977,10 @@ def Route.dominates (a b : Route) : Bool :=
   let r := b.rests.filter Convention.unsettled
   l.all r.contains && !r.all l.contains
 
-def routes (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause × Route) :=
-  let qs := queries x
+private def routesFrom (compile : HostCompiler) (x : Request) (ctx : Context)
+    (qs : List Pat) (is : List Instance) (atoms : List Pat) (fork : Thunk (Option Fork)) :
+    List (Cause × Route) :=
   let fs := findings ctx qs
-  let is := lapses ctx x
   let clashes := fs.map fun f => (Cause.clash f, trace compile x ctx (.clash f))
   let survivors := clashes.filter fun (_,r) => !clashes.any fun (_,s) => s.dominates r
   let inner := innermost (survivors.filterMap fun
@@ -818,25 +994,39 @@ def routes (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause 
     let nested := (Conflict.applications i.pattern).any fun q => fs.any fun f => f.query == q
     if nested && !route.rests.contains .overloadApart && !Entry.overloaded i.law.attrs then none
     else some (Cause.lapse i,route)
-  let cycles := (cycle? ctx (constants ctx.sig)).toList.map fun w =>
+  let cycles := (cycle? ctx atoms).toList.map fun w =>
     (Cause.cycle w, trace compile x ctx (.cycle w))
-  let extras := (collapse? ctx (constants ctx.sig)).toList.map Cause.collapse ++
+  let extras := (collapse? ctx atoms).toList.map Cause.collapse ++
     (next? ctx).toList.map Cause.temporal ++ (emptyArg? ctx).toList.map Cause.emptyArg
   let all := minimal ++ laws ++ cycles ++ extras.map fun r => (r,trace compile x ctx r)
   let direct := all.filter fun (cause,r) =>
     r.stated.isEmpty && r.rests.length == 1 && r.rests.any Convention.isInjectivity && cause.check ctx
   if !direct.isEmpty && all.all (fun (_,r) => r.rests.any Convention.isInjectivity) then direct
   else if all.isEmpty then
-    let other := (collision? ctx qs).map Cause.collision <|> (fork? ctx x).map Cause.fork <|>
+    let other := (collision? ctx qs).map Cause.collision <|> fork.get.map Cause.fork <|>
       ((ctx.sig.result? x.start).bind (Quantified.find? ctx)).map Cause.quantified <|>
       (Guarded.find? ctx).map Cause.guarded <|>
       (BoundImage.find? ctx).map Cause.boundImage <|> (DeadArgument.find? ctx).map Cause.deadArgument <|>
       (OffDiagonal.find? ctx).map Cause.offDiagonal <|>
       (diagonal? ctx qs).map Cause.diagonal <|> (fiber? ctx qs).map Cause.fiber <|>
       (division? ctx qs).map Cause.division <|>
-      (coincide? ctx (qs ++ constants ctx.sig ++ regroup ctx) (unitInstances ctx)).map Cause.coincide
+      (coincide? ctx (qs ++ atoms ++ regroupWith ctx atoms) (unitInstances ctx)).map Cause.coincide
     other.toList.map fun w => (w, trace compile x ctx w)
   else all
+
+def routes (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause × Route) :=
+  routesFrom compile x ctx (queries x) (lapses ctx x) (constants ctx.sig) (.mk fun _ => fork? ctx x)
+
+private def routesFast (compile : HostCompiler) (x : Request) (ctx : Context) : List (Cause × Route) :=
+  let plan := queryPlan x
+  let duplicates := copies ctx x
+  routesFrom compile x ctx plan.queries (lapsesWith plan ctx x duplicates)
+    (constants ctx.sig) (.mk fun _ => forkFrom? ctx duplicates)
+
+@[csimp] theorem routes_eq_fast : @routes = @routesFast := by
+  funext compile x ctx
+  rw [routes, queries_eq, lapses_eq]
+  rfl
 
 /-- Minimize the unsettled conventions by inclusion. Incomparable
     explanations both contribute citations. Each must replay on its own. -/
@@ -900,15 +1090,17 @@ structure Refutation where
   cause : Refute.Cause
   deriving Inhabited, Repr, DecidableEq
 
-/-- Plain rules can still mention a finite hook domain. Check only its
-    cardinality when there are no written assertions to instantiate. -/
-def audit? (compile : HostCompiler) (x : Request) : Option Refutation := do
-  let ctx := contextFor compile x
+def auditWith (compile : HostCompiler) (x : Request) (ctx : Context) : Option Refutation := do
   let routes := Refute.select ctx (Refute.poolWith compile x ctx)
   let (r,_) :: _ := routes | none
   if r.check ctx then
     (Refute.citing ctx (routes.flatMap (fun c => c.2.citations)).eraseDups).map fun ids => ⟨ids,r⟩
   else none
+
+/-- Plain rules can still mention a finite hook domain. Check only its
+    cardinality when there are no written assertions to instantiate. -/
+def audit? (compile : HostCompiler) (x : Request) : Option Refutation :=
+  auditWith compile x (contextFor compile x)
 
 def refute? (compile : HostCompiler) (x : Request) : Option Refutation :=
   if unopposed x.signature then none else audit? compile x
@@ -927,7 +1119,7 @@ theorem refute?_audit {compile : HostCompiler} {x : Request} {r : Refutation}
 theorem audit?_found {compile : HostCompiler} {x : Request} {r : Refutation}
     (h : audit? compile x = some r) :
     r.cause.Seen (Context.make x (compile x)) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id := by
-  unfold audit? at h
+  unfold audit? auditWith at h
   dsimp only at h
   split at h
   next =>
@@ -945,7 +1137,7 @@ theorem audit?_provenance {compile : HostCompiler} {x : Request} {r : Refutation
     (h : audit? compile x = some r) (id : String) :
     id ∈ r.ids.entries ↔ ∃ w, Refute.Minimal (Context.make x (compile x)) (Refute.pool compile x) w ∧
       ∃ entry ∈ w.2.citations, entry.id = id := by
-  unfold audit? at h
+  unfold audit? auditWith at h
   dsimp only at h
   split at h
   next =>

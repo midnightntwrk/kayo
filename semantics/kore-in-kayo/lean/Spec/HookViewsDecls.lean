@@ -1,6 +1,4 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.SignatureDecls
 
 @[expose] public section

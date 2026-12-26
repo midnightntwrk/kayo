@@ -99,8 +99,35 @@ def path? (ctx : Context) (s : KSort) (last : Pat) (pool : List Pat) (p : Pat) :
       guard (Conflict.disjoint ctx a b)
       return a :: b :: (← path? ctx s last pool b n)
 
+private def distinctSortsAux : List KSort → Std.HashSet KSort → List KSort → List KSort
+  | [], _, acc => acc.reverse
+  | s :: ss, seen, acc =>
+    if seen.contains s then distinctSortsAux ss seen acc
+    else distinctSortsAux ss (seen.insert s) (s :: acc)
+
+private theorem distinctSortsAux_eq (ss : List KSort) (seen : Std.HashSet KSort)
+    (acc : List KSort) (members : ∀ s, seen.contains s = acc.contains s) :
+    distinctSortsAux ss seen acc = List.eraseDupsBy.loop (· == ·) ss acc := by
+  induction ss generalizing seen acc with
+  | nil => rfl
+  | cons s ss ih =>
+    rw [distinctSortsAux, List.eraseDupsBy.loop, List.any_beq, members]
+    cases acc.contains s
+    · apply ih
+      intro t
+      rw [Std.HashSet.contains_insert, List.contains_cons, members, BEq.comm]
+    · exact ih seen acc members
+
+private def distinctSorts (ss : List KSort) : List KSort := ss.eraseDups
+
+private def distinctSortsFast (ss : List KSort) : List KSort := distinctSortsAux ss {} []
+
+@[csimp] private theorem distinctSorts_eq_fast : @distinctSorts = @distinctSortsFast := by
+  funext ss
+  exact (distinctSortsAux_eq ss _ [] (fun _ => by simp)).symm
+
 def cycle? (ctx : Context) (atoms : List Pat) : Option Cycle :=
-  let sorts := (atoms.filterMap ctx.sig.result?).eraseDups
+  let sorts := distinctSorts (atoms.filterMap ctx.sig.result?)
   sorts.findSome? fun s => do
     guard (two ctx s)
     let unary := ctx.sig.declarations.filterMap fun d =>
@@ -207,6 +234,77 @@ def Coincidence.check (ctx : Context) (w : Coincidence) :=
     | none => ctx.normalize w.left == ctx.normalize w.right
     | some l => l.check ctx w.sort
 
+private def coincidencePool (ps : List Pat) : Option (List Pat) := do
+  let pool := ps.eraseDups.filter Pat.closed
+  guard (pool.length ≤ 96)
+  return pool
+
+private def collectClosed : List Pat → List Pat → Nat → Option (List Pat)
+  | [], acc, _ => some acc.reverse
+  | p :: ps, acc, room =>
+    if p.closed && !acc.contains p then
+      match room with
+      | 0 => none
+      | n + 1 => collectClosed ps (p :: acc) n
+    else collectClosed ps acc room
+
+private theorem filterDistinct (ps acc : List Pat) :
+    (List.eraseDupsBy.loop (· == ·) ps acc).filter Pat.closed =
+      List.eraseDupsBy.loop (· == ·) (ps.filter Pat.closed) (acc.filter Pat.closed) := by
+  induction ps generalizing acc with
+  | nil => simp [List.eraseDupsBy.loop, List.filter_reverse]
+  | cons p ps ih =>
+    by_cases closed : p.closed = true
+    · have members : (acc.filter Pat.closed).contains p = acc.contains p := by
+        rw [Bool.eq_iff_iff]
+        simp only [List.contains_iff_mem, List.mem_filter, closed, and_true]
+      simp only [List.eraseDupsBy.loop, List.any_beq, List.filter_cons, closed, ite_true, members]
+      cases acc.contains p <;> simp [ih, closed]
+    · simp only [List.eraseDupsBy.loop, List.any_beq, List.filter_cons, closed]
+      cases acc.contains p <;> simp [ih, closed]
+
+private theorem distinctLength (ps acc : List Pat) :
+    acc.length ≤ (List.eraseDupsBy.loop (· == ·) ps acc).length := by
+  induction ps generalizing acc with
+  | nil => simp [List.eraseDupsBy.loop]
+  | cons p ps ih =>
+    simp only [List.eraseDupsBy.loop, List.any_beq]
+    cases acc.contains p
+    · exact Nat.le_trans (Nat.le_succ _) (ih (p :: acc))
+    · exact ih acc
+
+private theorem collectClosed_eq (ps acc : List Pat) (room : Nat) :
+    collectClosed ps acc room =
+      let full := List.eraseDupsBy.loop (· == ·) (ps.filter Pat.closed) acc
+      if full.length ≤ acc.length + room then some full else none := by
+  induction ps generalizing acc room with
+  | nil => simp [collectClosed, List.eraseDupsBy.loop]
+  | cons p ps ih =>
+    cases closed : p.closed
+    · simpa [collectClosed, closed] using ih acc room
+    · cases duplicate : acc.contains p
+      · simp only [collectClosed, closed, duplicate, Bool.not_false, Bool.and_self, ite_true,
+          List.filter_cons, List.eraseDupsBy.loop, List.any_beq]
+        cases room with
+        | zero =>
+          have lower := distinctLength (ps.filter Pat.closed) (p :: acc)
+          simp only [List.length_cons] at lower
+          rw [ite_eq_right (by omega)]
+        | succ n => simpa only [List.length_cons, Nat.succ_add, Nat.add_succ] using ih (p :: acc) n
+      · simpa only [collectClosed, closed, duplicate, Bool.not_true, Bool.and_false,
+          Bool.false_eq_true, ite_false, List.filter_cons, ite_true, List.eraseDupsBy.loop,
+          List.any_beq] using ih acc room
+
+private def coincidencePoolFast (ps : List Pat) : Option (List Pat) := collectClosed ps [] 96
+
+@[csimp] private theorem coincidencePool_eq_fast : @coincidencePool = @coincidencePoolFast := by
+  funext ps
+  rw [coincidencePoolFast, collectClosed_eq]
+  unfold coincidencePool List.eraseDups List.eraseDupsBy
+  rw [filterDistinct]
+  simp only [List.filter_nil, List.length_nil, Nat.zero_add]
+  split <;> rename_i bound <;> simp [guard, bound]
+
 def coincide? (ctx : Context) (qs : List Pat) (units : List Pat) : Option Coincidence := do
   let limits := ctx.sig.axioms.filterMap fun f => limit? f.body
   let possible := !units.isEmpty || !limits.isEmpty || ctx.sig.sentences.any (fun
@@ -215,8 +313,7 @@ def coincide? (ctx : Context) (qs : List Pat) (units : List Pat) : Option Coinci
     | .ax f => bare f.attrs "assoc" || hasOverload f.conventions
     | _ => false)
   guard possible
-  let pool := (qs ++ units).eraseDups.filter Pat.closed
-  guard (pool.length ≤ 96)
+  let pool ← coincidencePool (qs ++ units)
   let forms := pool.map fun p => (p,ctx.sig.result? p,ctx.normalize p)
   forms.findSome? fun (p,t,a) => do
     let s ← t
@@ -584,12 +681,46 @@ def check (ctx : Context) (q : Quantified) :=
     empty ctx q.sort (q.body.subst KSort.var q.replace) &&
     q.consequence.all (empty ctx q.sort)
 
+private def parts? : Pat → Option (Var × Pat × Option Pat)
+  | .bin .imp _ (.top _) (.bind .ex _ v p) => some (v,p,none)
+  | .bin .imp _ (.un .neg _ (.bind .ex _ v p)) d => some (v,p,some d)
+  | _ => none
+
+private def quantifiedShape (p : Pat) := (parts? p).isSome
+
+private theorem quantifiedShape_instantiate (σ : SortEnv) (p : Pat) :
+    quantifiedShape (p.instantiate σ) = quantifiedShape p := by
+  cases p with
+  | bin op s l r =>
+    cases op <;> try rfl
+    cases l with
+    | top =>
+      cases r with
+      | bind b => cases b <;> rfl
+      | _ => rfl
+    | un op _ a =>
+      cases op <;> try rfl
+      cases a with
+      | bind b => cases b <;> rfl
+      | _ => rfl
+    | _ => rfl
+  | _ => rfl
+
+private def candidate (σ : SortEnv) (p : Pat) := parts? (p.instantiate σ)
+
+private def candidateFast (σ : SortEnv) (p : Pat) :=
+  if quantifiedShape p then parts? (p.instantiate σ) else none
+
+@[csimp] private theorem candidate_eq : @candidate = @candidateFast := by
+  funext σ p
+  unfold candidate candidateFast
+  rw [← quantifiedShape_instantiate σ p]
+  unfold quantifiedShape
+  cases parts? (p.instantiate σ) <;> rfl
+
 def find? (ctx : Context) (s : KSort) : Option Quantified :=
   ctx.sig.axioms.findSome? fun f => do
-    let (v,body,rhs) ← match f.body.instantiate (fun _ => s) with
-      | .bin .imp _ (.top _) (.bind .ex _ v p) => some (v,p,none)
-      | .bin .imp _ (.un .neg _ (.bind .ex _ v p)) d => some (v,p,some d)
-      | _ => none
+    let (v,body,rhs) ← candidate (fun _ => s) f.body
     ctx.sig.axioms.findSome? fun law => do
       let .bin .disj _ (.app h []) (.bot _) := law.body | none
       let q := Quantified.mk f s v h body rhs

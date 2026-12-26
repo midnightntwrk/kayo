@@ -289,21 +289,23 @@ fn codec_laws(
             ));
             return;
         }
-        let Some(tree) = crate::lang::cst::parse_cst_lr(g, source) else {
+        let tree = crate::lang::cst::parse_grammar_cst_resilient(g, source);
+        if !tree.is_ok() {
             failures.push(format!("{label}: L1 CST parse refused on {source:?}"));
             return;
-        };
-        if crate::lang::cst::unparse_cst(&tree) != source {
+        }
+        if tree.arena.full_text() != source {
             failures.push(format!("{label}: L1 lossless CST roundtrip mismatch"));
             return;
         }
 
-        let Some(out_tree) = crate::lang::cst::parse_cst_lr(g, &text) else {
+        let out_tree = crate::lang::cst::parse_grammar_cst_resilient(g, &text);
+        if !out_tree.is_ok() {
             failures.push(format!(
                 "{label}: L3 CST reparse of unparsed text failed on {text:?}"
             ));
             return;
-        };
+        }
 
         // L2: optional Bijective malleability check.
         // On user corpus files, compare exact bytes (catching malleable whitespace/syntax).
@@ -311,9 +313,8 @@ fn codec_laws(
         // like redundant parentheses `"( 0 )"` -> `"0"` without legacy C-like lexer artifacts).
         if bijective {
             if is_synthetic {
-                let src_toks: Vec<&str> = tree.tokens.iter().map(|t| t.text.as_str()).collect();
-                let out_toks: Vec<&str> =
-                    out_tree.tokens.iter().map(|t| t.text.as_str()).collect();
+                let src_toks = tree.arena.non_trivia_token_texts();
+                let out_toks = out_tree.arena.non_trivia_token_texts();
                 if src_toks != out_toks {
                     failures.push(format!(
                         "{label}: L2 malleable witness {source:?} unparses to {text:?} (tokens {src_toks:?} != {out_toks:?})"
@@ -328,10 +329,15 @@ fn codec_laws(
             }
         }
 
-        // L3: Van Wyk scanned token highlight partition & totality (uses `parse_cst_lr` tokens
+        // L3: Van Wyk scanned token highlight partition & totality (uses `SyntaxArena` tokens
         // rather than legacy C-like `lex_grammar_source`, so floats, sigils, kebab-case, and
         // non-C comments highlight cleanly).
-        let lexed_strs: Vec<String> = out_tree.tokens.iter().map(|t| t.text.clone()).collect();
+        let lexed_strs: Vec<String> = out_tree
+            .arena
+            .non_trivia_token_texts()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let tok_vals: Vec<Val> = lexed_strs.iter().cloned().map(Val::str).collect();
         let hl = grammar::grammar_highlight(g, &tok_vals);
         if hl.len() != lexed_strs.len() {

@@ -8,7 +8,7 @@ use kayo_dsl::lang::ast::{Expr, Program, TopItem};
 use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_leg};
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_fn_with_coverage};
 use kayo_dsl::lang::core_ir::CoreProgram;
-use kayo_dsl::lang::cst::parse_cst_lr;
+use kayo_dsl::lang::cst::parse_ast_with_spans;
 use kayo_dsl::lang::elaborate_spec;
 use kayo_dsl::lang::parser::parse_program;
 use kayo_dsl::lang::project::load_project;
@@ -90,7 +90,7 @@ impl SelfHosted {
 
     /// Coverage of the `match` that is the body of each `fn`, by `usefulness.kayo`.
     fn coverage(&self, src: &str) -> Vec<Coverage> {
-        let program = parse_cst_lr(&self.core.grammars[0], src)
+        let program = parse_ast_with_spans(&self.core.grammars[0], src)
             .unwrap_or_else(|| panic!("the self-hosted parser refused:\n{src}"))
             .ast;
         let items = &fields(&program, "Program")[0];

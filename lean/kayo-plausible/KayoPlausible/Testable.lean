@@ -27,6 +27,7 @@ structure Property where
   shrink : Input → List Input
   check : Input → Option Bool
   render : Input → String
+  [shrinkSearch : ShrinkSearch shrink]
 
 class Testable {P : Sort _} (p : P) where
   property : Property
@@ -38,7 +39,7 @@ instance (p : Property) : Testable p := ⟨p⟩
 variable {α : Type}
 
 def forAllWith (gen : Gen α) (smaller : α → List α) (render : α → String)
-    (p : α → Bool) : Property :=
+    (p : α → Bool) [ShrinkSearch smaller] : Property :=
   ⟨α, some <$> gen, smaller, fun x => some (p x), render⟩
 
 def forAll [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Bool) : Property :=
@@ -69,6 +70,17 @@ def Property.Sample.draw (body : α → Property) (cfg : GenConfig) (rng : Rng) 
   (p.generate.run cfg rng).1.map fun inner =>
     ⟨x, cfg, rng, inner, Thunk.mk fun _ => p.check inner, rfl⟩
 
+def Property.Sample.replace {body : α → Property} (s : Property.Sample body)
+    (y : (body s.x).Input) : Property.Sample body :=
+  ⟨s.x, s.cfg, s.rng, y, Thunk.mk fun _ => (body s.x).check y, rfl⟩
+
+private theorem findSome_filterMap {β γ : Type} (xs : List α) (g : α → Option β) (f : β → Option γ) :
+    (xs.filterMap g).findSome? f = xs.findSome? (fun x => (g x).bind f) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : g x <;> simp [h, ih, List.findSome?_cons]
+
 def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property) : Property where
   Input := Property.Sample body
   generate := ⟨fun cfg r =>
@@ -78,8 +90,16 @@ def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Pr
   shrink s :=
     let p := body s.x
     (Shrinkable.shrink s.x).filterMap (Property.Sample.draw body s.cfg s.rng) ++
-      (p.shrink s.inner).map fun y =>
-        ⟨s.x, s.cfg, s.rng, y, Thunk.mk fun _ => p.check y, rfl⟩
+      (p.shrink s.inner).map s.replace
+  shrinkSearch := {
+    find? := fun s f =>
+      (shrinkFind? s.x fun x => (Property.Sample.draw body s.cfg s.rng x).bind f).orElse fun _ =>
+        (body s.x).shrinkSearch.find? s.inner (f ∘ s.replace)
+    correct := by
+      intro β s f
+      simp only [Option.orElse_eq_or, shrinkFind?_eq, List.findSome?_append, findSome_filterMap,
+        List.findSome?_map, (body s.x).shrinkSearch.correct]
+  }
   check s := s.verdict.get
   render s :=
     let rest := (body s.x).render s.inner
@@ -111,9 +131,16 @@ def failure? (x : p.Input) : Option p.Failure :=
 def minimize : Nat → p.Failure → Nat → p.Failure × Nat
   | 0, x, n => (x, n)
   | fuel + 1, x, n =>
-    match (p.shrink x.val).findSome? p.failure? with
+    match p.shrinkSearch.find? x.val p.failure? with
     | none => (x, n)
     | some y => minimize fuel y (n + 1)
+
+theorem minimize_succ (fuel : Nat) (x : p.Failure) (n : Nat) :
+    p.minimize (fuel + 1) x n =
+      match (p.shrink x.val).findSome? p.failure? with
+      | none => (x, n)
+      | some y => p.minimize fuel y (n + 1) := by
+  rw [minimize, p.shrinkSearch.correct]
 
 inductive SearchResult where
   | passed (accepted : List p.Input)
@@ -209,6 +236,115 @@ theorem run_sound (cfg : Config) {x : p.Input} {w : String} {k : Nat} {seed : UI
   rename_i y _ _ _
   rw [← h.2]
   exact ⟨y.property, h.1.1.symm⟩
+
+private inductive SearchSummary where
+  | passed (count : Nat)
+  | gaveUp (passed discards : Nat)
+  | falsified (failure : p.Failure) (steps trial : Nat)
+
+private def SearchResult.summarize : p.SearchResult → p.SearchSummary
+  | .passed xs => .passed xs.length
+  | .gaveUp n d => .gaveUp n d
+  | .falsified x steps trial => .falsified x steps trial
+
+private def searchSummaryFrom (cfg : Config) :
+    Nat → Nat → Rng → Nat → Nat → p.SearchSummary
+  | 0, _, _, passed, discarded => .gaveUp passed discarded
+  | fuel + 1, i, rng, passed, discarded =>
+    let (input, next) := p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng
+    match input with
+    | none =>
+      if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+      else searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)
+    | some x =>
+      match h : p.check x with
+      | some false =>
+        let (failure, steps) := p.minimize cfg.maxShrinks ⟨x, h⟩ 0
+        .falsified failure steps (i + 1)
+      | some true =>
+        if passed + 1 = cfg.tests then .passed (passed + 1)
+        else searchSummaryFrom cfg fuel (i + 1) next (passed + 1) discarded
+      | none =>
+        if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+        else searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)
+
+private theorem searchSummaryFrom_eq (cfg : Config) (fuel i : Nat) (rng : Rng)
+    (accepted : List p.Input) (passed discarded : Nat) (h : accepted.length = passed) :
+    p.searchSummaryFrom cfg fuel i rng passed discarded =
+      SearchResult.summarize p (p.searchFrom cfg fuel i rng accepted passed discarded) := by
+  induction fuel generalizing i rng accepted passed discarded with
+  | zero => rfl
+  | succ fuel ih =>
+    cases hd : p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng with
+    | mk input next =>
+      have discard_eq :
+          (if discarded + 1 ≥ cfg.maxDiscards then SearchSummary.gaveUp passed (discarded + 1)
+           else p.searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)) =
+          SearchResult.summarize p
+            (if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+             else p.searchFrom cfg fuel (i + 1) next accepted passed (discarded + 1)) := by
+        split
+        · rfl
+        · exact ih _ _ _ _ _ h
+      cases input with
+      | none => simpa only [searchSummaryFrom, searchFrom, hd] using discard_eq
+      | some x =>
+        simp only [searchSummaryFrom, searchFrom, hd]
+        split
+        · rfl
+        · split
+          · simp [SearchResult.summarize, h]
+          · exact ih _ _ (x :: accepted) _ _ (by simp [h])
+        · exact discard_eq
+
+private def searchSummary (cfg : Config) : p.SearchSummary :=
+  if cfg.tests = 0 then .gaveUp 0 0
+  else p.searchSummaryFrom cfg (cfg.tests + cfg.maxDiscards) 0 ⟨cfg.seed⟩ 0 0
+
+private theorem searchSummary_eq (cfg : Config) :
+    p.searchSummary cfg = SearchResult.summarize p (p.search cfg) := by
+  unfold searchSummary search
+  split
+  · rfl
+  · exact p.searchSummaryFrom_eq cfg _ _ _ [] 0 0 rfl
+
+@[inline] private def runWithTrial (cfg : Config) : (CheckResult × Option p.Input) × Option Nat :=
+  match p.searchSummary cfg with
+  | .passed n => ((.passed n, none), none)
+  | .gaveUp n d => ((.gaveUp n d, none), none)
+  | .falsified x steps trial => ((.falsified (p.render x.val) steps cfg.seed, some x.val), some trial)
+
+private theorem runWithTrial_eq (cfg : Config) :
+    p.runWithTrial cfg = (p.run cfg, p.falsifyingTrial cfg) := by
+  unfold runWithTrial run falsifyingTrial
+  rw [p.searchSummary_eq]
+  cases p.search cfg <;> rfl
+
+@[no_expose] def checkWithTrial (cfg : Config) : CheckResult × Option Nat :=
+  let (result, trial) := p.runWithTrial cfg
+  (result.1, trial)
+
+theorem checkWithTrial_eq (cfg : Config) :
+    p.checkWithTrial cfg = ((p.run cfg).1, p.falsifyingTrial cfg) := by
+  simp [checkWithTrial, runWithTrial_eq]
+
+@[no_expose] def runFast (cfg : Config) : CheckResult × Option p.Input :=
+  (p.runWithTrial cfg).1
+
+@[csimp] theorem run_eq_fast : run = runFast := by
+  funext p cfg
+  simp [runFast, runWithTrial_eq]
+
+@[no_expose] def falsifyingTrialFast (cfg : Config) : Option Nat :=
+  match p.searchSummary cfg with
+  | .falsified _ _ trial => some trial
+  | _ => none
+
+@[csimp] theorem falsifyingTrial_eq_fast : falsifyingTrial = falsifyingTrialFast := by
+  funext p cfg
+  unfold falsifyingTrialFast falsifyingTrial
+  rw [p.searchSummary_eq]
+  cases p.search cfg <;> rfl
 
 end Property
 

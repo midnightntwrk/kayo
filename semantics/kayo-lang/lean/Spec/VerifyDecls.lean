@@ -1,6 +1,4 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.HelpersDecls
 public import Spec.TyformsDecls
 
@@ -25,7 +23,7 @@ structure FnSig where
   ret : KType
   is_fn : Bool
 structure HostSig where
-  abi : (Option KType)
+  ifaces : (List KType)
   effects : (List String)
 structure RuleSig where
   params : (List KType)

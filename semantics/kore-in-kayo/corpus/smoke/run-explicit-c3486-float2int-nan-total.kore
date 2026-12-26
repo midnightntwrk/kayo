@@ -1,0 +1,24 @@
+#run C3486-UNNAMED-TOTAL-INT-LITERAL #explicit () {
+Lblgo{}()
+
+}
+[]
+module C3486-UNNAMED-TOTAL-INT-LITERAL
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortN{}) : SortS{} []
+  symbol Lble{}() : SortS{} []
+  hooked-symbol Lblf2i{}(SortF{}) : SortN{} [function{}(), total{}(), hook{}("FLOAT.float2int")]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lblf2i{}(K0:SortF{}))) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortN{}))) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lble{}())) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(X0:SortN{}))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lble{}())) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortN{}), Lble{}())) []
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortN{}), Lblc{}(Y0:SortN{})), Lblc{}(\and{SortN{}}(X0:SortN{}, Y0:SortN{}))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lblf2i{}(\dv{SortF{}}("NaN")))) []
+  axiom{} \rewrites{SortS{}}(Lblc{}(\dv{SortN{}}("0")), Lble{}()) []
+endmodule []

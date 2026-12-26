@@ -1,5 +1,6 @@
 import KoreLean.Rulings.ProjectionDomain
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Alternatives
+import KoreLean.Proofs.Generated.PlainRuntime
 
 namespace KoreLean.Rulings.ProjectionDomain
 open Exec Exec.Refute Exec.Normalize Exec.Guards

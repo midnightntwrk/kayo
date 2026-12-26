@@ -1,5 +1,5 @@
 import KayoBridge.EqModel.Fragment
-import IrSpec.EvalCoreEqns
+import IrSpec.EvalCore
 
 namespace KayoBridge.EqModel.Production
 open KayoSpec
@@ -60,7 +60,7 @@ theorem generated_eval_correct {w : Width} {e : CoreExpr} {r : Result} {d : Nat}
       rw [eval_succ]
       cases x <;> cases y <;>
         simp [add, __kayo_body_eval, KayoBody.finish, KayoProg.run_finish,
-          KayoProg.eval_bind_op, KayoProg.eval_pure, eval_request_eval, hl, hr,
+          KayoProg.eval_bind_op, eval_request_eval, hl, hr,
           KayoBody.err, KayoProg.eval_err, sourceResult, checked_binary_correct,
           KayoProg.eval_kLift, combine]
 

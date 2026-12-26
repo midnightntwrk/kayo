@@ -163,6 +163,17 @@ def ordered (vars : List Var) (body : Pat) : List Var :=
   let out := orderFrom vars (loosely body) vars.length vars []
   if vars.all out.contains && out.all vars.contains then out else vars
 
+private def orderLocals (vars : List Var) (body : Pat) : List Var :=
+  match vars with
+  | [] => []
+  | _ =>
+    let out := orderFrom vars (loosely body) vars.length vars []
+    if vars.all out.contains && out.all vars.contains then out else vars
+
+@[csimp] private theorem ordered_eq_locals : @ordered = @orderLocals := by
+  funext vars body
+  cases vars <;> rfl
+
 def isVar : Pat → Bool
   | .var _ => true
   | _ => false
@@ -223,6 +234,108 @@ def exclusions? (sig : Signature) (rs : Readings) (f : Formula) (lhs : Lhs) :
       let test ← blocker? sig f lhs g
       let tail ← rest
       return .bin .conj lhs.predicate (.un .neg lhs.predicate test) tail
+
+private structure Target where
+  keys : List Var
+  reserved : Bool
+  width : Thunk Nat
+  wellBound : Thunk Bool
+  free : Thunk (List Var)
+
+private def prepareTarget (f : Formula) (lhs : Lhs) : Target :=
+  let keys := Schemas.keys f.body
+  ⟨keys, keys.any (·.name.startsWith "VExcl"),
+    .mk fun _ => keys.foldl (fun n x => max n x.name.length) 0,
+    .mk fun _ => lhs.args.all (·.every wellBound),
+    .mk fun _ => lhs.args.flatMap Pat.freeVars⟩
+
+private def Target.stem (t : Target) (keys : List Var) : String :=
+  if t.reserved || keys.any (·.name.startsWith "VExcl") then
+    let width := keys.foldl (fun n x => max n x.name.length) t.width.get
+    "VExcl" ++ String.ofList (List.replicate width 'X')
+  else "VExcl"
+
+private theorem stem_eq (f : Formula) (lhs : Lhs) (keys : List Var) :
+    (prepareTarget f lhs).stem keys = freshStem (Schemas.keys f.body ++ keys) := by
+  simp only [List.any_append, Thunk.get, Target.stem, prepareTarget, freshStem, List.foldl_append]
+  rfl
+
+private def sharpPrepared? (sig : Signature) (params : List String)
+    (target : Target) (lhs sibling : Lhs) : Option Pat := do
+  guard (sibling.predicate == lhs.predicate)
+  guard (sibling.premise.every (independent lhs.predicate))
+  guard (sibling.premise.every (P1.nodeOK sig params))
+  guard (sibling.args.all fun q =>
+    q.every (independent lhs.predicate) && q.every (P1.nodeOK sig params))
+  guard target.wellBound.get
+  let t := lhs.predicate
+  let tests ← memberships sig t lhs.args sibling.args
+  let read := sibling.args.flatMap Pat.freeVars ++ sibling.premise.freeVars
+  guard (read.all fun x => !x.isSet && sig.sortOK [] x.ty)
+  let vars := (read.filter fun x => !shared x lhs.args sibling.args).eraseDups
+  guard (target.free.get.all fun x => !vars.contains x)
+  let body := conjAll t (tests ++ [sibling.premise])
+  return close t (ordered vars body) body
+
+private def linkedPrepared? (sig : Signature) (stem : String) (params : List String)
+    (lhs sibling : Lhs) : Option Pat := do
+  guard (sibling.predicate == lhs.predicate)
+  guard (sibling.premise.every (independent lhs.predicate))
+  guard (sibling.premise.every (P1.nodeOK sig params))
+  let vars := sibling.premise.freeVars
+  guard (vars.all fun x => !x.isSet && sig.sortOK [] x.ty)
+  let t := lhs.predicate
+  let pairs := aligned lhs.args sibling.args
+  let direct := pairs.filter fun pair => vars.contains pair.1 &&
+    !vars.contains pair.2 && !pairs.any (·.1 == pair.2)
+  let cross := pairs.filter fun pair => vars.contains pair.1 && !direct.contains pair
+  let raw := relayFrom stem 0 cross
+  let fresh := decide (raw.map (fun r : Var × Var × Var => r.2.1)).Nodup && raw.all fun r =>
+    !vars.contains r.2.1 && !pairs.any (·.2 == r.2.1)
+  let rs := if fresh then raw else []
+  let localVars := (vars.filter fun x => !shared x lhs.args sibling.args).eraseDups
+  return close t (rs.map (·.2.1)) (linked t (rs.map fun r => (r.2.1, r.2.2))
+    (close t localVars (linked t direct
+      (linked t (rs.map fun r => (r.1, r.2.1)) sibling.premise))))
+
+@[csimp] private theorem linked_eq : @linkedBlocker? = @linkedPrepared? := rfl
+
+private def blockerPrepared? (sig : Signature) (target : Target) (lhs : Lhs)
+    (g : Formula) : Option Pat := do
+  let sibling ← lhs? g.body
+  let stem := target.stem (Schemas.keys g.body)
+  let other := freshen sibling (changes stem target.keys lhs sibling)
+  match sharpPrepared? sig g.params target lhs other with
+  | some test => some test
+  | none => linkedBlocker? sig stem g.params lhs other
+
+private theorem blockerPrepared_eq (sig : Signature) (f : Formula) (lhs : Lhs) (g : Formula) :
+    blockerPrepared? sig (prepareTarget f lhs) lhs g = blocker? sig f lhs g := by
+  simp only [blockerPrepared?, blocker?, stem_eq]
+  rfl
+
+private def collectExclusions (sig : Signature) (lhs : Lhs) (skip : Formula → Bool)
+    (target : Thunk Target) : List Formula → Option Pat
+  | [] => some (.top lhs.predicate)
+  | g :: gs =>
+    let rest := collectExclusions sig lhs skip target gs
+    if skip g then rest else do
+      let test ← blockerPrepared? sig target.get lhs g
+      let tail ← rest
+      return .bin .conj lhs.predicate (.un .neg lhs.predicate test) tail
+
+private def exclusionsFast (sig : Signature) (rs : Readings) (f : Formula) (lhs : Lhs) :=
+  collectExclusions sig lhs (noEarlierAt rs f (number? rs f)) (.mk fun _ => prepareTarget f lhs)
+
+@[csimp] theorem exclusions_eq : @exclusions? = @exclusionsFast := by
+  funext sig rs f lhs gs
+  unfold exclusionsFast
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+    rw [exclusions?, collectExclusions, ih]
+    simp only [Thunk.get, blockerPrepared_eq]
+    rfl
 
 /-- Recheck scope and P1 on the entire strengthened sentence, before
     specializing the result sort. Only the original sentence is ranked.

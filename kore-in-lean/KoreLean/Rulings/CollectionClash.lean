@@ -1,4 +1,5 @@
-import KoreLean.Backend.Runtime
+import KoreLean.Builtins.Equality
+import KoreLean.Interpreter.Refute
 
 namespace KoreLean.Rulings.CollectionClash
 

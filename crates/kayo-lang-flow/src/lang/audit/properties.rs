@@ -322,12 +322,13 @@ impl Assertions {
         codec::inspect(&mut self.rows, id, core, s, sources);
         drop(timer);
 
+        let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(core);
         if !proofs.checked_specs.contains(id) {
             self.unchecked_laws +=
                 core.laws.len() + core.hooks.iter().map(|h| h.laws.len()).sum::<usize>();
-            self.unchecked_bounds |= !core.smt.bounds.is_empty();
+            self.unchecked_bounds |= !smt_plan.bounds.is_empty();
         }
-        self.unsupported_bounds += core.smt.unsupported_bounds.len();
+        self.unsupported_bounds += smt_plan.unsupported_bounds.len();
         if s.strict_bounds() {
             let mut failures: Vec<_> = proofs
                 .bounds_warnings
@@ -341,12 +342,12 @@ impl Assertions {
                 })
                 .collect();
             failures.extend(
-                core.smt
+                smt_plan
                     .unsupported_bounds
                     .iter()
                     .map(|location| format!("unsupported arithmetic bounds at {location}")),
             );
-            if !core.smt.bounds.is_empty() && !proofs.checked_specs.contains(id) {
+            if !smt_plan.bounds.is_empty() && !proofs.checked_specs.contains(id) {
                 failures.push("Z3 bounds report unavailable".into());
             }
             self.rows.push(SpecProperty::new(
@@ -357,7 +358,7 @@ impl Assertions {
             ));
         }
         if s.laws == LawsRequirement::AllProved
-            && !core.smt.laws.is_empty()
+            && !smt_plan.laws.is_empty()
             && !proofs.checked_specs.contains(id)
         {
             self.rows.push(SpecProperty::new(
@@ -955,8 +956,8 @@ fn machine_determinism(
         let disjoint = pairs.clone().filter(|p| p.status == "disjoint").count();
         format!("{disjoint}/{} rule pairs disjoint", pairs.clone().count())
     } else {
-        let count = core
-            .smt
+        let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(core);
+        let count = smt_plan
             .pairs
             .iter()
             .filter(|p| p.machine == machine.name)

@@ -7,10 +7,9 @@ use std::path::PathBuf;
 
 use kayo_process::ProcessSpec;
 
-use kayo_check::{
-    AnswerTerm, FlowConfig, MutantOutcome, VerdictKind, compare_answer_terms,
-    gate_passed,
-};
+#[cfg(feature = "legacy-kore-k")]
+use kayo_check::{AnswerTerm, FlowConfig, compare_answer_terms};
+use kayo_verify::{MutantOutcome, VerdictKind, gate_passed};
 use kayo_dsl::lang::audit::review::{
     ReviewDecision, ReviewEntry, ReviewLedger, blake3_hex, load_review_ledger, review_ledger_path,
     save_review_ledger,
@@ -121,16 +120,19 @@ fn gate_rejects_zero_obligations_unknown_keys_and_refused_assertions() {
         "unknown manifest key must fail closed"
     );
 
-    let bad_k_flow = dir.path().join("bad-k-flow.toml");
-    fs::write(
-        &bad_k_flow,
-        "[spec]\nentry = \"kore.k\"\nmain_module = \"M\"\nsneaky_extra = 1\n",
-    )
-    .expect("write bad k-flow");
-    assert!(
-        FlowConfig::load(&bad_k_flow).is_err(),
-        "FlowConfig must reject unknown keys"
-    );
+    #[cfg(feature = "legacy-kore-k")]
+    {
+        let bad_k_flow = dir.path().join("bad-k-flow.toml");
+        fs::write(
+            &bad_k_flow,
+            "[spec]\nentry = \"kore.k\"\nmain_module = \"M\"\nsneaky_extra = 1\n",
+        )
+        .expect("write bad k-flow");
+        assert!(
+            FlowConfig::load(&bad_k_flow).is_err(),
+            "FlowConfig must reject unknown keys"
+        );
+    }
     assert!(
         KayoManifest::parse(
             "[package]\nname = \"demo\"\nentry = \"main.kayo\"\ntypo = 1\n",
@@ -213,9 +215,14 @@ file = "c1.kayo"
     // Modify waived file -> waiver becomes stale!
     fs::write(&case_path, "test ok { 1 + 2 }\n").expect("mutate c1.kayo");
     let status_out = kayo_process::run(
-        &ProcessSpec::new(kayo_bin()).args(["review", &dir.path().display().to_string(), "status"]),
+        &ProcessSpec::new(kayo_bin()).args([
+            "certify",
+            "review",
+            &dir.path().display().to_string(),
+            "status",
+        ]),
     )
-    .expect("run kayo review status");
+    .expect("run kayo certify review status");
     assert!(
         !status_out.success(),
         "kayo review status must exit non-zero on stale waiver, stdout={}",
@@ -247,9 +254,9 @@ fn relocated_binary_runs_outside_workspace() {
     let explain_out = kayo_process::run(
         &ProcessSpec::new(&relocated)
             .current_dir(dir.path())
-            .args(["explain", "readonly-tape-mutation"]),
+            .args(["inspect", "explain", "readonly-tape-mutation"]),
     )
-    .expect("run relocated kayo explain");
+    .expect("run relocated kayo inspect explain");
     assert!(
         explain_out.success(),
         "relocated kayo explain failed: {}",
@@ -257,6 +264,7 @@ fn relocated_binary_runs_outside_workspace() {
     );
 }
 
+#[cfg(feature = "legacy-kore-k")]
 #[test]
 fn flow_gate_set_comparator_checks_all_elements_without_early_none() {
     // Two sets whose element[0] differs in raw order (nested unsorted Set) yet compares equal,

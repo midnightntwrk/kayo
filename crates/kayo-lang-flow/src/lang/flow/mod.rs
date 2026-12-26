@@ -11,7 +11,6 @@
 
 pub mod adapter;
 pub(crate) mod artifacts;
-pub mod ide_hillclimb;
 pub mod manifest_v2;
 #[cfg(test)]
 mod manifest_v2_tests;
@@ -33,13 +32,13 @@ pub use manifest_v2::{
 };
 pub use source::{Domain, SourceProjection};
 
-/// Registers `flow::source_corpus_files` with [`crate::lang::fmt::register_corpus_files_resolver`].
-pub fn register_fmt_corpus_resolver() {
-    crate::lang::fmt::register_corpus_files_resolver(|path| {
-        source_corpus_files(path)
-            .ok()
-            .map(|set| set.into_iter().collect())
-    });
+/// Resolves source-driver corpus files from a `hillclimb.toml` manifest for
+/// [`crate::lang::fmt::SourceCorpusExclusionCache::with_resolver`].
+#[must_use]
+pub fn resolve_source_corpus_files(path: &Path) -> Option<Vec<PathBuf>> {
+    source_corpus_files(path)
+        .ok()
+        .map(|set| set.into_iter().collect())
 }
 
 use crate::lang::audit::SOUNDNESS_FAULT;
@@ -88,7 +87,7 @@ use std::time::Instant;
 pub struct KayoFlowSpecSection {
     /// Entry `.kayo` file or `kayo.toml` manifest relative to `FLOW.toml`.
     pub entry: PathBuf,
-    /// Vector driver: `"kayo-tests"`, `"source"`, `"wasm"`, `"mir"`, `"evm"`, or `"command"`.
+    /// Vector driver: `"kayo-tests"`, `"source"`, `"wasm"`, `"mir"`, or `"evm"`.
     #[serde(default = "default_driver")]
     pub driver: String,
     /// Optional entry function name for `driver = "source"` (defaults to `"eval_source"`).
@@ -97,9 +96,6 @@ pub struct KayoFlowSpecSection {
     /// Proof package relative to the flow manifest.
     #[serde(default)]
     pub lean_proofs_dir: Option<PathBuf>,
-    /// Optional external driver command when `driver = "command"`.
-    #[serde(default)]
-    pub driver_cmd: Vec<String>,
 }
 
 fn default_driver() -> String {
@@ -519,12 +515,11 @@ impl KayoFlowManifest {
 
 /// Resolve a hillclimb manifest path from a file or project directory.
 ///
-/// When `input` is a directory, prefers `hillclimb.toml`, then `HILLCLIMB.toml`,
-/// falling back to legacy `FLOW.toml`.
+/// When `input` is a directory, prefers `hillclimb.toml`, then `HILLCLIMB.toml`.
 #[must_use]
 pub fn resolve_hillclimb_manifest(input: &Path) -> PathBuf {
     if input.is_dir() {
-        for name in ["hillclimb.toml", "HILLCLIMB.toml", "FLOW.toml"] {
+        for name in ["hillclimb.toml", "HILLCLIMB.toml"] {
             let candidate = input.join(name);
             if candidate.is_file() {
                 return candidate;
@@ -1421,7 +1416,6 @@ pub fn prepare_kayo_flow(
         } else {
             prepare_vectors_for_entry(
                 &manifest.spec.driver,
-                &manifest.spec.driver_cmd,
                 manifest.spec.eval.as_deref(),
                 oracle?,
                 oracle_cmd_override,
@@ -4205,7 +4199,6 @@ fn eval_kayo_dsl_oracle(src: &str) -> Result<(String, Option<RefusalPhase>), Lan
 
 fn prepare_vectors_for_entry(
     driver: &str,
-    driver_cmd: &[String],
     eval_fn: Option<&str>,
     oracle: Option<&SubjectSpec>,
     oracle_cmd_override: Option<&[String]>,
@@ -4250,9 +4243,6 @@ fn prepare_vectors_for_entry(
                 projection: VectorProjection::SourceOutcome,
                 limits: NormativeLimits::DEFAULT,
             }]
-        }
-        "command" => {
-            adapter::prepare_command_vectors(driver_cmd, &entry.id, vec_path, oracle_kind)?
         }
         other => adapter::resolve_vector_driver(other)?.prepare_vectors(
             &entry.id,

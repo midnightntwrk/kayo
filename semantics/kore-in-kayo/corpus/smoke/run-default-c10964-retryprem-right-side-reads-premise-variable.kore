@@ -1,0 +1,26 @@
+#run C10964-RETRYPREM-RIGHT-SIDE-READS-PREMISE-VARIABLE #default () {
+Lblf{}(Lblc{}())
+
+}
+[]
+module C10964-RETRYPREM-RIGHT-SIDE-READS-PREMISE-VARIABLE
+  sort SortS{} []
+  // a, b and c: constants with constructor{}(), functional{}() and injective{}()
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  // f, a total function with no hook
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}(), total{}()]
+  // a, b, c and every f-term denote exactly one element
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblf{}(K0:SortS{}))) [functional{}()]
+  // a, b and c pairwise share no element, and they are S's only elements
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbla{}(), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  axiom{} \or{SortS{}} (Lbla{}(), Lblb{}(), Lblc{}(), \bottom{SortS{}}()) [constructor{}()]
+  // where X0 is a: f(X0) = b, f(b) = c and f(c) = X0
+  axiom{R} \implies{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \and{R} (\top{R}(), \and{R} (\equals{SortS{}, R} (Lblf{}(X0:SortS{}), Lblb{}()), \equals{SortS{}, R} (Lblf{}(Lblb{}()), Lblc{}())), \equals{SortS{}, R} (Lblf{}(Lblc{}()), X0:SortS{}))) []
+endmodule []

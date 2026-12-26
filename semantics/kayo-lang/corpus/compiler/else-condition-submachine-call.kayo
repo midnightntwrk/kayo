@@ -1,9 +1,13 @@
-machine Sub {
+effect Coin {
+    fn flip() -> Bool;
+}
+
+machine Sub [Coin] {
     tapes { n: U8 }
     rule tick() -> Bool {
         n: x => x,
     } where {
-        unconstrained<Bool>()
+        Coin::flip()
     }
 }
 

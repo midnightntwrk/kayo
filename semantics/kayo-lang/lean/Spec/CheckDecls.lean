@@ -1,14 +1,6 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.ElaborateDecls
 public import Spec.EvalBaseDecls
-public import Spec.HelpersDecls
-public import RegexSpec.AstDecls
-public import RegexSpec.RegexDecls
-public import Spec.TyformsDecls
-public import Spec.UsefulnessDecls
-public import Spec.VerifyDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -73,6 +65,7 @@ structure NatScope where
   leaky : (KayoSet String)
 structure V2Decls where
   abis : (KayoMap String ((List KGenericParam) × (List KAbiItem)))
+  effects : (KayoMap String ((List KGenericParam) × (List KAbiItem)))
   machines : (KayoMap String KMachineDecl)
   kinds : (KayoSet String)
   variants : (KayoMap String (List String))

@@ -1,7 +1,7 @@
-import Spec.LowerToCoreEqns
-import Spec.EvalEqns
-import Spec.EvalBaseEqns
-import Spec.HelpersEqns
+import Spec.LowerToCore
+import Spec.Eval
+import Spec.EvalBase
+import Spec.Helpers
 import KayoLangProofs.LoweringIr
 import KayoLangProofs.MatchExhaustiveness
 
@@ -11,9 +11,9 @@ set_option linter.unusedSimpArgs false
 Lowering from `kayo-lang` to the Core IR preserves evaluation on `FragExpr` and `FragBlock`.
 
 Covered: unit, booleans, strings, unbounded integers with or without their type, variables and constants, `!`, unary `-`,
-`&&`, `||`, `==>`, `+`, `-`, `*`, `<`, `<=`, `>`, `>=`, `if`, blocks, and `let x: T = rhs`
+`&&`, `||`, `==>`, `+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `if`, blocks, and `let x: T = rhs`
 with `T` one of `Int`, `Bool`, `Str`, `Unit`.
-Not covered: calls, fixed-width integers, `/`, `%`, shifts, bit operators, `==`, `!=`,
+Not covered: calls, fixed-width integers, shifts, bit operators,
 untyped `let`, and every other form.
 Refusals map to IR faults; fault codes are not compared.
 -/
@@ -66,6 +66,10 @@ inductive FragExpr : KExpr → Prop
   | add {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Add a b)
   | sub {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Sub a b)
   | mul {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Mul a b)
+  | div {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Div a b)
+  | rem {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Rem a b)
+  | eq {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Eq a b)
+  | ne {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Ne a b)
   | lt {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Lt a b)
   | le {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Le a b)
   | gt {a b : KExpr} : FragExpr a → FragExpr b → FragExpr (.Gt a b)
@@ -480,7 +484,7 @@ theorem int_shape {t : KType} {n : Int} (modes : IntModes (__kayo_fn_num_node t 
   cases modes with
   | num _ hty => exact congrArg (CoreExpr.Typed · _) hty
 
-def arithPairs : List (String × String) := [("+", "Add"), ("-", "Sub"), ("*", "Mul")]
+def arithPairs : List (String × String) := [("+", "Add"), ("-", "Sub"), ("*", "Mul"), ("/", "Div"), ("%", "Rem")]
 
 def comparePairs : List (String × String) := [("<", "Lt"), ("<=", "Le"), (">", "Gt"), (">=", "Ge")]
 
@@ -489,9 +493,32 @@ theorem arith_sim {sop iop : String} (pair : (sop, iop) ∈ arithPairs) {a b : K
     ∃ flow r, __kayo_checked_eval_bin_arith sop a b = .ok flow ∧
       IrSpec.__kayo_checked_binary iop "Int" a' b' = .ok r ∧ SimFlow flow r := by
   simp only [arithPairs, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at pair
-  rcases pair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases sa <;> cases sb <;>
-    refine ⟨_, _, rfl, rfl, ?_⟩ <;>
-    first | exact .fault _ _ | exact .value (.int _)
+  rcases pair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+    cases sa <;> cases sb <;> first
+      | exact ⟨_, _, rfl, rfl, .fault _ _⟩
+      | exact ⟨_, _, rfl, rfl, .value (.int _)⟩
+      | skip
+  all_goals
+    rename_i a b
+    by_cases h : b = 0
+    · subst b
+      exact ⟨_, _, rfl, rfl, .fault _ _⟩
+  · refine ⟨.Ok (.Int .Int (a / b)), .ok (.Num "Int" (a / b)), ?_, ?_, .value (.int _)⟩ <;>
+      simp [__kayo_checked_eval_bin_arith, __kayo_checked_checked_div,
+        IrSpec.__kayo_checked_binary, KayoInt.kDiv, h] <;> rfl
+  · refine ⟨.Ok (.Int .Int (a % b)), .ok (.Num "Int" (a % b)), ?_, ?_, .value (.int _)⟩ <;>
+      simp [__kayo_checked_eval_bin_arith, __kayo_checked_checked_rem,
+        IrSpec.__kayo_checked_binary, KayoInt.kRem, h] <;> rfl
+
+theorem vals_eq_sim {x y : KVal} {x' y' : IrSpec.CoreVal} (sx : SimVal x x') (sy : SimVal y y') :
+    __kayo_fn_vals_eq x y = .ok (x' == y') := by
+  cases sx <;> cases sy <;> first | rfl | skip
+  all_goals
+    rename_i a b
+    change Outcome.ok (a == b) = Outcome.ok (compare a b == .eq)
+    apply congrArg Outcome.ok
+    apply Bool.eq_iff_iff.mpr
+    simp
 
 theorem compare_sim {sop iop : String} (pair : (sop, iop) ∈ comparePairs) {a b : KVal}
     {a' b' : IrSpec.CoreVal} (sa : SimVal a a') (sb : SimVal b b') :
@@ -726,7 +753,7 @@ theorem arith_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KExp
   obtain ⟨l', ty, mode, la, lb, rfl, hm, hla, hlb, rfl⟩ := lower_arith_inv hl
   have strict : iop ∈ Ir.strictOps := by
     simp only [arithPairs, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at pair
-    rcases pair with ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [Ir.strictOps]
+    rcases pair with ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> decide
   unfold __kayo_fn_typed at modes ⊢
   cases modes with
   | binary _ _ hmode ma mb =>
@@ -754,6 +781,50 @@ theorem compare_ok (ih : ∀ m, m < k → ExprOk m) {sop iop : String} {a b : KE
   | binary _ _ _ ma mb =>
     exact strict_ok ih fa fb strict (compare_sim pair) hla hlb ma mb (sim.of_eq rfl rfl rfl)
       (sim.of_eq rfl rfl rfl) hs
+
+theorem equality_ok (ih : ExprOk k) {e a b : KExpr} {op : String}
+    (pair : (e = .Eq a b ∧ op = "Eq") ∨ (e = .Ne a b ∧ op = "Ne"))
+    (fa : FragExpr a) (fb : FragExpr b)
+    (hl : __kayo_fn_lower_compare_fuel l op a b ctx = .ok (.ok c))
+    (modes : IntModes c) (sim : SimEnv ctx w env iw ienv)
+    (hs : KayoProg.run (__kayo_body_eval_expr_eff e w env effs)
+      (runFuel kayo_apply_rule_writes_eff_step k) = .ok out) :
+    IrEvals c ienv iw out.1 := by
+  obtain ⟨_, ty, la, lb, rfl, hla, hlb, rfl⟩ := lower_compare_inv hl
+  have strict : op ∈ Ir.strictOps := by
+    rcases pair with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> decide
+  unfold __kayo_fn_typed at modes ⊢
+  cases modes with
+  | binary _ _ _ ma mb =>
+    rcases pair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    all_goals
+      unfold __kayo_body_eval_expr_eff at hs
+      simp only [KayoProg.run_bind, eval_expr_eff_request_run] at hs
+      scases ha : __kayo_fn_eval_expr_eff_fuel k a w env effs at hs
+      obtain ⟨m1, r1, h1, s1⟩ := ih fa hla ma (sim.expecting _) ha
+      cases s1 with
+      | fault code code' =>
+        cases hs
+        exact ⟨m1 + 1, _, by rw [Ir.eval_strict _ _ _ _ _ _ _ _ strict, h1], .fault _ _⟩
+      | value sx =>
+        simp only [KayoProg.run_bind, eval_expr_eff_request_run] at hs
+        rename_i effs1 _ _
+        scases hb : __kayo_fn_eval_expr_eff_fuel k b w env effs1 at hs
+        obtain ⟨m2, r2, h2, s2⟩ := ih fb hlb mb (sim.expecting _) hb
+        cases s2 with
+        | fault code code' =>
+          cases hs
+          refine ⟨max m1 m2 + 1, .error (.Fault code'), ?_, .fault _ _⟩
+          rw [Ir.eval_strict _ _ _ _ _ _ _ _ strict, Ir.eval_stable (Nat.le_max_left m1 m2) h1,
+            Ir.eval_stable (Nat.le_max_right m1 m2) h2]
+        | value sy =>
+          simp only [KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift, vals_eq_sim sx sy,
+            KayoProg.run_pure] at hs
+          cases hs
+          refine ⟨max m1 m2 + 1, _, ?_, .value (.bool _)⟩
+          rw [Ir.eval_strict _ _ _ _ _ _ _ _ strict, Ir.eval_stable (Nat.le_max_left m1 m2) h1,
+            Ir.eval_stable (Nat.le_max_right m1 m2) h2]
+          rfl
 
 theorem unit_ok
     (hl : KayoProg.run (__kayo_body_lower_expr .Unit ctx) (runFuel kayo_lower_all_step l) =
@@ -1183,11 +1254,14 @@ theorem seq_ok (ih : ExprOk k) (ihb : BlockOk k) {e : KExpr} {rest : KBlock}
 
 end Cases
 
-macro "binary_request " h:ident hs:ident " via " req:ident " as " hreq:ident " on " t:term : tactic =>
+macro "lower_request " h:ident " via " req:ident " as " hreq:ident " on " t:term : tactic =>
   `(tactic| (unfold __kayo_body_lower_expr at $h:ident
              simp only [KayoBody.finish, KayoProg.run_finish, $req:ident] at $h:ident
              ocases $hreq:ident : $t at $h:ident
-             cases $h:ident
+             cases $h:ident))
+
+macro "binary_request " h:ident hs:ident " via " req:ident " as " hreq:ident " on " t:term : tactic =>
+  `(tactic| (lower_request $h:ident via $req:ident as $hreq:ident on $t
              unfold __kayo_body_eval_expr_eff at $hs:ident
              simp only [eval_bin_eff_request_run] at $hs:ident))
 
@@ -1224,6 +1298,20 @@ theorem all_ok (n : Nat) : ExprOk n ∧ BlockOk n := by
       | @mul a b fa fb =>
         binary_request hl hs via lower_arith_request_eval as hreq on __kayo_fn_lower_arith_fuel l "Mul" a b ctx
         exact arith_ok below (by simp [arithPairs]) fa fb hreq modes sim hs
+      | @div a b fa fb =>
+        binary_request hl hs via lower_arith_request_eval as hreq on __kayo_fn_lower_arith_fuel l "Div" a b ctx
+        exact arith_ok below (by simp [arithPairs]) fa fb hreq modes sim hs
+      | @rem a b fa fb =>
+        binary_request hl hs via lower_arith_request_eval as hreq on __kayo_fn_lower_arith_fuel l "Rem" a b ctx
+        exact arith_ok below (by simp [arithPairs]) fa fb hreq modes sim hs
+      | @eq a b fa fb =>
+        lower_request hl via lower_compare_request_eval as hreq on
+          __kayo_fn_lower_compare_fuel l "Eq" a b ctx
+        exact equality_ok ihe (.inl ⟨rfl, rfl⟩) fa fb hreq modes sim hs
+      | @ne a b fa fb =>
+        lower_request hl via lower_compare_request_eval as hreq on
+          __kayo_fn_lower_compare_fuel l "Ne" a b ctx
+        exact equality_ok ihe (.inr ⟨rfl, rfl⟩) fa fb hreq modes sim hs
       | @lt a b fa fb =>
         binary_request hl hs via lower_compare_request_eval as hreq on
           __kayo_fn_lower_compare_fuel l "Lt" a b ctx

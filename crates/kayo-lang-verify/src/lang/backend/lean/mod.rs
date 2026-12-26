@@ -20,7 +20,6 @@ pub use trace_val::{
     TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
     validate_core_eval_trace_in_lean,
 };
-mod cdc;
 mod data;
 mod direct;
 mod expr;
@@ -165,8 +164,8 @@ fn emit_lean_manifest_json(
     })
 }
 
-/// Declarations of `KayoPrelude.Rule` for a package that declares the rule monad in its own
-/// namespace.
+/// The comparison sharder recognizes this block in legacy standalone sources.
+/// New sources include it once in the shared prelude.
 pub(crate) const RULE_MONAD: &str = {
     const MODULE: &str =
         include_str!("../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean");
@@ -211,35 +210,26 @@ fn emit_world(
     support: &LeanSupport,
 ) -> Result<(), LangError> {
     let LeanSupport { planned: types, order, .. } = support;
-    let query_needs_err_try = core
-        .queries
-        .iter()
-        .any(|q| matches!(q.ret_ty, TypeExpr::Result(..)) && expr_contains_try(&q.body));
-    let query_needs_opt_try = core
-        .queries
-        .iter()
-        .any(|q| matches!(q.ret_ty, TypeExpr::Option(_)) && expr_contains_try(&q.body));
-    if !types.timeout.is_empty() || query_needs_err_try {
-        project.shared.push_str(include_str!("Fuel.lean"));
-        project.shared.push_str(functions::FUEL_API);
-    }
     let deferred = emit_data_decls_topo(project, core);
     project.flush_shared_types();
-    let early_types = !deferred.is_empty();
-    if !core.machines.is_empty() || query_needs_opt_try {
-        project.shared.push_str(RULE_MONAD);
-    }
+    let shared_machine_types =
+        !project.is_modular() || shared_needs_machine_types(core, !deferred.is_empty());
     emit_lean_tape_groups(&mut project.shared, core);
-    if early_types {
-        for m in topo_sort_machines(&core.machines) {
-            machine::emit_machine_types(
-                &mut project.shared,
-                core,
-                m,
-                m.state_enum(&core.machines),
-                &core.tape_groups,
-            );
-        }
+    for m in topo_sort_machines(&core.machines) {
+        let out = if shared_machine_types {
+            &mut project.shared
+        } else {
+            project.source(Ns::Machine, &m.name)
+        };
+        machine::emit_machine_types(
+            out,
+            core,
+            m,
+            m.state_enum(&core.machines),
+            &core.tape_groups,
+        );
+    }
+    if !deferred.is_empty() {
         let items = data_items(core);
         for (scc, recursive) in deferred {
             data::emit(&mut project.shared, core, &scc, &items, recursive);
@@ -264,7 +254,7 @@ fn emit_world(
         emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
         project.record(&names::declared(&grammar), Ns::Grammar, &g.name, names::GRAMMAR);
     }
-    emit_lean_fns_topo(project, core, types, &deferred_consts);
+    emit_lean_fns_topo(project, core, types, &deferred_consts)?;
     for m in &core.mappings {
         let out = project.source(Ns::Mapping, &m.name);
         let start = out.len();
@@ -273,13 +263,7 @@ fn emit_world(
         project.record(&text, Ns::Mapping, &m.name, names::MAPPING);
     }
     for m in topo_sort_machines(&core.machines) {
-        emit_lean_machine(
-            project.source(Ns::Machine, &m.name),
-            core,
-            types,
-            m,
-            early_types,
-        );
+        emit_lean_machine(project.source(Ns::Machine, &m.name), core, types, m);
     }
     let queries: BTreeMap<_, _> = core.queries.iter().map(|q| (q.name.as_str(), q)).collect();
     let laws: BTreeMap<_, _> = core.laws.iter().map(|l| (l.name.as_str(), l)).collect();
@@ -589,10 +573,11 @@ fn collect_shared_pinned_types(
     for c in &core.consts {
         collect_named_types(&c.ty, &mut shared_pinned);
     }
-    let has_deferred_machine_dep = items
+    let shared_needs_machines = items
         .keys()
-        .any(|name| deps[name].iter().any(|dep| late.contains(dep)));
-    if has_deferred_machine_dep {
+        .any(|name| deps[name].iter().any(|dep| late.contains(dep)))
+        || shared_pinned.iter().any(|name| late.contains(name.as_str()));
+    if shared_needs_machines {
         for m in &core.machines {
             if let Some(em) = &m.emits {
                 collect_named_types(em, &mut shared_pinned);
@@ -628,6 +613,31 @@ fn collect_shared_pinned_types(
         }
     }
     shared_pinned
+}
+
+fn shared_needs_machine_types(core: &CoreProgram, deferred_non_empty: bool) -> bool {
+    if deferred_non_empty {
+        return true;
+    }
+    let machines: BTreeSet<&str> = core.machines.iter().map(|m| m.name.as_str()).collect();
+    if machines.is_empty() {
+        return false;
+    }
+    let mut refs = BTreeSet::new();
+    for tapes in core.tape_groups.values() {
+        for t in tapes {
+            collect_named_types(&t.ty, &mut refs);
+        }
+    }
+    for h in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
+        for f in &h.fns {
+            collect_fn_sig_named_types(&f.params, &f.ret_ty, &mut refs);
+        }
+    }
+    for c in &core.consts {
+        collect_named_types(&c.ty, &mut refs);
+    }
+    refs.iter().any(|n| machines.contains(n.as_str()))
 }
 
 pub(super) fn needs_builtin_span(core: &CoreProgram) -> bool {
@@ -2579,6 +2589,19 @@ test t { 0 }
         )
         .unwrap();
         let mut src = emit_lean_spec(&core).unwrap();
+        let t = TypeCtx::from_core(&core);
+        let mut selected = BTreeSet::new();
+        names::Equation::Zero.include(&mut selected);
+        names::Equation::RequestRun.include(&mut selected);
+        src.push_str("\nnamespace KayoSpec\n");
+        functions::emit_dispatch_equations(
+            &mut src,
+            &t,
+            &t.fuel["countdown"],
+            &core.fns[0],
+            &selected,
+        );
+        src.push_str("\nend KayoSpec\n");
         src.push_str(
             r"
 open KayoSpec
@@ -2695,5 +2718,57 @@ test smoke { do_ping(41) == 42 }
                 .all(|d| !d.name.contains("__tool__") && !d.source.contains("__tool__")),
             "V2Package must not emit synthetic __tool__ functions"
         );
+    }
+
+    #[test]
+    fn machine_types_are_declared_before_functions_referencing_traces_and_states() {
+        let src = r"
+pub machine Spec {
+    tapes {
+        x: U8,
+    }
+    rule set(v: U8) {
+        x: _ => v,
+    }
+}
+pub machine Impl {
+    tapes {
+        x: U8,
+    }
+    states {
+        Ready,
+        Busy,
+    }
+    rule set(v: U8): Ready -> Busy {
+        x: _ => v,
+    }
+    rule finish: Busy -> Ready {
+        x: v => v,
+    }
+}
+pub fn abs(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.state is Impl::Ready && i.last.tapes.x == s.last.tapes.x
+}
+test t {
+    let i = Impl::init({ x: 0 }).set(7).resume();
+    let s = Spec::init({ x: 0 }).set(7);
+    abs(i, s)
+}
+";
+        let core = elaborate_spec(src).expect("elaborate trace abs spec");
+        let lean = emit_lean_spec(&core).expect("emit Lean spec");
+        let fn_pos = lean.find("def __kayo_fn_abs").expect("__kayo_fn_abs");
+        for decl in [
+            "inductive ImplState",
+            "structure ImplStepRec",
+            "structure SpecStepRec",
+        ] {
+            let decl_pos = lean.find(decl).unwrap_or_else(|| panic!("missing `{decl}`"));
+            assert!(
+                decl_pos < fn_pos,
+                "`{decl}` ({decl_pos}) must be emitted before `__kayo_fn_abs` ({fn_pos})"
+            );
+        }
+        parity(src, "finished:bool(true)");
     }
 }

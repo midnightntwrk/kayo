@@ -53,6 +53,23 @@ def library : Backend where
 def views (cache : Equality.Cache) : Plugin :=
   (Collections.ListView.plugin cache).combine (Collections.SingletonKeys.plugin cache)
 
+@[noinline, nospecialize] private def dispatch (lists sets : Plugin) : Plugin :=
+  ⟨(lists.combine sets).spec, fun sig rs c =>
+    if c.key = "SET.concat" then sets.host sig rs c else lists.host sig rs c⟩
+
+private def dispatchViews (cache : Equality.Cache) : Plugin :=
+  dispatch (Collections.ListView.plugin cache) (Collections.SingletonKeys.plugin cache)
+
+@[csimp] private theorem views_eq_dispatch : views = dispatchViews := by
+  funext cache
+  unfold views dispatchViews dispatch Plugin.combine
+  congr 1
+  funext sig rs c
+  by_cases set : c.key = "SET.concat"
+  · simp [fallback,Collections.ListView.plugin,set]
+  · simp only [fallback,Collections.SingletonKeys.plugin,beq_iff_eq,set,ite_false]
+    cases (Collections.ListView.plugin cache).host sig rs c <;> rfl
+
 theorem views_sound (cache : Equality.Cache) : (views cache).Sound :=
   Plugin.combine_sound (Collections.ListView.plugin_sound cache) (Collections.SingletonKeys.plugin_sound cache)
 
@@ -93,23 +110,92 @@ def conversions : Backend where
     (views index).combine <| (Equality.nestedPlugin index).combine
       (((library.compile x).combine (Json.plugin index)).combine (consumers index))
 
-/-- Retain a residual choice as written unless normalizing its permutation
-    identifies another occurrence. Different maps may have equal domains
-    while making independent choices. -/
-def shareChoices (start : Pat) (p : Plugin) : Plugin :=
+namespace ChoiceTerms
+
+private def key : Nat → Pat → UInt64
+  | 0, _ => 0
+  | n + 1, .app h ps => (ps.take 3).foldl (fun acc p => mixHash acc (key n p)) (hash h)
+  | _, .dv _ s | _, .lit s => hash s
+  | _, .var x => hash x.name
+  | _, _ => 0
+
+local instance : Hashable Pat := ⟨key 3⟩
+
+mutual
+  private def collect (p : Pat) (seen : Std.HashSet Pat) : Std.HashSet Pat :=
+    let acc := seen.insert p
+    match p with
+    | .app _ ps => collectArgs ps acc
+    | .un _ _ a | .bind _ _ _ a | .test _ _ _ a => collect a acc
+    | .bin _ _ a b | .cmp _ _ _ a b => collect b (collect a acc)
+    | _ => acc
+
+  private def collectArgs : List Pat → Std.HashSet Pat → Std.HashSet Pat
+    | [], acc => acc
+    | p :: ps, acc => collectArgs ps (collect p acc)
+end
+
+mutual
+  private theorem absent (p q : Pat) (acc : Std.HashSet Pat) :
+      (!(collect p acc).contains q) = (!acc.contains q && p.checkTree (· != q)) := by
+    cases p with
+    | app _ ps =>
+      rw [collect, Pat.checkTree]
+      simp [absentArgs ps, Std.HashSet.contains_insert, bne,
+        Bool.and_assoc,Bool.and_left_comm]
+    | un _ _ a | bind _ _ _ a | test _ _ _ a =>
+      rw [collect, Pat.checkTree]
+      simp [absent a, Std.HashSet.contains_insert, bne,
+        Bool.and_assoc,Bool.and_left_comm]
+    | bin _ _ a b | cmp _ _ _ a b =>
+      rw [collect, Pat.checkTree]
+      simp [absent b, absent a, Std.HashSet.contains_insert, bne,
+        Bool.and_assoc,Bool.and_left_comm]
+    | _ => simp [collect, Pat.checkTree, Std.HashSet.contains_insert,bne,Bool.and_comm]
+
+  private theorem absentArgs (ps : List Pat) (q : Pat) (acc : Std.HashSet Pat) :
+      (!(collectArgs ps acc).contains q) = (!acc.contains q && Pat.checkTrees (· != q) ps) := by
+    cases ps with
+    | nil => simp [collectArgs, Pat.checkTrees]
+    | cons p ps =>
+      rw [collectArgs, Pat.checkTrees, absentArgs ps, absent p, Bool.and_assoc]
+end
+
+@[noinline] def index (p : Pat) : {f : Pat → Bool // f = fun q => p.every (· != q)} :=
+  let terms := Thunk.mk fun _ => collect p {}
+  ⟨fun q => !terms.get.contains q, by
+    funext q
+    change (!(collect p {}).contains q) = _
+    simp [absent, Pat.checkTree_eq]⟩
+
+end ChoiceTerms
+
+private def shareWith (absent : Pat → Bool) (p : Plugin) : Plugin :=
   ⟨p.spec, fun sig rs c =>
     let result := p.host sig rs c
     if c.key = "RANGEMAP.choice" then
       match result with
       | .singleton q =>
-        if start.every (fun t => t != q) then .singleton (.app c.op.head c.args) else result
+        if absent q then .singleton (.app c.op.head c.args) else result
       | _ => result
     else result⟩
+
+/-- Retain a residual choice as written unless normalizing its permutation
+    identifies another occurrence. Different maps may have equal domains
+    while making independent choices. -/
+def shareChoices (start : Pat) := shareWith (fun q => start.every (· != q))
+
+private def shareIndexed (start : Pat) := shareWith (ChoiceTerms.index start).val
+
+@[csimp] theorem shareChoices_eq_indexed : shareChoices = shareIndexed := by
+  funext start
+  rw [shareIndexed,(ChoiceTerms.index start).property]
+  rfl
 
 theorem shareChoices_sound {p : Plugin} (start : Pat) (ok : p.Sound) : (shareChoices start p).Sound := by
   intro sig rs choice ext M sorted spec h args c call ρ typed
   have good := ok sig rs choice ext M sorted spec h args c call ρ typed
-  simp only [shareChoices]
+  simp only [shareChoices,shareWith]
   split
   · split
     next q eq =>

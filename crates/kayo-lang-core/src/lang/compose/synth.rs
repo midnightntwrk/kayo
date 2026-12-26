@@ -1601,7 +1601,6 @@ fn thread_effects_expr(
         | Expr::Str(..)
         | Expr::Var(..)
         | Expr::None(_)
-        | Expr::Unconstrained(..)
         | Expr::QualCall { args: None, .. } => (Vec::new(), expr.clone()),
     })
 }
@@ -2452,7 +2451,18 @@ fn else_twin_inst(arm: &ElseArm, inst_name: &str, state_enum_name: &str, sp: Spa
 fn unreachable_refusal_expr(ret_ty: &TypeExpr, sp: Span) -> Expr {
     Expr::Assert {
         cond: Box::new(Expr::Bool(false, sp)),
-        rest: Some(Box::new(Expr::Unconstrained(ret_ty.clone(), sp))),
+        rest: Some(Box::new(Expr::Let {
+            pat: Pat::Var("__unreachable".to_owned(), sp),
+            ty: Some(Box::new(ret_ty.clone())),
+            value: Box::new(Expr::Call {
+                callee: crate::lang::resolve::UNDEF.to_owned(),
+                explicit_type_args: Vec::new(),
+                args: vec![Expr::Str("unreachable".to_owned(), sp)],
+                span: sp,
+            }),
+            body: Box::new(Expr::Var("__unreachable".to_owned(), sp)),
+            span: sp,
+        })),
         span: sp,
     }
 }

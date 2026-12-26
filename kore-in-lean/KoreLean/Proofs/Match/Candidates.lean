@@ -1,4 +1,5 @@
 import KoreLean.Proofs.Match.Solve
+import KoreLean.Interpreter.Step
 
 /-! A solved form states the value of each bound variable. Several
     candidates stay in the domain as a disjunction of such forms, and a

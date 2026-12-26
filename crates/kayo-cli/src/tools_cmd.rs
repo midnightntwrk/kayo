@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use kayo_dsl::lang::core_eval::NormativeLimits;
+use kayo_lang_verify::lang::tool_judges::{
+    ToolJudgeConfig, ToolJudgeReport, format_judge_failure_summary, judge_discovered_handler,
+};
 use kayo_lang_verify::lang::tool_provider::{
     ToolBackendSupport, ToolHandlerDescriptorJson, ToolSandbox, call_tool_rule,
     describe_tool_handlers,
@@ -139,12 +142,14 @@ pub enum ToolsAction {
 
 #[derive(Debug, Serialize)]
 struct ToolsListReport {
+    schema: &'static str,
     spec: String,
     handlers: Vec<ToolHandlerDescriptorJson>,
 }
 
 #[derive(Debug, Serialize)]
 struct ToolsCallReport {
+    schema: &'static str,
     tool: String,
     handler: String,
     rule: String,
@@ -152,6 +157,22 @@ struct ToolsCallReport {
     result: JsonValue,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_tapes: Option<JsonValue>,
+}
+
+#[derive(Debug, Serialize)]
+struct ToolsVerifyCliReport {
+    schema: &'static str,
+    spec: String,
+    passed: bool,
+    laws_passed: bool,
+    judges_passed: bool,
+    total_laws: usize,
+    passed_laws: usize,
+    refuted_laws: usize,
+    vacuity_mutants_killed: usize,
+    vacuity_mutants_total: usize,
+    handlers: Vec<kayo_lang_verify::lang::tool_verify::ToolHandlerVerifyReport>,
+    judges: Vec<ToolJudgeReport>,
 }
 
 fn render_json<T: Serialize>(value: &T) -> Result<String, CliError> {
@@ -278,6 +299,7 @@ fn run_list(spec: &Path, tool: Option<&str>, json_output: bool) -> Result<(bool,
     let handlers = describe_tool_handlers(spec, tool)?;
     if json_output {
         let report = ToolsListReport {
+            schema: "kayo-tools-list/1",
             spec: spec.display().to_string(),
             handlers,
         };
@@ -327,6 +349,7 @@ fn run_call(
 
     if json_output {
         let report = ToolsCallReport {
+            schema: "kayo-tools-call/1",
             tool: selected.info.tool.clone(),
             handler: selected.info.handler.clone(),
             rule: rule_name.to_owned(),
@@ -350,8 +373,12 @@ fn run_call(
     Ok((true, out))
 }
 
-fn render_verify_table(report: &ToolVerifyReport, backends: &[ToolVerifyBackend]) -> String {
-    if report.handlers.is_empty() {
+fn render_verify_table(
+    report: &ToolVerifyReport,
+    judges: &[ToolJudgeReport],
+    backends: &[ToolVerifyBackend],
+) -> String {
+    if report.handlers.is_empty() && judges.is_empty() {
         return format!("no tool handlers discovered in `{}`\n", report.spec);
     }
     let mut out = String::new();
@@ -399,17 +426,44 @@ fn render_verify_table(report: &ToolVerifyReport, backends: &[ToolVerifyBackend]
             );
         }
     }
-    let summary_tag = if report.passed { "[PASS]" } else { "[FAIL]" };
+    for j in judges {
+        let tag = if j.passed { "[PASS]" } else { "[FAIL]" };
+        let passed_checks = j.checks.iter().filter(|c| c.passed).count();
+        let _ = writeln!(
+            out,
+            "{tag} judge {} ({}): {}/{} checks passed",
+            j.handler,
+            j.judge,
+            passed_checks,
+            j.checks.len()
+        );
+        if !j.passed {
+            let _ = writeln!(out, "       {}", format_judge_failure_summary(j));
+        }
+    }
+    let judges_passed = judges.iter().all(|j| j.passed);
+    let overall_passed = report.passed && judges_passed;
+    let summary_tag = if overall_passed { "[PASS]" } else { "[FAIL]" };
     let _ = writeln!(
         out,
-        "{summary_tag} laws: {}/{} passed ({} refuted) | vacuity_mutants_killed: {}/{}",
+        "{summary_tag} laws: {}/{} passed ({} refuted) | vacuity_mutants_killed: {}/{} | judges: {}/{} passed",
         report.passed_laws,
         report.total_laws,
         report.refuted_laws,
         report.vacuity_mutants_killed,
-        report.vacuity_mutants_total
+        report.vacuity_mutants_total,
+        judges.iter().filter(|j| j.passed).count(),
+        judges.len()
     );
     out
+}
+
+fn handler_matches_filter(h: &DiscoveredToolHandler, filter: &str) -> bool {
+    let source_name = h.core.decl_modules.source_name(&h.info.handler);
+    h.info.handler == filter
+        || source_name == filter
+        || h.qualified_name() == filter
+        || format!("{}::{source_name}", h.info.tool) == filter
 }
 
 fn run_verify(
@@ -440,10 +494,42 @@ fn run_verify(
         run_vacuity_mutants: true,
     };
     let report = verify_project_tools(spec, tool, handler, &config)?;
-    if json_output {
-        return Ok((report.passed, render_json(&report)?));
+    let judge_cfg = ToolJudgeConfig {
+        backends: selected_backends.clone(),
+        ..ToolJudgeConfig::default()
     }
-    Ok((report.passed, render_verify_table(&report, &selected_backends)))
+    .with_project_trusted_grammars(spec);
+    let discovered = discover_project_tools(spec, tool)?;
+    let mut judges = Vec::new();
+    for h in &discovered {
+        if handler.is_some_and(|filter| !handler_matches_filter(h, filter)) {
+            continue;
+        }
+        judges.extend(judge_discovered_handler(h, &judge_cfg)?);
+    }
+    let judges_passed = judges.iter().all(|j| j.passed);
+    let overall_passed = report.passed && judges_passed;
+    if json_output {
+        let cli_report = ToolsVerifyCliReport {
+            schema: "kayo-tools-verify/1",
+            spec: report.spec,
+            passed: overall_passed,
+            laws_passed: report.passed,
+            judges_passed,
+            total_laws: report.total_laws,
+            passed_laws: report.passed_laws,
+            refuted_laws: report.refuted_laws,
+            vacuity_mutants_killed: report.vacuity_mutants_killed,
+            vacuity_mutants_total: report.vacuity_mutants_total,
+            handlers: report.handlers,
+            judges,
+        };
+        return Ok((overall_passed, render_json(&cli_report)?));
+    }
+    Ok((
+        overall_passed,
+        render_verify_table(&report, &judges, &selected_backends),
+    ))
 }
 
 /// Runs `kayo tools` (`list`, `call`, or `verify`) and returns `(clean_exit, rendered_output)`.
@@ -571,11 +657,24 @@ pub machine World1Machine : World1Eff {
     }
 
     fn parse_and_run(argv: &[&str]) -> Result<(bool, String), CliError> {
-        let cli = Cli::try_parse_from(argv).expect("parse cli argv");
-        let Command::Tools(args) = cli.command else {
-            panic!("expected Command::Tools");
+        let mut full = Vec::with_capacity(argv.len() + 1);
+        if let Some((first, rest)) = argv.split_first() {
+            full.push(*first);
+            if rest.first() == Some(&"tools") {
+                full.push("inspect");
+            }
+            full.extend_from_slice(rest);
+        }
+        let cli = Cli::try_parse_from(&full).expect("parse cli argv");
+        let Command::Inspect(inspect_args) = cli.command else {
+            panic!("expected Command::Inspect");
         };
-        run(&args, cli.json)
+        let Some(crate::inspect_cmd::InspectSubcommand::Tools(tool_args)) =
+            inspect_args.subcommand
+        else {
+            panic!("expected InspectSubcommand::Tools");
+        };
+        run(&tool_args, cli.json)
     }
 
     #[test]
@@ -956,8 +1055,69 @@ pub machine World1Machine : World1Eff {
         assert!(ok_span, "{json_span}");
         let v_span: JsonValue = serde_json::from_str(&json_span).expect("valid json");
         let law = &v_span["handlers"][0]["laws"][0];
+        assert_eq!(v_span["schema"], json!("kayo-tools-verify/1"));
         assert_eq!(law["backends"]["core"]["kind"], json!("fuzzed"));
         assert_eq!(law["backends"]["native"]["kind"], json!("not-run"));
         assert_eq!(law["backends"]["wasm"]["kind"], json!("not-run"));
+    }
+
+    #[test]
+    fn tools_verify_runs_host_judges_for_ide_core_handlers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.path().join("tools")).expect("mkdir tools");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"judge-demo\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\nide = \"tools/ide.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        std::fs::write(dir.path().join("src/main.kayo"), "pub fn id(x: Int) -> Int { x }\n")
+            .expect("write main.kayo");
+        std::fs::write(
+            dir.path().join("tools/ide.kayo"),
+            r#"
+pub struct Sym { name: Str, def_off: U64 }
+pub struct RefHit { use_off: U64, def_off: U64 }
+pub effect IdeCore {
+    fn symbols(files: List<(Str, Str)>) -> List<Sym>;
+    fn refs(files: List<(Str, Str)>) -> List<RefHit>;
+}
+fn do_symbols(files: List<(Str, Str)>) -> List<Sym> {
+    if List::len(files) == 0 { [] } else { [new Sym { name: "x", def_off: 0 }] }
+}
+fn do_refs(files: List<(Str, Str)>) -> List<RefHit> {
+    if List::len(files) == 0 { [] } else { [new RefHit { use_off: 0, def_off: 999 }] }
+}
+pub machine BrokenIde : IdeCore {
+    rule symbols = do_symbols;
+    rule refs = do_refs;
+}
+"#,
+        )
+        .expect("write ide.kayo");
+
+        let spec = dir.path().to_str().expect("utf8 path");
+        let (ok, json_out) = parse_and_run(&[
+            "kayo",
+            "inspect",
+            "tools",
+            "verify",
+            "--spec",
+            spec,
+            "--backends",
+            "core",
+            "--json",
+        ])
+        .expect("tools verify with host judge");
+        let parsed: JsonValue = serde_json::from_str(&json_out).expect("valid JSON");
+        assert_eq!(parsed["schema"], json!("kayo-tools-verify/1"));
+        assert!(
+            parsed["judges"]
+                .as_array()
+                .is_some_and(|j| !j.is_empty()),
+            "expected IdeCore host judge to execute: {parsed}"
+        );
+        assert_eq!(parsed["judges_passed"], json!(ok));
     }
 }

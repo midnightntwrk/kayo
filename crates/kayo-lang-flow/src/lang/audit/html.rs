@@ -4990,7 +4990,7 @@ mod tests {
     #[test]
     fn rejected_waivers_are_not_rendered_as_active() {
         use crate::lang::audit::patterns::{WaiverScope, WaiverSpec, reconcile_waivers};
-        use crate::lang::core_hash::hub_interface_digest;
+        use crate::lang::fmt::hub_interface_digest;
         use std::collections::BTreeSet;
 
         let core = crate::lang::elaborate_spec(

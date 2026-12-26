@@ -528,9 +528,9 @@ pub fn pending_laws<'a>(
     report: &ProveReport,
 ) -> Result<Vec<&'a LawDecl>, LangError> {
     let program = z3_program(core)?;
+    let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(&program);
     let assumed = assumed_premises(&program);
-    let mut expected: Vec<&str> = program
-        .smt
+    let mut expected: Vec<&str> = smt_plan
         .laws
         .iter()
         .map(|l| l.name.as_str())
@@ -589,23 +589,6 @@ def {n}_check (cfg : Config) : Diagnostic :=
     ))
 }
 
-fn obligations_cache_root() -> std::path::PathBuf {
-    if let Some(xdg) = kayo_process::env_config::xdg_cache_home()
-        && !xdg.is_empty()
-    {
-        return std::path::PathBuf::from(xdg).join("kayo").join("obligations");
-    }
-    if let Some(home) = kayo_process::env_config::home_dir()
-        && !home.is_empty()
-    {
-        return std::path::PathBuf::from(home)
-            .join(".cache")
-            .join("kayo")
-            .join("obligations");
-    }
-    std::env::temp_dir().join("kayo-obligations-cache")
-}
-
 fn obligations_cache_key(
     core: &CoreProgram,
     expected: &[&str],
@@ -662,7 +645,7 @@ fn instantiate(
 /// `{{KAYO_PLAUSIBLE}}`; [`instantiate`] substitutes the checkout paths at materialisation.
 fn build_package(
     core: &CoreProgram,
-    report: &ProveReport,
+    pending: &[&LawDecl],
 ) -> Result<(super::BackendOutput, std::path::PathBuf, std::path::PathBuf), LangError> {
     let root = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
         .ok_or_else(|| backend_error(&"cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?;
@@ -675,7 +658,6 @@ fn build_package(
         .canonicalize()
         .map_err(|e| backend_error(&e))?;
     let path = lean_str_lit(super::audit::PLAUSIBLE_SLOT);
-    let pending = pending_laws(core, report)?;
     // Proved and refuted laws may still be executable dependencies of pending checks.
     let world = core.with_tests(Vec::new())?;
     let mut package = LeanBackend::emit_modular(&world, &prelude)?;
@@ -698,7 +680,7 @@ require «kayo-plausible» from {path}
     }
     package.files.push(EmittedFile {
         path: "Obligations.lean".into(),
-        contents: statements(core, &pending)?,
+        contents: statements(core, pending)?,
     });
     package.files.push(EmittedFile {
         path: "CheckObligations.lean".into(),
@@ -707,18 +689,19 @@ require «kayo-plausible» from {path}
     Ok((package, prelude, plausible))
 }
 
-/// Write a pinned Lake project with a check-obligations executable.
+/// Write a pinned Lake project and return the number of emitted law checks.
 ///
 /// # Errors
 /// Returns generation or filesystem errors.
-pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
-    let (package, prelude, plausible) = build_package(core, report)?;
+pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<usize, LangError> {
+    let pending = pending_laws(core, report)?;
+    let (package, prelude, plausible) = build_package(core, &pending)?;
     LeanBackend::write_project(
         instantiate(package, &prelude, &plausible),
         &SpecRoot::default(),
         dir,
     )?;
-    Ok(())
+    Ok(pending.len())
 }
 
 #[doc(hidden)]
@@ -822,11 +805,12 @@ pub fn run_cached(
     report: &ProveReport,
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<BTreeMap<String, Check>, LangError> {
-    let expected: Vec<&str> = pending_laws(core, report)?
-        .into_iter()
+    let pending = pending_laws(core, report)?;
+    let expected: Vec<&str> = pending
+        .iter()
         .map(|law| law.name.as_str())
         .collect();
-    let (package, prelude, plausible) = build_package(core, report)?;
+    let (package, prelude, plausible) = build_package(core, &pending)?;
     let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
     let package = instantiate(package, &prelude, &plausible);
     cached_checks(cache, &key, &expected, || run_package(package, &key, &expected))
@@ -877,7 +861,13 @@ fn run_package(
     key: &str,
     expected: &[&str],
 ) -> Result<BTreeMap<String, Check>, LangError> {
-    let cache_root = obligations_cache_root();
+    let scratch;
+    let cache_root = if let Some(root) = kayo_cas_core::fs::CacheRoot::user_default() {
+        root.obligations()
+    } else {
+        scratch = tempfile::tempdir().map_err(|e| backend_error(&e))?;
+        scratch.path().to_owned()
+    };
     let cache_dir = cache_root.join(&key[..32]);
     let cached_bin = cache_dir
         .join(".lake")
@@ -1063,6 +1053,8 @@ law second: forall a: U8. a + 0 == a;",
             ("first", LawProofStatus::Proved),
         ]);
         assert_eq!(names(pending_laws(&core, &report).expect("matched")), ["second"]);
+        let dir = tempfile::tempdir().expect("temporary project");
+        assert_eq!(write(&core, &report, dir.path()).expect("emit checks"), 1);
         let report = report_of(&[
             ("first", LawProofStatus::Unknown),
             ("second", LawProofStatus::Proved),

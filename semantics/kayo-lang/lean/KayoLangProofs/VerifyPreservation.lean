@@ -177,15 +177,28 @@ theorem wrapped {r : Except String KVal} {v : KVal}
   cases r <;> cases h
   rfl
 
-theorem int_arith {op : String} (hop : op = "+" ∨ op = "-" ∨ op = "*") {w : KWidth} {x y : Int}
+inductive ArithOp : String → Prop
+  | add : ArithOp "+"
+  | sub : ArithOp "-"
+  | mul : ArithOp "*"
+  | div : ArithOp "/"
+  | rem : ArithOp "%"
+
+theorem int_arith {op : String} (hop : ArithOp op) {w : KWidth} {x y : Int}
     {v : KVal} (h : __kayo_checked_eval_bin_arith op (.Int w x) (.Int w y) = .ok (.Ok v)) :
     HasTy ms v (widthTy w) := by
-  rcases hop with rfl | rfl | rfl <;>
+  cases hop <;>
     simp [__kayo_checked_eval_bin_arith, merge_same, __kayo_checked_checked_mul_int] at h
   all_goals
     obtain ⟨r, hr, e⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp h
     cases wrapped (KayoRes.ok.inj e)
-    exact checked_int_ty hr
+    first | exact checked_int_ty hr | skip
+  all_goals
+    first | unfold __kayo_checked_checked_div at hr | unfold __kayo_checked_checked_rem at hr
+    split at hr
+    · cases hr
+    · obtain ⟨_, -, checked⟩ := (KayoRes.bind_eq_ok_iff _ _ _).mp hr
+      exact checked_int_ty checked
 
 theorem int_cmp {op : String} (hop : op = "<" ∨ op = "<=" ∨ op = ">" ∨ op = ">=") {w : KWidth}
     {x y : Int} {v : KVal}
@@ -194,7 +207,7 @@ theorem int_cmp {op : String} (hop : op = "<" ∨ op = "<=" ∨ op = ">" ∨ op 
   rcases hop with rfl | rfl | rfl | rfl <;> simp [__kayo_checked_eval_bin_arith] at h <;>
     exact ⟨_, h.symm⟩
 
-theorem arith_ty {op : String} (hop : op = "+" ∨ op = "-" ∨ op = "*") {t : KType} {a b v : KVal}
+theorem arith_ty {op : String} (hop : ArithOp op) {t : KType} {a b v : KVal}
     (num : __kayo_fn_is_number t = true) (ha : HasTy ms a t) (hb : HasTy ms b t)
     (h : __kayo_checked_eval_bin_arith op a b = .ok (.Ok v)) : HasTy ms v t := by
   cases t <;> first | (cases num; done) | skip
@@ -202,7 +215,7 @@ theorem arith_ty {op : String} (hop : op = "+" ∨ op = "-" ∨ op = "*") {t : K
   all_goals cases hb <;> first | exact absurd ‹Names _ _› id | skip
   all_goals first | exact int_arith hop h | skip
   all_goals
-    rcases hop with rfl | rfl | rfl <;>
+    cases hop <;>
       simp [__kayo_checked_eval_bin_arith, __kayo_fn_eval_u256_binop, __kayo_fn_eval_f32_binop,
         __kayo_fn_eval_f64_binop] at h
   all_goals first
@@ -445,7 +458,7 @@ theorem bin_vals {k : Nat} {op : String} {w : EvalWorld} {venv effs effs' : Kayo
       simp only [KayoProg.run_bind, KayoProg.run_kLift, hop] at hs
       cases hs
 
-theorem arith_ok_of {e : KExpr} {op : String} (hop : op = "+" ∨ op = "-" ∨ op = "*")
+theorem arith_ok_of {e : KExpr} {op : String} (hop : ArithOp op)
     (ia : ExprOk a) (ib : ExprOk b)
     (plain : ∀ env, __kayo_fn_narrow env e = .ok (.empty, .empty))
     (parts : ∀ {env : VerifyEnv} {want : Option KType} {t : KType},
@@ -511,13 +524,43 @@ macro "bin_runs" : tactic => `(tactic|
    exact ⟨k, hs⟩))
 
 theorem add_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Add a b) :=
-  arith_ok_of (op := "+") (.inl rfl) ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+  arith_ok_of .add ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
 
 theorem sub_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Sub a b) :=
-  arith_ok_of (op := "-") (.inr (.inl rfl)) ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+  arith_ok_of .sub ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
 
 theorem mul_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Mul a b) :=
-  arith_ok_of (op := "*") (.inr (.inr rfl)) ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+  arith_ok_of .mul ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+
+theorem div_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Div a b) :=
+  arith_ok_of .div ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+
+theorem rem_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Rem a b) :=
+  arith_ok_of .rem ia ib (fun _ => rfl) (by arith_parts) (by bin_runs)
+
+theorem equality_ok : ExprOk (.Eq a b) ∧ ExprOk (.Ne a b) := by
+  constructor
+  all_goals
+    refine ⟨fun _ => rfl, fun verified _ => ?_⟩
+    simp only [__kayo_fn_verify_expr] at verified
+    obtain ⟨_, -, rest⟩ := bound (finished verified)
+    obtain ⟨_, -, rest⟩ := bound rest
+    obtain ⟨_, -, expected⟩ := bound rest
+    cases expect_ok (lifted_ok expected)
+    refine ⟨trivial, fun {_ w venv effs _ _} _ evaled => ?_⟩
+    obtain ⟨k, rfl, hs⟩ := Lowering.eval_expr_run evaled
+    unfold __kayo_body_eval_expr_eff at hs
+    simp only [KayoProg.run_bind, eval_expr_eff_request_run] at hs
+    flows ha : __kayo_fn_eval_expr_eff_fuel k a w venv effs at hs with fa e1
+    cases fa <;> first | (cases hs; done) | skip
+    simp only [KayoProg.run_bind, eval_expr_eff_request_run] at hs
+    flows hb : __kayo_fn_eval_expr_eff_fuel k b w venv e1 at hs with fb e2
+    cases fb <;> first | (cases hs; done) | skip
+    rename_i va vb
+    cases he : __kayo_fn_vals_eq va vb <;>
+      simp only [KayoProg.run_bind, KayoBody.lift, KayoProg.run_lift, he, KayoProg.run_pure] at hs <;>
+      cases hs
+    exact .bool _
 
 theorem lt_ok (ia : ExprOk a) (ib : ExprOk b) : ExprOk (.Lt a b) :=
   cmp_ok_of (op := "<") (.inl rfl) ia ib (fun _ => rfl) (by cmp_parts) (by bin_runs)
@@ -740,6 +783,10 @@ theorem expr_ok : {e : KExpr} → FragExpr e → ExprOk e
   | _, .add fa fb => add_ok (expr_ok fa) (expr_ok fb)
   | _, .sub fa fb => sub_ok (expr_ok fa) (expr_ok fb)
   | _, .mul fa fb => mul_ok (expr_ok fa) (expr_ok fb)
+  | _, .div fa fb => div_ok (expr_ok fa) (expr_ok fb)
+  | _, .rem fa fb => rem_ok (expr_ok fa) (expr_ok fb)
+  | _, .eq _ _ => equality_ok.1
+  | _, .ne _ _ => equality_ok.2
   | _, .lt fa fb => lt_ok (expr_ok fa) (expr_ok fb)
   | _, .le fa fb => le_ok (expr_ok fa) (expr_ok fb)
   | _, .gt fa fb => gt_ok (expr_ok fa) (expr_ok fb)
@@ -771,6 +818,23 @@ theorem verify_expr_preservation_eff (frag : FragExpr e)
     (evaled : __kayo_fn_eval_expr_eff_fuel n e w venv effs = .ok (.Ok v, effs')) :
     HasTy env.machine_states v t :=
   ((expr_ok frag).2 verified typed.scope).2 typed evaled
+
+/-- A completed source run returns a value of the verified type whenever the lowered run succeeds. -/
+theorem verify_lowered_expr_preservation {ctx : LowerCtx} {c : IrSpec.CoreExpr}
+    {lf m : Nat} {iw : IrSpec.World} {ienv : IrSpec.Env} {iv : IrSpec.CoreVal} {flow : EvalFlow}
+    (frag : FragExpr e) (verified : __kayo_fn_verify_expr ctx.env.typing e want = .ok (.ok t))
+    (typed : EnvHasTy ctx.env.typing w venv)
+    (lowered : __kayo_fn_lower_expr_fuel lf e ctx = .ok (.ok c)) (modes : Lowering.IntModes c)
+    (sim : Lowering.SimEnv ctx w venv iw ienv)
+    (evaled : __kayo_fn_eval_expr_eff_fuel n e w venv effs = .ok (flow, effs'))
+    (target : IrSpec.__kayo_fn_eval_fuel m c ienv iw = .ok (.ok iv)) :
+    ∃ v, flow = .Ok v ∧ HasTy ctx.env.typing.machine_states v t ∧ SimVal v iv := by
+  obtain ⟨k, agrees⟩ := Lowering.lower_expr_preserves_eval frag lowered modes sim evaled
+  obtain ⟨r, run, related⟩ := agrees (max k m) (Nat.le_max_left k m)
+  rw [Lowering.Ir.eval_stable (Nat.le_max_right k m) target] at run
+  cases run
+  cases related with
+  | value sv => exact ⟨_, rfl, verify_expr_preservation_eff frag verified typed evaled, sv⟩
 
 theorem verify_block_preservation_eff (frag : FragBlock b)
     (verified : __kayo_fn_verify_block env b want = .ok (.ok t)) (typed : EnvHasTy env w venv)
@@ -895,6 +959,64 @@ example : HasTy scope.machine_states (.Bool false) .Bool :=
       (.add (.intAt 2) (.intAt 3)) (.tail (.lt (.var "x") (.intAt 4))))
     (rfl : __kayo_fn_verify_block scope _ none = .ok (.ok .Bool)) scope_typed
     (rfl : __kayo_fn_eval_block_fuel 8 _ _ _ = .ok (.Ok (.Bool false)))
+
+def VerifiedRun (env : VerifyEnv) (venv : KayoMap String KVal) (e : KExpr) (t : KType) (v : KVal) : Prop :=
+  FragExpr e ∧ __kayo_fn_verify_expr env e none = .ok (.ok t) ∧
+  __kayo_fn_eval_expr_fuel 8 e __kayo_fn_empty_eval_world venv = .ok (.Ok v) ∧
+  HasTy env.machine_states v t
+
+theorem verified_run {env : VerifyEnv} {venv : KayoMap String KVal} {e : KExpr} {t : KType} {v : KVal}
+    (typed : EnvHasTy env __kayo_fn_empty_eval_world venv) (frag : FragExpr e)
+    (verified : __kayo_fn_verify_expr env e none = .ok (.ok t))
+    (evaled : __kayo_fn_eval_expr_fuel 8 e __kayo_fn_empty_eval_world venv = .ok (.Ok v)) :
+    VerifiedRun env venv e t v :=
+  ⟨frag, verified, evaled, verify_expr_preservation frag verified typed evaled⟩
+
+theorem div_negative :
+    VerifiedRun scope .empty (.Div (.Neg (int 7)) (int 3)) .Int (.Int .Int (-3)) :=
+  verified_run scope_typed (.div (.neg (.intAt 7)) (.intAt 3)) rfl rfl
+
+theorem rem_negative :
+    VerifiedRun scope .empty (.Rem (.Neg (int 7)) (int 3)) .Int (.Int .Int 2) :=
+  verified_run scope_typed (.rem (.neg (.intAt 7)) (.intAt 3)) rfl rfl
+
+theorem eq_quotient :
+    VerifiedRun binding (KayoMap.empty.insert "x" (.Int .Int 7))
+      (.Eq (.Div (.Var "x") (int 3)) (int 2)) .Bool (.Bool true) :=
+  verified_run binding_typed (.eq (.div (.var "x") (.intAt 3)) (.intAt 2)) rfl rfl
+
+theorem ne_strings :
+    VerifiedRun scope .empty (.Ne (.StrLit "abc") (.StrLit "abc")) .Bool (.Bool false) :=
+  verified_run scope_typed (.ne (.str "abc") (.str "abc")) rfl rfl
+
+open Lowering.Examples (ctx source target sim)
+
+def different : KExpr :=
+  .Ne (.Div (int 7) (int 3)) (.Rem (int 7) (int 3))
+
+theorem different_lowered :
+    FragExpr different ∧ __kayo_fn_verify_expr scope different none = .ok (.ok .Bool) ∧
+    ∃ c, __kayo_fn_lower_expr_fuel 12 different ctx = .ok (.ok c) ∧
+      target c = .ok (.ok (.Bool true)) ∧
+      ∃ v, source different = .ok (.Ok v, .empty) ∧ HasTy scope.machine_states v .Bool ∧
+        SimVal v (.Bool true) := by
+  obtain ⟨c, lowered, modes, result⟩ :
+      ∃ c, __kayo_fn_lower_expr_fuel 12 different ctx = .ok (.ok c) ∧
+        Lowering.IntModes c ∧ target c = .ok (.ok (.Bool true)) :=
+    ⟨_, rfl, by int_modes, rfl⟩
+  have frag : FragExpr different :=
+    .ne (.div (.intAt 7) (.intAt 3)) (.rem (.intAt 7) (.intAt 3))
+  have run : source different = .ok (.Ok (.Bool true), .empty) := rfl
+  have verified : __kayo_fn_verify_expr scope different none = .ok (.ok .Bool) := rfl
+  obtain ⟨v, hv, typed, sv⟩ := verify_lowered_expr_preservation frag verified scope_typed
+    lowered modes sim run result
+  exact ⟨frag, verified, c, lowered, result, v, by rw [run, hv], typed, sv⟩
+
+example : __kayo_fn_eval_expr_fuel 8 (.Div (int 7) (int 0)) __kayo_fn_empty_eval_world .empty =
+    .ok (.Refused "div-by-zero") := rfl
+
+example : __kayo_fn_eval_expr_fuel 8 (.Rem (int 7) (int 0)) __kayo_fn_empty_eval_world .empty =
+    .ok (.Refused "div-by-zero") := rfl
 
 /-- An integer literal that carries no type does not verify. -/
 example : __kayo_fn_verify_expr scope (.IntLit 1) none = .ok (.error "elab-verify-failed") := rfl

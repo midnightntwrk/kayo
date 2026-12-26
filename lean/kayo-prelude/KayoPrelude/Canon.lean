@@ -28,6 +28,45 @@ def kayoEscapeStr (s : String) : String :=
 class KayoCanon (α : Type) where
   kCanon : α → String
 
+structure KayoCanon.Builder where
+  write : String → String
+  write_eq : ∀ acc, write acc = acc ++ write ""
+
+def kayoChunk (s : String) : KayoCanon.Builder :=
+  ⟨(· ++ s), by intro acc; rw [String.empty_append]⟩
+
+namespace KayoCanon.Builder
+
+def render (b : Builder) : String := b.write ""
+
+instance : Append Builder where
+  append a b := ⟨fun acc => b.write (a.write acc), by
+    intro acc
+    rw [b.write_eq (a.write acc), a.write_eq acc, b.write_eq (a.write ""), String.append_assoc]⟩
+
+theorem render_chunk (s : String) : (kayoChunk s).render = s := String.empty_append
+
+theorem render_append (a b : Builder) : (a ++ b).render = a.render ++ b.render :=
+  b.write_eq (a.write "")
+
+def cons (head : Builder) (last : Bool) (tail : Builder) : Builder :=
+  if last then head else head ++ kayoChunk ", " ++ tail
+
+theorem render_cons (head tail : Builder) (xs : List String)
+    (h : tail.render = String.intercalate ", " xs) :
+    (cons head xs.isEmpty tail).render = String.intercalate ", " (head.render :: xs) := by
+  cases xs with
+  | nil => exact String.intercalate_singleton.symm
+  | cons x xs =>
+    simp only [cons, List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte, render_append,
+      render_chunk, h, String.intercalate_cons_cons]
+
+end KayoCanon.Builder
+
+theorem kayoCompareAnd (x y : Ordering) :
+    ((match x with | .eq => y | o => o) == Ordering.eq) = ((x == .eq) && (y == .eq)) := by
+  cases x <;> rfl
+
 instance : KayoCanon Unit where
   kCanon _ := "unit"
 

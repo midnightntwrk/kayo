@@ -3,10 +3,11 @@ import KoreLean.Parser.Surface
 
 namespace KoreLean.Exec
 
-/-- The written input may contain obligations which disappear on
+/-- Surface semantics before rule-alias elaboration. For deployed execution use
+    `CLI.evaluate`. The written input may contain obligations which disappear on
     desugaring. Keep an unsupported surface construct outside End when
     the catalogue provides no ticket for it. -/
-def runSourceWith (hostFor : Request → Builtin.Host) (text root start : String)
+def runSourceWith (hostFor : HostCompiler) (text root start : String)
     (rs : Readings) (budget : Nat) : Except String (Option Report) :=
   match Parser.surfaceRequest text root start rs with
   | .error err | .ok (.unsupported err) => .error err
@@ -15,7 +16,7 @@ def runSourceWith (hostFor : Request → Builtin.Host) (text root start : String
 
 /-- Re-read the same text for surface refusals. A normalized syntax tree
     on its own cannot justify the rejection of an erased application. -/
-def verifySourceWith (hostFor : Request → Builtin.Host) (text root start : String)
+def verifySourceWith (hostFor : HostCompiler) (text root start : String)
     (rs : Readings) (report : Report) : Bool :=
   match Parser.surfaceRequest text root start rs with
   | .ok (.accepted x) => verify hostFor x report
@@ -24,13 +25,5 @@ def verifySourceWith (hostFor : Request → Builtin.Host) (text root start : Str
     | .refused seen, .diagnostic => id == seen
     | _, _ => false
   | _ => false
-
-def runSource (text root start : String) (rs : Readings) (budget : Nat)
-    (compile : HostCompiler := defaultCompiler) : Except String (Option Report) :=
-  runSourceWith compile text root start rs budget
-
-def verifySource (text root start : String) (rs : Readings) (report : Report)
-    (compile : HostCompiler := defaultCompiler) : Bool :=
-  verifySourceWith compile text root start rs report
 
 end KoreLean.Exec

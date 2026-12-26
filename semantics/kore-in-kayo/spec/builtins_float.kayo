@@ -29,6 +29,7 @@ pub enum Q {
 pub enum Spread {
     NoVal,
     One,
+    TotalOne,
     Nan(Int, Int),
     Zero(Int, Int),
     AnyNan(Int, Int),
@@ -1197,12 +1198,33 @@ pub fn negative_sum(key: Str, x: FV, y: FV) -> Bool {
     }
 }
 
+pub fn zero_result_neg(rs: Map<Str, Str>, key: Str, x: FP, y: FP) -> Option<Bool> {
+    let stated = key == "FLOAT.sub" && fp_p(x) == 53 && fp_e(x) == 11 && match (fp_v(x), fp_v(y)) {
+        (FV::Fin(false, 0, _), FV::Fin(false, 0, _)) => true,
+        _ => false,
+    };
+    if stated {
+        Option::Some(false)
+    } else if rd_is(rs, "float-zero-result-sign", "per-case") {
+        Option::Some(negative_sum(key, fp_v(x), fp_v(y)))
+    } else if rd_is(rs, "float-zero-result-sign", "signed-limits") {
+        Option::Some(false)
+    } else if rd_is(rs, "float-zero-result-sign", "nan-and-negative-zero") {
+        Option::Some(true)
+    } else {
+        Option::None
+    }
+}
+
 pub fn fl_binary(rs: Map<Str, Str>, key: Str, x: FP, y: FP) -> Option<FD> {
     match (number(fp_v(x)), number(fp_v(y))) {
         (Option::Some(a), Option::Some(b)) => {
             let addsub = key == "FLOAT.add" || key == "FLOAT.sub";
-            if addsub && same_fmt(x, y) && qzero(binary_exact(key, a, b)) && written(rs) && rd_is(rs, "float-zero-result-sign", "per-case") {
-                got(fzero(fp_p(x), fp_e(x), negative_sum(key, fp_v(x), fp_v(y))))
+            if addsub && same_fmt(x, y) && qzero(binary_exact(key, a, b)) && written(rs) {
+                match zero_result_neg(rs, key, x, y) {
+                    Option::Some(neg) => got(fzero(fp_p(x), fp_e(x), neg)),
+                    Option::None => Option::None,
+                }
             } else if same_fmt(x, y) && (key != "FLOAT.div" || !qzero(b)) {
                 opt_f(rounded(rs, fp_p(x), fp_e(x), binary_exact(key, a, b), "float-inexact-arithmetic-rounding"))
             } else {
@@ -1256,16 +1278,20 @@ pub fn round_of(rs: Map<Str, Str>, x: FP, p: Int, e: Int) -> Option<FD> {
 }
 
 pub fn to_integer(x: FP) -> Option<FD> {
-    match number(fp_v(x)) {
-        Option::None => Option::None,
-        Option::Some(q) => {
-            let s = qadd(q, qhalf());
-            let n = qfloor(s);
-            if qlt(qi(n), s) && qlt(s, qi(n + 1)) {
-                Option::Some(FD::I(n))
-            } else {
-                Option::None
-            }
+    match fp_v(x) {
+        FV::Nan => spread(Spread::TotalOne),
+        FV::Inf(_) => spread(Spread::TotalOne),
+        _ => match number(fp_v(x)) {
+            Option::None => Option::None,
+            Option::Some(q) => {
+                let s = qadd(q, qhalf());
+                let n = qfloor(s);
+                if qlt(qi(n), s) && qlt(s, qi(n + 1)) {
+                    Option::Some(FD::I(n))
+                } else {
+                    Option::None
+                }
+            },
         },
     }
 }
@@ -1331,7 +1357,15 @@ pub fn precedes(larger: Bool, a: Q, b: Q) -> Bool {
 
 pub fn select(rs: Map<Str, Str>, larger: Bool, x: FP, y: FP) -> Option<FD> {
     match (number(fp_v(x)), number(fp_v(y))) {
-        (Option::Some(a), Option::Some(b)) => if (!qzero(a) && !qzero(b)) || written(rs) {
+        (Option::Some(a), Option::Some(b)) => if qzero(a) && qzero(b) && Map::contains(rs, "float-zero-literal-sign") {
+            if same_fmt(x, y) && written(rs) && x == y {
+                got(x)
+            } else if same_fmt(x, y) {
+                spread(Spread::Zero(fp_p(x), fp_e(x)))
+            } else {
+                spread(Spread::One)
+            }
+        } else if (!qzero(a) && !qzero(b)) || written(rs) {
             let z = if precedes(larger, b, a) {
                 y
             } else {
@@ -1611,8 +1645,14 @@ pub fn integral(rs: Map<Str, Str>, key: Str, x: FP) -> Option<FD> {
 
 pub fn floor_endpoint(rs: Map<Str, Str>, x: FP) -> Option<FD> {
     match fp_v(x) {
-        FV::Inf(b) => if ends(rs) && rd_is(rs, "float-floor-infinity", "signed-limits") {
-            got(finf(fp_p(x), fp_e(x), b))
+        FV::Inf(b) => if ends(rs) {
+            if rd_is(rs, "float-floor-infinity", "signed-limits") {
+                got(finf(fp_p(x), fp_e(x), b))
+            } else if rd_is(rs, "float-floor-infinity", "nan-and-negative-zero") {
+                spread(Spread::Nan(fp_p(x), fp_e(x)))
+            } else {
+                Option::None
+            }
         } else {
             Option::None
         },
@@ -2723,6 +2763,8 @@ pub fn one_nan(rs: Map<Str, Str>, key: Str, a: FD) -> Option<FD> {
                 spread(Spread::Nan(p, e))
             } else if key == "FLOAT.neg" && rd_is(rs, "float-neg-nan", "neg-nan") {
                 spread(Spread::Nan(p, e))
+            } else if integral_key(key) {
+                spread(Spread::TotalOne)
             } else if (key == "FLOAT.log" || key == "FLOAT.tan" || key == "FLOAT.asin" || key == "FLOAT.acos") && binary64(p, e) {
                 nan_or_none(rs, "float-transcendental-nan-operand", "nan-propagates", "nan-no-value", 53, 11)
             } else {
@@ -2857,8 +2899,18 @@ pub fn two_special(rs: Map<Str, Str>, key: Str, x: FP, y: FP) -> Option<FD> {
     }
 }
 
-pub fn no_fields(rs: Map<Str, Str>, p: Int, e: Int) -> Bool {
-    (p <= 0 || e <= 0) && rd_is(rs, "float-format-nonpositive-field", "no-value")
+pub fn nonpositive_field_out(rs: Map<Str, Str>, p: Int, e: Int) -> Option<FD> {
+    if p <= 0 || e <= 0 {
+        if rd_is(rs, "float-format-nonpositive-field", "no-value") {
+            spread(Spread::NoVal)
+        } else if rd_is(rs, "float-format-nonpositive-field", "some-value") {
+            spread(Spread::One)
+        } else {
+            Option::None
+        }
+    } else {
+        Option::None
+    }
 }
 
 pub fn unread(rs: Map<Str, Str>, key: Str, args: List<FD>) -> Option<FD> {
@@ -2866,12 +2918,13 @@ pub fn unread(rs: Map<Str, Str>, key: Str, args: List<FD>) -> Option<FD> {
         [FD::F(x)] => first(one_nan(rs, key, FD::F(x)), one_zero(key, x)),
         [a] => one_nan(rs, key, a),
         [FD::I(p), FD::I(e)] => if key == "FLOAT.maxValue" || key == "FLOAT.minValue" {
-            if no_fields(rs, p, e) {
-                spread(Spread::NoVal)
-            } else if key == "FLOAT.minValue" && p == 1 && e == 1 && rd_is(rs, "float-min-value-off-domain", "no-value") {
-                spread(Spread::NoVal)
-            } else {
-                Option::None
+            match nonpositive_field_out(rs, p, e) {
+                Option::Some(v) => Option::Some(v),
+                Option::None => if key == "FLOAT.minValue" && p == 1 && e == 1 && rd_is(rs, "float-min-value-off-domain", "no-value") {
+                    spread(Spread::NoVal)
+                } else {
+                    Option::None
+                },
             }
         } else {
             Option::None
@@ -2890,19 +2943,20 @@ pub fn unread(rs: Map<Str, Str>, key: Str, args: List<FD>) -> Option<FD> {
             Option::None
         },
         [a, b] => pair_nan(rs, key, a, b),
-        [FD::I(_), FD::I(p), FD::I(e)] => if key == "FLOAT.int2float" && no_fields(rs, p, e) {
-            spread(Spread::NoVal)
+        [FD::I(_), FD::I(p), FD::I(e)] => if key == "FLOAT.int2float" {
+            nonpositive_field_out(rs, p, e)
         } else {
             Option::None
         },
         [a, FD::I(p), FD::I(e)] => if key == "FLOAT.round" {
             match data_format(a) {
-                Option::Some(_) => if no_fields(rs, p, e) {
-                    spread(Spread::NoVal)
-                } else if data_nan(a) && 0 < p && 0 < e {
-                    nan_or_none(rs, "float-round-nan-operand", "nan-propagates", "nan-no-value", p, e)
-                } else {
-                    Option::None
+                Option::Some(_) => match nonpositive_field_out(rs, p, e) {
+                    Option::Some(v) => Option::Some(v),
+                    Option::None => if data_nan(a) && 0 < p && 0 < e {
+                        nan_or_none(rs, "float-round-nan-operand", "nan-propagates", "nan-no-value", p, e)
+                    } else {
+                        Option::None
+                    },
                 },
                 Option::None => Option::None,
             }
@@ -2921,6 +2975,8 @@ pub fn nan_observe(key: Str, args: List<FD>) -> Option<FD> {
     match args {
         [FD::S(Spread::AnyNan(_, _))] => if key == "FLOAT.isNaN" {
             Option::Some(FD::B(true))
+        } else if key == "FLOAT.sign" {
+            spread(Spread::TotalOne)
         } else {
             Option::None
         },
@@ -3005,6 +3061,22 @@ pub partial fn codes_text(cs: List<Int>, acc: Str) -> Option<Str> {
     }
 }
 
+pub fn form_rejected(rs: Map<Str, Str>, raw: Raw) -> Bool {
+    let form = match raw {
+        Raw::Dec(f, _, _) => f,
+        Raw::Scaled(f, _, _, _) => f,
+        _ => FORM_BOTH,
+    };
+    if form == FORM_BOTH {
+        false
+    } else {
+        match Map::get(rs, "float-literal-forms") {
+            Option::Some(v) => (v == "productions" || v == "prose-form") && !form_enabled(rs, form),
+            Option::None => false,
+        }
+    }
+}
+
 pub fn from_string(rs: Map<Str, Str>, cs: List<Int>) -> Option<FD> {
     match codes_text(cs, "") {
         Option::None => spread(Spread::NoVal),
@@ -3012,20 +3084,25 @@ pub fn from_string(rs: Map<Str, Str>, cs: List<Int>) -> Option<FD> {
             spread(Spread::NoVal)
         } else {
             match lexical(t) {
+                Option::None => spread(Spread::NoVal),
                 Option::Some((p, e, Raw::RNan)) => if rd_is(rs, "float-nan-literal-identity", "one-positive-nan") {
                     got(FP::FP(p, e, FV::Nan))
                 } else {
                     spread(Spread::Nan(p, e))
                 },
-                _ => match parse_scaled(true, rs, t) {
-                    Option::Some(x) => if is_nan_v(fp_v(x)) {
-                        Option::None
-                    } else if is_zero_v(fp_v(x)) && !written(rs) {
-                        spread(Spread::Zero(fp_p(x), fp_e(x)))
-                    } else {
-                        got(x)
-                    },
-                    Option::None => Option::None,
+                Option::Some((_, _, raw)) => if form_rejected(rs, raw) {
+                    spread(Spread::NoVal)
+                } else {
+                    match parse_scaled(true, rs, t) {
+                        Option::Some(x) => if is_nan_v(fp_v(x)) {
+                            Option::None
+                        } else if is_zero_v(fp_v(x)) && !written(rs) {
+                            spread(Spread::Zero(fp_p(x), fp_e(x)))
+                        } else {
+                            got(x)
+                        },
+                        Option::None => Option::None,
+                    }
                 },
             }
         },
@@ -3091,8 +3168,14 @@ pub fn scientific(d: Int, q: Q) -> Option<(Int, Int)> {
     }
 }
 
-pub fn scientific_text(negative: Bool, up: Bool, d: Int, n: Int, e: Int) -> Str {
+pub fn scientific_text(negative: Bool, up: Bool, min_exp_digits: Int, d: Int, n: Int, e: Int) -> Str {
     let digits = pad_left(d + 1, Int::to_str(n));
+    let exp_raw = Int::to_str(int_abs(e));
+    let exp_str = if min_exp_digits > 1 {
+        pad_left(min_exp_digits, exp_raw)
+    } else {
+        exp_raw
+    };
     (if negative {
         "-"
     } else {
@@ -3105,7 +3188,7 @@ pub fn scientific_text(negative: Bool, up: Bool, d: Int, n: Int, e: Int) -> Str 
         "-"
     } else {
         "+"
-    }) ++ pad_left(2, Int::to_str(int_abs(e)))
+    }) ++ exp_str
 }
 
 pub fn formatted(rs: Map<Str, Str>, x: FP, fmt: List<Int>) -> Option<FD> {
@@ -3136,10 +3219,18 @@ pub fn formatted(rs: Map<Str, Str>, x: FP, fmt: List<Int>) -> Option<FD> {
             },
             FV::Fin(s, m, k) => {
                 let hexf = fmt == codes_of("%Ra") || fmt == codes_of("%RA");
-                let zero_sign_ok = written(rs) && (!s || rd_is(rs, "floatformat-negative-zero-sign", "negative-sign"));
+                let zero_sign_ok = written(rs) && (!s || rd_is(rs, "floatformat-negative-zero-sign", "negative-sign") || rd_is(rs, "floatformat-negative-zero-sign", "negative-value"));
+                let show_neg = s && (m != 0 || rd_is(rs, "floatformat-negative-zero-sign", "negative-sign"));
                 let sci = (fmt == codes_of("%Re") && !up) || (fmt == codes_of("%RE") && up);
+                let exp_pad = if rd_is(rs, "floatformat-exponent-digits", "two-digit") {
+                    2
+                } else if rd_is(rs, "floatformat-exponent-digits", "minimal") {
+                    1
+                } else {
+                    0
+                };
                 if m == 0 && hexf && zero_sign_ok {
-                    Option::Some(FD::T(codes_of((if s {
+                    Option::Some(FD::T(codes_of((if show_neg {
                         "-"
                     } else {
                         ""
@@ -3148,10 +3239,10 @@ pub fn formatted(rs: Map<Str, Str>, x: FP, fmt: List<Int>) -> Option<FD> {
                     } else {
                         "0x0p+0"
                     }))))
-                } else if sci && rd_is(rs, "floatformat-input-precision", "own-precision") && rd_is(rs, "floatformat-exponent-digits", "two-digit") && (m != 0 || zero_sign_ok) {
+                } else if sci && rd_is(rs, "floatformat-input-precision", "own-precision") && exp_pad > 0 && (m != 0 || zero_sign_ok) {
                     let d = decimal_digits(fp_p(x));
                     match scientific(d, mag_value(m, k)) {
-                        Option::Some((n, e)) => Option::Some(FD::T(codes_of(scientific_text(s, up, d, n, e)))),
+                        Option::Some((n, e)) => Option::Some(FD::T(codes_of(scientific_text(show_neg, up, exp_pad, d, n, e)))),
                         Option::None => Option::None,
                     }
                 } else {
@@ -3325,8 +3416,17 @@ pub fn emit_data(th: Theory, r: KoreSort, d: FD) -> FloatOut {
     }
 }
 
-pub fn fl_settle(th: Theory, r: KoreSort, app: KorePattern, args: List<KorePattern>, d: FD) -> FloatOut {
+pub fn total_spread_domain(dom: Option<Str>) -> Bool {
+    dom == Option::Some(FLOAT) || dom == Option::Some("INT.Int") || dom == Option::Some("BOOL.Bool")
+}
+
+pub fn fl_settle(th: Theory, f: Str, r: KoreSort, app: KorePattern, args: List<KorePattern>, d: FD) -> FloatOut {
     match d {
+        FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dv_domain(th, r)) {
+            FloatOut::Val(app)
+        } else {
+            FloatOut::Unknown
+        },
         FD::S(k) => if dv_domain(th, r) == Option::Some(FLOAT) && List::len(args) > 0 {
             match k {
                 Spread::NoVal => FloatOut::NoVal,
@@ -3398,7 +3498,7 @@ pub fn float_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
                     [xs, more @ ..] => match fl_answer(th.readings, key, xs) {
                         Option::None => FloatOut::Unknown,
                         Option::Some(a) => if List::fold(more, true, |acc, ys| acc && fl_answer(th.readings, key, ys) == Option::Some(a)) {
-                            fl_settle(th, r, KorePattern::App(KoreApp::App(f, ss, args)), args, a)
+                            fl_settle(th, f, r, KorePattern::App(KoreApp::App(f, ss, args)), args, a)
                         } else {
                             FloatOut::Unknown
                         },

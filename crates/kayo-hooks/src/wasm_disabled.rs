@@ -10,6 +10,7 @@ use crate::WasmProfile;
 use crate::guest::{ComponentVal, GuestPoolConfig};
 #[cfg(not(feature = "wasm-hooks"))]
 use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch};
+use crate::tape::SharedHookTape;
 
 const DISABLED_MSG: &str =
     "WebAssembly guest hooks require building with `--features wasm-hooks`";
@@ -99,10 +100,31 @@ impl WasmGuestDispatcher {
         0
     }
 
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        false
+    }
+
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn on_demand_tier_compiled(&self) -> bool {
+        false
+    }
+
     /// Borrows the pool configuration.
     #[must_use]
     pub const fn pool_config_ref(&self) -> &GuestPoolConfig {
         &self.config
+    }
+
+    /// Clones this disabled stub with a replacement hook tape.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        drop(tape);
+        Self {
+            config: self.config,
+        }
     }
 }
 
@@ -213,10 +235,32 @@ impl WasmComponentDispatcher {
         [0; 32]
     }
 
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        false
+    }
+
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn on_demand_tier_compiled(&self) -> bool {
+        false
+    }
+
     /// Borrows the pool configuration.
     #[must_use]
     pub const fn pool_config(&self) -> &GuestPoolConfig {
         &self.config
+    }
+
+    /// Clones this disabled stub with a replacement hook tape.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        drop(tape);
+        Self {
+            config: self.config,
+            profile: self.profile,
+        }
     }
 
     /// Returns zero invocations.
@@ -387,125 +431,11 @@ impl WasmHookRuntime {
     }
 }
 
-/// Core WebAssembly scalar value exchanged with [`run_core_wasm_export`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreWasmVal {
-    /// 32-bit integer bit pattern.
-    I32(u32),
-    /// 64-bit integer bit pattern.
-    I64(u64),
-    /// 32-bit IEEE-754 float bit pattern.
-    F32(u32),
-    /// 64-bit IEEE-754 float bit pattern.
-    F64(u64),
-}
-
-/// Canonical value produced by the live Wasmtime `.wast` oracle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WastOracleVal {
-    /// Core `i32`.
-    I32(u32),
-    /// Core `i64`.
-    I64(u64),
-    /// Core `f32` bits.
-    F32(u32),
-    /// Core `f64` bits.
-    F64(u64),
-    /// Core `funcref`.
-    FuncRef(bool),
-    /// Core `externref`.
-    ExternRef(Option<u32>),
-    /// Component `bool`.
-    CBool(bool),
-    /// Component `s8`.
-    CS8(i8),
-    /// Component `u8`.
-    CU8(u8),
-    /// Component `s16`.
-    CS16(i16),
-    /// Component `u16`.
-    CU16(u16),
-    /// Component `s32`.
-    CS32(i32),
-    /// Component `u32`.
-    CU32(u32),
-    /// Component `s64`.
-    CS64(i64),
-    /// Component `u64`.
-    CU64(u64),
-    /// Component `f32` bits.
-    CF32(u32),
-    /// Component `f64` bits.
-    CF64(u64),
-    /// Component `char`.
-    CChar(u32),
-    /// Component `string`.
-    CString(String),
-    /// Component `list<T>`.
-    CList(Vec<Self>),
-    /// Component `record`.
-    CRecord(Vec<(String, Self)>),
-    /// Component `tuple`.
-    CTuple(Vec<Self>),
-    /// Component `variant`.
-    CVariant(String, Option<Box<Self>>),
-    /// Component `enum`.
-    CEnum(String),
-    /// Component `option`.
-    COption(Option<Box<Self>>),
-    /// Component `result`.
-    CResult(Result<Option<Box<Self>>, Option<Box<Self>>>),
-    /// Component `flags`.
-    CFlags(Vec<String>),
-}
-
-/// Outcome of a single executable `.wast` action.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WastActionOutcome {
-    /// Action returned cleanly.
-    Return(Vec<WastOracleVal>),
-    /// Action trapped cleanly.
-    Trap,
-}
-
 /// Rejects componentization when `wasm-components` is disabled.
 ///
 /// # Errors
 /// Always returns [`HookError::Host`].
 pub fn componentize_core_module(_core_wasm: &[u8]) -> Result<Vec<u8>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects core wasm oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_core_wasm_export(
-    _wasm_bytes: &[u8],
-    _export_name: &str,
-    _args: &[CoreWasmVal],
-    _fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects core wasm sequence oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_core_wasm_sequence(
-    _wasm_bytes: &[u8],
-    _calls: &[(&str, &[CoreWasmVal])],
-    _fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects `.wast` script oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_wast_script_oracle(_source: &str) -> Result<Vec<WastActionOutcome>, HookError> {
     Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 
@@ -515,11 +445,37 @@ mod tests {
 
     #[test]
     fn disabled_runtime_failures_are_host_errors() {
-        assert!(matches!(run_wast_script_oracle(""), Err(HookError::Host(_))));
         assert!(matches!(componentize_core_module(&[]), Err(HookError::Host(_))));
         assert!(matches!(
             WasmComponentDispatcher::from_wasm_bytes(&[], GuestPoolConfig::default()),
             Err(HookError::Host(_))
         ));
+        let stub = WasmComponentDispatcher {
+            config: GuestPoolConfig::default(),
+            profile: WasmProfile::COMPONENT,
+        };
+        assert!(!stub.uses_pooling_allocator());
+        assert!(!stub.on_demand_tier_compiled());
+        let cloned = stub.clone_with_hook_tape(SharedHookTape::default());
+        assert_eq!(cloned.pool_config(), stub.pool_config());
+        assert_eq!(cloned.profile(), stub.profile());
+
+        let rt = WasmHookRuntime::Component(Box::new(stub));
+        let rt_cloned = rt.clone_with_hook_tape(SharedHookTape::default());
+        assert!(rt_cloned.is_component());
+        assert_eq!(rt_cloned.pool_config(), rt.pool_config());
+
+        #[cfg(not(feature = "wasm-hooks"))]
+        {
+            let guest_stub = WasmGuestDispatcher {
+                config: GuestPoolConfig::default(),
+            };
+            let guest_cloned = guest_stub.clone_with_hook_tape(SharedHookTape::default());
+            assert_eq!(guest_cloned.pool_config_ref(), guest_stub.pool_config_ref());
+            let guest_rt = WasmHookRuntime::CoreModule(guest_stub);
+            let guest_rt_cloned = guest_rt.clone_with_hook_tape(SharedHookTape::default());
+            assert!(!guest_rt_cloned.is_component());
+            assert_eq!(guest_rt_cloned.pool_config(), guest_rt.pool_config());
+        }
     }
 }

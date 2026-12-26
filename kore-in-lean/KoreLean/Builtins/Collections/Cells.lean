@@ -22,21 +22,27 @@ def form (k : Kind) (r : Roles) : List KSort → Option Shape
   | _ => none
 
 /-- The roles of a cell collection's sort with its declared element sorts. -/
-def shape? (u : Env) (k : Kind) (s : KSort) (mode : String := "hook-carries") : Option Shape := do
-  guard (domainName? u.sig s == some k.hook)
-  let attrs ← attributes? u.sig s
-  let unit ← resolveRole u.sig k s attrs "unit" []
+def shapeFor? (sig : Signature) (rs : Readings) (k : Kind) (s : KSort) (mode : String := "hook-carries") : Option Shape := do
+  guard (domainName? sig s == some k.hook)
+  let attrs ← attributes? sig s
+  let unit ← resolveRole sig k s attrs "unit" []
   let e ← reference? attrs "element"
-  let c ← resolveRole u.sig k s attrs "concat" [s,s]
-  let args ← (u.sig.profile? e).map Prod.fst
+  let c ← resolveRole sig k s attrs "concat" [s,s]
+  let args ← (sig.profile? e).map Prod.fst
   let f ← form k ⟨s, unit, e, c⟩ args
-  guard (e ≠ c ∧ named u.sig unit [] s (k.tag ++ ".unit") = true ∧
-    named u.sig e f.elemArgs s (k.tag ++ ".element") = true ∧
-    named u.sig c [s, s] s (k.tag ++ ".concat") = true ∧
-    CellCollection.recognizes (sortDecls u.sig) u.sig.declarations f.val s = true ∧
-    u.sig.profile? e = some (f.elemArgs, s) ∧ u.sig.profile? c = some ([s, s], s) ∧
-    (k = .map ∨ (declaredSort.key, mode) ∈ u.rs))
+  guard (e ≠ c ∧ named sig unit [] s (k.tag ++ ".unit") = true ∧
+    named sig e f.elemArgs s (k.tag ++ ".element") = true ∧
+    named sig c [s, s] s (k.tag ++ ".concat") = true ∧
+    CellCollection.recognizes (sortDecls sig) sig.declarations f.val s = true ∧
+    sig.profile? e = some (f.elemArgs, s) ∧ sig.profile? c = some ([s, s], s) ∧
+    (k = .map ∨ (declaredSort.key, mode) ∈ rs))
   return f
+
+def shape? (u : Env) (k : Kind) (s : KSort) (mode : String := "hook-carries") : Option Shape :=
+  shapeFor? u.sig u.rs k s mode
+
+theorem shape_eq (u : Env) (k : Kind) (s : KSort) (mode : String) :
+    shape? u k s mode = shapeFor? u.sig u.rs k s mode := rfl
 
 structure Fine (u : Env) (choice : Choice) (k : Kind) (s : KSort) (f : Shape) (mode : String) : Prop where
   kind : f.kind = k
@@ -61,7 +67,7 @@ theorem form_sound {k : Kind} {r : Roles} {args : List KSort} (ok : form k r arg
 
 theorem shape_sound {mode : String} {k : Kind} {s : KSort} (ext : ExtendsReadings choice u.rs)
     (ok : shape? u k s mode = some f) : Fine u choice k s f mode := by
-  unfold shape? at ok
+  unfold shape? shapeFor? at ok
   obtain ⟨domain, rest⟩ := guard_some ok
   obtain ⟨attrs, ha, rest⟩ := bind_some rest
   obtain ⟨unit, hu, rest⟩ := bind_some rest
@@ -113,6 +119,23 @@ def unpack (u : Env) (f : Shape) : Nat → Pat → Option (Rows Pat)
           payload u f.val b = true then some [(a,b)]
       else none
     | _ => none
+
+def unpackFast (u : Env) (f : Shape) : Nat → Pat → Option (Rows Pat) :=
+  unpackSpine f.roles.concat (collectionLeaf f.kind f.roles (u.accept f.key) (payload u f.val))
+
+@[csimp] theorem unpack_eq_fast : unpack = unpackFast := by
+  funext u f n p
+  symm
+  apply unpackSpine_eq _ _ _ (fun _ => rfl) _ n p
+  intro fuel p
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨c, ps⟩⟩⟩
+    · rfl
+    · rfl
+    · by_cases eq : h = f.roles.concat <;> simp [unpack, spineChildren, collectionLeaf, eq]
+    · rfl
+  | _ => rfl
 
 def read (u : Env) (f : Shape) (p : Pat) : Option (Rows Pat) :=
   unpack u f (p.fold (fun _ ns => ns.foldl max 0 + 1)) p

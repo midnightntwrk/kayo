@@ -1,11 +1,12 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KoreModule, KorePattern, KoreSentence, KoreSort};
 import signature::{bare, has, has_attr, scope_sentences, simplification_attr};
-import theory::{Theory, direct_children, reading, stated_body};
+import theory::{Prio, Rule, Theory, direct_children, reading, stated_body};
+import eval::{evaluate};
 import refute::{refute};
 import refute_hooks::{hook_clash};
 import refute_ground::{BRIEF, ground_clash, unbounded};
 import conditional::{refine_end};
-import values::{has_kore_sort};
+import values::{has_kore_sort, sorts_below};
 
 const T836: Str = "kk:t836-written-facts-no-denotation";
 
@@ -41,13 +42,6 @@ fn axiom_bodies(ss: List<KoreSentence>) -> List<KorePattern> {
     })
 }
 
-partial fn negates_twice(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::Not(_, KorePattern::Not(_, _)) => true,
-        _ => List::fold(direct_children(p), false, |acc, x| acc || negates_twice(x)),
-    }
-}
-
 partial fn argument_sorts(p: KorePattern) -> List<KoreSort> {
     match p {
         KorePattern::Exists(_, KoreElemVar::ElemVar(_, s), x) => List::concat([s], argument_sorts(x)),
@@ -73,28 +67,6 @@ partial fn groundless(covers: List<(KoreSort, List<List<KoreSort>>)>, waiting: L
     } else {
         groundless(covers, stuck)
     }
-}
-
-fn units_of(ss: List<KoreSentence>) -> List<Str> {
-    List::filter_map(ss, |s| match s {
-        KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), [], _, attrs) => if List::fold(attrs, false, |acc, a| acc || match a {
-            KoreApp::App("hook", _, [KorePattern::StrLit(k)]) => k == "SET.unit" || k == "\"SET.unit\"",
-            _ => false,
-        }) {
-            Option::Some(f)
-        } else {
-            Option::None
-        },
-        _ => Option::None,
-    })
-}
-
-fn sole_member_sets(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
-    let units = units_of(ss);
-    List::fold(covers_of(bodies), false, |acc, (_, gens)| acc || gens == [[]]) && List::fold(bodies, false, |acc, b| acc || match b {
-        KorePattern::Not(_, KorePattern::And(_, [KorePattern::App(KoreApp::App(_, _, [])), KorePattern::App(KoreApp::App(u, _, []))])) => has(units, u),
-        _ => false,
-    })
 }
 
 fn unread_generator(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
@@ -149,8 +121,49 @@ fn hook_valued(ss: List<KoreSentence>, bodies: List<KorePattern>) -> List<Str> {
     })
 }
 
+fn empty_cast_pairs(ss: List<KoreSentence>, bodies: List<KorePattern>) -> List<(KoreSort, KoreSort)> {
+    let coverers = List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(m, []), [a, b], r, attrs) => if a == r && b == r && bare(attrs, "function") && bare(attrs, "total") && bare(attrs, "idem") {
+            Option::Some(m)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    });
+    if coverers == [] {
+        []
+    } else {
+        List::filter_map(bodies, |b| match b {
+            KorePattern::Not(_, KorePattern::And(_, [x, y])) => match (x, y) {
+                (KorePattern::App(KoreApp::App("inj", [lo, hi], [KorePattern::ElemVar(_)])), KorePattern::App(KoreApp::App(f, [], [KorePattern::ElemVar(v), KorePattern::ElemVar(w)]))) => if v != w && has(coverers, f) {
+                    Option::Some((lo, hi))
+                } else {
+                    Option::None
+                },
+                (KorePattern::App(KoreApp::App(f, [], [KorePattern::ElemVar(v), KorePattern::ElemVar(w)])), KorePattern::App(KoreApp::App("inj", [lo, hi], [KorePattern::ElemVar(_)]))) => if v != w && has(coverers, f) {
+                    Option::Some((lo, hi))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            },
+            _ => Option::None,
+        })
+    }
+}
+
+partial fn empty_start_cast(th: Theory, pairs: List<(KoreSort, KoreSort)>, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, fs, xs)) => (f == "inj" && match fs {
+            [a, c] => List::fold(pairs, false, |acc, (lo, hi)| acc || (lo == a && has_kore_sort(sorts_below(th, c), hi))),
+            _ => false,
+        }) || List::fold(xs, false, |acc, x| acc || empty_start_cast(th, pairs, x)),
+        _ => false,
+    }
+}
+
 fn covering_values(ss: List<KoreSentence>, bodies: List<KorePattern>) -> Bool {
-    List::fold(ss, false, |acc, s| acc || match s {
+    empty_cast_pairs(ss, bodies) == [] && List::fold(ss, false, |acc, s| acc || match s {
         KoreSentence::SymbolDecl(KoreHead::Head(m, []), [_, _], _, attrs) => bare(attrs, "function") && bare(attrs, "total") && bare(attrs, "idem") && List::fold(bodies, false, |hit, b| hit || match b {
             KorePattern::Not(_, KorePattern::And(_, xs)) => List::fold(xs, false, |on, x| on || match x {
                 KorePattern::App(KoreApp::App(f, _, [KorePattern::ElemVar(v), KorePattern::ElemVar(w)])) => f == m && v != w,
@@ -170,10 +183,8 @@ pub fn told(ss: List<KoreSentence>, e: KoreEnd) -> KoreEnd {
                 KoreEnd::Unsupported("nojunk-bears")
             } else if List::fold(ps, false, |acc, p| acc || conditioned(p)) {
                 let covers = covers_of(bodies);
-                if groundless(covers, List::map(covers, |(s, _)| s)) != [] || sole_member_sets(ss, bodies) {
+                if groundless(covers, List::map(covers, |(s, _)| s)) != [] {
                     KoreEnd::Unsupported("nojunk-bears")
-                } else if List::fold(bodies, false, |acc, b| acc || negates_twice(b)) {
-                    KoreEnd::Unsupported("unread-premise")
                 } else {
                     e
                 }
@@ -212,7 +223,14 @@ pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> 
                     ids
                 }))),
                 Option::None => match ground_clash(th, ss, start) {
-                    [] => Option::None,
+                    [] => {
+                        let pairs = empty_cast_pairs(ss, axiom_bodies(ss));
+                        if pairs != [] && empty_start_cast(th, pairs, start) {
+                            Option::Some(KoreEnd::Finals([]))
+                        } else {
+                            Option::None
+                        }
+                    },
                     ids => Option::Some(KoreEnd::NoModel(ids)),
                 },
                 other => other,
@@ -221,8 +239,75 @@ pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> 
     }
 }
 
+fn rules_with_t409(rules: List<Rule>, n: Int) -> List<Rule> {
+    List::map(rules, |r| match r {
+        Rule::Rule(Prio::Unknown("kk:t409-priority-not-numeral"), l, cs, x, ps, w) => Rule::Rule(Prio::Known(n), l, cs, x, ps, w),
+        _ => r,
+    })
+}
+
+fn settle_t409_only(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
+    if out == KoreEnd::Open(["kk:t409-priority-not-numeral"]) {
+        let th_low = new Theory { ..th, rules: rules_with_t409(th.rules, 0 - 1) };
+        let th_mid = new Theory { ..th, rules: rules_with_t409(th.rules, 50) };
+        match (evaluate(th_low, start), evaluate(th_mid, start)) {
+            (KoreEnd::Finals(a), KoreEnd::Finals(b)) => if a == b {
+                KoreEnd::Finals(a)
+            } else {
+                out
+            },
+            _ => out,
+        }
+    } else {
+        out
+    }
+}
+
+fn settle_t03_classes(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
+    let t03_open = match out {
+        KoreEnd::Open(ids) => has(ids, "kk:t03-applied-rule-blocks") && List::fold(ids, true, |acc, id| acc && (id == "kk:t03-applied-rule-blocks" || id == "kk:t409-priority-not-numeral")),
+        _ => false,
+    };
+    if t03_open && !Map::contains(th.readings, "rule-blocks-with-undefined-result") {
+        let th_on = new Theory { ..th, readings: Map::insert(th.readings, "rule-blocks-with-undefined-result", "applied-blocks") };
+        let th_off = new Theory { ..th, readings: Map::insert(th.readings, "rule-blocks-with-undefined-result", "undefined-rhs-does-not-block") };
+        let on = settle_t409_only(th_on, start, evaluate(th_on, start));
+        let off = settle_t409_only(th_off, start, evaluate(th_off, start));
+        match (on, off) {
+            (KoreEnd::Finals(a), KoreEnd::Finals(b)) => if a == b {
+                KoreEnd::Finals(a)
+            } else {
+                out
+            },
+            _ => out,
+        }
+    } else {
+        out
+    }
+}
+
+fn settle_t409_classes(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
+    let base = settle_t03_classes(th, start, out);
+    if base == KoreEnd::Open(["kk:t409-priority-not-numeral"]) {
+        let th_low = new Theory { ..th, rules: rules_with_t409(th.rules, 0 - 1) };
+        let th_mid = new Theory { ..th, rules: rules_with_t409(th.rules, 50) };
+        let low = settle_t03_classes(th_low, start, evaluate(th_low, start));
+        let mid = settle_t03_classes(th_mid, start, evaluate(th_mid, start));
+        match (low, mid) {
+            (KoreEnd::Finals(a), KoreEnd::Finals(b)) => if a == b {
+                KoreEnd::Finals(a)
+            } else {
+                base
+            },
+            _ => base,
+        }
+    } else {
+        base
+    }
+}
+
 pub fn after_search(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
-    let out = refine_end(th, start, e);
+    let out = settle_t409_classes(th, start, refine_end(th, start, e));
     if !th.explicit || th.unit_ctors == [] || reading(th, "constructor-attribute-meaning") != Option::None {
         out
     } else {

@@ -12,8 +12,7 @@
 //!   [`RECEIPT_STATUS`].
 //!
 //! A chain gate's refinement chain (`[[stage]]`, `[[sidecar]]`, `[[premise]]`) is read from
-//! `kayo-chain.toml` next to the configuration, or else from the single TOML fence of its
-//! `README.md` that declares chain tables.
+//! `kayo-chain.toml` next to the configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,12 +21,13 @@ use std::time::Duration;
 
 use kayo_dsl::lang::backend::lean::audit::{
     ChainGateExports, KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
-    compute_six_tuple, export_chain_gate_digests, lake_tree_digests, sandbox_required,
-    verify_refine_challenge,
+    RefineVerdict, compute_six_tuple, export_chain_gate_digests, lake_tree_digests,
+    sandbox_required, verify_refine_challenge,
 };
 use kayo_dsl::lang::backend::lean::v2::V2Manifest;
 use kayo_dsl::lang::backend::lean::{ExportIndex, compute_export_digests};
 use kayo_dsl::lang::cache::FrozenSixTuple;
+use kayo_lang_verify::lang::funnel_v2::PackageSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -241,6 +241,12 @@ pub struct ComparatorRun {
     /// Sidecar premise statuses reported by the trusted harness (v2 package gates).
     #[serde(skip)]
     pub harness_premises: BTreeMap<String, PremiseStatus>,
+    /// Verified harness verdict retained for single-pass `Q7` checks.
+    #[serde(skip)]
+    pub harness_verdict: Option<RefineVerdict>,
+    /// Package snapshot captured before/verified unchanged after `verify_refine_challenge`.
+    #[serde(skip)]
+    pub harness_snapshot: Option<PackageSnapshot>,
     /// Gate directory.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -334,61 +340,15 @@ fn string_list(v: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-const CHAIN_TABLES: [&str; 3] = ["[[stage]]", "[[sidecar]]", "[[premise]]"];
-
-/// TOML fences of `readme`: the lines between a line reading exactly `` ```toml `` and the
-/// next fence line.
-fn toml_fences(readme: &str) -> Vec<String> {
-    let mut fences = Vec::new();
-    let mut current: Option<String> = None;
-    for line in readme.lines() {
-        let trimmed = line.trim();
-        match &mut current {
-            Some(body) => {
-                if trimmed.starts_with("```") {
-                    fences.extend(current.take());
-                } else {
-                    body.push_str(line);
-                    body.push('\n');
-                }
-            }
-            None if trimmed == "```toml" => current = Some(String::new()),
-            None => {}
-        }
-    }
-    fences
-}
-
-/// Reads the chain description next to a gate configuration.
 fn read_chain(dir: &Path) -> Result<ChainSpec, CliError> {
-    let explicit = dir.join("kayo-chain.toml");
-    if explicit.is_file() {
-        let text = fs::read_to_string(&explicit)?;
-        let chain: ChainSpec =
-            toml::from_str(&text).map_err(|e| other(format!("kayo-chain.toml: {e}")))?;
-        return chain.normalize("kayo-chain.toml");
-    }
-    let Ok(readme) = fs::read_to_string(dir.join("README.md")) else {
-        return Ok(ChainSpec::default());
+    let text = match fs::read_to_string(dir.join("kayo-chain.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ChainSpec::default()),
+        Err(e) => return Err(e.into()),
     };
-    let chains: Vec<String> = toml_fences(&readme)
-        .into_iter()
-        .filter(|f| {
-            f.lines()
-                .any(|l| CHAIN_TABLES.contains(&l.trim()))
-        })
-        .collect();
-    match chains.as_slice() {
-        [] => Ok(ChainSpec::default()),
-        [one] => {
-            let chain: ChainSpec = toml::from_str(one)
-                .map_err(|e| other(format!("README.md chain TOML: {e}")))?;
-            chain.normalize("README.md chain TOML")
-        }
-        _ => Err(other(
-            "README.md has several TOML fences declaring chain tables; move the chain to kayo-chain.toml",
-        )),
-    }
+    let chain: ChainSpec =
+        toml::from_str(&text).map_err(|e| other(format!("kayo-chain.toml: {e}")))?;
+    chain.normalize("kayo-chain.toml")
 }
 
 fn lake(dir: &Path) -> kayo_process::ProcessSpec {
@@ -468,6 +428,8 @@ fn empty_run(
         six: None,
         manifest: None,
         harness_premises: BTreeMap::new(),
+        harness_verdict: None,
+        harness_snapshot: None,
         dir: dir.to_path_buf(),
     })
 }
@@ -500,19 +462,51 @@ fn run_v2_gate(
     run.solution_module.clone_from(&manifest.solution_module);
     run.theorem_names.clone_from(&manifest.theorems);
     run.permitted_axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+    let before = PackageSnapshot::capture(dir).ok();
     match verify_refine_challenge(dir, paranoid, None) {
         Ok(v) => {
-            run.judgement.clone_from(&v.summary.judgement);
-            run.sandboxed = v.summary.sandboxed;
-            for k in &v.summary.kernels {
-                run.kernels.insert(k.clone(), "success".to_owned());
+            let unchanged = before.as_ref().and_then(|snap| {
+                let after = PackageSnapshot::capture(dir).ok()?;
+                if let Some(changed) = snap.changed_files(&after).first() {
+                    Some(Err(changed.path.clone()))
+                } else {
+                    Some(Ok(after))
+                }
+            });
+            match unchanged {
+                Some(Err(path)) => run.problems.push(format!(
+                    "trusted harness: `{path}` changed while the trusted harness judged the package"
+                )),
+                Some(Ok(after)) => {
+                    run.judgement.clone_from(&v.summary.judgement);
+                    run.sandboxed = v.summary.sandboxed;
+                    for k in &v.summary.kernels {
+                        run.kernels.insert(k.clone(), "success".to_owned());
+                    }
+                    for phase in MANDATORY_PHASES {
+                        run.phases.insert(phase.to_owned(), "success".to_owned());
+                    }
+                    run.six_tuple = Some(SixView::from(&v.six));
+                    run.six = Some(v.six);
+                    run.harness_premises.clone_from(&v.premises);
+                    run.harness_verdict = Some(v);
+                    run.harness_snapshot = Some(after);
+                }
+                None => {
+                    run.judgement.clone_from(&v.summary.judgement);
+                    run.sandboxed = v.summary.sandboxed;
+                    for k in &v.summary.kernels {
+                        run.kernels.insert(k.clone(), "success".to_owned());
+                    }
+                    for phase in MANDATORY_PHASES {
+                        run.phases.insert(phase.to_owned(), "success".to_owned());
+                    }
+                    run.six_tuple = Some(SixView::from(&v.six));
+                    run.six = Some(v.six);
+                    run.harness_premises.clone_from(&v.premises);
+                    run.harness_verdict = Some(v);
+                }
             }
-            for phase in MANDATORY_PHASES {
-                run.phases.insert(phase.to_owned(), "success".to_owned());
-            }
-            run.six_tuple = Some(SixView::from(&v.six));
-            run.six = Some(v.six);
-            run.harness_premises = v.premises;
         }
         Err(e) => run
             .problems
@@ -1323,11 +1317,11 @@ mod tests {
     }
 
     #[test]
-    fn readme_with_unrelated_and_chain_fences_reads_only_the_chain() {
+    fn explicit_chain_sorts_stages() {
         let tmp = tempfile::tempdir().expect("tmp");
         fs::write(
-            tmp.path().join("README.md"),
-            "```toml\n[package]\nname = \"x\"\n```\n\n```toml\n[[stage]]\nid = 1\nroot = \"B\"\n\n[[stage]]\nid = 0\nroot = \"A\"\n```\n",
+            tmp.path().join("kayo-chain.toml"),
+            "[[stage]]\nid = 1\nroot = \"B\"\n\n[[stage]]\nid = 0\nroot = \"A\"\n",
         )
         .expect("write");
         let chain = read_chain(tmp.path()).expect("chain");
@@ -1338,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    fn chain_typos_and_ambiguous_fences_are_rejected() {
+    fn chain_typos_are_rejected_and_readme_is_ignored() {
         let tmp = tempfile::tempdir().expect("tmp");
         fs::write(
             tmp.path().join("kayo-chain.toml"),
@@ -1352,7 +1346,7 @@ mod tests {
             "```toml\n[[stage]]\nid = 0\nroot = \"A\"\n```\n```toml\n[[premise]]\nname = \"P\"\n```\n",
         )
         .expect("write");
-        assert!(read_chain(tmp.path()).is_err(), "two chain fences must fail");
+        assert!(read_chain(tmp.path()).expect("no chain").stage.is_empty());
     }
 
     #[test]

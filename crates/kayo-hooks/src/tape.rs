@@ -46,8 +46,8 @@ use thiserror::Error;
 use crate::guest::{ComponentVal, EntryIndex, canonicalize_nan32, canonicalize_nan64};
 use crate::{HookError, HookPurity};
 
-/// BLAKE3 derive-key context of the streaming tape digest (`ArtifactKind` 20, format 1).
-pub const TAPE_STREAM_CONTEXT: &str = "kayo/v2/HookTape/1";
+/// BLAKE3 derive-key context of the streaming tape digest (`ArtifactKind` 20, format 2).
+pub const TAPE_STREAM_CONTEXT: &str = "kayo/v2/HookTape/2";
 /// BLAKE3 derive-key context of [`hash_args`].
 pub const TAPE_ARGS_CONTEXT: &str = "kayo/v2/HookTape/1/args";
 /// BLAKE3 derive-key context of [`hash_ret`].
@@ -106,7 +106,7 @@ impl TapeMode {
 }
 
 /// Encoded byte length of one [`TapeEntry`].
-pub const TAPE_ENTRY_LEN: usize = 4 + 32 + 32 + 8;
+pub const TAPE_ENTRY_LEN: usize = 4 + 32 + 32;
 
 /// Hash record of one pure hook call with a deterministic outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,19 +117,19 @@ pub struct TapeEntry {
     pub args_hash: [u8; 32],
     /// [`hash_ret`] of the canonical result encoding.
     pub ret_hash: [u8; 32],
-    /// Fuel consumed by the call.
+    /// Fuel consumed by the call (observational metadata; excluded from [`Self::to_le_bytes`] and
+    /// the streaming tape digest).
     pub fuel_used: u64,
 }
 
 impl TapeEntry {
-    /// Returns the deterministic little-endian encoding `fn_id || args_hash || ret_hash || fuel_used`.
+    /// Returns the deterministic little-endian encoding `fn_id || args_hash || ret_hash`.
     #[must_use]
     pub fn to_le_bytes(&self) -> [u8; TAPE_ENTRY_LEN] {
         let mut out = [0_u8; TAPE_ENTRY_LEN];
         out[..4].copy_from_slice(&self.fn_id.to_le_bytes());
         out[4..36].copy_from_slice(&self.args_hash);
         out[36..68].copy_from_slice(&self.ret_hash);
-        out[68..].copy_from_slice(&self.fuel_used.to_le_bytes());
         out
     }
 
@@ -1371,13 +1371,60 @@ impl SharedHookTape {
     /// Creates a slot that answers calls from `cassette` instead of running the guest.
     #[must_use]
     pub fn replaying(cassette: HookCassette) -> Self {
+        Self::replaying_at(cassette, 0)
+    }
+
+    /// Creates a slot that answers calls from `cassette` starting at call index `cursor`
+    /// (clamped to `cassette.calls.len()`).
+    #[must_use]
+    pub fn replaying_at(cassette: HookCassette, cursor: usize) -> Self {
+        let next = cursor.min(cassette.calls.len());
         Self {
             slot: TapeSlot::Replaying(Box::new(Mutex::new(TapeReplay {
                 cassette,
-                next: 0,
+                next,
                 mismatch: None,
             }))),
         }
+    }
+
+    /// Returns the current cassette call cursor: the next call index when replaying, the number of
+    /// recorded cassette calls when recording in [`TapeMode::FullCassette`], or `None` otherwise.
+    #[must_use]
+    pub fn cursor(&self) -> Option<usize> {
+        match &self.slot {
+            TapeSlot::Untaped => None,
+            TapeSlot::Recording(cell) => cell
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .cassette
+                .as_ref()
+                .map(|c| c.calls.len()),
+            TapeSlot::Replaying(cell) => {
+                Some(cell.lock().unwrap_or_else(PoisonError::into_inner).next)
+            }
+        }
+    }
+
+    /// Repositions the replay cursor to `cursor` and clears any recorded replay mismatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this slot is not in replay mode or if `cursor` exceeds the cassette
+    /// length.
+    pub fn seek_replay(&self, cursor: usize) -> Result<(), String> {
+        self.with_replay(|replay| {
+            if cursor > replay.cassette.calls.len() {
+                return Err(format!(
+                    "cannot seek hook tape to cursor {cursor}: cassette has {} calls",
+                    replay.cassette.calls.len()
+                ));
+            }
+            replay.next = cursor;
+            replay.mismatch = None;
+            Ok(())
+        })
+        .unwrap_or_else(|| Err("cannot seek hook tape: slot is not in replay mode".to_owned()))
     }
 
     /// Returns whether calls are being recorded.
@@ -1560,11 +1607,118 @@ mod tests {
             fuel_used: 0x0A0B_0C0D_0E0F_1011,
         };
         let bytes = entry.to_le_bytes();
+        assert_eq!(TAPE_ENTRY_LEN, 68);
         assert_eq!(bytes.len(), TAPE_ENTRY_LEN);
         assert_eq!(&bytes[..4], &[0x04, 0x03, 0x02, 0x01]);
         assert_eq!(&bytes[4..36], &[0xAA; 32]);
         assert_eq!(&bytes[36..68], &[0xBB; 32]);
-        assert_eq!(&bytes[68..], &0x0A0B_0C0D_0E0F_1011_u64.to_le_bytes());
+    }
+
+    #[test]
+    fn fuel_used_is_excluded_from_stream_digest_and_replay() {
+        assert_eq!(super::TAPE_STREAM_CONTEXT, "kayo/v2/HookTape/2");
+        let base_entries = workload(64, 16);
+        let varied_fuel_entries: Vec<TapeEntry> = base_entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| TapeEntry {
+                fuel_used: e.fuel_used.wrapping_add(1_000_000 + i as u64 * 97),
+                ..*e
+            })
+            .collect();
+
+        for (a, b) in base_entries.iter().zip(&varied_fuel_entries) {
+            assert_ne!(a.fuel_used, b.fuel_used);
+            assert_eq!(a.to_le_bytes(), b.to_le_bytes());
+        }
+
+        for mode in [
+            TapeMode::RingStream { capacity: 16 },
+            TapeMode::DedupTable,
+            TapeMode::FullCassette,
+        ] {
+            let rec_a = record_all(mode, &base_entries);
+            let rec_b = record_all(mode, &varied_fuel_entries);
+            assert_eq!(rec_a.stream_digest(), rec_b.stream_digest(), "{mode:?}");
+            assert_eq!(rec_b.snapshot().validate(), Ok(()));
+        }
+
+        let cassette = mixed_cassette();
+        let mut varied_cassette = cassette.clone();
+        for (i, c) in varied_cassette.calls.iter_mut().enumerate() {
+            c.fuel_used = c.fuel_used.wrapping_add(42_000 + i as u64);
+        }
+        let decoded = HookCassette::decode(&varied_cassette.encode()).expect("valid cassette");
+        assert_eq!(decoded, varied_cassette);
+
+        let replay = SharedHookTape::replaying(decoded);
+        for orig in &cassette.calls {
+            assert_eq!(
+                replay.replay_next(orig.module_digest, &orig.op, &orig.args),
+                Some(Ok(orig.outcome.clone()))
+            );
+        }
+        assert_eq!(replay.finish_replay(), Ok(()));
+    }
+
+    #[test]
+    fn shared_hook_tape_cursor_replaying_at_and_seek_replay() {
+        let untaped = SharedHookTape::new(TapeMode::Untaped);
+        assert_eq!(untaped.cursor(), None);
+        assert!(untaped.seek_replay(0).is_err());
+
+        let ring = SharedHookTape::new(TapeMode::RingStream { capacity: 8 });
+        assert_eq!(ring.cursor(), None);
+        assert!(ring.seek_replay(0).is_err());
+
+        let cassette = mixed_cassette();
+        let full = SharedHookTape::new(TapeMode::FullCassette);
+        assert_eq!(full.cursor(), Some(0));
+        for (i, c) in cassette.calls.iter().enumerate() {
+            full.record_call(c.clone()).expect("record");
+            assert_eq!(full.cursor(), Some(i + 1));
+        }
+        assert!(full.seek_replay(0).is_err());
+        let _ = full.take_snapshot();
+        assert_eq!(full.cursor(), Some(0));
+
+        let mid = SharedHookTape::replaying_at(cassette.clone(), 2);
+        assert_eq!(mid.cursor(), Some(2));
+        for (offset, expected) in cassette.calls[2..].iter().enumerate() {
+            assert_eq!(
+                mid.replay_next(expected.module_digest, &expected.op, &expected.args),
+                Some(Ok(expected.outcome.clone()))
+            );
+            assert_eq!(mid.cursor(), Some(2 + offset + 1));
+        }
+        assert_eq!(mid.finish_replay(), Ok(()));
+
+        // Out-of-bounds cursor in replaying_at clamps to cassette length.
+        let clamped = SharedHookTape::replaying_at(cassette.clone(), 999);
+        assert_eq!(clamped.cursor(), Some(cassette.calls.len()));
+        assert_eq!(clamped.finish_replay(), Ok(()));
+
+        // Out-of-bounds seek_replay fails without mutating cursor.
+        assert!(mid.seek_replay(cassette.calls.len() + 1).is_err());
+        assert_eq!(mid.cursor(), Some(cassette.calls.len()));
+
+        // Seeking backward repositions replay and clears a prior mismatch.
+        let _ = mid.replay_next([0xD1; 32], &export("div"), &[ComponentVal::U32(99)]);
+        assert!(mid.replay_mismatch().is_some());
+        mid.seek_replay(1).expect("seek to call 1");
+        assert_eq!(mid.cursor(), Some(1));
+        assert_eq!(mid.replay_mismatch(), None);
+        let second = &cassette.calls[1];
+        assert_eq!(
+            mid.replay_next(second.module_digest, &second.op, &second.args),
+            Some(Ok(second.outcome.clone()))
+        );
+        assert_eq!(mid.cursor(), Some(2));
+
+        // Seeking to cassette.calls.len() positions cleanly at end-of-tape.
+        mid.seek_replay(cassette.calls.len()).expect("seek to end");
+        assert_eq!(mid.cursor(), Some(cassette.calls.len()));
+        assert_eq!(mid.finish_replay(), Ok(()));
     }
 
     #[test]

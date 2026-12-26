@@ -1,26 +1,22 @@
-//! `kayo revoke`: permanently revoke a v2 certificate or verdict.
+//! `kayo revoke`: permanently revoke a v2 certificate or verdict in the transparency log.
 //!
-//! The revocation is written to `<crdt-dir>/revocations/<blake3>.toml` and appended to the
-//! transparency log (after merging the CRDT directory's revocations into it; unsigned
-//! `signoffs/*.toml` files are never merged) under the same exclusive lock as `kayo sign-off`.
-//! The log is opened anchored to `<crdt-dir>/checkpoint.toml` when it exists, and the checkpoint
-//! is then advanced to the new log head, so a later sign-off of the certificate, or of any
-//! certificate of a revoked verdict, fails closed even if the CRDT file is deleted or `--log`
-//! names a fresh log.
+//! Appends the revocation to `--log` under the same exclusive lock as `kayo sign-off` and
+//! advances the sibling `checkpoint.toml` monotonically.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use kayo_cas_core::ContentDigest;
-use kayo_cas_core::v2::{
+use kayo_lang_verify::lang::v2_store::{
     LogEvent, RevocationRecord, RevocationScope, TransparencyLog, V2Error, parse_blake3_digest,
-    read_crdt_dir, write_revocation_crdt_toml,
 };
 use serde::Serialize;
 
 use crate::CliError;
-use crate::tlog_cmd::{WriteLock, advance_checkpoint, log_err, log_path, log_pins, open_log};
+use crate::tlog_cmd::{
+    WriteLock, advance_checkpoint, log_err, log_pins, open_log, resolve_log_file,
+};
 
 /// What a digest names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -39,12 +35,9 @@ pub enum ScopeArg {
 pub struct RevokeArgs {
     /// `EdgeCert` or verdict digest (`blake3:<hex>` or `<hex>`).
     pub digest: String,
-    /// Git/jj CRDT directory receiving `revocations/<blake3>.toml`.
+    /// Transparency log file (or directory containing `transparency-log.ndjson`).
     #[arg(long)]
-    pub crdt_dir: PathBuf,
-    /// Transparency log (default `<crdt-dir>/transparency-log.ndjson`).
-    #[arg(long)]
-    pub log: Option<PathBuf>,
+    pub log: PathBuf,
     /// Revocation reason.
     #[arg(long)]
     pub reason: String,
@@ -68,8 +61,9 @@ pub struct RevokedView {
     pub digest: String,
     /// Revocation record digest.
     pub record: String,
-    /// CRDT file.
-    pub path: PathBuf,
+    /// Transparency-log sequence number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_seq: Option<u64>,
 }
 
 /// `kayo revoke` report.
@@ -89,7 +83,10 @@ fn parse_digest(text: &str) -> Result<ContentDigest, CliError> {
 }
 
 /// Verdicts of certificate `digest` and whether `digest` is a known verdict, from the log.
-fn lookup(log: &TransparencyLog, digest: &ContentDigest) -> Result<(Vec<ContentDigest>, bool), CliError> {
+fn lookup(
+    log: &TransparencyLog,
+    digest: &ContentDigest,
+) -> Result<(Vec<ContentDigest>, bool), CliError> {
     let mut verdicts = Vec::new();
     let mut is_verdict = false;
     for entry in log.entries().map_err(|e| log_err(&e))? {
@@ -134,21 +131,17 @@ fn scopes(
     }
 }
 
-/// Writes and logs the revocations.
+/// Logs the revocations and advances the checkpoint anchor.
 ///
 /// # Errors
 /// Returns [`CliError`] for a malformed digest, an unknown digest with `--scope auto`, or a
-/// CRDT or transparency-log failure.
+/// transparency-log failure.
 pub fn build(args: &RevokeArgs) -> Result<RevokeReport, CliError> {
     let digest = parse_digest(&args.digest)?;
     let superseded_by = args.superseded_by.as_deref().map(parse_digest).transpose()?;
-    let path = log_path(&args.crdt_dir, args.log.as_deref());
-    let _lock = WriteLock::acquire(&path)?;
-    let log = open_log(&path, &log_pins(&args.crdt_dir, None)?)?;
-    let snapshot = read_crdt_dir(&args.crdt_dir)
-        .map_err(|e| CliError::PolicyViolation(format!("CRDT directory: {e}")))?;
-    log.merge_revocations_crdt(&snapshot)
-        .map_err(|e| log_err(&e))?;
+    let log_file = resolve_log_file(&args.log);
+    let _lock = WriteLock::acquire(&log_file)?;
+    let log = open_log(&log_file, &log_pins(&log_file, None)?)?;
     let mut revoked = Vec::new();
     for scope in scopes(&log, digest, args.scope)? {
         let record = RevocationRecord {
@@ -157,26 +150,31 @@ pub fn build(args: &RevokeArgs) -> Result<RevokeReport, CliError> {
             reason: args.reason.clone(),
             superseded_by,
         };
-        let file = write_revocation_crdt_toml(&args.crdt_dir, &record)
-            .map_err(|e| CliError::PolicyViolation(format!("CRDT revocation: {e}")))?;
-        match log.append(LogEvent::Revocation(record.clone())) {
-            Ok(_) | Err(V2Error::Duplicate(_)) => {}
+        let record_digest = record.digest();
+        let log_seq = match log.append(LogEvent::Revocation(record)) {
+            Ok(entry) => Some(entry.seq),
+            Err(V2Error::Duplicate(_)) => log
+                .entries()
+                .map_err(|e| log_err(&e))?
+                .into_iter()
+                .find(|e| e.event.record_digest() == Some(record_digest))
+                .map(|e| e.seq),
             Err(e) => return Err(log_err(&e)),
-        }
+        };
         revoked.push(RevokedView {
             scope: match scope {
                 RevocationScope::Cert(_) => "cert",
                 RevocationScope::Verdict(_) => "verdict",
             },
             digest: format!("blake3:{}", scope.digest()),
-            record: format!("blake3:{}", record.digest()),
-            path: file,
+            record: format!("blake3:{record_digest}"),
+            log_seq,
         });
     }
     Ok(RevokeReport {
         schema: "kayo-v2-revoke",
         revoked,
-        checkpoint: advance_checkpoint(&args.crdt_dir, &log)?,
+        checkpoint: advance_checkpoint(&log_file, &log)?,
     })
 }
 

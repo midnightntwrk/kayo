@@ -120,6 +120,15 @@ structure StepNonInterferent {ω : Type v}
 namespace StepNonInterferent
 variable {ω : Type v} {Obs : σ → ω} {EqPub : σ → σ → Prop}
 
+theorem of_forward
+    (step : ∀ {a b x}, Obs a = Obs b → R a x → ∃ y, R b y ∧ Obs x = Obs y) :
+    StepNonInterferent R Obs (fun a b => Obs a = Obs b) where
+  obs_eq h := h
+  forward := step
+  backward h p := by
+    obtain ⟨x, q, eq⟩ := step h.symm p
+    exact ⟨x, q, eq.symm⟩
+
 theorem terminal_iff (sim : StepNonInterferent R Obs EqPub) (ab : EqPub a b) :
     Terminal R a ↔ Terminal R b := by
   constructor
@@ -271,6 +280,48 @@ def kayoRunLoopFrom {Rec Cfg Ev : Type}
       | Option.some (nxt, ev) =>
         kayoRunLoopFrom toCfg mkRec autoExec handler n (mkRec nxt ev) (last :: acc)
       | Option.none => .ok (acc.reverse ++ [last])
+
+def kayoRunLoopFromFast {Rec Cfg Ev : Type}
+    (toCfg : Rec → Cfg)
+    (mkRec : Cfg → Option Ev → Rec)
+    (autoExec handler : Cfg → Outcome (Option (Cfg × Option Ev)))
+    : Nat → Rec → List Rec → Outcome (List Rec)
+  | 0, _, _ => .timeout
+  | n + 1, last, acc =>
+    let cur := toCfg last
+    match autoExec cur with
+    | .ok (some (nxt, ev)) =>
+      kayoRunLoopFromFast toCfg mkRec autoExec handler n (mkRec nxt ev) (last :: acc)
+    | .ok none =>
+      match handler cur with
+      | .ok (some (nxt, ev)) =>
+        kayoRunLoopFromFast toCfg mkRec autoExec handler n (mkRec nxt ev) (last :: acc)
+      | .ok none => .ok (acc.reverseAux [last])
+      | .refused code => .refused code
+      | .timeout => .timeout
+    | .refused code => .refused code
+    | .timeout => .timeout
+
+@[csimp] theorem kayoRunLoopFrom_eq_fast : @kayoRunLoopFrom = @kayoRunLoopFromFast := by
+  funext Rec Cfg Ev toCfg mkRec autoExec handler fuel last acc
+  induction fuel generalizing last acc with
+  | zero => rfl
+  | succ n ih =>
+    simp only [kayoRunLoopFrom, kayoRunLoopFromFast, Bind.bind]
+    cases autoExec (toCfg last) with
+    | refused code => rfl
+    | timeout => rfl
+    | ok next =>
+      cases next with
+      | some step => rcases step with ⟨cfg, ev⟩; exact ih _ _
+      | none =>
+        cases handler (toCfg last) with
+        | refused code => rfl
+        | timeout => rfl
+        | ok next =>
+          cases next with
+          | some step => rcases step with ⟨cfg, ev⟩; exact ih _ _
+          | none => simp [Outcome.bind, List.reverseAux_eq]
 
 /-- Entry of `kayoRunLoopFrom` on a trace given newest first. An empty trace is refused. -/
 def kayoRunLoopStart {Rec Cfg Ev : Type}

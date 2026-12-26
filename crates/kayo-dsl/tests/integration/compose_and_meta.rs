@@ -47,7 +47,7 @@ impl Package {
         let log = checked(
             &kayo_process::run(
                 &ProcessSpec::new(cli())
-                    .args(["lean", "audit"])
+                    .args(["prove", "lean", "audit"])
                     .arg(&self.0),
             )
             .expect("audit"),
@@ -75,7 +75,7 @@ impl Package {
         };
         let out = kayo_process::run(
             &ProcessSpec::new(cli())
-                .args(["lean", "meta"])
+                .args(["prove", "lean", "meta"])
                 .arg(file)
                 .args(["--machine", machine, "--kind", kind, "--out"])
                 .arg(&self.0)

@@ -2,9 +2,10 @@
 //! Unified `kayo:tool-provider@0.1` multi-backend (`CoreEval` / Native / Wasm) dispatch and
 //! descriptor discovery for `[tools]` effect handler machines.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kayo_budget::NormativeLimits;
 use kayo_lang_core::lang::core_ir::CoreProgram;
@@ -21,7 +22,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use super::native_runner::{NativeJsonOutcome, NativeJsonSession, supports_native_json_fn};
 
 #[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
+use kayo_lang_eval::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
 
 /// Execution sandbox backend policy for invoking a `[tools]` handler rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,7 +224,7 @@ fn extract_positional_args<'a>(
         JsonValue::Null if rule.params.is_empty() => Ok(&[]),
         other if rule.params.len() == 1 => Ok(std::slice::from_ref(other)),
         _ => Err(LangError::refusal(
-            "invalid-tool-args",
+            "invalid-tool-arg",
             Span::default(),
             format!(
                 "tool rule `{}::{}` expects a JSON array of {} positional argument(s)",
@@ -244,7 +245,7 @@ fn parse_tapes_object<'a>(
     };
     let Some(obj) = raw.as_object() else {
         return Err(LangError::refusal(
-            "invalid-tool-tapes",
+            "invalid-tool-tape",
             Span::default(),
             format!(
                 "tapes for tool handler `{}` must be a JSON object",
@@ -371,6 +372,99 @@ fn call_tool_rule_core_impl(
     })
 }
 
+const MAX_NATIVE_SESSION_CACHE_ENTRIES: usize = 32;
+
+type NativeSessionCacheKey = (String, String);
+
+struct BoundedLruCache<K, V> {
+    capacity: usize,
+    entries: Mutex<VecDeque<(K, V)>>,
+}
+
+impl<K: PartialEq, V: Clone> BoundedLruCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let mut guard = self.entries.lock().ok()?;
+        let pos = guard.iter().position(|(k, _)| k == key)?;
+        let entry = guard.remove(pos)?;
+        let value = entry.1.clone();
+        guard.push_back(entry);
+        drop(guard);
+        Some(value)
+    }
+
+    fn insert(&self, key: K, value: V) -> V {
+        let Ok(mut guard) = self.entries.lock() else {
+            return value;
+        };
+        if let Some(pos) = guard.iter().position(|(k, _)| *k == key)
+            && let Some(entry) = guard.remove(pos)
+        {
+            let existing = entry.1.clone();
+            guard.push_back(entry);
+            return existing;
+        }
+        while guard.len() >= self.capacity {
+            guard.pop_front();
+        }
+        guard.push_back((key, value.clone()));
+        value
+    }
+
+    fn get_or_try_insert_with<E>(
+        &self,
+        key: K,
+        build: impl FnOnce() -> Result<V, E>,
+    ) -> Result<V, E> {
+        if let Some(hit) = self.get(&key) {
+            return Ok(hit);
+        }
+        let value = build()?;
+        Ok(self.insert(key, value))
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.lock().map_or(0, |guard| guard.len())
+    }
+}
+
+static NATIVE_SESSION_CACHE: OnceLock<
+    BoundedLruCache<NativeSessionCacheKey, Arc<NativeJsonSession>>,
+> = OnceLock::new();
+
+fn native_session_cache() -> &'static BoundedLruCache<NativeSessionCacheKey, Arc<NativeJsonSession>> {
+    NATIVE_SESSION_CACHE.get_or_init(|| BoundedLruCache::new(MAX_NATIVE_SESSION_CACHE_ENTRIES))
+}
+
+fn native_session_cache_key(core: &CoreProgram, fn_name: &str) -> NativeSessionCacheKey {
+    (core.semantic_digest.clone(), fn_name.to_owned())
+}
+
+fn get_or_compile_native_session_in(
+    cache: &BoundedLruCache<NativeSessionCacheKey, Arc<NativeJsonSession>>,
+    core: &Arc<CoreProgram>,
+    fn_name: &str,
+) -> Result<Arc<NativeJsonSession>, LangError> {
+    let key = native_session_cache_key(core, fn_name);
+    cache.get_or_try_insert_with(key, || {
+        let target_core = target_core_for_fn(core, fn_name)?;
+        let session = NativeJsonSession::compile(&target_core).map_err(|detail| {
+            LangError::Backend {
+                backend: "native",
+                detail,
+            }
+        })?;
+        Ok(Arc::new(session))
+    })
+}
+
 fn call_tool_rule_native_impl(
     discovered: &DiscoveredToolHandler,
     rule: &ToolRuleInfo,
@@ -381,11 +475,11 @@ fn call_tool_rule_native_impl(
 ) -> Result<ToolCallOutcome, LangError> {
     refuse_stateless_tapes(&discovered.info, tapes_obj)?;
     let vals = json_args_to_vals(&discovered.core, &discovered.info, &rule.name, args_slice)?;
-    let target_core = target_core_for_fn(&discovered.core, fn_name)?;
-    let session = NativeJsonSession::compile(&target_core).map_err(|detail| LangError::Backend {
-        backend: "native",
-        detail,
-    })?;
+    let session = get_or_compile_native_session_in(
+        native_session_cache(),
+        &discovered.core,
+        fn_name,
+    )?;
     if !session.supports_fn(fn_name) {
         return Err(LangError::refusal(
             "tool-sandbox-refused",
@@ -1252,5 +1346,177 @@ pub machine InlineSpanTool : MixedRules {
             Some("tool-eval-incomplete"),
             "expected tool-eval-incomplete, got {err:?}"
         );
+    }
+
+    #[test]
+    fn bounded_lru_cache_hits_avoid_rebuild_isolates_keys_and_evicts_lru() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache: BoundedLruCache<NativeSessionCacheKey, Arc<usize>> = BoundedLruCache::new(2);
+        let builds = AtomicUsize::new(0);
+        let fetch = |digest: &str, fn_name: &str| {
+            cache
+                .get_or_try_insert_with((digest.to_owned(), fn_name.to_owned()), || {
+                    let id = builds.fetch_add(1, Ordering::Relaxed) + 1;
+                    Ok::<_, ()>(Arc::new(id))
+                })
+                .expect("build")
+        };
+
+        let a1 = fetch("digest_a", "fn_one");
+        let a1_hit = fetch("digest_a", "fn_one");
+        assert!(Arc::ptr_eq(&a1, &a1_hit), "cache hit must reuse existing Arc");
+        assert_eq!(builds.load(Ordering::Relaxed), 1);
+
+        let a2 = fetch("digest_a", "fn_two");
+        assert!(
+            !Arc::ptr_eq(&a1, &a2),
+            "distinct fn names on the same digest must not collide"
+        );
+        assert_eq!(builds.load(Ordering::Relaxed), 2);
+        assert_eq!(cache.len(), 2);
+
+        // Refresh ("digest_a", "fn_one") so ("digest_a", "fn_two") becomes LRU.
+        let a1_again = fetch("digest_a", "fn_one");
+        assert!(Arc::ptr_eq(&a1, &a1_again));
+        assert_eq!(builds.load(Ordering::Relaxed), 2);
+
+        // Inserting a distinct program digest with the same fn name evicts ("digest_a", "fn_two").
+        let b1 = fetch("digest_b", "fn_one");
+        assert!(
+            !Arc::ptr_eq(&a1, &b1),
+            "distinct program digests with the same fn name must not collide"
+        );
+        assert_eq!(cache.len(), 2);
+        assert_eq!(builds.load(Ordering::Relaxed), 3);
+
+        // ("digest_a", "fn_one") is still warm.
+        assert!(Arc::ptr_eq(&a1, &fetch("digest_a", "fn_one")));
+        assert_eq!(builds.load(Ordering::Relaxed), 3);
+
+        // ("digest_a", "fn_two") was evicted and must rebuild.
+        let a2_rebuilt = fetch("digest_a", "fn_two");
+        assert!(!Arc::ptr_eq(&a2, &a2_rebuilt));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(builds.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn native_session_cache_reuses_warm_sessions_isolates_programs_and_respects_bound() {
+        let spec_a = r"
+pub effect Calc {
+    fn compute(x: U64) -> U64;
+    fn double(x: U64) -> U64;
+}
+fn do_compute(x: U64) -> U64 { x + 1 }
+fn do_double(x: U64) -> U64 { x * 2 }
+pub machine CalcTool : Calc {
+    rule compute = do_compute;
+    rule double = do_double;
+}
+";
+        let spec_b = r"
+pub effect Calc {
+    fn compute(x: U64) -> U64;
+    fn double(x: U64) -> U64;
+}
+fn do_compute(x: U64) -> U64 { x + 100 }
+fn do_double(x: U64) -> U64 { x * 2 }
+pub machine CalcTool : Calc {
+    rule compute = do_compute;
+    rule double = do_double;
+}
+";
+        let core_a = Arc::new(crate::lang::elaborate_spec(spec_a).expect("elaborate spec_a"));
+        let core_b = Arc::new(crate::lang::elaborate_spec(spec_b).expect("elaborate spec_b"));
+        assert_ne!(
+            core_a.semantic_digest, core_b.semantic_digest,
+            "distinct tool programs must produce distinct semantic digests"
+        );
+
+        let fn_compute = kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name(
+            "CalcTool",
+            "compute",
+        );
+        let fn_double = kayo_lang_core::lang::tool_contract::synthesized_tool_fn_name(
+            "CalcTool",
+            "double",
+        );
+        let cache = BoundedLruCache::new(2);
+
+        let s_a1 = get_or_compile_native_session_in(&cache, &core_a, &fn_compute)
+            .expect("compile spec_a compute");
+        let s_a1_hit = get_or_compile_native_session_in(&cache, &core_a, &fn_compute)
+            .expect("cached spec_a compute");
+        assert!(
+            Arc::ptr_eq(&s_a1, &s_a1_hit),
+            "repeated native call must reuse cached NativeJsonSession"
+        );
+        assert_eq!(
+            s_a1.invoke_fn_json(
+                &fn_compute,
+                &[kayo_lang_core::lang::val::Val::Int(
+                    kayo_lang_core::lang::core_ir::IntWidth::U64,
+                    5,
+                )],
+                NormativeLimits::DEFAULT,
+            )
+            .expect("invoke spec_a compute"),
+            NativeJsonOutcome::Finished { value: json!(6) }
+        );
+
+        let s_b1 = get_or_compile_native_session_in(&cache, &core_b, &fn_compute)
+            .expect("compile spec_b compute");
+        assert!(
+            !Arc::ptr_eq(&s_a1, &s_b1),
+            "distinct programs with identical handler/rule names must not collide"
+        );
+        assert_eq!(
+            s_b1.invoke_fn_json(
+                &fn_compute,
+                &[kayo_lang_core::lang::val::Val::Int(
+                    kayo_lang_core::lang::core_ir::IntWidth::U64,
+                    5,
+                )],
+                NormativeLimits::DEFAULT,
+            )
+            .expect("invoke spec_b compute"),
+            NativeJsonOutcome::Finished { value: json!(105) }
+        );
+
+        // Touch (core_a, compute) so (core_b, compute) is LRU, then insert (core_a, double).
+        assert!(Arc::ptr_eq(
+            &s_a1,
+            &get_or_compile_native_session_in(&cache, &core_a, &fn_compute).expect("hit")
+        ));
+        let s_a2 = get_or_compile_native_session_in(&cache, &core_a, &fn_double)
+            .expect("compile spec_a double");
+        assert!(!Arc::ptr_eq(&s_a1, &s_a2));
+        assert_eq!(cache.len(), 2, "eviction must respect cache capacity bound");
+        assert_eq!(
+            s_a2.invoke_fn_json(
+                &fn_double,
+                &[kayo_lang_core::lang::val::Val::Int(
+                    kayo_lang_core::lang::core_ir::IntWidth::U64,
+                    5,
+                )],
+                NormativeLimits::DEFAULT,
+            )
+            .expect("invoke spec_a double"),
+            NativeJsonOutcome::Finished { value: json!(10) }
+        );
+
+        // (core_a, compute) stays warm while evicted (core_b, compute) creates a fresh session.
+        assert!(Arc::ptr_eq(
+            &s_a1,
+            &get_or_compile_native_session_in(&cache, &core_a, &fn_compute).expect("still warm")
+        ));
+        let s_b1_rebuilt = get_or_compile_native_session_in(&cache, &core_b, &fn_compute)
+            .expect("re-compile evicted spec_b compute");
+        assert!(
+            !Arc::ptr_eq(&s_b1, &s_b1_rebuilt),
+            "evicted entry must not remain cached"
+        );
+        assert_eq!(cache.len(), 2);
     }
 }

@@ -1234,6 +1234,34 @@ pub(super) fn finalize_audit_report(
 
     let mut gate_failures = soundness_failures.clone();
     gate_failures.extend(policy_failures);
+    if let Some(cur) = &curated_mutations
+        && cur.executed
+        && cur.total > 0
+    {
+        let failing: Vec<_> = cur
+            .entries
+            .iter()
+            .filter(|e| !e.holds && e.soundness_fault.is_none())
+            .collect();
+        if !failing.is_empty() {
+            let preview = failing
+                .iter()
+                .take(5)
+                .map(|e| format!("`{}` ({})", e.id, e.status))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = if failing.len() > 5 {
+                format!(", and {} more", failing.len() - 5)
+            } else {
+                String::new()
+            };
+            gate_failures.push(format!(
+                "Curated mutations (MUTATIONS.toml): {} of {} mutation(s) failed to hold ({preview}{more})",
+                failing.len(),
+                cur.total,
+            ));
+        }
+    }
     if empty {
         gate_failures.push(
             if no_tests {
@@ -1866,5 +1894,59 @@ mod tests {
             .expect("z3-laws axis");
         assert_eq!(ax.label, "Explicit Laws [Z3 / Lean 4]");
         assert_eq!((ax.passed, ax.failed, ax.waived, ax.uncovered, ax.total), (2, 0, 1, 1, 4));
+    }
+
+    #[test]
+    fn failing_or_surviving_curated_mutants_fail_the_gate() {
+        let curated = CuratedMutationSummary {
+            path: "MUTATIONS.toml".to_owned(),
+            total: 4,
+            killed: 2,
+            survived: vec!["m-surv".to_owned()],
+            executed: true,
+            entries: vec![
+                CuratedMutationRow {
+                    id: "m-kill-1".to_owned(),
+                    status: "killed".to_owned(),
+                    holds: true,
+                    ..CuratedMutationRow::default()
+                },
+                CuratedMutationRow {
+                    id: "m-kill-2".to_owned(),
+                    status: "killed".to_owned(),
+                    holds: true,
+                    ..CuratedMutationRow::default()
+                },
+                CuratedMutationRow {
+                    id: "m-surv".to_owned(),
+                    status: "survived".to_owned(),
+                    holds: false,
+                    ..CuratedMutationRow::default()
+                },
+                CuratedMutationRow {
+                    id: "m-unpinned".to_owned(),
+                    status: "static_refused_unpinned".to_owned(),
+                    holds: false,
+                    ..CuratedMutationRow::default()
+                },
+            ],
+        };
+        let report = finalized(
+            SpecCoverageReport::default(),
+            Some(curated),
+            ProofAuditSummary::default(),
+        );
+        assert!(report.soundness_ok, "{:?}", report.soundness_failures);
+        assert!(!report.gate_ok, "curated mutation failures must fail --gate");
+        assert!(
+            report.gate_failures.iter().any(|f| {
+                f.contains("Curated mutations (MUTATIONS.toml)")
+                    && f.contains("2 of 4")
+                    && f.contains("`m-surv` (survived)")
+                    && f.contains("`m-unpinned` (static_refused_unpinned)")
+            }),
+            "{:?}",
+            report.gate_failures
+        );
     }
 }

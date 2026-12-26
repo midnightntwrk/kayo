@@ -1,4 +1,4 @@
-import KoreLean.Rulings.Unwritten
+import KoreLean.Rulings.Values
 import KoreLean.Builtins.Equality.Singleton
 
 namespace KoreLean.Builtin.ListUnit

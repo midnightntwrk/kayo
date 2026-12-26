@@ -393,6 +393,9 @@ fn machine_step(
     cur_st: &Val,
     mut fired: Option<&mut FiredRule>,
 ) -> Result<Option<Box<StepResult>>, EvalFlow> {
+    if let Some(stop) = site.w.charge_work(1) {
+        return Err(stop);
+    }
     let flow = match fire_auto_rule(site.m, tapes, cur_st, site.rule_world, fired.as_deref_mut()) {
         StepFlow::Stuck if site.handle_arms.is_empty() => return Ok(None),
         StepFlow::Stuck => try_handle_arms(site, tapes, cur_st, fired),
@@ -475,6 +478,9 @@ fn machine_loop(
         let step = step_val(site.m, tapes.clone(), cur_st.clone(), event);
         if let (Some(steps), Some(fired)) = (recorded.as_deref_mut(), fired) {
             record_step(steps, fired, &step);
+        }
+        if let Some(stop) = w.charge_bytes(std::mem::size_of::<Val>()) {
+            return stop;
         }
         trace.push(step);
     }
@@ -655,6 +661,9 @@ fn fire_input_rule(
     w: &World<'_>,
     mut fired: Option<&mut FiredRule>,
 ) -> StepFlow {
+    if let Some(EvalFlow::Incomplete(reason)) = w.charge_work(1) {
+        return StepFlow::Incomplete(reason);
+    }
     let Some(rule) = m
         .rules
         .iter()
@@ -1072,6 +1081,7 @@ pub(super) fn try_one_rule(
         state: next_st,
         event: emitted,
         fired_rule_id,
+        fired_rule_name: Some(rule.name.clone()),
         returned,
     }))
 }

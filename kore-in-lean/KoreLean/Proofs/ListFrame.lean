@@ -1,5 +1,5 @@
 import KoreLean.Rulings.ListImages
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Rulings.ListFrame
 import KoreLean.Proofs.Structural.Collapse
 

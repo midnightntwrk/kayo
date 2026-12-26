@@ -1,0 +1,18 @@
+#run C1588-T800-NAME-ONLY-PARTS #explicit () {
+Lblgo{}()
+
+}
+[]
+module C1588-T800-NAME-ONLY-PARTS
+  sort SortS{} []
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort64{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortN{}) : SortS{} []
+  hooked-symbol Lbluv{}(SortM{Sort64{}}) : SortN{} [function{}(), total{}(), hook{}("MINT.uvalue")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K1:SortN{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X1:SortN{}))) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lbluv{}(\dv{SortM{Sort64{}}}("5p8")))) []
+endmodule []

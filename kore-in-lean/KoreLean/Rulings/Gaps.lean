@@ -1,3 +1,4 @@
+import KoreLean.Backend.Runtime
 import KoreLean.Parser.Checked
 import KoreLean.Rulings.CollectionClash
 import KoreLean.Parser.Verbatim
@@ -162,5 +163,80 @@ theorem findGap_sound
 def runtimeDetector (text : GapSource) (cache : Equality.Cache) (host : Host) : Exec.Detector :=
   detect text host fun x fs =>
     CollectionClash.detect cache host x <|> Backend.detectWith cache host x fs
+
+open Parser
+
+structure Prepared (src : GapSource) (x : Request) where
+  priorityHit : Thunk Bool
+  priority_eq : priorityHit.get = (priority src.text x && sourceMatches src x)
+
+def project (root : String) (d : Definition) : Bool :=
+  (Signature.formulas ((d.scope root).flatMap KModule.sentences)).any offForm
+
+theorem project_eq (root : String) (d : Definition) :
+    project root d = (Signature.ofModule d root).axioms.any offForm := by
+  rw [Signature.ofModule, Signature.axioms, Signature.sentences_ofSentences]
+  rfl
+
+def prepare {text root : String} (source : PriorityProjection.Source text (project root))
+    (initial : String) (rs : Readings) (mode : EvalMode) {written y : Request}
+    (ok : RuleAliases.read text root initial rs = .ok (.accepted written y)) :
+    Prepared ⟨text,initial⟩ { y with evalMode := mode } :=
+  let x := { y with evalMode := mode }
+  let src : GapSource := ⟨text,initial⟩
+  let hit := fun _ : Unit =>
+    if x.root = root ∧ x.readings = rs then
+      match source.bit with
+      | some b => x.signature.axioms.any marked && text.contains "\\rewrites" && b
+      | none => priority text x
+    else priority text x && sourceMatches src x
+  ⟨.mk hit, by
+    change hit () = (priority text x && sourceMatches src x)
+    unfold hit
+    split
+    next h =>
+      have same : sourceMatches src x = true := by
+        unfold sourceMatches
+        rw [h.1, h.2]
+        simp [src, ok, x]
+      rw [same, Bool.and_true]
+      cases hb : source.bit with
+      | none => rfl
+      | some b =>
+        obtain ⟨d, parsed, rfl⟩ := source.bit_eq b hb
+        rw [priority, parsed, h.1, project_eq]
+    next => rfl⟩
+
+private def collection (ctx : Exec.Context) (cache : Equality.Cache) (x : Request) :
+    Option End := do
+  guard (Entry.collectionValues.bears ctx.sig)
+  let es ← CollectionClash.citations ctx cache x
+  let ids ← Exec.Refute.citing ctx es
+  return .noModel ids
+
+def detectPrepared {src : GapSource} {x : Request} (p : Prepared src x)
+    (ctx : Exec.Context) (cache : Equality.Cache) (fs : List Pat) : Option End :=
+  if p.priorityHit.get then registered GapKind.priorityOffForm.ticket
+  else
+    match (fs.flatMap Exec.Conflict.applications).findSome? (gap? x ctx) with
+    | some k => registered k.ticket
+    | none => collection ctx cache x <|>
+      Unwritten.detect x ((Equality.reader cache).accept ctx.sig x.readings) ctx.inhabited fs
+
+theorem detectPrepared_eq {src : GapSource} {x : Request} (p : Prepared src x)
+    (host : Host) (cache : Equality.Cache) (fs : List Pat) :
+    detectPrepared p (Exec.Context.make x host) cache fs = runtimeDetector src cache host x fs := by
+  unfold detectPrepared runtimeDetector detect findGap
+  rw [p.priority_eq]
+  split
+  · rfl
+  · generalize fs.flatMap Exec.Conflict.applications = ps
+    induction ps with
+    | nil => rfl
+    | cons q qs ih =>
+      simp only [List.findSome?_cons]
+      cases gap? x (Exec.Context.make x host) q with
+      | none => exact ih
+      | some => rfl
 
 end KoreLean.Rulings.Gaps

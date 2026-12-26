@@ -1,9 +1,7 @@
 module
 public import Spec.MintWidthDecls
-public import Spec.AstCmp
 public import Spec.BuiltinsIntCmp
 public import Spec.HookViewsCmp
-public import Spec.SignatureCmp
 
 @[expose] public section
 set_option autoImplicit false

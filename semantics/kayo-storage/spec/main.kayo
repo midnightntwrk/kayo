@@ -1,0 +1,179 @@
+import kv_disk::{
+    KvDisk,
+    KvFault,
+    PendingWrite,
+    SyncScope,
+    apply_all,
+    apply_mask,
+    apply_scope,
+    apply_write,
+    drop_scope,
+    fits_mask,
+    in_scope,
+    lists_every_fault,
+    lww_faults,
+    mask_keeps,
+};
+import cas_store::{
+    CasAbi,
+    CasDurablePin,
+    CasGcSweepOrder,
+    CasSpec,
+    PinRead,
+    blob_key,
+    cas_durable_pin_abs,
+    cas_gc_sweep_abs,
+    decode_opt,
+    encode_u8,
+    gc_can_sweep,
+    read_disk_pin,
+    spec_pin_read,
+    unwrap_u8,
+};
+
+pub fn storage_spec_ready() -> Bool {
+    true
+}
+
+test kv_disk_sync_and_power_loss {
+    let disk = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 })
+        .put("synced", encode_u8(1))
+        .sync_all()
+        .put("lost", encode_u8(2))
+        .put("kept", encode_u8(3))
+        .del("synced")
+        .power_loss(new KvFault { keep_mask: 2 })
+        .last
+        .tapes;
+    assert(disk.durable == Map::insert(Map::insert(Map::empty(), "synced", encode_u8(1)), "kept", encode_u8(3)));
+    assert(disk.pending == []);
+    disk
+}
+
+test kv_disk_scoped_sync {
+    let t = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 })
+        .put("wal", encode_u8(1))
+        .put("data", encode_u8(2))
+        .sync(SyncScope::Key("wal"));
+    let disk = t.last.tapes;
+    assert(disk.durable == Map::insert(Map::empty(), "wal", encode_u8(1)));
+    assert(List::len(disk.pending) == 1);
+    let all = t.sync(SyncScope::All).last.tapes;
+    assert(Map::get(all.durable, "data") == Option::Some(encode_u8(2)));
+    assert(all.pending == []);
+    all
+}
+
+test cas_spec_pin_and_sweep {
+    CasSpec::init({ pinned: Option::None }).pin(10).gc_sweep().read_pinned()
+}
+
+test cas_durable_pin_roundtrip {
+    let t = CasDurablePin::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+    }).pin(10).resume().pin(20).resume().gc_sweep().read_pinned();
+    let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+    assert(read_disk_pin(m) == PinRead::Present(20));
+    t
+}
+
+test cas_gc_sweep_roundtrip {
+    let t = CasGcSweepOrder::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume().pin(10).resume().pin(20).resume().gc_sweep().resume().read_pinned();
+    let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+    assert(read_disk_pin(m) == PinRead::Present(20));
+    assert(!Map::contains(m, blob_key(10)));
+    assert(Map::contains(m, blob_key(20)));
+    t
+}
+
+test cas_refinement_witnesses {
+    let s0 = CasSpec::init({ pinned: Option::None });
+    let d0 = CasDurablePin::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+    });
+    let g0 = CasGcSweepOrder::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume();
+    assert(cas_durable_pin_abs(d0, s0));
+    assert(cas_gc_sweep_abs(g0, s0));
+    let s1 = s0.pin(7);
+    assert(cas_durable_pin_abs(d0.pin(7).resume(), s1));
+    assert(cas_gc_sweep_abs(g0.pin(7).resume().gc_sweep().resume(), s1));
+    assert(!cas_durable_pin_abs(d0, s1));
+    assert(!cas_durable_pin_abs(d0.pin(7), s0));
+    assert(!cas_gc_sweep_abs(g0, s1));
+    assert(!cas_gc_sweep_abs(g0.pin(7), s0));
+    s1
+}
+
+test cas_read_pinned_unpinned_and_dangling {
+    assert(unwrap_u8(Option::None) == 0);
+    assert(unwrap_u8(Option::Some(42)) == 42);
+    assert(spec_pin_read(Option::None) == PinRead::Unpinned);
+    assert(spec_pin_read(Option::Some(42)) == PinRead::Present(42));
+    let empty_disk = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 });
+    let dangling_map = Map::insert(Map::empty(), "gcroot:main", encode_u8(5));
+    let dangling_disk = KvDisk::init({ durable: dangling_map, pending: [], next_id: 0 });
+    let corrupt_map = Map::insert(dangling_map, blob_key(5), encode_u8(9));
+    let corrupt_disk = KvDisk::init({ durable: corrupt_map, pending: [], next_id: 0 });
+    assert(read_disk_pin(Map::empty()) == PinRead::Unpinned);
+    assert(read_disk_pin(dangling_map) == PinRead::Dangling);
+    assert(read_disk_pin(corrupt_map) == PinRead::Dangling);
+    let d_empty = CasDurablePin::init({ disk: empty_disk, pending_blob: Option::None }).read_pinned();
+    let d_dang = CasDurablePin::init({ disk: dangling_disk, pending_blob: Option::None }).read_pinned();
+    let d_corr = CasDurablePin::init({ disk: corrupt_disk, pending_blob: Option::None }).read_pinned();
+    let g_empty = CasGcSweepOrder::init({ disk: empty_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    let g_dang = CasGcSweepOrder::init({ disk: dangling_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    let g_corr = CasGcSweepOrder::init({ disk: corrupt_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    assert(d_empty.last.state is CasDurablePin::Ready);
+    assert(d_dang.last.state is CasDurablePin::Ready);
+    assert(d_corr.last.state is CasDurablePin::Ready);
+    assert(g_empty.last.state is CasGcSweepOrder::Ready);
+    assert(g_dang.last.state is CasGcSweepOrder::Ready);
+    assert(g_corr.last.state is CasGcSweepOrder::Ready);
+    (read_disk_pin(Map::empty()), read_disk_pin(dangling_map), read_disk_pin(corrupt_map))
+}
+
+test cas_gc_sweep_lease_boot_repin_and_live_root {
+    let leased_disk = KvDisk::init({
+        durable: Map::insert(Map::empty(), "lease:pin", encode_u8(1)),
+        pending: [],
+        next_id: 0,
+    });
+    let booted = CasGcSweepOrder::init({
+        disk: leased_disk,
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume();
+    assert(booted.last.state is CasGcSweepOrder::Ready);
+    assert(!Map::contains(apply_all(booted.last.tapes.disk.durable, booted.last.tapes.disk.pending), "lease:pin"));
+
+    let repinned = booted.pin(10).resume().pin(10).resume().gc_sweep().resume();
+    assert(repinned.last.tapes.stale_blob == Option::None);
+    assert(read_disk_pin(apply_all(repinned.last.tapes.disk.durable, repinned.last.tapes.disk.pending)) == PinRead::Present(10));
+
+    let live_map = Map::insert(Map::insert(Map::empty(), "gcroot:main", encode_u8(10)), blob_key(10), encode_u8(10));
+    let live_disk = KvDisk::init({ durable: live_map, pending: [], next_id: 0 });
+    let live_sweep = CasGcSweepOrder::init({
+        disk: live_disk,
+        pending_blob: Option::None,
+        stale_blob: Option::Some(10),
+    }).resume().gc_sweep().resume();
+    assert(live_sweep.last.state is CasGcSweepOrder::Ready);
+    assert(live_sweep.last.tapes.stale_blob == Option::Some(10));
+    assert(read_disk_pin(apply_all(live_sweep.last.tapes.disk.durable, live_sweep.last.tapes.disk.pending)) == PinRead::Present(10));
+
+    assert(!gc_can_sweep(Option::Some(encode_u8(1)), Option::Some(encode_u8(20)), Option::Some(10)));
+    assert(!gc_can_sweep(Option::None, Option::Some(encode_u8(10)), Option::Some(10)));
+    assert(!gc_can_sweep(Option::None, Option::Some(encode_u8(20)), Option::None));
+    assert(gc_can_sweep(Option::None, Option::Some(encode_u8(20)), Option::Some(10)));
+    live_sweep
+}

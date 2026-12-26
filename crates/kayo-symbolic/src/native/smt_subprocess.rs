@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1741,13 +1741,16 @@ mod host_subprocess {
     use std::time::{Duration, Instant};
 
     use super::{
-        Arc, AtomicU64, BufRead, BufReader, BufWriter, ChildStderr, ChildStdin, ChildStdout,
+        Arc, AtomicU64, BufReader, BufWriter, ChildStderr, ChildStdin, ChildStdout,
         Ordering, Predicate, Read, SmtEncoderState, SmtSatResult, SmtSolverFactory,
         SmtSolverSession, SubprocessSmtConfig, SymbolTable, SymbolicError, Write,
     };
     use crate::native::smt::UnknownReason;
 
     const STDERR_TAIL_BYTES: usize = 8 * 1024;
+    const MAX_SMT_LINE_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_SMT_FRAME_BYTES: usize = 64 * 1024 * 1024;
+    const SMT_LINE_CHANNEL_BOUND: usize = 64;
     const POOL_SYNC_DEADLINE: Duration = Duration::from_secs(10);
     static NEXT_FRAME_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -1800,14 +1803,14 @@ mod host_subprocess {
         }
     }
 
-    fn forward_stdout(stdout: ChildStdout, lines: &mpsc::Sender<Result<String, String>>) {
+    fn forward_stdout(stdout: ChildStdout, lines: &mpsc::SyncSender<Result<String, String>>) {
         let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
+            match kayo_process::read_bounded_utf8_line(&mut reader, &mut line, MAX_SMT_LINE_BYTES) {
                 Ok(0) => return,
                 Ok(_) => {
-                    if lines.send(Ok(line)).is_err() {
+                    if lines.send(Ok(std::mem::take(&mut line))).is_err() {
                         return;
                     }
                 }
@@ -1864,7 +1867,7 @@ mod host_subprocess {
                     return Err(fail(&mut child, format!("failed to start SMT stderr drain: {err}")));
                 }
             }
-            let (tx, lines) = mpsc::channel();
+            let (tx, lines) = mpsc::sync_channel(SMT_LINE_CHANNEL_BOUND);
             if let Err(err) = thread::Builder::new()
                 .name("kayo-smt-stdout".to_owned())
                 .spawn(move || forward_stdout(stdout, &tx))
@@ -1944,10 +1947,17 @@ mod host_subprocess {
         /// Reads every non-empty line up to the `(echo "<nonce>")` frame terminator.
         fn read_frame(&mut self, nonce: &str, deadline: Option<Instant>) -> Result<Vec<String>, CheckFailure> {
             let mut body = Vec::new();
+            let mut total_bytes: usize = 0;
             loop {
                 let line = self.read_nonempty(deadline).map_err(|f| self.read_failure(f))?;
                 if line == nonce || line.strip_prefix('"').and_then(|l| l.strip_suffix('"')) == Some(nonce) {
                     return Ok(body);
+                }
+                total_bytes = total_bytes.saturating_add(line.len());
+                if total_bytes > MAX_SMT_FRAME_BYTES {
+                    return Err(self.read_failure(ReadFailure::Io(format!(
+                        "SMT solver frame exceeded maximum {MAX_SMT_FRAME_BYTES} bytes"
+                    ))));
                 }
                 body.push(line);
             }

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kayo_bundle::{
+use crate::bundle::{
     ColdProvenanceTable, CompiledBundle, NodeOrigin, SentenceProvenance, StageTimer, TelemetrySink,
 };
 use kayo_hooks::{HookId, lookup_hook};
@@ -12012,7 +12012,7 @@ fn prelude_k() -> Module {
 mod tests {
     use std::path::PathBuf;
 
-    use kayo_bundle::NullTelemetrySink;
+    use crate::bundle::NullTelemetrySink;
     use kayo_hooks::lookup_hook;
     use kayo_kore::{parse_definition, validate_definition};
 

@@ -19,7 +19,7 @@ use kayo_dsl::lang::audit::{
 use kayo_dsl::lang::cache::{MemoryCache, ToolchainId};
 use kayo_dsl::lang::compare::CompareLeg;
 use kayo_dsl::lang::core_eval::{EvalOutcome, eval_program_with_rich_coverage};
-use kayo_dsl::lang::core_hash::hub_interface_digest;
+use kayo_dsl::lang::fmt::hub_interface_digest;
 use kayo_dsl::lang::coverage::{CoverageConfig, CoverageSchema, FnBranchMode, RichCaseCoverage};
 use kayo_dsl::lang::depset::{
     Fmt2dCacheEntry, eval_program_rich_coverage_cached, eval_test_rich_coverage_cached,
@@ -2070,7 +2070,7 @@ grammar LineOnly: LineLex <-> E {
 "#;
     let line_core = elaborate_spec(line_only_spec).expect("elaborate line-only grammar");
     let g = &line_core.grammars[0];
-    let shapes_1d = kayo_dsl::lang::cst::grammar_applicable_trivia_shapes(g);
+    let shapes_1d = kayo_dsl::lang::fmt::generic::grammar_applicable_trivia_shapes(g);
     assert!(shapes_1d.contains(&FmtTriviaShape::OwnLineComment));
     assert!(shapes_1d.contains(&FmtTriviaShape::EofComment));
     assert!(
@@ -2078,7 +2078,7 @@ grammar LineOnly: LineLex <-> E {
             && !shapes_1d.contains(&FmtTriviaShape::NewlineBlockComment),
         "line-comment-only grammar must exclude block-comment 1D shapes: {shapes_1d:?}"
     );
-    let pairs_2d = kayo_dsl::lang::cst::grammar_directive_trivia_pairs(g);
+    let pairs_2d = kayo_dsl::lang::fmt::generic::grammar_directive_trivia_pairs(g);
     assert!(pairs_2d.contains(&(FmtDirectiveKind::Block, FmtTriviaShape::OwnLineComment)));
     assert!(
         !pairs_2d.iter().any(|(_, sh)| matches!(
@@ -2105,7 +2105,7 @@ grammar BlockOnly: BlockLex <-> E {
 "#;
     let block_core = elaborate_spec(block_only_spec).expect("elaborate block-only grammar");
     let bg = &block_core.grammars[0];
-    let b_shapes = kayo_dsl::lang::cst::grammar_applicable_trivia_shapes(bg);
+    let b_shapes = kayo_dsl::lang::fmt::generic::grammar_applicable_trivia_shapes(bg);
     assert!(b_shapes.contains(&FmtTriviaShape::InlineBlockComment));
     assert!(b_shapes.contains(&FmtTriviaShape::NewlineBlockComment));
     assert!(b_shapes.contains(&FmtTriviaShape::FmtOffOwnLine));
@@ -2882,8 +2882,8 @@ test t_null { eval_case("nullable") }
     ))
     .expect("elaborate edited");
     for fam in ["grammar_slots", "grammar_negatives", "lexer_boundaries"] {
-        let d1 = kayo_dsl::lang::core_hash::hub_interface_digest(&core, fam, "CalcG");
-        let d2 = kayo_dsl::lang::core_hash::hub_interface_digest(&core_edited, fam, "CalcG");
+        let d1 = kayo_dsl::lang::fmt::hub_interface_digest(&core, fam, "CalcG");
+        let d2 = kayo_dsl::lang::fmt::hub_interface_digest(&core_edited, fam, "CalcG");
         assert!(!d1.is_empty(), "hub_interface_digest must support {fam}");
         assert_ne!(
             d1, d2,
@@ -3220,7 +3220,7 @@ test c_tf { guarded(1, 0) }
     );
     let multi_u: BTreeSet<String> = [qual_id.to_owned()].into_iter().collect();
     let fmt2d_digest =
-        kayo_dsl::lang::core_hash::hub_interface_digest(&eff_core, "fmt_2d", "block");
+        kayo_dsl::lang::fmt::hub_interface_digest(&eff_core, "fmt_2d", "block");
     let (fmt2d_waived, _, fmt2d_fails) = reconcile_waivers_with_fmt_mode(
         &eff_core,
         &[WaiverSpec {

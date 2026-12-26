@@ -9,8 +9,9 @@
 
 use super::Parser;
 use crate::lang::ast::{
-    AbiRuleSig, CrashClause, CrashRuleRef, GenericParam, HookDecl, HookFnSig, IfaceKind, LawGroupDecl, RefinementDecl,
-    RelationDecl, UseLawGroupDecl, UsingLawGroup,
+    AbiRuleSig, CrashClause, CrashRuleRef, GenericParam, HookDecl, HookFnSig, IfaceKind,
+    LawGroupDecl, ObservationSelection, RefinementDecl, RelationDecl, UseLawGroupDecl,
+    UsingLawGroup,
 };
 use crate::lang::span::{LangError, Span};
 use crate::lang::token::TokenKind;
@@ -127,7 +128,6 @@ impl Parser {
                         name: fname,
                         params,
                         ret_ty,
-                        functional: false,
                         span: fsp.merge(end),
                     });
                 }
@@ -371,7 +371,10 @@ impl Parser {
             impl_ty,
             spec_ty,
             map_expr,
-            observes: observes.unwrap_or_default(),
+            observes: observes.map_or(
+                ObservationSelection::Default,
+                ObservationSelection::Explicit,
+            ),
             allow_undef: allow_undef.unwrap_or_default(),
             crash,
             using_groups,

@@ -1,0 +1,16 @@
+#run T409-OPEN #explicit () {
+a{}()
+
+}
+[]
+module T409-OPEN
+  sort S{} []
+  symbol inj{U, V}(U) : V [sortInjection{}(), functional{}()]
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, a{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:S{}, \equals{S{}, R} (Val:S{}, b{}(K0:S{}))) [functional{}()]
+  axiom{} \rewrites{S{}} (a{}(), b{}(a{}())) [priority{}("x")]
+  axiom{} \rewrites{S{}} (a{}(), b{}(a{}())) [priority{}("y")]
+  axiom{D} \rewrites{S{}} (b{}(X:S{}), b{}(inj{D, S{}}(inj{S{}, D}(X:S{})))) []
+endmodule []

@@ -1,5 +1,5 @@
 import KoreLean.Proofs.Models.Base
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Generated.PlainRuntime
 
 namespace KoreLean.Models.Overload
 open Builtin LibraryModel Rulings

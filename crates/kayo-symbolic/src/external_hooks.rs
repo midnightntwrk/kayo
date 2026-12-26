@@ -971,11 +971,14 @@ mod tests {
     use kayo_kore::{parse_definition, parse_pattern};
     use kayo_telemetry::NullTelemetrySink;
 
+    use super::{
+        decode_guest_hook_args, decode_guest_hook_response, encode_guest_hook_args,
+        encode_guest_hook_response,
+    };
     use crate::{
         ExecutionBudget, ExternalHookRegistry, ExternalHookValue, NativeSymbolicEngine,
         ReadingPolicy, RequestCacheKey, RunRequest, RuntimeConfig, StopReason, SymbolicEngine,
-        SymbolicError, decode_guest_hook_args, decode_guest_hook_response, encode_guest_hook_args,
-        encode_guest_hook_response,
+        SymbolicError,
     };
 
     #[test]

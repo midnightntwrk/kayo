@@ -5,33 +5,26 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Unified facade re-exporting kayo-lang-{core,eval,verify,flow} plus browser playground facade"
+description = "Unified facade re-exporting kayo-lang-{core,eval,verify,flow}"
 
 [features]
 default = []
-wasm-hooks = [
-  "kayo-lang-flow/wasm-hooks",
-  "kayo-lang-verify/wasm-hooks",
-  "kayo-lang-eval/wasm-hooks",
-  "kayo-hooks/wasm-components",
-  "kayo-symbolic/wasm-hooks",
-]
+wasm-hooks = ["kayo-lang-flow/wasm-hooks"]
 
 [dependencies]
-kayo-browser = { workspace = true }
+kayo-lang-flow = { workspace = true }
+
+[dev-dependencies]
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
+kayo-kore-transforms = { workspace = true }
 kayo-lang-eval = { workspace = true }
-kayo-lang-flow = { workspace = true }
 kayo-lang-verify = { workspace = true }
+kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
 kayo-telemetry = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[dev-dependencies]
-kayo-flow-adapters = { workspace = true }
-kayo-process = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
 wast = { workspace = true }

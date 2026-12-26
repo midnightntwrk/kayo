@@ -139,13 +139,13 @@ impl FmtAuditBackend<'_> {
                         }),
                 )
             }
-            Self::Generic(g) => crate::lang::cst::try_format_grammar_source_detailed_with_lr_hits(
+            Self::Generic(g) => crate::lang::fmt::generic::try_format_grammar_source_detailed_with_lr_hits(
                 g, src, lr_hits,
             )
             .map(|res| {
                 res.and_then(|det| {
                     let fast_lints =
-                        crate::lang::cst::lint_grammar_smashed_lines(g, &det.formatted);
+                        crate::lang::fmt::generic::lint_grammar_smashed_lines(g, &det.formatted);
                     if fast_lints != det.lints {
                         return Err(format!(
                             "lint_grammar_smashed_lines drifted from format_grammar_source_detailed ({} vs {} lints)",
@@ -169,7 +169,7 @@ impl FmtAuditBackend<'_> {
             Self::KayoLang { .. } => {
                 crate::lang::fmt::format_source(src).map_err(|e| e.to_string())
             }
-            Self::Generic(g) => crate::lang::cst::format_grammar_source(g, src),
+            Self::Generic(g) => crate::lang::fmt::generic::format_grammar_source(g, src),
         }
     }
 
@@ -177,28 +177,28 @@ impl FmtAuditBackend<'_> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::format_source_with_mutant(src, mutant)
                 .map_err(|e| e.to_string()),
-            Self::Generic(g) => crate::lang::cst::format_grammar_source_with_mutant(g, src, mutant),
+            Self::Generic(g) => crate::lang::fmt::generic::format_grammar_source_with_mutant(g, src, mutant),
         }
     }
 
     fn production_labels(self) -> Vec<String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_production_labels().to_vec(),
-            Self::Generic(g) => crate::lang::cst::grammar_production_labels(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_production_labels(g),
         }
     }
 
     fn production_ctor_map(self) -> BTreeMap<String, String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_production_ctor_map(),
-            Self::Generic(g) => crate::lang::cst::grammar_production_ctor_map(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_production_ctor_map(g),
         }
     }
 
     fn directive_keys(self) -> Vec<String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_directive_keys().to_vec(),
-            Self::Generic(g) => crate::lang::cst::grammar_format_directive_keys(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_format_directive_keys(g),
         }
     }
 
@@ -223,10 +223,10 @@ impl FmtAuditBackend<'_> {
                 (boundaries.len(), missing)
             }
             Self::Generic(g) => {
-                let all_exact = crate::lang::cst::reachable_terminal_pairs(g);
+                let all_exact = crate::lang::fmt::generic::reachable_terminal_pairs(g);
                 if all_exact.len() <= 250 {
                     let observed =
-                        crate::lang::cst::grammar_observed_terminal_pairs(g, term_pairs_hit);
+                        crate::lang::fmt::generic::grammar_observed_terminal_pairs(g, term_pairs_hit);
                     for (a, b) in &observed {
                         fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
                     }
@@ -237,9 +237,9 @@ impl FmtAuditBackend<'_> {
                         .collect();
                     (all_exact.len(), missing)
                 } else {
-                    let boundaries = crate::lang::cst::grammar_lr_spacing_boundaries(g);
+                    let boundaries = crate::lang::fmt::generic::grammar_lr_spacing_boundaries(g);
                     let observed =
-                        crate::lang::cst::grammar_observed_spacing_boundaries(g, term_pairs_hit);
+                        crate::lang::fmt::generic::grammar_observed_spacing_boundaries(g, term_pairs_hit);
                     for (a, b) in &observed {
                         fmt_fired_rules.insert(format!("fmt_pair::{a} -> {b}"));
                     }
@@ -273,7 +273,7 @@ impl FmtAuditBackend<'_> {
         match self {
             Self::KayoLang { .. } => GenericFmtMutantKind::ALL.to_vec(),
             Self::Generic(g) => {
-                let mut kinds = crate::lang::cst::grammar_applicable_fmt_mutants(g);
+                let mut kinds = crate::lang::fmt::generic::grammar_applicable_fmt_mutants(g);
                 if !has_token_merge_hazard(g) {
                     kinds.retain(|kind| *kind != GenericFmtMutantKind::DropMaximalMunchGuard);
                 }
@@ -285,21 +285,21 @@ impl FmtAuditBackend<'_> {
     fn applicable_trivia_shapes(self) -> Vec<FmtTriviaShape> {
         match self {
             Self::KayoLang { .. } => FmtTriviaShape::ALL.to_vec(),
-            Self::Generic(g) => crate::lang::cst::grammar_applicable_trivia_shapes(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_applicable_trivia_shapes(g),
         }
     }
 
     fn directive_trivia_pairs(self) -> Vec<(FmtDirectiveKind, FmtTriviaShape)> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_directive_trivia_pairs(),
-            Self::Generic(g) => crate::lang::cst::grammar_directive_trivia_pairs(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_directive_trivia_pairs(g),
         }
     }
 
     fn positive_resolved_conflicts(self) -> Vec<String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_positive_resolved_conflicts(),
-            Self::Generic(g) => crate::lang::cst::grammar_positive_resolved_conflicts(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_positive_resolved_conflicts(g),
         }
     }
 
@@ -313,7 +313,7 @@ impl FmtAuditBackend<'_> {
     fn formable_merge_hazards(self) -> Vec<String> {
         match self {
             Self::KayoLang { .. } => crate::lang::fmt::kayo_lang_formable_merge_hazards(),
-            Self::Generic(g) => crate::lang::cst::grammar_formable_merge_hazards(g),
+            Self::Generic(g) => crate::lang::fmt::generic::grammar_formable_merge_hazards(g),
         }
     }
 
@@ -351,7 +351,7 @@ fn has_token_merge_hazard(g: &CoreGrammar) -> bool {
     }
     let table = crate::lang::grammar_lr::cached_lalr1_table(g);
     let literals = &table.cfg.lit_to_term;
-    crate::lang::cst::grammar_formable_merge_hazards(g)
+    crate::lang::fmt::generic::grammar_formable_merge_hazards(g)
         .iter()
         .any(|hazard| {
             literals.contains_key(hazard)
@@ -1490,7 +1490,7 @@ grammar KoreLike: KLex <-> K {
 "#;
         let core = crate::lang::elaborate_spec(spec).expect("elaborate KoreLike");
         assert_eq!(
-            crate::lang::cst::grammar_formable_merge_hazards(&core.grammars[0]),
+            crate::lang::fmt::generic::grammar_formable_merge_hazards(&core.grammars[0]),
             ["/*", "//"]
         );
         assert!(!munch_guard_applies(spec));

@@ -70,6 +70,7 @@ impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
         let source = core;
         let core = source.executable()?;
+        crate::lang::backend::check_generic_effects(core, "native")?;
         crate::lang::backend::check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
         check_native_idents(core).map_err(|detail| LangError::Backend {
             backend: "native",
@@ -144,6 +145,7 @@ pub fn emit_component_crate(
 ) -> Result<BackendOutput, LangError> {
     let digest = &core.semantic_digest;
     let core = core.executable()?;
+    crate::lang::backend::check_generic_effects(core, "native")?;
     let pkg_slug = package_name
         .map(kayo_hooks::to_wit_kebab)
         .filter(|s| !s.is_empty())
@@ -1028,170 +1030,11 @@ impl<K: KayoJson + KayoCanon, V: KayoJson> KayoJson for BTreeMap<K, V> {
 }
 
 pub use kayo_native_rt::{
-    KayoF32, KayoF64, KayoInt, KayoMeasure, LineIndex, SyntaxArena, SyntaxArenaNode,
+    KayoF32, KayoF64, KayoInt, KayoMeasure, KayoU256, LineIndex, SyntaxArena, SyntaxArenaNode,
 };
 "#;
 
 const PRELUDE_INT_AND_HELPERS: &str = r#"
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct KayoU256(pub [u64; 4]);
-
-impl KayoU256 {
-    pub const ZERO: Self = Self([0, 0, 0, 0]);
-    pub const ONE: Self = Self([1, 0, 0, 0]);
-    pub const MAX: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
-    pub const fn from_u64(v: u64) -> Self { Self([v, 0, 0, 0]) }
-    pub const fn from_u128(v: u128) -> Self { Self([v as u64, (v >> 64) as u64, 0, 0]) }
-    pub const fn from_i128(v: i128) -> Self {
-        if v >= 0 { Self::from_u128(v as u128) } else { Self::ZERO.wrapping_sub(Self::from_u128(v.unsigned_abs())) }
-    }
-    pub const fn to_u8(self) -> u8 { self.0[0] as u8 }
-    pub const fn to_u16(self) -> u16 { self.0[0] as u16 }
-    pub const fn to_u32(self) -> u32 { self.0[0] as u32 }
-    pub const fn to_u64(self) -> u64 { self.0[0] }
-    pub const fn extract_bits(self, shift: u32, width: u32) -> Self {
-        let v = self.shr_bits(shift);
-        if width >= 256 { return v; }
-        let m = Self::ONE.shl_bits(width).wrapping_sub(Self::ONE);
-        Self([v.0[0] & m.0[0], v.0[1] & m.0[1], v.0[2] & m.0[2], v.0[3] & m.0[3]])
-    }
-    pub const fn to_i128(self) -> i128 { ((self.0[0] as u128) | ((self.0[1] as u128) << 64)) as i128 }
-    pub const fn is_zero(self) -> bool { self.0[0] == 0 && self.0[1] == 0 && self.0[2] == 0 && self.0[3] == 0 }
-    pub const fn overflowing_add(self, rhs: Self) -> (Self, bool) {
-        let mut out = [0u64; 4]; let mut c = 0u128; let mut i = 0;
-        while i < 4 { let s = (self.0[i] as u128) + (rhs.0[i] as u128) + c; out[i] = s as u64; c = s >> 64; i += 1; }
-        (Self(out), c != 0)
-    }
-    pub const fn checked_add(self, rhs: Self) -> Option<Self> { let (v, c) = self.overflowing_add(rhs); if c { None } else { Some(v) } }
-    pub const fn wrapping_add(self, rhs: Self) -> Self { self.overflowing_add(rhs).0 }
-    pub const fn saturating_add(self, rhs: Self) -> Self { let (v, c) = self.overflowing_add(rhs); if c { Self::MAX } else { v } }
-    pub const fn overflowing_sub(self, rhs: Self) -> (Self, bool) {
-        let mut out = [0u64; 4]; let mut b = 0u128; let mut i = 0;
-        while i < 4 {
-            let a = self.0[i] as u128; let r = (rhs.0[i] as u128) + b;
-            if a >= r { out[i] = (a - r) as u64; b = 0; } else { out[i] = ((1u128 << 64) + a - r) as u64; b = 1; }
-            i += 1;
-        }
-        (Self(out), b != 0)
-    }
-    pub const fn checked_sub(self, rhs: Self) -> Option<Self> { let (v, b) = self.overflowing_sub(rhs); if b { None } else { Some(v) } }
-    pub const fn wrapping_sub(self, rhs: Self) -> Self { self.overflowing_sub(rhs).0 }
-    pub const fn saturating_sub(self, rhs: Self) -> Self { let (v, b) = self.overflowing_sub(rhs); if b { Self::ZERO } else { v } }
-    pub const fn overflowing_mul(self, rhs: Self) -> (Self, bool) {
-        let mut full = [0u64; 8]; let mut i = 0;
-        while i < 4 {
-            let mut c = 0u128; let mut j = 0;
-            while j < 4 { let p = (self.0[i] as u128) * (rhs.0[j] as u128) + (full[i + j] as u128) + c; full[i + j] = p as u64; c = p >> 64; j += 1; }
-            full[i + 4] = c as u64; i += 1;
-        }
-        let ov = full[4] != 0 || full[5] != 0 || full[6] != 0 || full[7] != 0;
-        (Self([full[0], full[1], full[2], full[3]]), ov)
-    }
-    pub const fn checked_mul(self, rhs: Self) -> Option<Self> { let (v, ov) = self.overflowing_mul(rhs); if ov { None } else { Some(v) } }
-    pub const fn wrapping_mul(self, rhs: Self) -> Self { self.overflowing_mul(rhs).0 }
-    pub const fn saturating_mul(self, rhs: Self) -> Self { let (v, ov) = self.overflowing_mul(rhs); if ov { Self::MAX } else { v } }
-    pub const fn bit(self, idx: u32) -> bool { if idx >= 256 { false } else { ((self.0[(idx / 64) as usize] >> (idx % 64)) & 1) != 0 } }
-    pub const fn with_bit(mut self, idx: u32) -> Self { if idx < 256 { self.0[(idx / 64) as usize] |= 1u64 << (idx % 64); } self }
-    pub const fn shl_bits(self, shift: u32) -> Self {
-        if shift >= 256 { return Self::ZERO; }
-        let ws = (shift / 64) as usize; let bs = shift % 64; let mut out = [0u64; 4]; let mut i = ws;
-        while i < 4 {
-            let src = i - ws; let mut val = self.0[src] << bs;
-            if bs > 0 && src > 0 { val |= self.0[src - 1] >> (64 - bs); }
-            out[i] = val; i += 1;
-        }
-        Self(out)
-    }
-    pub const fn shr_bits(self, shift: u32) -> Self {
-        if shift >= 256 { return Self::ZERO; }
-        let ws = (shift / 64) as usize; let bs = shift % 64; let mut out = [0u64; 4]; let mut i = 0;
-        while i + ws < 4 {
-            let src = i + ws; let mut val = self.0[src] >> bs;
-            if bs > 0 && src + 1 < 4 { val |= self.0[src + 1] << (64 - bs); }
-            out[i] = val; i += 1;
-        }
-        Self(out)
-    }
-    pub fn checked_div(self, rhs: Self) -> Option<Self> { if rhs.is_zero() { None } else { Some(self.div_rem(rhs).0) } }
-    pub fn checked_rem(self, rhs: Self) -> Option<Self> { if rhs.is_zero() { None } else { Some(self.div_rem(rhs).1) } }
-    pub fn div_rem(self, rhs: Self) -> (Self, Self) {
-        if rhs.is_zero() || self < rhs { return (Self::ZERO, self); }
-        if self == rhs { return (Self::ONE, Self::ZERO); }
-        let mut q = Self::ZERO; let mut r = Self::ZERO;
-        for bit_idx in (0..256u32).rev() {
-            r = r.shl_bits(1); if self.bit(bit_idx) { r.0[0] |= 1; }
-            if r >= rhs { r = r.wrapping_sub(rhs); q = q.with_bit(bit_idx); }
-        }
-        (q, r)
-    }
-    pub fn to_be_bytes(self) -> Vec<u8> {
-        let mut out = vec![0u8; 32];
-        out[0..8].copy_from_slice(&self.0[3].to_be_bytes());
-        out[8..16].copy_from_slice(&self.0[2].to_be_bytes());
-        out[16..24].copy_from_slice(&self.0[1].to_be_bytes());
-        out[24..32].copy_from_slice(&self.0[0].to_be_bytes());
-        out
-    }
-    pub fn from_be_bytes(bytes: &[u8]) -> Self {
-        let mut buf = [0u8; 32];
-        if bytes.len() >= 32 { buf.copy_from_slice(&bytes[bytes.len() - 32..]); }
-        else { buf[32 - bytes.len()..].copy_from_slice(bytes); }
-        Self([
-            u64::from_be_bytes([buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31]]),
-            u64::from_be_bytes([buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23]]),
-            u64::from_be_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]]),
-            u64::from_be_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]),
-        ])
-    }
-    pub fn to_dec_string(self) -> String {
-        if self.is_zero() { return String::from("0"); }
-        let ten = Self::from_u64(10); let mut cur = self; let mut digits = Vec::new();
-        while !cur.is_zero() { let (q, r) = cur.div_rem(ten); digits.push(b'0' + r.to_u8()); cur = q; }
-        digits.reverse();
-        String::from_utf8(digits).unwrap_or_else(|_| String::from("0"))
-    }
-    pub fn from_dec_str(s: &str) -> Option<Self> {
-        let mut acc = Self::ZERO;
-        let ten = Self::from_u64(10);
-        if s.is_empty() { return None; }
-        for b in s.bytes() {
-            if !b.is_ascii_digit() { return None; }
-            acc = acc.checked_mul(ten)?.checked_add(Self::from_u64(u64::from(b - b'0')))?;
-        }
-        Some(acc)
-    }
-    pub fn to_hex_string(self) -> String {
-        format!("{:016x}{:016x}{:016x}{:016x}", self.0[3], self.0[2], self.0[1], self.0[0])
-    }
-    pub fn from_hex_str(s: &str) -> Option<Self> {
-        let body = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-        let mut acc = Self::ZERO;
-        let sixteen = Self::from_u64(16);
-        let mut saw_digit = false;
-        for b in body.bytes() {
-            if b == b'_' { continue; }
-            let d = match b {
-                b'0'..=b'9' => b - b'0',
-                b'a'..=b'f' => 10 + (b - b'a'),
-                b'A'..=b'F' => 10 + (b - b'A'),
-                _ => return None,
-            };
-            saw_digit = true;
-            acc = acc.checked_mul(sixteen)?.checked_add(Self::from_u64(u64::from(d)))?;
-        }
-        if saw_digit { Some(acc) } else { None }
-    }
-}
-impl core::cmp::Ord for KayoU256 {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        for i in (0..4).rev() { match self.0[i].cmp(&other.0[i]) { core::cmp::Ordering::Equal => {} o => return o } }
-        core::cmp::Ordering::Equal
-    }
-}
-impl core::cmp::PartialOrd for KayoU256 { fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(other)) } }
-impl core::ops::BitAnd for KayoU256 { type Output = Self; fn bitand(self, r: Self) -> Self { Self([self.0[0]&r.0[0], self.0[1]&r.0[1], self.0[2]&r.0[2], self.0[3]&r.0[3]]) } }
-impl core::ops::BitOr for KayoU256 { type Output = Self; fn bitor(self, r: Self) -> Self { Self([self.0[0]|r.0[0], self.0[1]|r.0[1], self.0[2]|r.0[2], self.0[3]|r.0[3]]) } }
-impl core::ops::BitXor for KayoU256 { type Output = Self; fn bitxor(self, r: Self) -> Self { Self([self.0[0]^r.0[0], self.0[1]^r.0[1], self.0[2]^r.0[2], self.0[3]^r.0[3]]) } }
 impl KayoCanon for KayoU256 { fn kayo_canon(&self) -> String { format!("int({})", self.to_dec_string()) } }
 impl KayoJson for KayoU256 {
     fn kayo_json(&self, out: &mut alloc::string::String) {
@@ -1200,7 +1043,6 @@ impl KayoJson for KayoU256 {
         out.push('"');
     }
 }
-impl KayoMeasure for KayoU256 { fn kayo_measure(&self) -> KayoInt { KayoInt::from_words(self.0) } }
 impl KayoCanon for KayoF32 { fn kayo_canon(&self) -> String { format!("f32(0x{:08x})", self.to_bits()) } }
 impl KayoJson for KayoF32 {
     fn kayo_json(&self, out: &mut alloc::string::String) {

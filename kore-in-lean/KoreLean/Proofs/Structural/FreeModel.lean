@@ -1,4 +1,7 @@
-import KoreLean.Rulings.HeldModel
+import KoreLean.Proofs.Structural.Encoding
+import KoreLean.Proofs.Diagnostic.Isolated
+import KoreLean.Proofs.Primitive.Domains
+import KoreLean.Rulings.FreePart
 import KoreLean.Registry.Witness
 
 namespace KoreLean.Rulings.FreePart

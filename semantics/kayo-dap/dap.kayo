@@ -2,32 +2,134 @@ pub struct DapLocal {
     name: Str,
     value: Str,
     ty: Option<Str>,
+    presentation: Option<Str>,
 }
 
 pub struct DapFrame {
     name: Str,
     uri: Option<Str>,
+    source_digest: Option<Str>,
     span: Option<Span>,
     locals: List<DapLocal>,
+    presentation: Option<Str>,
 }
 
 pub struct DapStepInfo {
     index: U64,
     rule: Str,
     state_json: Str,
+    inputs_json: Str,
+    events_json: Option<Str>,
+    incarnation: Option<U64>,
+    universe_id: Option<Str>,
+    rule_uri: Option<Str>,
+    rule_span: Option<Span>,
+}
+
+pub enum StepKind {
+    Enter,
+    Step,
+    Exit,
+    Internal,
+    Crash,
+    Recover,
+}
+
+pub struct DapViewSpec {
+    id: Str,
+    title: Str,
+    kind: Str,
+    payload_json: Str,
+}
+
+pub struct DapChoice {
+    id: Str,
+    label: Str,
+    kind: Str,
+    payload_json: Str,
 }
 
 pub fn all_locals_named(xs: List<DapLocal>) -> Bool {
     List::fold(xs, true, |ok, local| ok && Str::len(local.name) > 0)
 }
 
-pub effect DebugView {
-    fn source_span(step: DapStepInfo) -> Option<Span>;
-    fn locals(step: DapStepInfo) -> List<DapLocal>;
-    law deterministic_locals: forall s: DapStepInfo. locals(s) == locals(s);
-    law locals_have_names: forall s: DapStepInfo. all_locals_named(locals(s));
-    law span_ordered: forall s: DapStepInfo. match source_span(s) {
+pub fn dap_frame_valid(frame: DapFrame) -> Bool {
+    let span_ok = match frame.span {
         Option::Some(sp) => sp.start <= sp.end,
         Option::None => true,
     };
+    Str::len(frame.name) > 0 && all_locals_named(frame.locals) && span_ok
+}
+
+pub fn all_frames_valid(xs: List<DapFrame>) -> Bool {
+    List::fold(xs, true, |ok, frame| ok && dap_frame_valid(frame))
+}
+
+pub fn dap_view_spec_valid(spec: DapViewSpec) -> Bool {
+    Str::len(spec.id) > 0 && Str::len(spec.title) > 0 && Str::len(spec.kind) > 0
+}
+
+pub fn all_view_specs_valid(xs: List<DapViewSpec>) -> Bool {
+    List::fold(xs, true, |ok, spec| ok && dap_view_spec_valid(spec))
+}
+
+pub fn dap_choice_valid(choice: DapChoice) -> Bool {
+    Str::len(choice.id) > 0 && Str::len(choice.label) > 0 && Str::len(choice.kind) > 0
+}
+
+pub fn all_choices_valid(xs: List<DapChoice>) -> Bool {
+    List::fold(xs, true, |ok, choice| ok && dap_choice_valid(choice))
+}
+
+pub effect DebugView {
+    fn frames(step: DapStepInfo) -> List<DapFrame>;
+    law deterministic_frames: forall s: DapStepInfo. frames(s) == frames(s);
+    law all_frames_valid: forall s: DapStepInfo. all_frames_valid(frames(s));
+    law frames_non_empty: forall s: DapStepInfo. List::len(frames(s)) > 0;
+}
+
+pub effect DebugResugar {
+    fn classify_step(step: DapStepInfo) -> StepKind;
+    fn group_label(step: DapStepInfo) -> Option<Str>;
+    law deterministic_classify: forall s: DapStepInfo. classify_step(s) == classify_step(s);
+    law deterministic_group_label: forall s: DapStepInfo. group_label(s) == group_label(s);
+}
+
+pub effect DebugMoldableView {
+    fn views(step: DapStepInfo) -> List<DapViewSpec>;
+    law deterministic_views: forall s: DapStepInfo. views(s) == views(s);
+    law all_views_valid: forall s: DapStepInfo. all_view_specs_valid(views(s));
+    law views_non_vacuous: {
+        let samples = [
+            new DapStepInfo {
+                index: 0,
+                rule: "kayo::init",
+                state_json: "{}",
+                inputs_json: "[]",
+                events_json: Option::None,
+                incarnation: Option::Some(0),
+                universe_id: Option::Some("default"),
+                rule_uri: Option::None,
+                rule_span: Option::None,
+            },
+            new DapStepInfo {
+                index: 1,
+                rule: "step",
+                state_json: "{}",
+                inputs_json: "[]",
+                events_json: Option::None,
+                incarnation: Option::Some(0),
+                universe_id: Option::Some("default"),
+                rule_uri: Option::None,
+                rule_span: Option::None,
+            },
+        ];
+        (exists s in samples. List::len(views(s)) > 0)
+    };
+}
+
+pub effect DebugMultiverse {
+    fn choices(step: DapStepInfo) -> List<DapChoice>;
+    law deterministic_choices: forall s: DapStepInfo. choices(s) == choices(s);
+    law all_choices_valid: forall s: DapStepInfo. all_choices_valid(choices(s));
 }

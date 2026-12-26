@@ -1,8 +1,5 @@
 module
 public import Spec.UsefulnessDecls
-public import Spec.AstCmp
-public import Spec.HelpersCmp
-public import Spec.TyformsCmp
 public import Spec.VerifyCmp
 
 @[expose] public section

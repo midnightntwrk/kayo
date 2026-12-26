@@ -37,7 +37,7 @@ def orDefault (u : Runtime) (c : Call) : Result :=
   | [s,t,w], [p,q,d] =>
     if t = item ∧ w = item ∧ c.op.result = item ∧ u.accept q = true ∧ u.accept d = true then
       withRole u .map s fun r => input u .map r p fun xs =>
-        match find u.cmp q xs with
+        match KeyBuckets.findOne u.index q xs with
         | none => .unknown
         | some none => .value d
         | some (some v) => .value v
@@ -60,6 +60,7 @@ theorem orDefault_correct (b : Basis u choice M ρ c) (laws : MapLaws u.sig M)
       have named := named_for b.checked types out hook
       have key : Value M ρ q (b.atoms.value q) := b.atoms.exactValue _ hq
       have fb : Value M ρ d (b.atoms.value d) := b.atoms.exactValue _ hd
+      rw [KeyBuckets.findOne_eq]
       cases test : find u.cmp q xs with
       | none => exact True.intro
       | some result =>
@@ -81,13 +82,14 @@ theorem orDefault_correct (b : Basis u choice M ρ c) (laws : MapLaws u.sig M)
   next => exact True.intro
 
 def eraseKey (u : Runtime) (q : Pat) (xs : Rows Pat) :=
-  select u.cmp .key false [(q,q)] xs
+  selectIndexed u.index .key false [(q,q)] xs
 
 theorem eraseKey_correct (b : Basis u choice M ρ c) {q : Pat} (accepted : u.accept q = true)
     {xs ys : Rows Pat} (ready : Ready .map (fun p => u.accept p = true) xs)
     (ok : eraseKey u q xs = some ys) :
     ∀ e, e ∈ liftRows b.atoms.value ys ↔ e ∈ liftRows b.atoms.value xs ∧
       e.1 ≠ b.atoms.value q := by
+  rw [eraseKey, selectIndexed_eq] at ok
   have one : Ready .set (fun p => u.accept p = true) [(q,q)] := by simp [Ready,accepted]
   have distinct : ((liftRows b.atoms.value [(q,q)]).map Prod.fst).Nodup := by simp [liftRows]
   intro e

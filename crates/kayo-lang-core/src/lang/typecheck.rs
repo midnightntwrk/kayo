@@ -896,6 +896,7 @@ struct Solved<'a> {
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Solved<'_> {
     fn merge(&mut self, part: Self) {
         self.table.merge(part.table);
@@ -4852,10 +4853,6 @@ impl<'a> TypeChecker<'a, '_> {
                 }
                 let spawns = (ns.as_str(), op.as_str()) == ("Pool", "spawn");
                 self.apply_args(sig, es, scope, expected, sp, spawns)?
-            }
-            Expr::Unconstrained(ty, _) => {
-                self.validate_type_expr(ty, sp)?;
-                self.ty(ty)
             }
             Expr::Call {
                 callee,

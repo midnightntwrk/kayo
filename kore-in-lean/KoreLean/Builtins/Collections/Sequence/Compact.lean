@@ -57,6 +57,36 @@ def parse (u : Runtime) (r : Roles) : Nat → Pat → Option Runs
         | _ => none
     | _ => none
 
+private def parseLeaf (u : Runtime) (r : Roles) : Pat → Option Runs
+  | .app h [] => if h = r.unit then some [] else none
+  | .app h [a] => if h = r.elem ∧ u.accept a = true then some [(1,a)] else none
+  | .app h [.dv s t,b] => do
+    guard (named u.sig h [s,item] r.sort "LIST.make" = true ∧
+      u.sig.sortOK [] s = true ∧ domainName? u.sig s = some integers.hook ∧ u.accept b = true)
+    let n ← intToken? t
+    guard (0 ≤ n)
+    return [(n.toNat,b)]
+  | _ => none
+
+def parseFast (u : Runtime) (r : Roles) : Nat → Pat → Option Runs :=
+  unpackSpine r.concat (parseLeaf u r)
+
+@[csimp] theorem parse_eq_fast : parse = parseFast := by
+  funext u r n p
+  symm
+  apply unpackSpine_eq _ _ _ (fun _ => rfl) _ n p
+  intro fuel p
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨c, ps⟩⟩⟩
+    · rfl
+    · rfl
+    · by_cases eq : h = r.concat
+      · simp [parse, spineChildren, eq]
+      · cases a <;> simp [parse, spineChildren, parseLeaf, eq]
+    · rfl
+  | _ => rfl
+
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
   {r : Roles} {xs : Runs} {p : Pat}
 
@@ -189,12 +219,11 @@ theorem size_correct (b : Basis u choice M ρ c) (laws : RangeLaws u.sig choice 
   next => exact True.intro
 
 def sizeWord (u : Runtime) (c : Call) : Result :=
-  match c.op.args,c.args,MInt.width? u.sig u.rs c.op.result with
+  match c.op.args,c.args,MInt.semanticWidth? u.sig u.rs c.op.result with
   | [s],[p],some w =>
     observe u s p fun _ xs =>
-      let x := BitVec.ofNat w (count xs)
-      if x.toNat = count xs then MInt.emit u.rs c.op.result x
-      else if 2^w ≤ count xs ∧ absentWord u.rs = true then .undefined else .unknown
+      if MInt.smallUnsignedFits (count xs) w then MInt.emitSmallUnsigned c.op.result w (count xs)
+      else if absentWord u.rs then .undefined else .unknown
   | _,_,_ => .unknown
 
 theorem sizeWord_correct (b : Basis u choice M ρ c) (laws : RangeLaws u.sig choice M)
@@ -206,20 +235,20 @@ theorem sizeWord_correct (b : Basis u choice M ρ c) (laws : RangeLaws u.sig cho
     intro r sort g xs _ good val
     subst s
     have named := named_for b.checked types rfl key
-    have resolved := MInt.width_sound b.selected width
-    dsimp only
+    have resolved := MInt.semanticWidth_sound b.selected width
     split
-    next fits =>
+    next =>
       obtain ⟨rep,law⟩ := g.sizeWord rfl _ _ named w resolved
-      apply MInt.emit_sound b.selected rep
-      intro z
+      apply MInt.emitSmallUnsigned_sound b.selected rep
+      intro x fits z
       rw [args]
       exact (val.unary _ z).trans (law _ good _ (by rw [length]; exact fits) z)
-    next =>
+    next large =>
+      have overflow := Nat.not_lt.mp (mt (MInt.smallUnsignedFits_iff resolved.1).mpr large)
       split
       next off =>
-        have empty := g.sizeOverflow rfl _ _ named w resolved (absentWord_sound b.selected off.2)
-          _ good (by rw [length]; exact off.1)
+        have empty := g.sizeOverflow rfl _ _ named w resolved (absentWord_sound b.selected off)
+          _ good (by rw [length]; exact overflow)
         rintro ⟨z,hz⟩
         rw [args] at hz
         exact empty z ((val.unary _ z).mp hz)

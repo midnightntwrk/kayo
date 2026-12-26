@@ -1,14 +1,6 @@
 module
 public import Spec.BuiltinsJsonDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
 public import Spec.BuiltinsScalarCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -41,7 +33,9 @@ def __kayo_tag_Ruled : Ruled → Nat
 def __kayo_cmp_Ruled (x y : Ruled) : Ordering :=
   compare (__kayo_tag_Ruled x) (__kayo_tag_Ruled y)
 instance : KayoCmp Ruled := ⟨__kayo_cmp_Ruled⟩
-instance : BEq Ruled := ⟨fun x y => __kayo_cmp_Ruled x y == .eq⟩
+def __kayo_cmp_Ruled.beq (x y : Ruled) : Bool := __kayo_tag_Ruled x == __kayo_tag_Ruled y
+theorem __kayo_cmp_Ruled.beq_eq (x y : Ruled) : __kayo_cmp_Ruled.beq x y = (__kayo_cmp_Ruled x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq Ruled := ⟨__kayo_cmp_Ruled.beq⟩
 instance : KayoKeyOrd Ruled := ⟨fun x y => __kayo_cmp_Ruled x y == .lt⟩
 def __kayo_tag_Scan : Scan → Nat
   | .Rest _ => 0

@@ -1340,7 +1340,6 @@ impl Renamer<'_> {
     fn expr(&self, e: &mut Expr) {
         self.effect_call(e);
         match e {
-            Expr::Unconstrained(t, _) => self.ty(t),
             Expr::Unit(_)
             | Expr::Int(..)
             | Expr::BigInt(..)

@@ -14,7 +14,7 @@ inductive Probe (ctx : Context) (src : Pat) (r : Schemas.Instance)
   | cardinality (g : Pat) :
       ctx.blocker r.sort (ctx.applyBindings env r.blocker) = .ok g →
       isBot (ctx.both r.sort src (ctx.both r.sort domain g)) ≠ true →
-      ctx.resultBound (ctx.applyBindings env r.rhs) ≠ true →
+      ctx.imageBound r.sort (ctx.applyBindings env r.rhs) ≠ true →
       ({ctx with readings := (Point.cardinality.key, "one-value") :: ctx.readings} : Context).atMostOne
         (ctx.applyBindings env r.rhs) = true →
       Probe ctx src r env domain Point.cardinality
@@ -303,6 +303,8 @@ theorem covered (scope : inScope ctx.sig s a = true)
     · contradiction
     cases stopped
     exact .ticket Registry.Issuable.priority
+  split at stopped
+  · contradiction
   unfold Context.expandOrdinary at stopped
   split at stopped
   next top =>
@@ -433,8 +435,10 @@ theorem gate_error (h : gate x = some err) : Classified x.readings (Bearing x) e
   unfold gate at h
   dsimp only at h
   by_cases bears : (x.signature.predicateRequires.isNone &&
-      (x.signature.rules.map fun r => x.signature.guard r.writtenLeft).any (· != .absent)) = true
+      (x.signature.rules.map fun r => x.signature.guard r.writtenLeft).any (· != .absent) &&
+      !((selected x.readings Point.requires).isNone && inactiveGuards x)) = true
   · rw [ite_eq_left bears] at h
+    have bears := (Bool.and_eq_true_iff.mp bears).1
     rw [Bool.and_eq_true, List.any_eq_true] at bears
     obtain ⟨_, guard, member, present⟩ := bears
     obtain ⟨r, known, rfl⟩ := List.mem_map.mp member

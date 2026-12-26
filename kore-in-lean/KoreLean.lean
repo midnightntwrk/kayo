@@ -7,6 +7,6 @@ import KoreLean.Agreement
 import KoreLean.Boundary
 import KoreLean.ModelCheck
 import KoreLean.Proofs
-import KoreLean.Proofs.CLI
+import KoreLean.Proofs.Structural.DeployedFinals
 import KoreLean.SelfHost.WrittenFixed
 import KoreLean.SelfHost.Initializer

@@ -1618,8 +1618,8 @@ fn tier_b_world1_scanner_machine_drives_lr1_grammar_and_refuses_emits() {
         !g_proof.proved_unambiguous && !g_proof.meets_requirement,
         "Tier B scanner grammar must fail closed before Z3 scanner disjointness proof: {g_proof:?}"
     );
-    let expected_pairs = core
-        .smt
+    let (smt_plan, _) = kayo_dsl::lang::smt_ir::Plan::lower(&core);
+    let expected_pairs = smt_plan
         .pairs
         .iter()
         .filter(|o| o.machine == "PyIndentScanner")
@@ -2281,7 +2281,7 @@ fn adversarial_grammar_schema_matrix_cross_leg_parity() {
     use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, evaluate_leg};
     use kayo_dsl::lang::core_eval::grammar_codec_laws;
     use kayo_dsl::lang::cst::{
-        grammar_accepts_str, parse_cst_lr, parse_grammar_cst_resilient, unparse_ast,
+        grammar_accepts_str, parse_ast_with_spans, parse_grammar_cst_resilient, unparse_ast,
     };
     use kayo_dsl::lang::parser::parse_program;
 
@@ -2321,8 +2321,8 @@ fn adversarial_grammar_schema_matrix_cross_leg_parity() {
             );
             for s in &purdom.sentences {
                 assert!(
-                    parse_cst_lr(g, &s.text).is_some(),
-                    "{label}: Purdom sentence {:?} failed parse_cst_lr",
+                    parse_ast_with_spans(g, &s.text).is_some(),
+                    "{label}: Purdom sentence {:?} failed parse_ast_with_spans",
                     s.text
                 );
             }
@@ -2385,7 +2385,7 @@ test bool_tok_5leg {
         "test bool_tok_5leg { (FlagLang_parse_str(\"true\"), FlagLang_parse_str(\"false\")) }",
     );
     let _ = check_all_legs("bool-tok-parse-5leg", &bool_parse_only, true, true);
-    let bool_tree = parse_cst_lr(&bool_core.grammars[0], "true").expect("CST parse Bool");
+    let bool_tree = parse_ast_with_spans(&bool_core.grammars[0], "true").expect("CST parse Bool");
     assert_eq!(format!("{:?}", bool_tree.ast), "Ctor(\"FlagAst\", \"Bit\", [Bool(true)])");
     assert_eq!(
         unparse_ast(&bool_core.grammars[0], &bool_tree.ast).as_deref(),
@@ -2551,7 +2551,7 @@ test factored_unparse_parens {
         fact_val.contains("FactExpr::Mul(ctor(FactExpr::Add("),
         "factored G_unparse must parenthesize looser Add inside Mul: {fact_val}"
     );
-    let fact_tree = parse_cst_lr(&fact_core.grammars[0], "(1 + 2) * 3").expect("CST factored");
+    let fact_tree = parse_ast_with_spans(&fact_core.grammars[0], "(1 + 2) * 3").expect("CST factored");
     let unparsed = unparse_ast(&fact_core.grammars[0], &fact_tree.ast).expect("unparse factored");
     assert!(
         unparsed.contains('(') && unparsed.contains(')'),

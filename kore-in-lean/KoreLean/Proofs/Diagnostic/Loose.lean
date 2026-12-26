@@ -1,32 +1,8 @@
+import KoreLean.Proofs.Structural.Encoding
+import KoreLean.Proofs.Structural.DomainExclusion
 import KoreLean.Proofs.Diagnostic.Isolated
 import KoreLean.Proofs.Primitive.Domains
 import KoreLean.Proofs.Diagnostic.Split
-
-namespace KoreLean.Presentation
-open Builtin
-variable {sig : Signature}
-
-theorem hook_excluded (pr : ∃ V, sig.Presents V) (on : active sig = true)
-    {n k : String} {d : SortDecl} (found : sig.sorts[n]? = some d) (key : hookName? d.attrs = some k) : False := by
-  obtain ⟨_,pr⟩ := pr
-  have mem := ((pr.sort _ _).mp found).1
-  have ok := List.all_eq_true.mp (Bool.and_eq_true_iff.mp on).2 _ ((pr.text _).mpr mem)
-  have empty : hookStrings d.attrs = [] := by
-    simpa [hookForm] using (Bool.and_eq_true_iff.mp ok).1
-  rw [hookName?,empty] at key
-  contradiction
-
-theorem domain_excluded (pr : ∃ V, sig.Presents V) (on : active sig = true)
-    {s k} (dom : domainName? sig s = some k) : False := by
-  match s with
-  | .app n [] =>
-    rw [domainName?] at dom
-    obtain ⟨_,found,rest⟩ := CheckedCall.bind_some dom
-    obtain ⟨_,key⟩ := CheckedCall.guard_some rest
-    exact hook_excluded pr on found key
-  | .app _ (_::_) | .var _ => contradiction
-
-end KoreLean.Presentation
 
 namespace KoreLean.Rulings.Loose
 
@@ -39,22 +15,6 @@ def other (q : Loose) := if q.offset.isSome then 3 else 2
     has two possible witnesses, and the wrapper is injective. -/
 def edges (q : Loose) (more : Bool) (s : KSort) (a b : Nat) :=
   s = q.sort ∧ a = 0 ∧ (b = 1 ∨ (more = true ∧ b = q.other))
-
-def encode (i : Int) : Nat := if 0 ≤ i then 2 * i.toNat else 2 * (-i).toNat - 1
-theorem enc_inj (a b : Int) (eq : encode a = encode b) : a = b := by
-  unfold encode at eq
-  split at eq <;> split at eq <;> omega
-theorem enc_onto (z : Nat) : ∃ a, encode a = z := by
-  by_cases even : z % 2 = 0
-  · exact ⟨(z / 2 : Nat), by unfold encode; split <;> omega⟩
-  · exact ⟨-((z / 2 : Nat) : Int) - 1, by unfold encode; split <;> omega⟩
-
-def decode (n : Nat) : Int :=
-  if n % 2 = 0 then (n / 2 : Nat) else -((n / 2 : Nat) : Int) - 1
-
-theorem decode_encode (a : Int) : decode (encode a) = a := by
-  unfold decode encode
-  split <;> split <;> omega
 
 def output (q : Loose) (name : String) (xs : List Nat) : Nat :=
   if name = q.wrap then (xs.headD 0) + 1
@@ -339,6 +299,26 @@ theorem mint (h : Checked q x) : MInt.Laws x.signature c (q.model more) := by
   obtain ⟨_,_,name,nat,census⟩ := plainSort h lookup
   simp [MInt.Marked,MInt.Mark,name,nat,MInt.Literals,census] at mark
 
+private theorem spreadResult {key xs k}
+    (graph : BinaryFloat.Graph c key xs (.spread k))
+    (named : key = "FLOAT.abs" ∨ key = "MINT.integer") :
+    ∃ f, k = .nan f := by
+  cases graph with
+  | special g => cases g
+  | conversionOf g => cases g
+  | observation g => cases g
+  | string2nan => exact ⟨_,rfl⟩
+  | offSyntax => exact absurd named (by decide)
+  | mixed mem => rcases named with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at mem
+  | unnamed g =>
+    cases g with
+    | arith mem => rcases named with rfl | rfl <;> simp [BinaryFloat.arithKeys] at mem
+    | abs | neg | indeterminate | zeroTimesInfinity | zeroDivisor => exact ⟨_,rfl⟩
+    | select op | function op | bound op | totalZero op | functionZero op =>
+      cases op <;> exact absurd named (by decide)
+    | integral op mem => rcases named with eq | eq <;> simp [eq,BinaryFloat.integralKeys] at mem
+    | _ => exact absurd named (by decide)
+
 theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more) := by
   have noBool := (domain (more := more) h).bools
   have noText := (domain (more := more) h).interprets strings (by decide)
@@ -366,11 +346,11 @@ theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more)
       exact floatsOnly dom
     | int | bool =>
       cases args with
-      | nil => contradiction
+      | nil => exact False.elim need
       | @cons _ a _ _ _ _ arg _ =>
         cases a with
         | fp | spread => exact floatsOnly arg.1
-        | int | bool | text => contradiction
+        | int | bool | text => exact False.elim need
   have name : head.name = d.name := congrArg (fun o : Operation => o.head.name) decl.2.2.2
   have div : q.partialOp = false := Bool.eq_false_iff.mpr fun on => by
     simp [integral,(h.div on).2.2.1] at off
@@ -408,40 +388,8 @@ theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more)
         | conversionOf s => cases s
         | _ => contradiction
   | spread k =>
-    cases k with
-    | some => exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm⟩
-    | nan _ | anyNaN _ => exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm, trivial⟩
-    | none =>
-      exfalso
-      cases graph with
-      | special s => cases s
-      | conversionOf s => cases s
-      | observation s => cases s
-      | offSyntax => rcases keyEq with h1 | h2 <;> contradiction
-      | mixed hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at hm
-      | unnamed u =>
-        cases u with
-        | arith hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.arithKeys] at hm
-        | select op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | function op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | bound op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | _ => rcases keyEq with h1 | h2 <;> contradiction
-    | zero _ =>
-      exfalso
-      cases graph with
-      | special s => cases s
-      | conversionOf s => cases s
-      | observation s => cases s
-      | mixed hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at hm
-      | unnamed u =>
-        cases u with
-        | arith hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.arithKeys] at hm
-        | select op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | function op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | totalZero op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | functionZero op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | integral op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | _ => rcases keyEq with h1 | h2 <;> contradiction
+    obtain ⟨_,rfl⟩ := spreadResult graph keyEq
+    exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm, trivial⟩
 
 theorem attributes (h : Checked q x) (ext : ExtendsReadings c x.readings) :
     AttributeLaws x.signature c (q.model more) := by

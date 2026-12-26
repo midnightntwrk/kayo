@@ -1,5 +1,4 @@
 module
-public import Spec.LimitsDecls
 public import Spec.LimitsCmp
 public import Spec.LimitsCanon
 public import Spec.Types

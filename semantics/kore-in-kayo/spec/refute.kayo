@@ -18,11 +18,12 @@ import theory::{
     subset,
     var_key
 };
-import signature::{axioms, bare, has, has_attr, result_in, simplification_attr, subst_sort};
+import builtins_int::{bool_literal, int_literal};
+import signature::{axioms, bare, has, has_attr, lit_body, result_in, simplification_attr, subst_sort};
 import eval::{Truth, app_head, holds_all, instantiate};
 import matching::{Matches, empty_env, match_all};
 import refute_hooks::{axiom_count, hk_unwritable, is_top};
-import values::{has_kore_sort, linked_cast};
+import values::{has_kore_sort, linked_cast, same_value};
 import hook_views::{ground};
 
 const RF_T836: Str = "kk:t836-written-facts-no-denotation";
@@ -629,9 +630,29 @@ fn rf_off(kb: RfKb, lhs: KorePattern, q: KorePattern) -> RfHit {
     }
 }
 
-fn rf_eqn_hit(th: Theory, kb: RfKb, q: KorePattern, e: Eqn) -> RfHit {
+fn rf_top_match(kb: RfKb, ps: List<KorePattern>, qs: List<KorePattern>) -> Bool {
+    let (ok, saw_top, rest) = List::fold(ps, (true, false, qs), |(good, top, rem), p| match rem {
+        [q, more @ ..] => match p {
+            KorePattern::Top(_) => (good && rf_inhabited(kb, q), true, more),
+            _ => (good && p == q && rf_inhabited(kb, q), top, more),
+        },
+        [] => (false, top, []),
+    });
+    ok && saw_top && rest == []
+}
+
+fn rf_top_bottom_hit(kb: RfKb, lhs: KorePattern, q: KorePattern) -> Bool {
+    match (lhs, q) {
+        (KorePattern::App(KoreApp::App(f, fs, ps)), KorePattern::App(KoreApp::App(g, gs, qs))) => f == g && fs == gs && rf_top_match(kb, ps, qs),
+        _ => false,
+    }
+}
+
+fn rf_eqn_hit(th: Theory, kb: RfKb, q: KorePattern, e: Eqn, top_ok: Bool) -> RfHit {
     match e {
-        Eqn::Eqn(p, lhs, conds, rhs, posts) => if !rf_plain_args(kb, lhs) {
+        Eqn::Eqn(p, lhs, conds, rhs, posts) => if top_ok && conds == [] && posts == [] && is_bottom(rhs) && rf_top_bottom_hit(kb, lhs, q) {
+            RfHit::Applies([(prio_value(p), rhs)])
+        } else if !rf_plain_args(kb, lhs) {
             RfHit::Unknown
         } else {
             match match_all(th, empty_env(), lhs, q) {
@@ -657,10 +678,25 @@ fn rf_eqn_hit(th: Theory, kb: RfKb, q: KorePattern, e: Eqn) -> RfHit {
     }
 }
 
+fn rf_eqn_prio(e: Eqn) -> Int {
+    match e {
+        Eqn::Eqn(p, _, _, _, _) => prio_value(p),
+    }
+}
+
 fn rf_eqn_values(th: Theory, kb: RfKb, eqs: List<Eqn>, q: KorePattern) -> RfEqv {
+    let all_known = List::fold(eqs, true, |acc, e| acc && rf_eqn_prio(e) >= 0);
+    let min_prio = List::fold(eqs, 1000000000, |m, e| {
+        let n = rf_eqn_prio(e);
+        if n < m {
+            n
+        } else {
+            m
+        }
+    });
     match List::fold(eqs, Option::Some([]), |acc, e| match acc {
         Option::None => acc,
-        Option::Some(hs) => match rf_eqn_hit(th, kb, q, e) {
+        Option::Some(hs) => match rf_eqn_hit(th, kb, q, e, all_known && rf_eqn_prio(e) == min_prio) {
             RfHit::Applies(more) => Option::Some(List::concat(hs, more)),
             RfHit::Off => acc,
             RfHit::Unknown => Option::None,
@@ -713,11 +749,28 @@ fn rf_alternatives(th: Theory, kb: RfKb, eqns: Map<Str, List<Eqn>>, facts: List<
     }
 }
 
-fn rf_find_clash(kb: RfKb, q: KorePattern, xs: List<KorePattern>) -> Option<RfFinding> {
+fn rf_valid_dv(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::Dv(KoreSort::App(n, []), raw) => match Map::get(th.sort_hooks, n) {
+            Option::Some("INT.Int") => int_literal(lit_body(raw)) != Option::None,
+            Option::Some("BOOL.Bool") => bool_literal(lit_body(raw)) != Option::None,
+            Option::Some("STRING.String") => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn rf_many_dv(th: Theory, p: KorePattern) -> Bool {
+    let dvs = List::filter(rf_parts(p), |x| rf_valid_dv(th, x));
+    List::fold(dvs, false, |acc, x| acc || List::fold(dvs, false, |b, y| b || same_value(th, x, y) == Option::Some(false)))
+}
+
+fn rf_find_clash(th: Theory, kb: RfKb, q: KorePattern, xs: List<KorePattern>) -> Option<RfFinding> {
     let all = List::concat([q], xs);
     List::fold(all, Option::None, |acc, a| match acc {
         Option::Some(_) => acc,
-        Option::None => if rf_bounded(kb, q) && rf_many(kb, a) {
+        Option::None => if rf_bounded(kb, q) && (rf_many(kb, a) || rf_many_dv(th, a)) {
             Option::Some(RfFinding::Many(q, a))
         } else {
             List::fold(all, Option::None, |found, b| match found {
@@ -936,7 +989,7 @@ pub fn rf_written_apps(ss: List<KoreSentence>, start: KorePattern) -> List<KoreP
 
 fn rf_clash_at(th: Theory, kb: RfKb, eqns: Map<Str, List<Eqn>>, facts: List<(KorePattern, KorePattern)>, q: KorePattern) -> Option<RfFinding> {
     match rf_alternatives(th, kb, eqns, facts, q) {
-        Option::Some(xs) => rf_find_clash(kb, q, xs),
+        Option::Some(xs) => rf_find_clash(th, kb, q, xs),
         Option::None => Option::None,
     }
 }
@@ -1124,7 +1177,11 @@ fn rf_risky(th: Theory, kb: RfKb, f: RfFinding) -> Bool {
         RfFinding::Clash(_, a, b) => [q, a, b],
         RfFinding::Many(_, a) => [q, a],
     };
-    kb.ovl || Set::contains(kb.idem, h) || Set::contains(kb.hooked, h) || rf_hooked_sort(th, q) || List::fold(vs, false, |acc, v| acc || rf_mentions_inj(v))
+    let dv_many = match f {
+        RfFinding::Many(_, a) => !Set::contains(kb.hooked, h) && rf_many_dv(th, a),
+        _ => false,
+    };
+    kb.ovl || Set::contains(kb.idem, h) || Set::contains(kb.hooked, h) || (!dv_many && rf_hooked_sort(th, q)) || List::fold(vs, false, |acc, v| acc || rf_mentions_inj(v))
 }
 
 fn rf_relevant(ss: List<KoreSentence>) -> Bool {
@@ -1922,9 +1979,9 @@ fn rf_cb_eq(p: KorePattern, x: Str, y: Str, s: KoreSort) -> Bool {
 
 fn rf_cb_triple(p: KorePattern) -> Option<KoreSort> {
     match p {
-        KorePattern::Forall(s, KoreElemVar::ElemVar(x, t), KorePattern::Forall(_, KoreElemVar::ElemVar(y, u), KorePattern::Forall(_, KoreElemVar::ElemVar(z, w), body))) => match rf_parts(body) {
-            [e1, e2, e3] => if rf_is_or(body) && s == t && t == u && u == w && x != y && y != z && x != z && rf_cb_eq(e1, x, y, s) && rf_cb_eq(e2, y, z, s) && rf_cb_eq(e3, x, z, s) {
-                Option::Some(s)
+        KorePattern::Forall(_, KoreElemVar::ElemVar(x, t), KorePattern::Forall(_, KoreElemVar::ElemVar(y, u), KorePattern::Forall(_, KoreElemVar::ElemVar(z, w), body))) => match rf_parts(body) {
+            [e1, e2, e3] => if rf_is_or(body) && t == u && u == w && x != y && y != z && x != z && rf_cb_eq(e1, x, y, t) && rf_cb_eq(e2, y, z, t) && rf_cb_eq(e3, x, z, t) {
+                Option::Some(t)
             } else {
                 Option::None
             },
@@ -1948,8 +2005,39 @@ fn rf_cb_odd(edges: List<(KorePattern, KorePattern)>, p: KorePattern) -> Bool {
     List::fold(List::concat(w3, w5), false, |acc, x| acc || x == p)
 }
 
-fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
+fn rf_cb_or_apart(ss: List<KoreSentence>) -> List<(KorePattern, KorePattern)> {
+    List::fold(ss, [], |acc, s| match s {
+        KoreSentence::Axiom(_, KorePattern::Or(_, [KorePattern::Not(_, a), KorePattern::Not(_, b)]), attrs) => if rf_asserted(KorePattern::Or(KoreSort::Var(""), [a, b]), attrs) {
+            List::push(List::push(acc, (a, b)), (b, a))
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn rf_cb_eq_facts(ss: List<KoreSentence>) -> List<(KorePattern, KorePattern)> {
+    List::fold(ss, [], |acc, s| match s {
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, a, b), attrs) => if rf_asserted(KorePattern::Equals(KoreSort::Var(""), KoreSort::Var(""), a, b), attrs) && rf_closed(a) && rf_closed(b) {
+            List::push(acc, (a, b))
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn rf_cb_apart(kb: RfKb, extra: List<(KorePattern, KorePattern)>, a: KorePattern, b: KorePattern) -> Bool {
     let flat = new RfKb { ..kb, same: [] };
+    let as_ = rf_class(kb, a);
+    let bs = rf_class(kb, b);
+    rf_sep(kb, a, b) || rf_sep(kb, b, a) || List::fold(as_, false, |acc, x| acc || List::fold(bs, false, |c, y| c || rf_sep(flat, x, y) || List::fold(extra, false, |d, (u, v)| d || (u == x && v == y))))
+}
+
+fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
+    let same = rf_same_of(rf_cb_eq_facts(ss));
+    let kbs = new RfKb { ..kb, same: same };
+    let extra = rf_cb_or_apart(ss);
     let pool = List::filter_map(ss, |x| match x {
         KoreSentence::SymbolDecl(KoreHead::Head(n, []), [], r, _) => if r == s && rf_cb_const(kb, ss, s, KorePattern::App(KoreApp::App(n, [], []))) {
             Option::Some(KorePattern::App(KoreApp::App(n, [], [])))
@@ -1961,7 +2049,7 @@ fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
     if List::len(pool) > 16 {
         false
     } else {
-        let edges = List::fold(pool, [], |es, a| List::fold(pool, es, |e2, b| if rf_sep(flat, a, b) || rf_sep(flat, b, a) {
+        let edges = List::fold(pool, [], |es, a| List::fold(pool, es, |e2, b| if rf_cb_apart(kbs, extra, a, b) {
             List::push(e2, (a, b))
         } else {
             e2
@@ -1982,7 +2070,7 @@ fn rf_cb_plain_sort(ss: List<KoreSentence>, s: KoreSort) -> Bool {
 
 fn rf_carrier_claims(ss: List<KoreSentence>) -> List<KorePattern> {
     let axs = List::filter_map(ss, |x| match x {
-        KoreSentence::Axiom([], body, attrs) => if rf_asserted(body, attrs) {
+        KoreSentence::Axiom(ps, body, attrs) => if List::len(ps) <= 1 && rf_asserted(body, attrs) {
             Option::Some(body)
         } else {
             Option::None

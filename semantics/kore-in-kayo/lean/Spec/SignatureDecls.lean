@@ -1,5 +1,4 @@
 module
-public import KayoPrelude
 public import Spec.AstDecls
 
 @[expose] public section

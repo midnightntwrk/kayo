@@ -1,5 +1,6 @@
 import KoreLean.Proofs.Generated.Seeds
 import KoreLean.Proofs.Ground
+import KoreLean.Proofs.Source
 import KoreLean.Proofs.Generated.Readings
 
 namespace KoreLean.Exec.Ground
@@ -49,25 +50,26 @@ theorem Ready.decidesReach (h : Ready x s) (ok : check (step x) x.start rows = t
   ⟨witness, fun _ target => h.records_iff_p4 ok witness target,
     fun _ target => h.records_iff_diamond ok witness target⟩
 
-/-- The same graph emitted by runText proves the finals and decides
+/-- The same surface-checked graph proves the finals and decides
     reachability. Neither a semantic step theorem nor a model certificate
     is required as input when these declaration checks succeed. -/
 theorem generated_text {text root initial : String} {rs : Readings}
-    (parsed : Parser.request text root initial rs = .ok x)
-    (valid : P1.Answerable x) (ok : supports x s = true)
+    (host : HostCompiler) (parsed : Parser.surfaceRequest text root initial rs = .ok (.accepted x))
+    (ok : supports x s = true)
     (ctors : constructors x.signature = true) (seed : seeds x.signature = true)
     (admitChoice : Choice → Prop) (priority : Choice → Formula → Nat)
     (assign : ExtendsReadings c x.readings) (allowed : admitChoice c) :
     let theory := Standard.withoutExtras admitChoice priority
     budget? x = some (budget x) ∧ ∃ rows,
-      runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified theory defaultCompiler x rows ∧ DecidesReach theory x s rows := by
+      runSourceWith host text root initial rs (budget x) = .ok (some (report rows)) ∧
+      Certified theory host x rows ∧ DecidesReach theory x s rows := by
   let theory := Standard.withoutExtras admitChoice priority
+  have valid := (Parser.surfaceRequest_accepted parsed).2.1
   have h := ready ok
   have witness : P3 theory x :=
     (h.generated_iff valid.1 ctors (seeds_sound (valid.1.requestPresents x) seed)
       admitChoice priority).mpr ⟨c, assign, allowed⟩
-  obtain ⟨bound, rows, ran, cert⟩ := text_complete theory parsed valid ok
+  obtain ⟨_, _, bound, rows, ran, _, cert⟩ := source_complete (host := host) theory parsed ok
   exact ⟨bound, rows, ran, cert, h.decidesReach cert.checked witness⟩
 
 end KoreLean.Exec.Ground
@@ -78,19 +80,6 @@ namespace KoreLean.GeneratedModel
     No additional constraints on models, including any hook semantics. -/
 def standard (ps : Registry.Table) (priority : Choice → Formula → Nat) : Standard :=
   Standard.withoutExtras (Registry.Admissible ps) priority
-
-def staticRules (sig : Signature) : Bool :=
-  sig.rules.all fun r => r.lhs.finalForm && (r.rhs.finalForm && (beforeEnsures r.post r.rhs).finalForm)
-
-/-- These checks suffice even for nonground rules with static patterns. -/
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ unopposed x.signature = true ∧
-    constructors x.signature = true ∧ seeds x.signature = true ∧ staticRules x.signature = true)
-
-/-- A failed recognition gives no verdict. A negative verdict denotes
-    failure of P3 itself and carries no claim about catalogue citations. -/
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
 
 variable {x : Request} {ps : Registry.Table} {w : Frame} {answer : Bool}
 
@@ -156,16 +145,16 @@ theorem Ready.model?_complete (h : Ready x s) (valid : P1.Answerable x)
     GeneratedModel.satisfiable_iff_p3 priority ok⟩
 
 theorem registry_text {text root initial : String} {rs : Readings}
-    (parsed : Parser.request text root initial rs = .ok x)
-    (valid : P1.Answerable x) (ok : supports x s = true)
+    (host : HostCompiler) (parsed : Parser.surfaceRequest text root initial rs = .ok (.accepted x))
+    (ok : supports x s = true)
     (ctors : GeneratedModel.constructors x.signature = true)
     (seed : GeneratedModel.seeds x.signature = true)
     (sat : Registry.satisfiable ps x.readings = true) (priority : Choice → Formula → Nat) :
     let theory := GeneratedModel.standard ps priority
     budget? x = some (budget x) ∧ ∃ rows,
-      runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified theory defaultCompiler x rows ∧ DecidesReach theory x s rows := by
+      runSourceWith host text root initial rs (budget x) = .ok (some (report rows)) ∧
+      Certified theory host x rows ∧ DecidesReach theory x s rows := by
   obtain ⟨assign, allowed⟩ := Registry.completion_correct sat
-  exact generated_text parsed valid ok ctors seed (Registry.Admissible ps) priority assign allowed
+  exact generated_text host parsed ok ctors seed (Registry.Admissible ps) priority assign allowed
 
 end KoreLean.Exec.Ground

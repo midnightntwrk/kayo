@@ -36,7 +36,13 @@ def cases (cfg : Config) : List Case := [
 ]
 
 def Case.run (c : Case) : Outcome :=
-  ⟨falsifyLaw c.name c.cfg law, law.falsifyingTrial c.cfg, c.maxTrial⟩
+  let (result, trial) := law.checkWithTrial c.cfg
+  ⟨⟨c.name, result⟩, trial, c.maxTrial⟩
+
+theorem Case.run_eq (c : Case) :
+    c.run = ⟨falsifyLaw c.name c.cfg law, law.falsifyingTrial c.cfg, c.maxTrial⟩ := by
+  rw [Case.run, Property.checkWithTrial_eq]
+  rfl
 
 def Outcome.ok (o : Outcome) : Bool :=
   match o.diagnostic.result, o.trial with

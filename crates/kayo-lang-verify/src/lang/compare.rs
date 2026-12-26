@@ -2399,7 +2399,9 @@ fn run_kore_lean(
     }
 }
 
-fn kore_lean_session(core: &CoreProgram) -> Result<(PathBuf, PathBuf, PathBuf), CanonicalOutcome> {
+fn kore_lean_session(
+    core: &CoreProgram,
+) -> Result<(PathBuf, PathBuf, tempfile::TempDir), CanonicalOutcome> {
     let Some(bin) = resolve_kore_lean_binary() else {
         return Err(CanonicalOutcome::NotRun {
             reason: missing_tool("kore-lean"),
@@ -2410,15 +2412,13 @@ fn kore_lean_session(core: &CoreProgram) -> Result<(PathBuf, PathBuf, PathBuf), 
             message: format!("kore-lean-emit:{e}"),
         }
     })?;
-    let dir = std::env::temp_dir().join(format!(
-        "kayo-kore-lean-{}-{}",
-        std::process::id(),
-        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).map_err(|e| CanonicalOutcome::Error {
-        message: format!("kore-lean-io:{e}"),
-    })?;
-    let def = dir.join("definition.kore");
+    let dir = tempfile::Builder::new()
+        .prefix("kayo-kore-lean-")
+        .tempdir()
+        .map_err(|e| CanonicalOutcome::Error {
+            message: format!("kore-lean-io:{e}"),
+        })?;
+    let def = dir.path().join("definition.kore");
     fs::write(&def, kore).map_err(|e| CanonicalOutcome::Error {
         message: format!("kore-lean-io:{e}"),
     })?;
@@ -2462,9 +2462,15 @@ fn eval_core_kore_lean(
         Ok(s) => s,
         Err(o) => return o,
     };
-    let out = run_kore_lean(core, &bin, &def, "LblTestMain{}()", &dir, timeout, budget);
-    let _ = fs::remove_dir_all(&dir);
-    out
+    run_kore_lean(
+        core,
+        &bin,
+        &def,
+        "LblTestMain{}()",
+        dir.path(),
+        timeout,
+        budget,
+    )
 }
 
 fn eval_core_kore_lean_batch(
@@ -2502,7 +2508,15 @@ fn eval_core_kore_lean_batch(
     );
     let run = |i: usize| {
         let start = format!("LblTest{i}{{}}()");
-        run_kore_lean(&core, &bin, &def, &start, &dir, timeout, limits[i].call_fuel)
+        run_kore_lean(
+            &core,
+            &bin,
+            &def,
+            &start,
+            dir.path(),
+            timeout,
+            limits[i].call_fuel,
+        )
     };
     // Large source literals dominate verified CBV runs. Start those first and
     // restore the original order without changing any entry, budget or replay.
@@ -2520,9 +2534,7 @@ fn eval_core_kore_lean_batch(
         (i, outcome)
     });
     out.sort_unstable_by_key(|(i, _)| *i);
-    let out = out.into_iter().map(|(_, outcome)| outcome).collect();
-    let _ = fs::remove_dir_all(&dir);
-    out
+    out.into_iter().map(|(_, outcome)| outcome).collect()
 }
 
 fn native_test_program(
@@ -2578,17 +2590,18 @@ fn run_native_crate_and_parse(
     lib_src: &str,
     hooks: Option<LiveHooks<'_>>,
 ) -> CanonicalOutcome {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-cmp-native-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return CanonicalOutcome::Error {
-            message: format!("temp dir failed: {e}"),
-        };
-    }
-    let outcome = compile_and_exec_native(&dir, lib_src, hooks);
-    let _ = fs::remove_dir_all(&dir);
-    outcome
+    let dir = match tempfile::Builder::new()
+        .prefix("kayo-cmp-native-")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("temp dir failed: {e}"),
+            };
+        }
+    };
+    compile_and_exec_native(dir.path(), lib_src, hooks)
 }
 
 /// Configure rustc for an emitted spec or its driver. Compile the host runtime
@@ -2608,6 +2621,8 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             let output = build.path().join("libkayo_native_rt.rlib");
             fs::write(&input, super::native_runner::RUNTIME).map_err(|e| e.to_string())?;
             fs::write(build.path().join("float.rs"), super::native_runner::FLOAT)
+                .map_err(|e| e.to_string())?;
+            fs::write(build.path().join("u256.rs"), super::native_runner::U256)
                 .map_err(|e| e.to_string())?;
             let result = kayo_process::ProcessSpec::new(rustc)
                 .args(super::native_runner::RUNTIME_FLAGS)
@@ -2966,23 +2981,21 @@ fn eval_core_native_batch_with_hooks(
         return vec![outcome; count];
     }
 
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "kayo-cmp-native-batch-{}-{seq}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return vec![
-            CanonicalOutcome::Error {
-                message: format!("temp dir failed: {e}"),
-            };
-            count
-        ];
-    }
-    let out = compile_and_exec_native_batch(&dir, &lib_src, base_core, count, wasm_hooks);
-    let _ = fs::remove_dir_all(&dir);
-    out
+    let dir = match tempfile::Builder::new()
+        .prefix("kayo-cmp-native-batch-")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            return vec![
+                CanonicalOutcome::Error {
+                    message: format!("temp dir failed: {e}"),
+                };
+                count
+            ];
+        }
+    };
+    compile_and_exec_native_batch(dir.path(), &lib_src, base_core, count, wasm_hooks)
 }
 
 fn compile_native_driver(
@@ -3257,9 +3270,9 @@ fn lean_module(source: &str) -> std::io::Result<LeanModule> {
     for field in [version.as_slice(), source.as_bytes()] {
         kayo_cas_core::update_len_prefixed(&mut hash, field);
     }
-    let root = std::env::home_dir()
+    let root = kayo_cas_core::fs::CacheRoot::user_default()
         .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
-        .join(".cache/kayo/lean-compare")
+        .lean_compare()
         .join(LEAN_CACHE_LAYOUT);
     fs::create_dir_all(&root)?;
     let mut published = false;
@@ -3485,21 +3498,23 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
             return vec![outcome; count];
         }
     };
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-batch-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return vec![
-            CanonicalOutcome::Error {
-                message: format!("temp dir failed: {e}"),
-            };
-            count
-        ];
-    }
-    let file_path = dir.join("Spec.lean");
+    let dir = match tempfile::Builder::new()
+        .prefix("kayo-cmp-lean-batch-")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            return vec![
+                CanonicalOutcome::Error {
+                    message: format!("temp dir failed: {e}"),
+                };
+                count
+            ];
+        }
+    };
+    let file_path = dir.path().join("Spec.lean");
     let (command, lean_src, module) = lean_driver_source(&lean_src, Some(boundary));
     if let Err(e) = fs::write(&file_path, lean_src.as_bytes()) {
-        let _ = fs::remove_dir_all(&dir);
         return vec![
             CanonicalOutcome::Error {
                 message: format!("write Spec.lean: {e}"),
@@ -3513,7 +3528,7 @@ fn eval_core_lean_batch(base_core: &CoreProgram, tests: &[&TestDecl]) -> Vec<Can
         .timeout(std::time::Duration::from_secs(300))
         .run();
     drop(module);
-    let _ = fs::remove_dir_all(&dir);
+    drop(dir);
     let out = match run {
         Ok(out) => out,
         Err(err) => return vec![tool_failure("lean", &err); count],
@@ -4073,17 +4088,18 @@ fn eval_core_lean(core: &CoreProgram, reusable_world: bool) -> CanonicalOutcome 
 }
 
 fn run_lean_spec_and_parse(spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-cmp-lean-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return CanonicalOutcome::Error {
-            message: format!("temp dir failed: {e}"),
-        };
-    }
-    let outcome = exec_lean_driver(&dir, spec_src, boundary);
-    let _ = fs::remove_dir_all(&dir);
-    outcome
+    let dir = match tempfile::Builder::new()
+        .prefix("kayo-cmp-lean-")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            return CanonicalOutcome::Error {
+                message: format!("temp dir failed: {e}"),
+            };
+        }
+    };
+    exec_lean_driver(dir.path(), spec_src, boundary)
 }
 
 fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> CanonicalOutcome {
@@ -4123,12 +4139,14 @@ fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> Cano
 }
 
 fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
+    let has_generic_only_unimplemented =
+        crate::lang::backend::check_generic_effects(core, "tooling").is_err();
     let plain_hooks = core
         .hooks
         .iter()
         .filter(|h| h.generic_params.is_empty())
         .count();
-    if core.grammars.is_empty() && plain_hooks == 0 {
+    if core.grammars.is_empty() && plain_hooks == 0 && !has_generic_only_unimplemented {
         return CanonicalOutcome::NotApplicable;
     }
     let output = match ToolingBackend.emit(core) {
@@ -4760,27 +4778,27 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
 }
 
 #[cfg(test)]
-fn native_outcome_or_skip(src: &str) -> Option<CanonicalOutcome> {
+fn native_outcome(src: &str) -> CanonicalOutcome {
     let core = crate::lang::elaborate_spec(src).expect("spec elaborates");
-    match eval_core_native_with_hooks(&core, &BTreeMap::new()) {
-        CanonicalOutcome::NotRun { .. } => None,
-        outcome => Some(outcome),
-    }
+    let outcome = eval_core_native_with_hooks(&core, &BTreeMap::new());
+    assert!(
+        !matches!(outcome, CanonicalOutcome::NotRun { .. }),
+        "native test must run rustc cleanly, got {outcome:?}"
+    );
+    outcome
 }
 
 #[cfg(test)]
 #[test]
 fn native_keyword_idents_compile() {
-    let Some(outcome) = native_outcome_or_skip(
+    let outcome = native_outcome(
         "
         fn loop(n: Int) -> Int { n + 1 }
         fn try(type: Int) -> Int { loop(type) }
         fn gen(self: Int) -> Int { try(self) }
         test t { gen(40) }
     ",
-    ) else {
-        return;
-    };
+    );
     assert_eq!(
         outcome,
         CanonicalOutcome::Finished {
@@ -4805,9 +4823,7 @@ fn native_str_literal_never_trips_contract_gates() {
         .expect("lib.rs");
     assert!(validate_native_lib(&core, &lib.contents).is_ok());
     assert!(!lib.contents.contains("__kayo_fn_r#"));
-    let Some(outcome) = native_outcome_or_skip(src) else {
-        return;
-    };
+    let outcome = native_outcome(src);
     assert!(
         matches!(outcome, CanonicalOutcome::Finished { .. }),
         "unexpected outcome {outcome:?}"
@@ -4915,24 +4931,19 @@ fn hook_ipc_escaping() {
     );
     assert_eq!(hook_reply_frame(None), "@@@KAYO_HOOK_ERR 0\n\n");
 
-    let Ok(dir) = tempfile::tempdir() else {
-        return;
-    };
+    let dir = tempfile::tempdir().expect("create tempdir for hook_ipc_escaping");
     let src_path = dir.path().join("hook_ipc.rs");
     let bin_path = dir.path().join("hook_ipc");
     let driver = format!(
         "{NATIVE_HOOK_STDIO_SRC}fn main() {{\n    let r = dispatch_via_stdio(\"Hook\", \"op\", &[String::from({tricky:?})]);\n    println!(\"{{r:?}}\");\n}}\n"
     );
     fs::write(&src_path, driver).expect("write driver");
-    let built = match kayo_process::ProcessSpec::new("rustc")
+    let built = kayo_process::ProcessSpec::new("rustc")
         .args(["--edition=2024", "-o"])
         .arg(&bin_path)
         .arg(&src_path)
         .run()
-    {
-        Err(err) if err.is_not_found() => return,
-        other => other.expect("rustc runs"),
-    };
+        .expect("rustc runs");
     assert!(built.success(), "driver compiles: {}", built.stderr_lossy());
     let mut child = kayo_process::StreamingChild::spawn(
         &kayo_process::ProcessSpec::new(&bin_path).timeout(std::time::Duration::from_secs(30)),

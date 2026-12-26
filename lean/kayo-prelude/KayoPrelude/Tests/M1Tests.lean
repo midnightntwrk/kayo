@@ -823,7 +823,7 @@ theorem synced_amnesia_double_ack_silent :
 
 theorem synced_crash_refines_by_erasure :
     Refines (syncedStore.withCrash syncedCrash) (syncedStore.withCrash syncedCrash) :=
-  synced_visible_crash_refines.eraseCrash
+  synced_visible_crash_refines.hideCrashEv
 
 /--
 info: 'KayoPrelude.Tests.M1Tests.forgetful_silent_crash_refines' does not depend on any axioms
@@ -1404,5 +1404,663 @@ example : Refines small small := by
   kayo_refine
 
 end TacticTests
+
+section CrashErasureAndPoolTests
+
+def walEraseImpl : Sem Iface.empty unitIface Obs where
+  St := Nat × Nat
+  init _ s := s = (0, 0)
+  step s es s' :=
+    (s.2 = 0 ∧ es = [] ∧ s' = (s.1, 1)) ∨
+    (es = [.e0] ∧ s' = (s.1 + s.2, 0))
+  ret _ s es o := s.2 = 0 ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def walEraseSpec : Sem Iface.empty unitIface Obs where
+  St := Nat
+  init _ s := s = 0
+  step s es s' := es = [.e0] ∧ (s' = s ∨ s' = s + 1)
+  ret _ _ es o := es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def walEraseCrash : CrashModel walEraseImpl.St Obs :=
+  .atomic Nat (fun s d => d = s.1) (fun d es s => es = [] ∧ s = (d, 0))
+
+theorem walEraseImpl_reach {s : walEraseImpl.St} (h : walEraseImpl.Reach s) :
+    s.2 = 0 ∨ s.2 = 1 := by
+  induction h with
+  | init _ hi =>
+    subst hi
+    exact .inl rfl
+  | step _ hs _ =>
+    rcases hs with ⟨_, _, hs'⟩ | ⟨_, hs'⟩
+    · subst hs'
+      exact .inr rfl
+    · subst hs'
+      exact .inl rfl
+  | afterCall _ hc _ _ => exact hc.elim
+
+theorem walEraseImpl_total : walEraseImpl.Total where
+  init_total _ _ := ⟨(0, 0), rfl⟩
+  progress s _ :=
+    .inl ⟨[.e0], (s.1 + s.2, 0), .inr ⟨rfl, rfl⟩⟩
+  receptive _ _ q := q.elim
+
+theorem walEraseImpl_withCrash_total : (walEraseImpl.withCrash walEraseCrash).Total :=
+  Sem.withCrash_total_reach
+    (fun _ _ => ⟨(0, 0), rfl⟩)
+    (fun s _ => .inl ⟨[.e0], (s.1 + s.2, 0), .inr ⟨rfl, rfl⟩⟩)
+    (fun _ _ q => q.elim)
+    (fun d _ => ⟨d, rfl⟩)
+    (fun r _ => .inr ⟨[], (r, 0), rfl, rfl⟩)
+
+def walEraseSim : SimUp walEraseImpl walEraseSpec where
+  Idx := Nat
+  ord := fun a b => a < b
+  wf := natLtWf
+  R idx s1 s2 := idx = (if s1.2 = 0 then 1 else 0) ∧ s2 = s1.1 ∧ (s1.2 = 0 ∨ s1.2 = 1)
+  Rc q _ _ := q.elim
+  init_sim _ s1 hi := by
+    subst hi
+    exact ⟨(1 : Nat), (0 : Nat), rfl, rfl, rfl, .inl rfl⟩
+  step_sim idx s1 es s1' s2 hR hs := by
+    obtain ⟨hidx, hs2, hbuf⟩ := hR
+    subst hidx hs2
+    rcases hs with ⟨h0, he, hs'⟩ | ⟨he, hs'⟩
+    · subst he hs'
+      rw [h0]
+      exact .inr ⟨rfl, (0 : Nat), Nat.lt_succ_self 0, rfl, rfl, .inr rfl⟩
+    · subst he hs'
+      rcases hbuf with h0 | h1
+      · rw [h0]
+        exact .inl ⟨(1 : Nat), s1.1 + 0, .single (S := walEraseSpec) ⟨rfl, .inl rfl⟩,
+          rfl, rfl, .inl rfl⟩
+      · rw [h1]
+        exact .inl ⟨(1 : Nat), s1.1 + 1, .single (S := walEraseSpec) ⟨rfl, .inr rfl⟩,
+          rfl, rfl, .inl rfl⟩
+  ends_sim _ s1 es k s1' s2 hR ht := by
+    cases ht with
+    | ret hret =>
+      obtain ⟨_, he, ho⟩ := hret
+      subst he ho
+      exact ⟨s2, .ofTerm (.ret (S := walEraseSpec) ⟨rfl, rfl⟩), fun q => q.elim⟩
+    | abort hab => exact hab.elim
+    | call hc => exact hc.elim
+  after_call_sim q := q.elim
+
+def walEraseLaws : CrashEraseLaws walEraseSim walEraseCrash :=
+  .atomic (fun d s2 => s2 = d)
+    (fun _ s1 s2 d1 hR _ hc => by
+      obtain ⟨_, hs2, _⟩ := hR
+      subst hs2 hc
+      exact ⟨s1.1, Sem.Steps.refl (S := walEraseSpec) s1.1, rfl⟩)
+    (fun d1 s2 es s1 hD hr => by
+      obtain ⟨he, hs1⟩ := hr
+      subst hD he hs1
+      exact ⟨(1 : Nat), s2, Sem.Steps.refl (S := walEraseSpec) s2, rfl, rfl, .inl rfl⟩)
+
+theorem walErase_crash_safety :
+    ∀ q o, (walEraseImpl.withCrash walEraseCrash).Traces q o → walEraseSpec.Traces q o :=
+  CrashEraseSafety walEraseLaws
+
+theorem walErase_crashing_run_in_spec :
+    walEraseSpec.Traces () [.ev .e0, .ret] := by
+  have hrun : (walEraseImpl.withCrash walEraseCrash).Run (.up (0, 0)) [.ev .e0, .ret] :=
+    .ends (S := walEraseImpl.withCrash walEraseCrash) (s' := .up (0, 0)) (es := [Obs.e0])
+      (k := .ret () (.ok ()))
+      (.intro (S := walEraseImpl.withCrash walEraseCrash) (sm := .up (0, 0))
+        (es0 := [.e0]) (es1 := [])
+        (.cons (S := walEraseImpl.withCrash walEraseCrash) (s2 := .up (0, 1))
+          (es1 := []) (es2 := [.e0])
+          (Crash.Step.run (S := walEraseImpl) (C := walEraseCrash) (.inl ⟨rfl, rfl, rfl⟩))
+          (.cons (S := walEraseImpl.withCrash walEraseCrash) (s2 := .down (0 : Nat))
+            (es1 := []) (es2 := [.e0])
+            (Crash.Step.crash (S := walEraseImpl) (C := walEraseCrash)
+              (.inl ⟨[.e0], (1, 0), .inr ⟨rfl, rfl⟩⟩) rfl)
+            (.cons (S := walEraseImpl.withCrash walEraseCrash) (s2 := .recovering (0 : Nat))
+              (es1 := []) (es2 := [.e0])
+              (Crash.Step.recoverStart (S := walEraseImpl) (C := walEraseCrash) rfl)
+              (.cons (S := walEraseImpl.withCrash walEraseCrash) (s2 := .up (0, 0))
+                (es1 := []) (es2 := [.e0])
+                (Crash.Step.recoverDone (S := walEraseImpl) (C := walEraseCrash) ⟨rfl, rfl⟩)
+                (.cons (S := walEraseImpl.withCrash walEraseCrash) (s2 := .up (0, 0))
+                  (es1 := [.e0]) (es2 := [])
+                  (Crash.Step.run (S := walEraseImpl) (C := walEraseCrash) (.inr ⟨rfl, rfl⟩))
+                  (.refl _) rfl) rfl) rfl) rfl) rfl)
+        (.ret (Crash.Ret.mk (S := walEraseImpl) (C := walEraseCrash) ⟨rfl, rfl, rfl⟩)) rfl)
+  exact Sem.withCrash_traces_subset walEraseLaws ⟨(0, 0), rfl, rfl⟩ hrun
+
+def walFairEraseLaws : FairCrashEraseLaws walEraseSim walEraseCrash :=
+  .atomic (fun d s2 => s2 = d)
+    (fun _ s1 s2 d1 hR _ hc => by
+      obtain ⟨_, hs2, _⟩ := hR
+      subst hs2 hc
+      exact ⟨s1.1, Sem.Steps.refl (S := walEraseSpec) s1.1, rfl⟩)
+    (fun d1 s2 es s1 hD hr => by
+      obtain ⟨he, hs1⟩ := hr
+      subst hD he hs1
+      exact ⟨(1 : Nat), s2, Sem.Steps.refl (S := walEraseSpec) s2, rfl, rfl, .inl rfl⟩)
+
+theorem walErase_fair_refines :
+    Refines (walEraseImpl.withFairCrash walEraseCrash) walEraseSpec :=
+  Refines.withFairCrash walEraseImpl_withCrash_total (fun _ h => h) walEraseSim walFairEraseLaws
+
+theorem walErase_fair_fuel_refresh_trace :
+    (walEraseImpl.withFairCrash walEraseCrash).Steps (.up (0, 0), 1) [.e0] (.down (0 : Nat), 1) :=
+  .cons (S := walEraseImpl.withFairCrash walEraseCrash) (s2 := (.down (0 : Nat), 0))
+    (es1 := []) (es2 := [.e0])
+    (FairCrash.Step.crash (S := walEraseImpl) (C := walEraseCrash)
+      (.inl ⟨[.e0], (0, 0), .inr ⟨rfl, rfl⟩⟩) rfl)
+    (.cons (S := walEraseImpl.withFairCrash walEraseCrash) (s2 := (.recovering (0 : Nat), 0))
+      (es1 := []) (es2 := [.e0])
+      (FairCrash.Step.recoverStart (S := walEraseImpl) (C := walEraseCrash) rfl)
+      (.cons (S := walEraseImpl.withFairCrash walEraseCrash) (s2 := (.up (0, 0), 0))
+        (es1 := []) (es2 := [.e0])
+        (FairCrash.Step.recoverDoneSilent (S := walEraseImpl) (C := walEraseCrash) ⟨rfl, rfl⟩)
+        (.cons (S := walEraseImpl.withFairCrash walEraseCrash) (s2 := (.up (0, 0), 2))
+          (es1 := [.e0]) (es2 := [])
+          (FairCrash.Step.runObs (S := walEraseImpl) (C := walEraseCrash) (f' := 2)
+            (.inr ⟨rfl, rfl⟩))
+          (.cons (S := walEraseImpl.withFairCrash walEraseCrash) (s2 := (.down (0 : Nat), 1))
+            (es1 := []) (es2 := [])
+            (FairCrash.Step.crash (S := walEraseImpl) (C := walEraseCrash)
+              (.inl ⟨[.e0], (0, 0), .inr ⟨rfl, rfl⟩⟩) rfl)
+            (.refl _) rfl) rfl) rfl) rfl) rfl
+
+theorem walErase_silent_no_crash {s : walEraseImpl.St} {st' : (walEraseImpl.withFairCrash walEraseCrash).St}
+    (hs : (walEraseImpl.withFairCrash walEraseCrash).Steps (.up s, 0) [] st')
+    {d : Nat} (hc : (walEraseImpl.withFairCrash walEraseCrash).step st' [] (.down d, 0)) :
+    st'.2 = 0 → False := by
+  intro _
+  have hle : st'.2 ≤ 0 := FairCrash.steps_silent_fuel_le hs rfl
+  cases hc with
+  | crash _ _ => exact Nat.not_lt_zero _ hle
+  | recoverCrash _ _ => exact Nat.not_lt_zero _ hle
+
+/-- info: 'KayoPrelude.Tests.M1Tests.walErase_crash_safety' does not depend on any axioms -/
+#guard_msgs in
+#print axioms walErase_crash_safety
+
+/-- info: 'KayoPrelude.Tests.M1Tests.walErase_crashing_run_in_spec' does not depend on any axioms -/
+#guard_msgs in
+#print axioms walErase_crashing_run_in_spec
+
+/-- info: 'KayoPrelude.Tests.M1Tests.walErase_fair_refines' does not depend on any axioms -/
+#guard_msgs in
+#print axioms walErase_fair_refines
+
+/-- info: 'KayoPrelude.Tests.M1Tests.walErase_fair_fuel_refresh_trace' does not depend on any axioms -/
+#guard_msgs in
+#print axioms walErase_fair_fuel_refresh_trace
+
+/-- info: 'KayoPrelude.Tests.M1Tests.walErase_silent_no_crash' does not depend on any axioms -/
+#guard_msgs in
+#print axioms walErase_silent_no_crash
+
+def openWorker : Sem natIface unitIface Obs where
+  St := Option (Out Nat)
+  init _ s := s = none
+  step _ _ _ := False
+  ret _ s es o := (∃ r, s = some r) ∧ es = [.e0] ∧ o = .ok ()
+  abort _ _ _ := False
+  call s es q s' := s = none ∧ es = [] ∧ q = 7 ∧ s' = none
+  afterCall _ _ r s' := s' = some r
+
+def openCommittedModel : OpenCrashModel (E := natIface) openWorker.St Obs where
+  Disk := Option (Out Nat)
+  Rec := Option (Out Nat)
+  crash s d := d = s
+  recoverStart d r := r = d
+  recoverStep _ _ _ := False
+  recoverCrash r d := d = r
+  recoverDone r es s := es = [] ∧ s = r
+  crashAfterCommit q _ r d := q = 7 ∧ d = some r
+  crashBeforeCommit _ _ _ _ := False
+
+def openCommittedLaws : OpenCrashCommittedLaws (SimUp.refl openWorker) openCommittedModel where
+  D d s2 := s2 = d
+  Rr r s2 := s2 = r
+  crash_commit_vis _ s1 s2 d1 hR _ hc := by
+    subst hR hc
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_start d1 s2 r1 hD hs := by
+    subst hD hs
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_step _ _ _ _ _ hs := hs.elim
+  recover_crash_idem r1 s2 d1 hRr _ hc := by
+    subst hRr hc
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_done r1 s2 es s1 hRr hd := by
+    obtain ⟨he, hs1⟩ := hd
+    subst hRr he hs1
+    exact ⟨(), _, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  crash_after_commit q sc1 sc2 r d1 hRc hc := by
+    obtain ⟨hq, hd⟩ := hc
+    subst hRc hq hd
+    exact ⟨some r, rfl, rfl⟩
+  no_uncommitted_crash _ _ _ _ _ _ hc := hc.elim
+
+theorem openCommitted_safety :
+    ∀ q o, (openWorker.withOpenCrash openCommittedModel).Traces q o → openWorker.Traces q o :=
+  OpenCrashCommittedSafety openCommittedLaws
+
+theorem openCommitted_crash_replay_run :
+    (openWorker.withOpenCrash openCommittedModel).Traces ()
+      [.call 7, .answer 7 (.ok 42), .ev .e0, .ret] :=
+  ⟨.up none, ⟨none, rfl, rfl⟩,
+    .resume (S := openWorker.withOpenCrash openCommittedModel)
+      (s := .up none) (sc := .pending 7 none) (s' := .down (some (.ok 42)))
+      (es := []) (q := 7) (r := .ok 42)
+      (.ofTerm (.call (OpenCrash.Call.mk ⟨rfl, rfl, rfl, rfl⟩)))
+      (OpenCrash.AfterCall.crashCommitted ⟨rfl, rfl⟩)
+      (.ends (S := openWorker.withOpenCrash openCommittedModel)
+        (s' := .up (some (.ok 42))) (es := [Obs.e0]) (k := .ret () (.ok ()))
+        (.intro (S := openWorker.withOpenCrash openCommittedModel)
+          (sm := .up (some (.ok 42))) (es0 := []) (es1 := [.e0])
+          (.cons (S := openWorker.withOpenCrash openCommittedModel)
+            (s2 := .recovering (some (.ok 42))) (es1 := []) (es2 := [])
+            (OpenCrash.Step.recoverStart rfl)
+            (.cons (S := openWorker.withOpenCrash openCommittedModel)
+              (s2 := .up (some (.ok 42))) (es1 := []) (es2 := [])
+              (OpenCrash.Step.recoverDone ⟨rfl, rfl⟩)
+              (.refl _) rfl) rfl)
+          (.ret (OpenCrash.Ret.mk ⟨⟨.ok 42, rfl⟩, rfl, rfl⟩)) rfl))⟩
+
+theorem openCommitted_replay_in_spec :
+    openWorker.Traces () [.call 7, .answer 7 (.ok 42), .ev .e0, .ret] :=
+  openCommitted_safety () _ openCommitted_crash_replay_run
+
+def openIdemModel : OpenCrashModel (E := natIface) openWorker.St Obs where
+  Disk := Option (Out Nat)
+  Rec := Option (Out Nat)
+  crash s d := d = s
+  recoverStart d r := r = d
+  recoverStep _ _ _ := False
+  recoverCrash r d := d = r
+  recoverDone r es s := es = [] ∧ s = r
+  crashAfterCommit q _ r d := q = 7 ∧ d = some r
+  crashBeforeCommit q sc _ d := q = 7 ∧ sc = none ∧ d = none
+
+def openIdemLaws : OpenCrashIdemLaws (SimUp.refl openWorker) openIdemModel where
+  IsIdem q := q = 7
+  D d s2 := s2 = d
+  Rr r s2 := s2 = r
+  crash_commit_vis _ s1 s2 d1 hR _ hc := by
+    subst hR hc
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_start d1 s2 r1 hD hs := by
+    subst hD hs
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_step _ _ _ _ _ hs := hs.elim
+  recover_crash_idem r1 s2 d1 hRr _ hc := by
+    subst hRr hc
+    exact ⟨_, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  recover_done r1 s2 es s1 hRr hd := by
+    obtain ⟨he, hs1⟩ := hd
+    subst hRr he hs1
+    exact ⟨(), _, Sem.Steps.refl (S := openWorker) _, rfl⟩
+  crash_after_commit q sc1 sc2 r d1 hRc hc := by
+    obtain ⟨hq, hd⟩ := hc
+    subst hRc hq hd
+    exact ⟨some r, rfl, rfl⟩
+  DPending q d sc2 := q = 7 ∧ d = none ∧ sc2 = none
+  RrPending q r sc2 := q = 7 ∧ r = none ∧ sc2 = none
+  UpPending q s1 sc2 := q = 7 ∧ s1 = none ∧ sc2 = none
+  crash_before_commit q sc1 sc2 r d1 hRc hc := by
+    obtain ⟨hq, hsc, hd⟩ := hc
+    subst hRc hq hsc hd
+    exact ⟨rfl, ⟨some r, rfl⟩, rfl, rfl, rfl⟩
+  pending_recover_start q d1 r1 sc2 hP hs := by
+    obtain ⟨hq, hd, hsc⟩ := hP
+    subst hs
+    exact ⟨hq, hd, hsc⟩
+  pending_recover_step _ _ _ _ _ _ hs := hs.elim
+  pending_recover_crash q r1 d1 sc2 hP _ hc := by
+    obtain ⟨hq, hr, hsc⟩ := hP
+    subst hc
+    exact ⟨hq, hr, hsc⟩
+  pending_recover_done q r1 es s1 sc2 hP hd := by
+    obtain ⟨hq, hr, hsc⟩ := hP
+    obtain ⟨he, hs⟩ := hd
+    subst he hs
+    exact ⟨rfl, hq, hr, hsc⟩
+  pending_up_step _ _ _ _ _ _ hs := hs.elim
+  pending_up_crash q s1 d1 sc2 hP _ hc := by
+    obtain ⟨hq, hs, hsc⟩ := hP
+    subst hc
+    exact ⟨hq, hs, hsc⟩
+  pending_up_no_ret q s1 qf es o sc2 hP hret := by
+    obtain ⟨_, hs, _⟩ := hP
+    obtain ⟨⟨_, hs'⟩, _, _⟩ := hret
+    rw [hs] at hs'
+    cases hs'
+  pending_up_no_abort _ _ _ _ _ _ hab := hab.elim
+  pending_up_call q s1 es q' sc1' sc2 hP hcall := by
+    obtain ⟨hq, _, hsc⟩ := hP
+    obtain ⟨_, he, hq', hsc'⟩ := hcall
+    subst hq hsc he hq' hsc'
+    exact ⟨rfl, rfl, rfl⟩
+
+theorem openIdem_safety :
+    ∀ q o1, (openWorker.withOpenCrash openIdemModel).Traces q o1 →
+      ∃ o2, openWorker.Traces q o2 ∧ IdempotentObsEquiv (fun (q : natIface.Q) => q = 7) o1 o2 :=
+  OpenCrashIdempotentSafety openIdemLaws
+
+theorem openIdem_reissue_run :
+    (openWorker.withOpenCrash openIdemModel).Traces ()
+      [.call 7, .answer 7 (.ok 1), .call 7, .answer 7 (.ok 8), .ev .e0, .ret] :=
+  ⟨.up none, ⟨none, rfl, rfl⟩,
+    .resume (S := openWorker.withOpenCrash openIdemModel)
+      (s := .up none) (sc := .pending 7 none) (s' := .down none)
+      (es := []) (q := 7) (r := .ok 1)
+      (.ofTerm (.call (OpenCrash.Call.mk ⟨rfl, rfl, rfl, rfl⟩)))
+      (OpenCrash.AfterCall.crashUncommitted ⟨rfl, rfl, rfl⟩)
+      (.resume (S := openWorker.withOpenCrash openIdemModel)
+        (s := .down none) (sc := .pending 7 none) (s' := .up (some (.ok 8)))
+        (es := []) (q := 7) (r := .ok 8)
+        (.intro (S := openWorker.withOpenCrash openIdemModel)
+          (sm := .up none) (es0 := []) (es1 := [])
+          (.cons (S := openWorker.withOpenCrash openIdemModel)
+            (s2 := .recovering none) (es1 := []) (es2 := [])
+            (OpenCrash.Step.recoverStart rfl)
+            (.cons (S := openWorker.withOpenCrash openIdemModel)
+              (s2 := .up none) (es1 := []) (es2 := [])
+              (OpenCrash.Step.recoverDone ⟨rfl, rfl⟩)
+              (.refl _) rfl) rfl)
+          (.call (OpenCrash.Call.mk ⟨rfl, rfl, rfl, rfl⟩)) rfl)
+        (OpenCrash.AfterCall.normal rfl)
+        (.ends (S := openWorker.withOpenCrash openIdemModel)
+          (s' := .up (some (.ok 8))) (es := [Obs.e0]) (k := .ret () (.ok ()))
+          (.ofTerm (.ret (OpenCrash.Ret.mk ⟨⟨.ok 8, rfl⟩, rfl, rfl⟩)))))⟩
+
+def isNine : Nat → Bool
+  | .succ (.succ (.succ (.succ (.succ (.succ (.succ (.succ (.succ .zero)))))))) => true
+  | _ => false
+
+def countCall9 : List (RunObs natIface Obs) → Nat
+  | [] => 0
+  | x :: rest =>
+    match x with
+    | .ev _ => countCall9 rest
+    | .ret => countCall9 rest
+    | .abort => countCall9 rest
+    | .call q => match isNine q with | true => countCall9 rest + 1 | false => countCall9 rest
+    | .answer _ _ => countCall9 rest
+
+theorem idem_preserves_call9 {o1 o2 : List (RunObs natIface Obs)}
+    (h : IdempotentObsEquiv (fun (q : natIface.Q) => q = 7) o1 o2) :
+    countCall9 o1 = countCall9 o2 := by
+  induction h with
+  | nil => rfl
+  | cons x _ ih =>
+    cases x with
+    | ev _ => exact ih
+    | ret => exact ih
+    | abort => exact ih
+    | call q =>
+      change (match isNine q with | true => countCall9 _ + 1 | false => countCall9 _) =
+        (match isNine q with | true => countCall9 _ + 1 | false => countCall9 _)
+      cases isNine q with
+      | false => exact ih
+      | true => exact congrArg (· + 1) ih
+    | answer _ _ => exact ih
+  | @retry q _ _ _ hIdem _ ih =>
+    subst hIdem
+    exact ih
+
+def natIsTwo : Nat → Prop
+  | .succ (.succ .zero) => True
+  | _ => False
+
+theorem nonIdem_duplicate_rejected :
+    ¬ IdempotentObsEquiv (E := natIface) (Ev := Obs) (fun q => q = 7)
+        [.call 9, .answer 9 (.ok 1), .call 9, .answer 9 (.ok 1)]
+        [.call 9, .answer 9 (.ok 1)] := fun h =>
+  Eq.mp (congrArg natIsTwo (idem_preserves_call9 h)) True.intro
+
+/-- info: 'KayoPrelude.Tests.M1Tests.openCommitted_safety' does not depend on any axioms -/
+#guard_msgs in
+#print axioms openCommitted_safety
+
+/-- info: 'KayoPrelude.Tests.M1Tests.openCommitted_replay_in_spec' does not depend on any axioms -/
+#guard_msgs in
+#print axioms openCommitted_replay_in_spec
+
+/-- info: 'KayoPrelude.Tests.M1Tests.openIdem_safety' does not depend on any axioms -/
+#guard_msgs in
+#print axioms openIdem_safety
+
+/-- info: 'KayoPrelude.Tests.M1Tests.openIdem_reissue_run' does not depend on any axioms -/
+#guard_msgs in
+#print axioms openIdem_reissue_run
+
+/-- info: 'KayoPrelude.Tests.M1Tests.nonIdem_duplicate_rejected' does not depend on any axioms -/
+#guard_msgs in
+#print axioms nonIdem_duplicate_rejected
+
+def jobImpl : Sem Iface.empty unitIface Obs where
+  St := Bool × Bool
+  init _ s := s = (false, false)
+  step s es s' :=
+    (s = (false, false) ∧ es = [] ∧ s' = (false, true)) ∨
+    (s.1 = false ∧ es = [.e0] ∧ s' = (true, false))
+  ret _ s es o := s.1 = true ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def jobSpec : Sem Iface.empty unitIface Obs where
+  St := Bool
+  init _ s := s = false
+  step s es s' := s = false ∧ es = [.e0] ∧ s' = true
+  ret _ s es o := s = true ∧ es = [] ∧ o = .ok ()
+  abort _ _ _ := False
+  call _ _ _ _ := False
+  afterCall _ _ _ _ := False
+
+def jobCrashImpl : CrashModel jobImpl.St Obs :=
+  .atomic Bool (fun s d => d = s.1) (fun d es s => es = [] ∧ s = (d, false))
+
+def jobCrashSpec : CrashModel jobSpec.St Obs :=
+  .atomic Bool (fun s d => d = s) (fun d es s => es = [] ∧ s = d)
+
+theorem jobImpl_enabled (s : jobImpl.St) : jobImpl.Enabled s := by
+  cases s with
+  | mk b1 b2 =>
+    cases b1 with
+    | false => exact .inl ⟨[.e0], (true, false), .inr ⟨rfl, rfl, rfl⟩⟩
+    | true => exact .inr ⟨[], .ret () (.ok ()), (true, b2), .ret ⟨rfl, rfl, rfl⟩⟩
+
+theorem jobSpec_enabled (s : jobSpec.St) : jobSpec.Enabled s := by
+  cases s with
+  | false => exact .inl ⟨[.e0], true, rfl, rfl, rfl⟩
+  | true => exact .inr ⟨[], .ret () (.ok ()), true, .ret ⟨rfl, rfl, rfl⟩⟩
+
+theorem jobImpl_total : jobImpl.Total where
+  init_total _ _ := ⟨(false, false), rfl⟩
+  progress s _ := jobImpl_enabled s
+  receptive _ _ q := q.elim
+
+theorem jobImpl_withCrash_total : (jobImpl.withCrash jobCrashImpl).Total :=
+  Sem.withCrash_total_reach
+    (fun _ _ => ⟨(false, false), rfl⟩)
+    (fun s _ => jobImpl_enabled s)
+    (fun _ _ q => q.elim)
+    (fun d _ => ⟨d, rfl⟩)
+    (fun r _ => .inr ⟨[], (r, false), rfl, rfl⟩)
+
+def jobSim : SimUp jobImpl jobSpec where
+  Idx := Nat
+  ord := fun a b => a < b
+  wf := natLtWf
+  R idx s1 s2 := idx = (if s1.2 then 0 else 1) ∧ s2 = s1.1
+  Rc q _ _ := q.elim
+  init_sim _ s1 hi := by
+    subst hi
+    exact ⟨1, false, rfl, rfl, rfl⟩
+  step_sim idx s1 es s1' s2 hR hs := by
+    obtain ⟨hidx, hs2⟩ := hR
+    subst hidx hs2
+    rcases hs with ⟨hs1, he, hs'⟩ | ⟨hf, he, hs'⟩
+    · subst hs1 he hs'
+      exact .inr ⟨rfl, 0, Nat.lt_succ_self 0, rfl, rfl⟩
+    · subst he hs'
+      rw [hf]
+      exact .inl ⟨1, true, .single (S := jobSpec) ⟨rfl, rfl, rfl⟩, rfl, rfl⟩
+  ends_sim _ s1 es k s1' s2 hR ht := by
+    obtain ⟨_, hs2⟩ := hR
+    subst hs2
+    cases ht with
+    | ret hret =>
+      obtain ⟨ht1, he, ho⟩ := hret
+      subst he ho
+      exact ⟨s1.1, .ofTerm (.ret (S := jobSpec) ⟨ht1, rfl, rfl⟩), fun q => q.elim⟩
+    | abort hab => exact hab.elim
+    | call hc => exact hc.elim
+  after_call_sim q := q.elim
+
+def jobCrashSim : CrashSim jobSim jobCrashImpl jobCrashSpec :=
+  .atomic (fun d1 d2 => d2 = d1)
+    (fun _ s1 s2 d1 hR _ hc => by
+      obtain ⟨_, hs2⟩ := hR
+      subst hs2 hc
+      exact ⟨s1.1, jobSpec_enabled s1.1, rfl, rfl⟩)
+    (fun d1 d2 es s1 hD hr => by
+      obtain ⟨he, hs1⟩ := hr
+      subst hD he hs1
+      exact ⟨(1 : Nat), d2, ⟨rfl, rfl⟩, rfl, rfl⟩)
+
+theorem pool_member_refines : Refines (PoolSem Nat jobImpl) (PoolSem Nat jobSpec) :=
+  Refines.pool Nat ⟨jobImpl_total, fun _ h => h, ⟨jobSim⟩⟩
+    (fun _ _ _ es o _ hret => ⟨es, o, hret⟩)
+
+theorem pool_crash_refines :
+    Refines (PoolCrashSem Nat jobImpl jobCrashImpl) (PoolCrashSem Nat jobSpec jobCrashSpec) :=
+  Refines.poolCrash Nat jobImpl_withCrash_total (fun _ h => h) jobSim jobCrashSim
+    (fun _ _ _ es o _ hret => ⟨es, o, hret⟩)
+
+theorem pool_crash_prune_refines :
+    Refines (PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+      (PoolCrashSem Nat jobImpl jobCrashImpl) :=
+  Refines.poolCrash_prune Nat jobImpl jobCrashImpl jobImpl_withCrash_total
+    (fun _ _ _ es o _ hret => ⟨es, o, hret⟩)
+
+theorem pool_crash_pruned_refines :
+    Refines (PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+      (PoolCrashSem Nat jobSpec jobCrashSpec) :=
+  Refines.poolCrash_pruned Nat jobImpl_withCrash_total (fun _ h => h) jobSim jobCrashSim
+    (fun _ _ _ es o _ hret => ⟨es, o, hret⟩)
+
+theorem pool_crash_prune_traces :
+    ∀ q o, (PoolCrashSem.withPruning Nat jobImpl jobCrashImpl).Traces q o →
+      (PoolCrashSem Nat jobImpl jobCrashImpl).Traces q o :=
+  PoolCrashSem.prune_traces_subset Nat jobImpl jobCrashImpl
+
+theorem pool_pruned_host_crash_trace :
+    (PoolCrashSem Nat jobImpl jobCrashImpl).Traces [(1, ()), (2, ())]
+      [.ev (1, .e0), .ev (2, .e0), .ret] := by
+  have hrun : (PoolCrashSem.withPruning Nat jobImpl jobCrashImpl).Run
+      [⟨1, (), .active (.up (false, false))⟩, ⟨2, (), .active (.up (false, false))⟩]
+      [.ev (1, .e0), .ev (2, .e0), .ret] :=
+    .ends (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+      (s' := []) (es := [(1, .e0), (2, .e0)]) (k := .ret [(1, ()), (2, ())] (.ok ()))
+      (.intro (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+        (sm := []) (es0 := [(1, .e0), (2, .e0)]) (es1 := [])
+        (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+          (s2 := [⟨1, (), .active (.up (true, false))⟩, ⟨2, (), .active (.up (false, false))⟩])
+          (es1 := [(1, .e0)]) (es2 := [(2, .e0)])
+          (PoolCrash.PruneStep.base (.member (.headStep (es := [Obs.e0])
+            (Crash.Step.run (S := jobImpl) (C := jobCrashImpl) (.inr ⟨rfl, rfl, rfl⟩)))))
+          (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+            (s2 := [⟨1, (), .done⟩, ⟨2, (), .active (.up (false, false))⟩])
+            (es1 := []) (es2 := [(2, .e0)])
+            (PoolCrash.PruneStep.base (.member (.headRet (es := [])
+              (Crash.Ret.mk (S := jobImpl) (C := jobCrashImpl) (o := .ok ()) ⟨rfl, rfl, rfl⟩))))
+            (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+              (s2 := [⟨2, (), .active (.up (false, false))⟩])
+              (es1 := []) (es2 := [(2, .e0)])
+              (PoolCrash.PruneStep.prune (PoolCrash.Prune.head (F := unitIface) 1 () _))
+              (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                (s2 := [⟨2, (), .active (.down false)⟩])
+                (es1 := []) (es2 := [(2, .e0)])
+                (PoolCrash.PruneStep.base (.crashAll (.up (jobImpl_enabled _) rfl .nil)))
+                (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                  (s2 := [⟨2, (), .active (.recovering false)⟩])
+                  (es1 := []) (es2 := [(2, .e0)])
+                  (PoolCrash.PruneStep.base (.member (.headStep (es := [])
+                    (Crash.Step.recoverStart (S := jobImpl) (C := jobCrashImpl) rfl))))
+                  (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                    (s2 := [⟨2, (), .active (.up (false, false))⟩])
+                    (es1 := []) (es2 := [(2, .e0)])
+                    (PoolCrash.PruneStep.base (.member (.headStep (es := [])
+                      (Crash.Step.recoverDone (S := jobImpl) (C := jobCrashImpl) ⟨rfl, rfl⟩))))
+                    (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                      (s2 := [⟨2, (), .active (.up (true, false))⟩])
+                      (es1 := [(2, .e0)]) (es2 := [])
+                      (PoolCrash.PruneStep.base (.member (.headStep (es := [Obs.e0])
+                        (Crash.Step.run (S := jobImpl) (C := jobCrashImpl) (.inr ⟨rfl, rfl, rfl⟩)))))
+                      (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                        (s2 := [⟨2, (), .done⟩])
+                        (es1 := []) (es2 := [])
+                        (PoolCrash.PruneStep.base (.member (.headRet (es := [])
+                          (Crash.Ret.mk (S := jobImpl) (C := jobCrashImpl) (o := .ok ()) ⟨rfl, rfl, rfl⟩))))
+                        (.cons (S := PoolCrashSem.withPruning Nat jobImpl jobCrashImpl)
+                          (s2 := [])
+                          (es1 := []) (es2 := [])
+                          (PoolCrash.PruneStep.prune (PoolCrash.Prune.head (F := unitIface) 2 () []))
+                          (.refl _) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl) rfl)
+        (.ret (Pool.Ret.mk Pool.AllDone.nil)) rfl)
+  exact pool_crash_prune_traces _ _
+    ⟨_, .cons ⟨(false, false), rfl, rfl⟩ (.cons ⟨(false, false), rfl, rfl⟩ .nil), hrun⟩
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_member_refines' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_member_refines
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_crash_refines' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_crash_refines
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_crash_prune_refines' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_crash_prune_refines
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_crash_pruned_refines' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_crash_pruned_refines
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_crash_prune_traces' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_crash_prune_traces
+
+/-- info: 'KayoPrelude.Tests.M1Tests.pool_pruned_host_crash_trace' does not depend on any axioms -/
+#guard_msgs in
+#print axioms pool_pruned_host_crash_trace
+
+/-- info: 'KayoPrelude.Tests.M1Tests.idem_preserves_call9' does not depend on any axioms -/
+#guard_msgs in
+#print axioms idem_preserves_call9
+
+/-- info: 'KayoPrelude.SimUp.hideCrashEv' does not depend on any axioms -/
+#guard_msgs in
+#print axioms SimUp.hideCrashEv
+
+/-- info: 'KayoPrelude.Refines.hideCrashEv' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Refines.hideCrashEv
+
+/-- info: 'KayoPrelude.SimUp.transLex' does not depend on any axioms -/
+#guard_msgs in
+#print axioms SimUp.transLex
+
+/-- info: 'KayoPrelude.Refines.transLex' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Refines.transLex
+
+end CrashErasureAndPoolTests
 
 end KayoPrelude.Tests.M1Tests

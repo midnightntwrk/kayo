@@ -87,7 +87,7 @@ impl Project {
         kayo_process::run(
             &ProcessSpec::new(cli())
                 .current_dir(&self.0)
-                .args(["lean", op, "."])
+                .args(["prove", "lean", op, "."])
                 .args(args)
                 // An audit builds the package from its sources.
                 .timeout(std::time::Duration::from_secs(300)),
@@ -172,15 +172,6 @@ fn self_hosted_regressions(p: &Project, core: &CoreProgram) {
         .expect("write comparison");
         writeln!(expected, "finished:ok(str(\"bool(true)\"))").expect("write comparison");
     }
-    let choice = "test t { unconstrained<U8>() }";
-    for (entry, result) in [("check", "ok(str(\"ok\"))"), ("eval", "err(str(\"unconstrained\"))")] {
-        writeln!(
-            probe,
-            "#eval IO.println (kayoFormatOutcome (__kayo_fn_{entry}_kayo_source {choice:?}))"
-        )
-        .expect("write choice probe");
-        writeln!(expected, "finished:{result}").expect("write choice result");
-    }
     assert_eq!(p.probe(&probe), expected);
 }
 
@@ -196,7 +187,7 @@ fn self_hosted_project() {
         .files;
     assert!(
         files.len() > core.modules.len() + 4,
-        "modular emission must emit sharded Decls/Cmp/Canon/Eqns files, got {}",
+        "modular emission must split Decls/Cmp/Canon files, got {}",
         files.len()
     );
     assert!(
@@ -680,7 +671,7 @@ example : __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode (.Ld 1 3)) = some (
 #[test]
 fn direct_operands_keep_refusal_order() {
     assert!(matches!(
-        elaborate_spec("const bad: Bool = unconstrained<Bool>(); test t { bad }"),
+        elaborate_spec("const bad: Bool = undef(\"bad\"); test t { bad }"),
         Err(kayo_dsl::lang::span::LangError::Refusal { code, .. }) if code == "const-eval-refused"
     ));
     let core = elaborate_spec(

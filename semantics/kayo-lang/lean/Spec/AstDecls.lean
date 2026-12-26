@@ -260,6 +260,7 @@ inductive KRuleBody where
   | TransBrace : KStatePat → String → (List KTapeOrInit) → KRuleSecondBrace → KRuleBody
 inductive KRuleDecl where
   | Rule : String → (Option KOptRuleParams) → (Option KType) → KRuleBody → (Option KBlock) → KRuleDecl
+  | Pure : String → (Option KOptRuleParams) → (Option KType) → KExpr → KRuleDecl
 inductive KTapeDecl where
   | Rw : String → KType → KTapeDecl
   | Ro : String → KType → KTapeDecl
@@ -280,8 +281,8 @@ inductive KGenericParamList where
   | Cons : KGenericParam → KGenericParamList → KGenericParamList
 inductive KMachineSig where
   | Generic : KGenericParamList → KMachineSig
-  | GenericAbi : KGenericParamList → KType → KMachineSig
-  | Abi : KType → KMachineSig
+  | GenericAbi : KGenericParamList → (List KType) → KMachineSig
+  | Abi : (List KType) → KMachineSig
 inductive KMachineDecl where
   | Machine : (List KAttr) → String → (Option KIdList) → (Option KType) → (List KMachineItem) → KMachineDecl
   | Typed : (List KAttr) → String → KMachineSig → (Option KIdList) → (Option KType) → (List KMachineItem) → KMachineDecl
@@ -404,7 +405,7 @@ inductive KTopItem where
   | Fn : KFnDecl → KTopItem
   | TapesGroup : String → (List KTapeDecl) → KTopItem
   | Machine : KMachineDecl → KTopItem
-  | Effect : String → (List KHookItem) → KTopItem
+  | Effect : String → KGenericParams → (List KHookItem) → KTopItem
   | Law : KLawDecl → KTopItem
   | Mapping : String → KType → KType → (List KMappingArm) → KTopItem
   | TokensGroup : String → (List KTokenDecl) → KTopItem

@@ -1,6 +1,4 @@
 module
-public import Spec.Types
-public import Spec.Ast
 public import Spec.ReadingsData
 public import Spec.Signature
 

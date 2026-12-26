@@ -6,4 +6,3 @@ Spec/Main.lean
 Spec/Syntax.lean
 Spec/Types.lean
 Spec/Varint.lean
-Spec/VarintEqns.lean

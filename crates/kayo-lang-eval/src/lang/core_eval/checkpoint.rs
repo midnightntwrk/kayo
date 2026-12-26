@@ -4,27 +4,19 @@
 //! No `.kayo` program can observe a checkpoint: `run` and `resume` do not use this module, so
 //! their semantics stay the same in every implementation.
 
-use super::expr::eval_expr;
 use super::machine::{
-    coerce_tapes, emitted_events, eval_init_tapes, init_machine_state, invoke_input_rule,
-    next_machine_step, step_val,
+    coerce_tapes, emitted_events, init_machine_state, invoke_input_rule, next_machine_step,
+    step_val,
 };
-use super::pattern::{Scope, match_into};
 use super::{
-    Boundary, Env, EvalFlow, EvalOutcome, HookScope, NormativeLimits, PreparedProgram, StepFlow,
-    StepResult, Val, World, closed_program, eval_hook_binds, function_world_with_limits, outcome_at,
-    with_hooks, with_mode,
+    Boundary, Budget, Env, EvalFlow, EvalOutcome, NormativeLimits, PreparedProgram, StepFlow,
+    StepResult, Val, WasmHookRuntime, World, outcome_at, with_mode,
 };
-use crate::lang::core_ir::{CoreMachine, CoreProgram, Expr, HandleArm, TestDecl};
+use crate::lang::core_ir::{CoreMachine, HandleArm};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-
-/// Refusal of a test that does not run a machine in a `let` or as its result.
-pub const NO_MACHINE_RUN: &str = "checkpoint-needs-machine-run";
-
-/// Refusal of a test outside a program that evaluation has to close first.
-pub const NO_PROGRAM_TEST: &str = "checkpoint-needs-program-test";
+use std::sync::Arc;
 
 /// Result of one [`MachineSession::step`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,25 +38,15 @@ pub struct FiredStep {
     pub events: Vec<Val>,
     /// Value of the rule's return expression, which no trace holds.
     pub returned: Option<Val>,
-}
-
-/// Remaining steps of a run and its counters at the end.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunSuffix {
-    /// Steps taken, in order.
-    pub steps: Vec<Val>,
-    /// [`SessionStep::Quiescent`] or [`SessionStep::Stopped`].
-    pub end: SessionStep,
-    /// Transitions taken since the initial state.
-    pub step_count: u64,
-    /// Call fuel left: function calls and `List::fold` elements before `call-fuel-exhausted`.
-    pub remaining_call_fuel: u64,
+    /// Name of the rule that fired.
+    pub fired_rule_name: Option<String>,
 }
 
 /// A machine run that is advanced one transition at a time.
 ///
-/// Hooks come only from `with` bindings: a Wasm hook tape is outside the evaluator's state, so a
-/// checkpoint could not restore it.
+/// Sessions can carry `with` hook bindings or pre-positioned [`WasmHookRuntime`] instances
+/// supplied via [`Self::init_with_hooks`], [`Self::from_state_with_hooks`], or
+/// [`Self::restore_with_hooks`].
 pub struct MachineSession<'p> {
     machine: &'p CoreMachine,
     handle_arms: &'p [HandleArm],
@@ -77,53 +59,110 @@ pub struct MachineSession<'p> {
     run_steps: u64,
     /// Coverage ID of the last rule of the current run.
     prev_rule: Option<u32>,
+    /// Name of the most recently fired rule.
+    last_fired_rule_name: Option<String>,
     end: Option<SessionStep>,
 }
 
 /// Progress of a [`MachineSession`] that does not borrow its program.
 ///
-/// Holds everything that decides later outcomes and fuel use, but no hit counts or coverage.
+/// Holds everything that decides later outcomes and fuel use, but no hit counts, coverage, or
+/// host-side [`Budget`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedSession {
     tapes: BTreeMap<String, Val>,
     state: Val,
     step_count: u64,
+    run_steps: u64,
     call_fuel: u64,
     consts: Vec<Option<Val>>,
+    end: Option<SessionStep>,
+    hook_cursors: BTreeMap<String, usize>,
 }
 
-/// Saved copy of a [`MachineSession`] that later steps do not change.
-pub struct MachineCheckpoint<'p>(MachineSession<'p>);
-
-impl<'p> MachineSession<'p> {
-    /// Evaluates `test` up to the initial state of its first machine run.
-    ///
-    /// The run must be the value of a top-level `let` or the result of the test, with optional
-    /// field accesses on it.
-    ///
-    /// # Errors
-    ///
-    /// Returns the outcome of the test when it ends before the initial state, or a refusal with
-    /// [`NO_MACHINE_RUN`], or with [`NO_PROGRAM_TEST`] when `program` is not closed and `test` is
-    /// not one of its tests.
-    pub fn start(
-        program: &'p CoreProgram,
-        test: &'p TestDecl,
-        limits: NormativeLimits,
-    ) -> Result<Self, EvalOutcome> {
-        let closed = closed_program(program)?;
-        let (program, test) = if std::ptr::eq(closed, program) {
-            (program, test)
-        } else {
-            let own = program.tests.iter().position(|t| t == test);
-            let test = own.and_then(|i| closed.tests.get(i));
-            let test = test.ok_or_else(|| EvalOutcome::Refused(NO_PROGRAM_TEST.to_owned()))?;
-            (closed, test)
-        };
-        kayo_par::with_worker_stack(|| start_session(program, test, limits))
-            .map_err(|flow| outcome_at(Boundary::Test, flow))
+impl SavedSession {
+    /// Constructs a [`SavedSession`] from its constituent fields.
+    #[must_use]
+    #[expect(clippy::too_many_arguments, reason = "full pure-Rust SavedSession constructor")]
+    pub const fn from_parts(
+        tapes: BTreeMap<String, Val>,
+        state: Val,
+        step_count: u64,
+        run_steps: u64,
+        call_fuel: u64,
+        consts: Vec<Option<Val>>,
+        end: Option<SessionStep>,
+        hook_cursors: BTreeMap<String, usize>,
+    ) -> Self {
+        Self {
+            tapes,
+            state,
+            step_count,
+            run_steps,
+            call_fuel,
+            consts,
+            end,
+            hook_cursors,
+        }
     }
 
+    /// Attaches per-hook cursor positions to this saved session.
+    #[must_use]
+    pub fn with_hook_cursors(mut self, hook_cursors: BTreeMap<String, usize>) -> Self {
+        self.hook_cursors = hook_cursors;
+        self
+    }
+
+    /// Saved tape values.
+    #[must_use]
+    pub const fn tapes(&self) -> &BTreeMap<String, Val> {
+        &self.tapes
+    }
+
+    /// Saved machine state.
+    #[must_use]
+    pub const fn state(&self) -> &Val {
+        &self.state
+    }
+
+    /// Transitions taken since the initial state.
+    #[must_use]
+    pub const fn step_count(&self) -> u64 {
+        self.step_count
+    }
+
+    /// Transitions taken in the current run to quiescence.
+    #[must_use]
+    pub const fn run_steps(&self) -> u64 {
+        self.run_steps
+    }
+
+    /// Remaining call fuel.
+    #[must_use]
+    pub const fn call_fuel(&self) -> u64 {
+        self.call_fuel
+    }
+
+    /// Memoized top-level constant slots.
+    #[must_use]
+    pub fn consts(&self) -> &[Option<Val>] {
+        &self.consts
+    }
+
+    /// Terminal session state, if the run has ended.
+    #[must_use]
+    pub const fn end(&self) -> Option<&SessionStep> {
+        self.end.as_ref()
+    }
+
+    /// Saved per-hook replay cursor positions keyed by hook namespace.
+    #[must_use]
+    pub const fn hook_cursors(&self) -> &BTreeMap<String, usize> {
+        &self.hook_cursors
+    }
+}
+
+impl<'p> MachineSession<'p> {
     /// Session of `machine` in its initial state, like `M::init(tapes)` in a `test`.
     ///
     /// # Errors
@@ -135,8 +174,23 @@ impl<'p> MachineSession<'p> {
         tapes: BTreeMap<String, Val>,
         limits: NormativeLimits,
     ) -> Result<Self, EvalOutcome> {
+        Self::init_with_hooks(program, machine, tapes, BTreeMap::new(), limits)
+    }
+
+    /// Session of `machine` in its initial state with pre-positioned Wasm hook runtimes.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unknown machine, and tapes that are not exactly those of the machine.
+    pub fn init_with_hooks(
+        program: &'p PreparedProgram<'p>,
+        machine: &str,
+        tapes: BTreeMap<String, Val>,
+        wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+        limits: NormativeLimits,
+    ) -> Result<Self, EvalOutcome> {
         program.check_closed()?;
-        session_at(program, machine, tapes, None, limits)
+        session_at(program, machine, tapes, None, wasm_hooks, limits)
             .map_err(|flow| outcome_at(Boundary::Test, flow))
     }
 
@@ -152,20 +206,57 @@ impl<'p> MachineSession<'p> {
         state: Val,
         limits: NormativeLimits,
     ) -> Result<Self, EvalOutcome> {
+        Self::from_state_with_hooks(program, machine, tapes, state, BTreeMap::new(), limits)
+    }
+
+    /// Session of `machine` in `state` with pre-positioned Wasm hook runtimes.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::init_with_hooks`]; also refuses a `state` that is not a typestate of the
+    /// machine.
+    pub fn from_state_with_hooks(
+        program: &'p PreparedProgram<'p>,
+        machine: &str,
+        tapes: BTreeMap<String, Val>,
+        state: Val,
+        wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+        limits: NormativeLimits,
+    ) -> Result<Self, EvalOutcome> {
         program.check_closed()?;
-        session_at(program, machine, tapes, Some(state), limits)
+        session_at(program, machine, tapes, Some(state), wasm_hooks, limits)
             .map_err(|flow| outcome_at(Boundary::Test, flow))
+    }
+
+    /// Attaches a host-side [`Budget`] to this session (excluded from [`SavedSession`]).
+    #[must_use]
+    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
+        self.world.set_budget(budget);
+        self
     }
 
     /// Progress of a session whose last call completed.
     #[must_use]
     pub fn save(&self) -> SavedSession {
+        let hook_cursors = self
+            .world
+            .wasm_hooks
+            .iter()
+            .filter_map(|(name, rt)| {
+                rt.hook_tape()
+                    .and_then(kayo_hooks::SharedHookTape::cursor)
+                    .map(|cursor| (name.clone(), cursor))
+            })
+            .collect();
         SavedSession {
             tapes: self.tapes.clone(),
             state: self.state.clone(),
             step_count: self.step_count,
+            run_steps: self.run_steps,
             call_fuel: self.remaining_call_fuel(),
             consts: self.world.const_slots.iter().map(|c| c.get().cloned()).collect(),
+            end: self.end.clone(),
+            hook_cursors,
         }
     }
 
@@ -180,9 +271,34 @@ impl<'p> MachineSession<'p> {
         saved: &SavedSession,
         limits: NormativeLimits,
     ) -> Result<Self, EvalOutcome> {
+        Self::restore_with_hooks(program, machine, saved, BTreeMap::new(), limits)
+    }
+
+    /// Continues `saved` with pre-positioned Wasm hook runtimes.
+    ///
+    /// # Errors
+    ///
+    /// Like [`Self::from_state_with_hooks`]; also refuses `saved` when [`SavedSession::end`] is
+    /// [`SessionStep::Stepped`].
+    pub fn restore_with_hooks(
+        program: &'p PreparedProgram<'p>,
+        machine: &str,
+        saved: &SavedSession,
+        wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
+        limits: NormativeLimits,
+    ) -> Result<Self, EvalOutcome> {
+        if matches!(saved.end, Some(SessionStep::Stepped(_))) {
+            return Err(outcome_at(
+                Boundary::Test,
+                EvalFlow::Refused("invalid-saved-session-end".to_owned()),
+            ));
+        }
         let (tapes, state) = (saved.tapes.clone(), saved.state.clone());
-        let mut session = Self::from_state(program, machine, tapes, state, limits)?;
+        let mut session =
+            Self::from_state_with_hooks(program, machine, tapes, state, wasm_hooks, limits)?;
         session.step_count = saved.step_count;
+        session.run_steps = saved.run_steps;
+        session.end.clone_from(&saved.end);
         session.world.call_fuel.set(saved.call_fuel);
         for (slot, value) in session.world.const_slots.iter().zip(&saved.consts) {
             if let Some(value) = value {
@@ -212,10 +328,12 @@ impl<'p> MachineSession<'p> {
                 self.world.last_node_id.set(None);
                 let events = emitted_events(&step.event);
                 let returned = step.returned.clone();
+                let fired_rule_name = step.fired_rule_name.clone();
                 return Ok(FiredStep {
                     state_after: self.advance(*step),
                     events,
                     returned,
+                    fired_rule_name,
                 });
             }
             StepFlow::Stuck => EvalFlow::Refused("input-rule-not-enabled".to_owned()),
@@ -291,6 +409,12 @@ impl<'p> MachineSession<'p> {
         &self.tapes
     }
 
+    /// Name of the most recently fired rule, if any transition has been taken.
+    #[must_use]
+    pub fn last_fired_rule_name(&self) -> Option<&str> {
+        self.last_fired_rule_name.as_deref()
+    }
+
     /// Takes one transition; after the run has ended, returns its end again.
     pub fn step(&mut self) -> SessionStep {
         if let Some(end) = &self.end {
@@ -310,7 +434,7 @@ impl<'p> MachineSession<'p> {
         });
         let limits = self.world.limits;
         let end = match next {
-            Ok(Some(_)) if self.run_steps == limits.machine_steps => {
+            Ok(Some(_)) if self.run_steps >= limits.machine_steps => {
                 SessionStep::Stopped(EvalOutcome::Incomplete {
                     reason: limits.fuel_exhausted_reason(),
                 })
@@ -337,26 +461,8 @@ impl<'p> MachineSession<'p> {
         self.step_count += 1;
         self.tapes = step.tapes;
         self.state = step.state;
+        self.last_fired_rule_name = step.fired_rule_name;
         step_val(self.machine, self.tapes.clone(), self.state.clone(), step.event)
-    }
-
-    /// Steps until the run ends.
-    #[must_use]
-    pub fn run_to_end(mut self) -> RunSuffix {
-        let mut steps = Vec::new();
-        loop {
-            match self.step() {
-                SessionStep::Stepped(step) => steps.push(step),
-                end => {
-                    return RunSuffix {
-                        steps,
-                        end,
-                        step_count: self.step_count,
-                        remaining_call_fuel: self.remaining_call_fuel(),
-                    };
-                }
-            }
-        }
     }
 
     /// Independent copy with its own counters, evaluated constants and coverage.
@@ -372,57 +478,10 @@ impl<'p> MachineSession<'p> {
             step_count: self.step_count,
             run_steps: self.run_steps,
             prev_rule: self.prev_rule,
+            last_fired_rule_name: self.last_fired_rule_name.clone(),
             end: self.end.clone(),
         }
     }
-}
-
-impl MachineCheckpoint<'_> {
-    /// Transitions taken before the checkpoint.
-    #[must_use]
-    pub const fn step_count(&self) -> u64 {
-        self.0.step_count()
-    }
-
-    /// Call fuel left at the checkpoint: function calls and `List::fold` elements before `call-fuel-exhausted`.
-    #[must_use]
-    pub fn remaining_call_fuel(&self) -> u64 {
-        self.0.remaining_call_fuel()
-    }
-
-    /// Machine state at the checkpoint.
-    #[must_use]
-    pub const fn state(&self) -> &Val {
-        self.0.state()
-    }
-
-    /// Tape values at the checkpoint.
-    #[must_use]
-    pub const fn tapes(&self) -> &BTreeMap<String, Val> {
-        self.0.tapes()
-    }
-}
-
-/// Saves the current step of `session`.
-#[must_use]
-pub fn capture_checkpoint<'p>(session: &MachineSession<'p>) -> MachineCheckpoint<'p> {
-    MachineCheckpoint(session.fork())
-}
-
-/// Starts a session at `checkpoint`; the checkpoint can be restored again.
-#[must_use]
-pub fn restore_checkpoint<'p>(checkpoint: &MachineCheckpoint<'p>) -> MachineSession<'p> {
-    checkpoint.0.fork()
-}
-
-/// Takes one transition from `checkpoint` and saves the step after it.
-#[must_use]
-pub fn step_from_checkpoint<'p>(
-    checkpoint: &MachineCheckpoint<'p>,
-) -> (SessionStep, MachineCheckpoint<'p>) {
-    let mut session = restore_checkpoint(checkpoint);
-    let step = session.step();
-    (step, MachineCheckpoint(session))
 }
 
 /// Copies every counter, memo table and collector that evaluation writes.
@@ -455,10 +514,14 @@ fn session_at<'p>(
     machine: &str,
     mut tapes: BTreeMap<String, Val>,
     state: Option<Val>,
+    wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
     limits: NormativeLimits,
 ) -> Result<MachineSession<'p>, EvalFlow> {
     let mut world = program.world(limits);
     world.mode = 2;
+    if !wasm_hooks.is_empty() {
+        world.wasm_hooks = Rc::new(wasm_hooks);
+    }
     let Some(machine) = program.machine_instance(machine) else {
         return Err(EvalFlow::Refused("unknown-machine".to_owned()));
     };
@@ -485,81 +548,7 @@ fn session_at<'p>(
         step_count: 0,
         run_steps: 0,
         prev_rule: None,
-        end: None,
-    })
-}
-
-fn machine_run(mut expr: &Expr) -> Option<&Expr> {
-    while let Expr::Field { base, .. } = expr {
-        expr = base;
-    }
-    matches!(expr, Expr::MachineRun { .. }).then_some(expr)
-}
-
-fn start_session<'p>(
-    program: &'p CoreProgram,
-    test: &'p TestDecl,
-    limits: NormativeLimits,
-) -> Result<MachineSession<'p>, EvalFlow> {
-    let mut world = function_world_with_limits(program, &BTreeMap::new(), limits);
-    world.mode = 2;
-    let mut env = Env::new();
-    world.hooks = HookScope::root(eval_hook_binds(&test.hook_binds, &world, &mut env)?);
-
-    let mut expr = &test.body;
-    let run = loop {
-        let Expr::Let {
-            pat,
-            ty,
-            value,
-            body,
-            ..
-        } = expr
-        else {
-            break machine_run(expr);
-        };
-        if let Some(run) = machine_run(value) {
-            break Some(run);
-        }
-        world.last_node_id.set(None);
-        let raw = match eval_expr(value, &world, &mut env) {
-            EvalFlow::Ok(v) => v,
-            other => return Err(other),
-        };
-        let node = world.last_node_id.get();
-        let v = world.coerce_let(ty.as_deref(), raw).map_err(EvalFlow::from)?;
-        let scope = Scope::fresh(&env);
-        if !match_into(pat, &v, &mut env, scope, node, Some(&world)) {
-            return Err(EvalFlow::Refused("let-pattern-mismatch".to_owned()));
-        }
-        expr = body;
-    };
-    let Some(Expr::MachineRun {
-        machine,
-        fields,
-        handle_arms,
-        hook_binds,
-        ..
-    }) = run
-    else {
-        return Err(EvalFlow::Refused(NO_MACHINE_RUN.to_owned()));
-    };
-    let Some(&machine) = world.machines.get(machine) else {
-        return Err(EvalFlow::Refused("unknown-machine".to_owned()));
-    };
-    let binds = eval_hook_binds(hook_binds, &world, &mut env)?;
-    let world = with_hooks(&world, binds);
-    let tapes = eval_init_tapes(fields, machine, &world, &mut env)?;
-    Ok(MachineSession {
-        machine,
-        handle_arms,
-        state: init_machine_state(machine, &program.machines),
-        caller: env,
-        world,
-        tapes,
-        step_count: 0,
-        run_steps: 0,
-        prev_rule: None,
+        last_fired_rule_name: None,
         end: None,
     })
 }
@@ -567,39 +556,39 @@ fn start_session<'p>(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        MachineTraceRecorder, TraceAction, TraceEnd, eval_test_with_limits,
+        MachineTraceRecorder, TraceAction, TraceEnd, function_world_with_limits,
     };
     use super::*;
-    use crate::lang::core_ir::IntWidth;
+    use crate::lang::core_ir::{CoreProgram, IntWidth};
     use crate::lang::coverage::{CoverageSchema, RichCaseCoverage, RichCoverageCollector};
-    use std::sync::Arc;
 
-    const SOURCE: &str = "
-        effect Io { fn ping(n: U64) -> U64; }
-        fn twice(n: U64) -> U64 { n + n }
-        const STEP: U64 = twice(twice(1));
-        machine M [Io] emits U64 {
-            tapes { x: U64, }
-            states { Run, Wait { seen: U64 }, terminal Done, }
-            rule ask: Run -> Wait { seen: v } { x: v => twice(Io::ping(v)), }
-                where { requires v < 25; emit v; }
-            rule feed(k: U64): Wait { seen } -> Run { x: v => v + k + STEP, }
-            rule finish: Run -> Done { x: v => v, } where { requires v >= 25; }
+    struct RunSuffix {
+        steps: Vec<Val>,
+        end: SessionStep,
+        step_count: u64,
+    }
+
+    impl MachineSession<'_> {
+        fn run_to_end(mut self) -> RunSuffix {
+            let mut steps = Vec::new();
+            loop {
+                match self.step() {
+                    SessionStep::Stepped(step) => steps.push(step),
+                    end => {
+                        return RunSuffix {
+                            steps,
+                            end,
+                            step_count: self.step_count,
+                        };
+                    }
+                }
+            }
         }
-        test nested with { Io::ping(1) => 2, Io::ping(13) => 99 } {
-            let k: U64 = twice(2);
-            let t = M::run({ x: 1 }) handle {
-                Wait { seen } => feed(k + seen),
-            } with { Io::ping(13) => 5 };
-            t
-        }";
+    }
+    use std::sync::Arc;
 
     fn core(source: &str) -> CoreProgram {
         crate::lang::elaborate_spec(source).expect("valid spec")
-    }
-
-    fn start(program: &CoreProgram, limits: NormativeLimits) -> MachineSession<'_> {
-        MachineSession::start(program, &program.tests[0], limits).expect("session starts")
     }
 
     /// Runs the test with the evaluator itself; returns its outcome and remaining call fuel.
@@ -607,217 +596,6 @@ mod tests {
         let mut world = function_world_with_limits(program, &BTreeMap::new(), limits);
         let outcome = super::super::eval_test_in_world(&program.tests[0], &mut world);
         (outcome, world.call_fuel.get())
-    }
-
-    /// Restores a checkpoint at every step and compares the rest of the run; returns the full run.
-    fn check_every_step(program: &CoreProgram, limits: NormativeLimits) -> RunSuffix {
-        let full = start(program, limits).run_to_end();
-        let mut session = start(program, limits);
-        let mut checkpoints = vec![capture_checkpoint(&session)];
-        while let SessionStep::Stepped(_) = session.step() {
-            checkpoints.push(capture_checkpoint(&session));
-        }
-        assert_eq!(checkpoints.len(), full.steps.len() + 1);
-        for (k, checkpoint) in checkpoints.iter().enumerate() {
-            assert_eq!(checkpoint.step_count(), k as u64);
-            for _ in 0..2 {
-                let suffix = restore_checkpoint(checkpoint).run_to_end();
-                assert_eq!(suffix.steps, full.steps[k..], "checkpoint {k}");
-                assert_eq!(suffix.end, full.end, "checkpoint {k}");
-                assert_eq!(suffix.step_count, full.step_count, "checkpoint {k}");
-                assert_eq!(
-                    suffix.remaining_call_fuel, full.remaining_call_fuel,
-                    "checkpoint {k}"
-                );
-            }
-            let (step, next) = step_from_checkpoint(checkpoint);
-            if let Some(expected) = checkpoints.get(k + 1) {
-                assert_eq!(step, SessionStep::Stepped(full.steps[k].clone()));
-                assert_eq!(next.step_count(), expected.step_count());
-                assert_eq!(next.remaining_call_fuel(), expected.remaining_call_fuel());
-                assert_eq!(next.state(), expected.state());
-                assert_eq!(next.tapes(), expected.tapes());
-            } else {
-                assert_eq!(step, full.end);
-            }
-        }
-        full
-    }
-
-    #[test]
-    fn every_checkpoint_continues_like_the_full_run() {
-        let program = core(SOURCE);
-        let limits = NormativeLimits::DEFAULT;
-        let full = check_every_step(&program, limits);
-        assert_eq!(full.end, SessionStep::Quiescent);
-        assert_eq!(full.step_count, 5);
-
-        let (outcome, call_fuel_left) = evaluate(&program, limits);
-        let EvalOutcome::Finished(Val::List(trace)) = outcome else {
-            panic!("expected a trace: {outcome:?}");
-        };
-        assert_eq!(trace[1..], full.steps);
-        assert_eq!(call_fuel_left, full.remaining_call_fuel);
-        assert!(call_fuel_left < limits.call_fuel);
-    }
-
-    /// Checks every call-fuel limit up to the fuel of the full run; returns that fuel.
-    fn check_every_call_fuel_limit(program: &CoreProgram) -> u64 {
-        let used = NormativeLimits::DEFAULT_CALL_FUEL
-            - start(program, NormativeLimits::DEFAULT)
-                .run_to_end()
-                .remaining_call_fuel;
-        for call_fuel in 1..=used {
-            let limits = NormativeLimits {
-                call_fuel,
-                ..NormativeLimits::DEFAULT
-            };
-            let full = check_every_step(program, limits);
-            let (outcome, call_fuel_left) = evaluate(program, limits);
-            assert_eq!(call_fuel_left, full.remaining_call_fuel);
-            if call_fuel == used {
-                assert_eq!(full.end, SessionStep::Quiescent);
-            } else {
-                assert_eq!(full.end, SessionStep::Stopped(outcome));
-            }
-        }
-        used
-    }
-
-    #[test]
-    fn every_call_fuel_limit_stops_at_the_same_step_after_restore() {
-        assert!(check_every_call_fuel_limit(&core(SOURCE)) > 0);
-    }
-
-    #[test]
-    fn every_call_fuel_limit_stops_a_folding_machine_at_the_same_step() {
-        let program = core(
-            "machine M {
-                 tapes { x: U64, }
-                 rule tick { x: v => List::fold([1, 2, 3], v, |a, e| a + e), } where { requires v < 18; }
-             }
-             test t { M::run({ x: 0 }) }",
-        );
-        assert_eq!(check_every_call_fuel_limit(&program), 9);
-    }
-
-    #[test]
-    fn machine_step_limit_counts_steps_before_the_checkpoint() {
-        let program = core(SOURCE);
-        for machine_steps in 0..=5 {
-            let limits = NormativeLimits {
-                machine_steps,
-                ..NormativeLimits::DEFAULT
-            };
-            let full = check_every_step(&program, limits);
-            assert_eq!(full.step_count, machine_steps);
-            if machine_steps == 5 {
-                assert_eq!(full.end, SessionStep::Quiescent);
-            } else {
-                assert_eq!(full.end, SessionStep::Stopped(evaluate(&program, limits).0));
-            }
-        }
-    }
-
-    #[test]
-    fn restored_sessions_do_not_share_counters() {
-        let program = core(SOURCE);
-        let mut session = start(&program, NormativeLimits::DEFAULT);
-        session.step();
-        let checkpoint = capture_checkpoint(&session);
-        let fuel = checkpoint.remaining_call_fuel();
-        let ended = session.run_to_end();
-        assert!(ended.remaining_call_fuel < fuel);
-        assert_eq!(checkpoint.remaining_call_fuel(), fuel);
-        assert_eq!(restore_checkpoint(&checkpoint).remaining_call_fuel(), fuel);
-        assert_eq!(checkpoint.step_count(), 1);
-    }
-
-    #[test]
-    fn dropping_saved_state_changes_the_suffix() {
-        let program = core(SOURCE);
-        let mut session = start(&program, NormativeLimits::DEFAULT);
-        session.step();
-        session.step();
-        let checkpoint = capture_checkpoint(&session);
-        let expected = restore_checkpoint(&checkpoint).run_to_end();
-
-        let mut no_hooks = restore_checkpoint(&checkpoint);
-        no_hooks.world.hooks = Rc::default();
-        assert_eq!(
-            no_hooks.run_to_end().end,
-            SessionStep::Stopped(EvalOutcome::Refused("hook-unbound".to_owned()))
-        );
-
-        let mut no_arms = restore_checkpoint(&checkpoint);
-        no_arms.handle_arms = &[];
-        assert!(no_arms.run_to_end().step_count < expected.step_count);
-
-        let mut no_captures = restore_checkpoint(&checkpoint);
-        no_captures.caller = Env::new();
-        assert!(matches!(no_captures.run_to_end().end, SessionStep::Stopped(_)));
-
-        let mut no_constants = restore_checkpoint(&checkpoint);
-        no_constants.world.const_slots = (0..program.consts.len())
-            .map(|_| std::cell::OnceCell::new())
-            .collect();
-        assert!(no_constants.run_to_end().remaining_call_fuel < expected.remaining_call_fuel);
-    }
-
-    #[test]
-    fn refused_run_is_refused_from_every_checkpoint() {
-        let program = core(
-            "machine M { tapes { x: U8, } rule tick { x: v => v + 1, } }
-             test t { M::run({ x: 252 }).last.tapes.x }",
-        );
-        let full = check_every_step(&program, NormativeLimits::DEFAULT);
-        assert_eq!(full.step_count, 3);
-        assert_eq!(
-            full.end,
-            SessionStep::Stopped(evaluate(&program, NormativeLimits::DEFAULT).0)
-        );
-    }
-
-    #[test]
-    fn resume_continues_from_the_last_step_with_and_without_checkpoints() {
-        let program = core(
-            "machine M { tapes { x: U8, } rule tick { x: v => v + 1, } where { requires v < 4; } }
-             test run { M::run({ x: 0 }) }
-             test resume { M::init({ x: 0 }).resume() }
-             test again { M::init({ x: 0 }).resume().resume() }",
-        );
-        let resume = |i: usize| {
-            eval_test_with_limits(
-                &program,
-                &program.tests[i],
-                &BTreeMap::new(),
-                NormativeLimits::DEFAULT,
-            )
-        };
-        let before = [resume(0), resume(1), resume(2)];
-        let full = check_every_step(&program, NormativeLimits::DEFAULT);
-        assert_eq!([resume(0), resume(1), resume(2)], before);
-        assert_eq!(before[0], before[1]);
-        assert_eq!(before[1], before[2]);
-        let EvalOutcome::Finished(Val::List(trace)) = &before[1] else {
-            panic!("expected a trace: {:?}", before[1]);
-        };
-        assert_eq!(trace[1..], full.steps);
-        let Some(Val::Step(step)) = trace.last() else {
-            panic!("expected a step");
-        };
-        let tapes = &step.tapes;
-        assert_eq!(tapes["x"], Val::Int(IntWidth::U8, 4));
-    }
-
-    #[test]
-    fn test_without_a_machine_run_is_refused() {
-        let program = core("test t { let x = 1; x + 1 }");
-        let refused = MachineSession::start(&program, &program.tests[0], NormativeLimits::DEFAULT);
-        assert_eq!(
-            refused.err(),
-            Some(EvalOutcome::Refused(NO_MACHINE_RUN.to_owned()))
-        );
     }
 
     /// `add` reads a constant and calls functions before its guard, so a refused call uses fuel and
@@ -1120,5 +898,276 @@ mod tests {
             );
         }
         assert_eq!(used, Some(16));
+    }
+
+    #[test]
+    fn fired_rule_name_is_recorded_unconditionally_on_fire_and_step() {
+        let program = core(PROBED);
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 1))]);
+        let mut session =
+            MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT).expect("session");
+        assert_eq!(session.last_fired_rule_name(), None);
+
+        let fired = session.fire("add", arg(2)).expect("add fires");
+        assert_eq!(fired.fired_rule_name.as_deref(), Some("add"));
+        assert_eq!(session.last_fired_rule_name(), Some("add"));
+
+        let forked = session.fork();
+        assert_eq!(forked.last_fired_rule_name(), Some("add"));
+
+        assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        assert_eq!(session.last_fired_rule_name(), Some("tick"));
+        assert_eq!(session.step(), SessionStep::Quiescent);
+        assert_eq!(session.last_fired_rule_name(), Some("tick"));
+
+        let fired2 = session.fire("add", arg(1)).expect("add fires again");
+        assert_eq!(fired2.fired_rule_name.as_deref(), Some("add"));
+        assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        assert_eq!(session.last_fired_rule_name(), Some("settle"));
+    }
+
+    #[test]
+    fn saved_session_preserves_run_steps_end_and_hook_cursors() {
+        let program = core("machine M { tapes { x: U64, } rule tick { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let limits = NormativeLimits {
+            machine_steps: 5,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut session = MachineSession::init(&prepared, "M", tapes, limits).expect("init");
+        assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        assert_eq!(session.last_fired_rule_name(), Some("tick"));
+
+        let mid = session.save();
+        assert_eq!(mid.step_count(), 2);
+        assert_eq!(mid.run_steps(), 2);
+        assert_eq!(mid.end(), None);
+        assert!(mid.hook_cursors().is_empty());
+
+        let with_cursors = mid
+            .clone()
+            .with_hook_cursors(BTreeMap::from([("Io".to_owned(), 7)]));
+        assert_eq!(with_cursors.hook_cursors().get("Io"), Some(&7));
+
+        let rebuilt = SavedSession::from_parts(
+            mid.tapes().clone(),
+            mid.state().clone(),
+            mid.step_count(),
+            mid.run_steps(),
+            mid.call_fuel(),
+            mid.consts().to_vec(),
+            mid.end().cloned(),
+            with_cursors.hook_cursors().clone(),
+        );
+        assert_eq!(rebuilt, with_cursors);
+
+        let restored =
+            MachineSession::restore_with_hooks(&prepared, "M", &mid, BTreeMap::new(), limits)
+                .expect("restore mid-run");
+        let suffix = restored.run_to_end();
+        assert_eq!(suffix.steps.len(), 3);
+        assert_eq!(suffix.step_count, 5);
+        assert_eq!(
+            suffix.end,
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: limits.fuel_exhausted_reason(),
+            })
+        );
+
+        let mut finished = MachineSession::restore(&prepared, "M", &mid, limits).expect("restore");
+        for _ in 0..3 {
+            assert!(matches!(finished.step(), SessionStep::Stepped(_)));
+        }
+        let stopped = finished.step();
+        assert_eq!(stopped, suffix.end);
+        let saved_end = finished.save();
+        assert_eq!(saved_end.run_steps(), 5);
+        assert_eq!(saved_end.end(), Some(&stopped));
+
+        let mut restored_end =
+            MachineSession::restore(&prepared, "M", &saved_end, limits).expect("restore ended");
+        assert_eq!(restored_end.step(), stopped);
+        assert_eq!(restored_end.save(), saved_end);
+    }
+
+    #[test]
+    fn saved_session_preserves_quiescent_end() {
+        let program = core(
+            "machine M { tapes { x: U64, } rule tick { x: v => v + 1, } where { requires v < 2; } }",
+        );
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let limits = NormativeLimits::DEFAULT;
+        let mut session =
+            MachineSession::init_with_hooks(&prepared, "M", tapes, BTreeMap::new(), limits)
+                .expect("init_with_hooks");
+        let (steps, end) = session.resume();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(end, SessionStep::Quiescent);
+        let saved = session.save();
+        assert_eq!(saved.end(), Some(&SessionStep::Quiescent));
+        assert_eq!(saved.run_steps(), 2);
+
+        let mut restored =
+            MachineSession::restore(&prepared, "M", &saved, limits).expect("restore quiescent");
+        assert_eq!(restored.step(), SessionStep::Quiescent);
+        assert_eq!(restored.save(), saved);
+    }
+
+    #[test]
+    fn restore_rejects_stepped_saved_end() {
+        let program = core("machine M { tapes { x: U64, } rule tick { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let limits = NormativeLimits::DEFAULT;
+        let mut session = MachineSession::init(&prepared, "M", tapes, limits).expect("init");
+        let SessionStep::Stepped(step_val) = session.step() else {
+            panic!("expected Stepped");
+        };
+        let saved = session.save();
+        let bogus = SavedSession::from_parts(
+            saved.tapes().clone(),
+            saved.state().clone(),
+            saved.step_count(),
+            saved.run_steps(),
+            saved.call_fuel(),
+            saved.consts().to_vec(),
+            Some(SessionStep::Stepped(step_val)),
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            MachineSession::restore(&prepared, "M", &bogus, limits).err(),
+            Some(EvalOutcome::Refused("invalid-saved-session-end".to_owned()))
+        );
+    }
+
+    #[test]
+    fn restore_with_run_steps_above_limit_stops_immediately() {
+        let program = core("machine M { tapes { x: U64, } rule tick { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let init_limits = NormativeLimits {
+            machine_steps: 10,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut session = MachineSession::init(&prepared, "M", tapes, init_limits).expect("init");
+        for _ in 0..4 {
+            assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        }
+        let saved = session.save();
+        assert_eq!(saved.run_steps(), 4);
+
+        let tighter = NormativeLimits {
+            machine_steps: 2,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut restored =
+            MachineSession::restore(&prepared, "M", &saved, tighter).expect("restore");
+        assert_eq!(
+            restored.step(),
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: tighter.fuel_exhausted_reason(),
+            })
+        );
+    }
+
+    #[test]
+    fn small_budget_stops_infinite_machine_with_incomplete() {
+        use super::super::HostBudgetLimits;
+
+        let program = core("machine M { tapes { x: U64, } rule spin { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let budget = Arc::new(Budget::static_only(HostBudgetLimits {
+            work_steps: 25,
+            ..HostBudgetLimits::DEFAULT
+        }));
+        let session = MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT)
+            .expect("init")
+            .with_budget(Arc::clone(&budget));
+        let suffix = session.run_to_end();
+        assert_eq!(
+            suffix.end,
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: "budget:work-steps".to_owned(),
+            })
+        );
+        assert!(suffix.step_count < 25);
+        assert!(budget.work_used() <= 25);
+    }
+
+    #[test]
+    fn small_byte_budget_stops_large_allocation_with_incomplete() {
+        use super::super::HostBudgetLimits;
+
+        let program = core(
+            "machine M {
+                 tapes { b: Bytes, }
+                 rule grow { b: v => Bytes::concat(v, v), }
+             }",
+        );
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("b".to_owned(), Val::Bytes(Arc::new(vec![1u8; 64])))]);
+        let budget = Arc::new(Budget::static_only(HostBudgetLimits {
+            max_bytes: 512,
+            ..HostBudgetLimits::DEFAULT
+        }));
+        let session = MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT)
+            .expect("init")
+            .with_budget(budget);
+        let suffix = session.run_to_end();
+        assert_eq!(
+            suffix.end,
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: "budget:bytes".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn small_limb_budget_stops_bigint_blowup_with_incomplete() {
+        use super::super::HostBudgetLimits;
+
+        let program = core(
+            "machine M {
+                 tapes { n: Int, }
+                 rule sq { n: v => v * v, }
+             }",
+        );
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("n".to_owned(), Val::Z(1_000_000_000_000_i128.into()))]);
+        let budget = Arc::new(Budget::static_only(HostBudgetLimits {
+            max_limbs: 4,
+            ..HostBudgetLimits::DEFAULT
+        }));
+        let session = MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT)
+            .expect("init")
+            .with_budget(budget);
+        let suffix = session.run_to_end();
+        assert_eq!(
+            suffix.end,
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: "budget:limbs".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn save_captures_empty_hook_cursors_when_no_hooks_attached() {
+        let program = core(
+            "machine M {
+                 tapes { x: U64, }
+                 rule inc { x: v => v + 1, }
+             }",
+        );
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+
+        let empty_sess =
+            MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT).expect("init");
+        assert!(empty_sess.save().hook_cursors().is_empty());
     }
 }

@@ -919,7 +919,6 @@ impl<'a> Lower<'a> {
                     result_ty,
                 }
             }
-            X::Unconstrained(..) => Expr::Unconstrained(result_ty),
             X::Call { callee, args, .. }
                 if callee == super::resolve::UNDEF
                     && let Some(label) = super::resolve::undef_literal(args) =>
@@ -1772,7 +1771,6 @@ pub(super) fn lower_to_core(
 ) -> Result<CoreProgramData, LangError> {
     let mut core = CoreProgramData {
         semantic_digest: String::new(),
-        smt: super::smt_ir::Plan::default(),
         structs: vec![],
         enums: vec![],
         fns: vec![],

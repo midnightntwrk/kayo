@@ -1,4 +1,4 @@
-import KoreLean.Proofs.Sweep.Expand
+import KoreLean.Proofs.Sweep.Domain
 import KoreLean.Proofs.FreeVars
 import KoreLean.Proofs.Monotone
 

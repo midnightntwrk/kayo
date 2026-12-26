@@ -1,6 +1,5 @@
 module
 public import IrSpec.EvalFullDecls
-public import IrSpec.CoreAstCmp
 public import IrSpec.EvalCoreCmp
 
 @[expose] public section

@@ -1,0 +1,13 @@
+[] module KAYO-SPEC
+sort SortString{} []
+sort SortVal{} []
+symbol LblVUnit{}() : SortVal{} []
+symbol LblVNone{}() : SortVal{} []
+symbol LblLNil{}() : SortVal{} []
+symbol LblLCons{}(SortVal{},SortVal{}) : SortVal{} []
+symbol LblVList{}(SortVal{}) : SortVal{} []
+symbol LblFNil{}() : SortVal{} []
+symbol LblVStep{}(SortString{},SortVal{},SortVal{},SortVal{}) : SortVal{} []
+alias LblRow0{}() : SortVal{} where LblRow0{}() := LblVStep{}(\dv{SortString{}}("Idle"),LblFNil{}(),LblVUnit{}(),LblVNone{}()) []
+alias LblTestMain{}() : SortVal{} where LblTestMain{}() := LblVList{}(LblLCons{}(LblRow0{}(),LblLNil{}())) []
+endmodule []

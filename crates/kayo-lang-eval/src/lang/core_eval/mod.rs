@@ -17,13 +17,13 @@ mod stdlib;
 mod type_gen;
 mod wasm_hooks;
 
-pub use checkpoint::{
-    FiredStep, MachineCheckpoint, MachineSession, RunSuffix, SavedSession, SessionStep,
-    capture_checkpoint, restore_checkpoint, step_from_checkpoint,
-};
+pub use checkpoint::{FiredStep, MachineSession, SavedSession, SessionStep};
 pub use crash_dst::{
-    BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
-    CrashRefinementFailure, CrashRefinementReport, CrashStatus, check_all_crash_refinements,
+    BarrierSite, BlamedMutation, CrashAutoStep, CrashBarrierSpec, CrashCoverageMode,
+    CrashDiagnosis, CrashEpochTrace, CrashFaultOption, CrashInvokeOutcome, CrashPhase,
+    CrashRecoveryOutcome, CrashRecoveryStep, CrashRefinementCheck, CrashRefinementConfig,
+    CrashRefinementFailure, CrashRefinementReport, CrashSession, CrashSessionError, CrashStatus,
+    CrashTapeDelta, DualSliceBlame, PendingCallSpecBounds, check_all_crash_refinements,
     check_crash_refinement,
 };
 pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
@@ -49,7 +49,7 @@ use crate::lang::coverage::{CoverageSchema, InstanceNames, RichCaseCoverage, Ric
 use crate::lang::ide_contract::CancelToken;
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr, finish_fn_call};
-pub use kayo_budget::NormativeLimits;
+pub use kayo_budget::{Budget, HostBudgetLimits, NormativeLimits};
 use kayo_hooks::WasmHookRuntime;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -68,6 +68,8 @@ pub(super) struct StepResult {
     pub(super) state: Val,
     pub(super) event: Val,
     pub(super) fired_rule_id: Option<u32>,
+    /// Name of the rule that fired, recorded unconditionally.
+    pub fired_rule_name: Option<String>,
     /// Value of the rule's return expression.
     pub(super) returned: Option<Val>,
 }
@@ -234,11 +236,48 @@ impl<'p> PreparedProgram<'p> {
         }
     }
 
+    /// Evaluates `body` in a fresh world under an explicit host [`Budget`].
+    #[must_use]
+    pub fn eval_test_body_with_budget(
+        &self,
+        body: &Expr,
+        limits: NormativeLimits,
+        budget: Arc<Budget>,
+    ) -> EvalOutcome {
+        match self.check_closed() {
+            Ok(()) => {
+                let mut world = self.world(limits);
+                world.set_budget(budget);
+                eval_test_body_in_world(&[], body, &mut world)
+            }
+            Err(refused) => refused,
+        }
+    }
+
     /// Evaluates the function `fn_name` on `args` in a fresh world without hook runtimes.
     #[must_use]
     pub fn eval_fn(&self, fn_name: &str, args: Vec<Val>, limits: NormativeLimits) -> EvalOutcome {
         match self.check_closed() {
             Ok(()) => eval_fn_in_world(&self.world(limits), fn_name, args),
+            Err(refused) => refused,
+        }
+    }
+
+    /// Evaluates the function `fn_name` on `args` under an explicit host [`Budget`].
+    #[must_use]
+    pub fn eval_fn_with_budget(
+        &self,
+        fn_name: &str,
+        args: Vec<Val>,
+        limits: NormativeLimits,
+        budget: Arc<Budget>,
+    ) -> EvalOutcome {
+        match self.check_closed() {
+            Ok(()) => {
+                let mut world = self.world(limits);
+                world.set_budget(budget);
+                eval_fn_in_world(&world, fn_name, args)
+            }
             Err(refused) => refused,
         }
     }
@@ -306,6 +345,8 @@ pub(super) struct World<'a> {
     pub(super) call_fuel: Rc<Cell<u64>>,
     /// Normative machine-step, call-depth and call-fuel limits shared by every leg.
     pub(super) limits: NormativeLimits,
+    /// Optional leg-local host resource budget (`None` during normal evaluation = zero overhead).
+    pub budget: Option<Arc<Budget>>,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
     /// First [`World::observe_grammar_fault`] stop of the running grammar operation.
@@ -334,6 +375,59 @@ impl<'a> Deref for World<'a> {
 }
 
 impl World<'_> {
+    /// Attaches a leg-local host [`Budget`] to this world.
+    pub fn set_budget(&mut self, budget: Arc<Budget>) {
+        self.budget = Some(budget);
+    }
+
+    #[inline]
+    pub(super) fn charge_work(&self, n: u64) -> Option<EvalFlow> {
+        let budget = self.budget.as_ref()?;
+        budget
+            .charge_work(n)
+            .err()
+            .map(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
+    #[inline]
+    pub(super) fn charge_bytes(&self, n: usize) -> Option<EvalFlow> {
+        let budget = self.budget.as_ref()?;
+        budget
+            .charge_bytes(n)
+            .err()
+            .map(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
+    #[inline]
+    pub(super) fn charge_limbs(&self, result_limbs: usize) -> Option<EvalFlow> {
+        if let Some(budget) = self.budget.as_ref() {
+            return budget
+                .charge_limbs(result_limbs)
+                .err()
+                .map(|err| EvalFlow::Incomplete(err.reason()));
+        }
+        if result_limbs > HostBudgetLimits::DEFAULT_MAX_LIMBS {
+            let err = kayo_budget::BudgetError {
+                kind: kayo_budget::BudgetKind::Limbs,
+                requested: u64::try_from(result_limbs).unwrap_or(u64::MAX),
+                limit: u64::try_from(HostBudgetLimits::DEFAULT_MAX_LIMBS).unwrap_or(u64::MAX),
+            };
+            return Some(EvalFlow::Incomplete(err.reason()));
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn enter_depth(&self) -> Result<Option<kayo_budget::DepthGuard<'_>>, EvalFlow> {
+        let Some(budget) = self.budget.as_ref() else {
+            return Ok(None);
+        };
+        budget
+            .enter_depth()
+            .map(Some)
+            .map_err(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
     /// Attaches a cooperative [`CancelToken`] and expected generation snapshot to this world.
     pub fn set_cancel_token(&mut self, token: CancelToken, expected_gen: u64) {
         self.cancel = Some((token, expected_gen));
@@ -758,6 +852,53 @@ pub fn eval_program_all_tests_with_limits(
         .collect()
 }
 
+/// Evaluate every `test` block independently under explicit normative `limits` and a fresh
+/// [`Budget`] per test created from `host_limits`.
+#[must_use]
+pub fn eval_program_all_tests_with_budget(
+    program: &CoreProgram,
+    limits: NormativeLimits,
+    host_limits: HostBudgetLimits,
+) -> Vec<(String, EvalOutcome)> {
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => {
+            let refused = |t: &TestDecl| (t.name.clone(), refused.clone());
+            return program.tests.iter().map(refused).collect();
+        }
+    };
+    let prepared = PreparedProgram::index(closed);
+    closed
+        .tests
+        .iter()
+        .map(|test| {
+            let mut world = prepared.world(limits);
+            world.set_budget(Arc::new(Budget::new(host_limits)));
+            let outcome = eval_test_in_world(test, &mut world);
+            (test.name.clone(), outcome)
+        })
+        .collect()
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`
+/// and a host [`Budget`].
+#[must_use]
+pub fn eval_program_with_budget(
+    program: &CoreProgram,
+    limits: NormativeLimits,
+    budget: Arc<Budget>,
+) -> EvalOutcome {
+    let Some(test) = program.tests.first() else {
+        return EvalOutcome::Finished(Val::Unit);
+    };
+    with_closed_test(program, test, |closed, test| {
+        let mut world = function_world_with_limits(closed, &BTreeMap::new(), limits);
+        world.set_budget(budget);
+        eval_test_in_world(test, &mut world)
+    })
+    .unwrap_or_else(|refused| refused)
+}
+
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,
 /// dynamic machine rule/step hit counts, function call hit counts, and grammar production hit counts.
 #[must_use]
@@ -1000,9 +1141,15 @@ fn world_of<'a>(
         call_depth: Rc::new(Cell::new(0)),
         call_fuel: Rc::new(Cell::new(limits.call_fuel)),
         limits,
+        budget: None,
         rich_cov: None,
         grammar_fault: Rc::new(RefCell::new(None)),
     }
+}
+
+/// Number of 64-bit magnitude limbs of `n` (`0` for zero).
+pub(super) fn kayo_int_limbs(n: &kayo_native_rt::KayoInt) -> usize {
+    n.limb_count()
 }
 
 /// Evaluate a single [`TestDecl`] against a pinned `base_program` using
@@ -1598,6 +1745,25 @@ mod cancel_tests {
             ),
             EvalOutcome::Finished(Val::Int(crate::lang::core_ir::IntWidth::U64, 999))
         );
+    }
+
+    #[test]
+    fn kayo_int_limbs_reports_exact_64bit_limb_counts() {
+        use kayo_native_rt::KayoInt;
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(0)), 0);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(1)), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(-1)), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::from(u64::MAX))), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::MAX)), 2);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::MIN)), 2);
+        let big2 = KayoInt::from_words([0, 1u64 << 63, 0, 0]);
+        assert_eq!(super::kayo_int_limbs(&big2), 2);
+        let big3 = KayoInt::from_words([0, 0, 1, 0]);
+        assert_eq!(super::kayo_int_limbs(&big3), 3);
+        let big4 = KayoInt::from_words([0, 0, 0, 1]);
+        assert_eq!(super::kayo_int_limbs(&big4), 4);
+        let big7 = big4.clone() * big4;
+        assert_eq!(super::kayo_int_limbs(&big7), 7);
     }
 }
 

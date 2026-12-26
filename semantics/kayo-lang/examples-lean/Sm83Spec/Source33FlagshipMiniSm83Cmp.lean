@@ -13,7 +13,14 @@ def __kayo_cmp_CpuEvent (x y : CpuEvent) : Ordering :=
   match x with
   | .Tick a0 => match y with | .Tick b0 => (KayoCmp.kCmp a0 b0)
 instance : KayoCmp CpuEvent := ⟨__kayo_cmp_CpuEvent⟩
-instance : BEq CpuEvent := ⟨fun x y => __kayo_cmp_CpuEvent x y == .eq⟩
+def __kayo_cmp_CpuEvent.beq (x y : CpuEvent) : Bool :=
+  match x, y with
+  | .Tick a0, .Tick b0 => a0 == b0
+theorem __kayo_cmp_CpuEvent.beq_eq (x y : CpuEvent) : __kayo_cmp_CpuEvent.beq x y = (__kayo_cmp_CpuEvent x y == .eq) := by
+  cases x with | Tick a0 =>
+  cases y with | Tick b0 =>
+  simp only [__kayo_cmp_CpuEvent.beq, __kayo_cmp_CpuEvent, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+instance : BEq CpuEvent := ⟨__kayo_cmp_CpuEvent.beq⟩
 instance : KayoKeyOrd CpuEvent := ⟨fun x y => __kayo_cmp_CpuEvent x y == .lt⟩
 def __kayo_tag_Op : Op → Nat
   | .Nop => 0

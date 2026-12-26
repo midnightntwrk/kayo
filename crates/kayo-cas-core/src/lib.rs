@@ -3,14 +3,13 @@
 //! pinned-executable fingerprint ([`exe_fingerprint`]), canonical framing helpers, and
 //! `wasm32`-clean [`ArtifactCache`] traits shared across the entire Kayo workspace.
 //!
-//! The [`v2`] module adds typed dependency edges, per-declaration import pins, edge
-//! certificates, judge keys, and the `BLAKE3` / RFC 6962 `SHA-256` hash boundary.
+//! The [`v2`] module holds typed dependency edges ([`v2::EdgeSet`]) and per-declaration
+//! [`v2::ImportPin`]s using `BLAKE3` only.
 //!
 //! The [`fs`] module holds the fail-closed filesystem primitives (atomic replacement, private
 //! build directories, bounded decoding, the cache layout, and validated package names).
 //! The `zstd` feature adds `fs::decode_bounded`; the `store` feature adds the locked on-disk
-//! content-addressed store (`store::CasStore`), the sweepable v2 judge index, and the
-//! append-only transparency log.
+//! content-addressed store (`store::CasStore`).
 
 mod digest;
 mod exe;
@@ -80,15 +79,14 @@ pub fn update_opt_len_prefixed(hasher: &mut blake3::Hasher, value: Option<&str>)
 
 /// Unified, append-only artifact kind domain tags stored inside the content-addressed store.
 ///
-/// Existing tags (`1..=16`) are never renumbered; v2 tags occupy `17..=24`.
+/// Existing tags are never renumbered; retired tag numbers (`3`, `8`, `9`, `13`, `14`, `21`)
+/// remain reserved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArtifactKind {
     /// Reference to a compiled bundle manifest and digest (tag `1`).
     CompiledBundleRef,
     /// Raw execution artifact from an evaluator on a case (tag `2`).
     RunArtifact,
-    /// Dense rule-hit coverage snapshot (tag `3`).
-    CoverageSnapshot,
     /// Cached projected value for an evaluator and case (tag `4`).
     ProjectionValue,
     /// Content-addressed execution outcome record (tag `5`).
@@ -97,20 +95,12 @@ pub enum ArtifactKind {
     DepSet,
     /// Per-case coverage witness (tag `7`).
     CaseCoverage,
-    /// Cached external oracle outcome (tag `8`).
-    OracleOutcome,
-    /// Prepared corpus or test vector (tag `9`).
-    PreparedVector,
     /// Witness proving a mutant kill (tag `10`).
     MutantKillWitness,
     /// Z3 counterexample / refutation witness (tag `11`).
     Z3Refutation,
     /// Z3 proof / unsat certificate (tag `12`).
     Z3Proof,
-    /// Lean proof verification receipt (tag `13`).
-    LeanReceipt,
-    /// Cached compiler/IR transformation result (tag `14`).
-    TransformResult,
     /// Serialized LALR(1) grammar parse table (tag `15`).
     LalrTable,
     /// Elaborated core IR artifact (tag `16`).
@@ -123,43 +113,38 @@ pub enum ArtifactKind {
     JudgeKey,
     /// Recorded hook execution tape (tag `20`).
     HookTape,
-    /// LRAT unsatisfiability certificate (tag `21`).
-    LratCert,
     /// Transparency-log sign-off record (tag `22`).
     SignOffRecord,
     /// Transparency-log revocation record (tag `23`).
     RevocationRecord,
-    /// C2SP transparency-log checkpoint (tag `24`).
+    /// Transparency-log checkpoint (tag `24`).
     TransparencyCheckpoint,
+    /// Deterministic time-travel execution trace (tag `25`).
+    KayoTrace,
 }
 
 impl ArtifactKind {
-    /// Every [`ArtifactKind`] variant in canonical tag order.
-    pub const ALL: [Self; 24] = [
+    /// Every [`ArtifactKind`] variant in canonical ascending tag order.
+    pub const ALL: [Self; 19] = [
         Self::CompiledBundleRef,
         Self::RunArtifact,
-        Self::CoverageSnapshot,
         Self::ProjectionValue,
         Self::OutcomeRecord,
         Self::DepSet,
         Self::CaseCoverage,
-        Self::OracleOutcome,
-        Self::PreparedVector,
         Self::MutantKillWitness,
         Self::Z3Refutation,
         Self::Z3Proof,
-        Self::LeanReceipt,
-        Self::TransformResult,
         Self::LalrTable,
         Self::ElaboratedCore,
         Self::ImportPin,
         Self::EdgeCert,
         Self::JudgeKey,
         Self::HookTape,
-        Self::LratCert,
         Self::SignOffRecord,
         Self::RevocationRecord,
         Self::TransparencyCheckpoint,
+        Self::KayoTrace,
     ];
 
     /// Returns the stable, append-only domain separation byte for this artifact kind.
@@ -169,28 +154,23 @@ impl ArtifactKind {
         match self {
             Self::CompiledBundleRef => 1,
             Self::RunArtifact => 2,
-            Self::CoverageSnapshot => 3,
             Self::ProjectionValue => 4,
             Self::OutcomeRecord => 5,
             Self::DepSet => 6,
             Self::CaseCoverage => 7,
-            Self::OracleOutcome => 8,
-            Self::PreparedVector => 9,
             Self::MutantKillWitness => 10,
             Self::Z3Refutation => 11,
             Self::Z3Proof => 12,
-            Self::LeanReceipt => 13,
-            Self::TransformResult => 14,
             Self::LalrTable => 15,
             Self::ElaboratedCore => 16,
             Self::ImportPin => 17,
             Self::EdgeCert => 18,
             Self::JudgeKey => 19,
             Self::HookTape => 20,
-            Self::LratCert => 21,
             Self::SignOffRecord => 22,
             Self::RevocationRecord => 23,
             Self::TransparencyCheckpoint => 24,
+            Self::KayoTrace => 25,
         }
     }
 
@@ -202,28 +182,23 @@ impl ArtifactKind {
         match self {
             Self::CompiledBundleRef => "CompiledBundleRef",
             Self::RunArtifact => "RunArtifact",
-            Self::CoverageSnapshot => "CoverageSnapshot",
             Self::ProjectionValue => "ProjectionValue",
             Self::OutcomeRecord => "OutcomeRecord",
             Self::DepSet => "DepSet",
             Self::CaseCoverage => "CaseCoverage",
-            Self::OracleOutcome => "OracleOutcome",
-            Self::PreparedVector => "PreparedVector",
             Self::MutantKillWitness => "MutantKillWitness",
             Self::Z3Refutation => "Z3Refutation",
             Self::Z3Proof => "Z3Proof",
-            Self::LeanReceipt => "LeanReceipt",
-            Self::TransformResult => "TransformResult",
             Self::LalrTable => "LalrTable",
             Self::ElaboratedCore => "ElaboratedCore",
             Self::ImportPin => "ImportPin",
             Self::EdgeCert => "EdgeCert",
             Self::JudgeKey => "JudgeKey",
             Self::HookTape => "HookTape",
-            Self::LratCert => "LratCert",
             Self::SignOffRecord => "SignOffRecord",
             Self::RevocationRecord => "RevocationRecord",
             Self::TransparencyCheckpoint => "TransparencyCheckpoint",
+            Self::KayoTrace => "KayoTrace",
         }
     }
 
@@ -233,28 +208,23 @@ impl ArtifactKind {
         match tag {
             1 => Some(Self::CompiledBundleRef),
             2 => Some(Self::RunArtifact),
-            3 => Some(Self::CoverageSnapshot),
             4 => Some(Self::ProjectionValue),
             5 => Some(Self::OutcomeRecord),
             6 => Some(Self::DepSet),
             7 => Some(Self::CaseCoverage),
-            8 => Some(Self::OracleOutcome),
-            9 => Some(Self::PreparedVector),
             10 => Some(Self::MutantKillWitness),
             11 => Some(Self::Z3Refutation),
             12 => Some(Self::Z3Proof),
-            13 => Some(Self::LeanReceipt),
-            14 => Some(Self::TransformResult),
             15 => Some(Self::LalrTable),
             16 => Some(Self::ElaboratedCore),
             17 => Some(Self::ImportPin),
             18 => Some(Self::EdgeCert),
             19 => Some(Self::JudgeKey),
             20 => Some(Self::HookTape),
-            21 => Some(Self::LratCert),
             22 => Some(Self::SignOffRecord),
             23 => Some(Self::RevocationRecord),
             24 => Some(Self::TransparencyCheckpoint),
+            25 => Some(Self::KayoTrace),
             _ => None,
         }
     }
@@ -262,16 +232,18 @@ impl ArtifactKind {
 
 const _: () = {
     let mut seen = [false; 256];
+    let mut prev = 0_u8;
     let mut i = 0;
     while i < ArtifactKind::ALL.len() {
         let tag = ArtifactKind::ALL[i].domain_tag();
         assert!(tag != 0, "ArtifactKind domain tags must be non-zero");
         assert!(!seen[tag as usize], "ArtifactKind domain tags must be unique");
         assert!(
-            tag as usize == i + 1,
-            "ArtifactKind::ALL must list domain tags densely in ascending order"
+            tag > prev,
+            "ArtifactKind::ALL must list domain tags strictly in ascending order"
         );
         seen[tag as usize] = true;
+        prev = tag;
         i += 1;
     }
 };
@@ -871,13 +843,8 @@ mod tests {
         for kind in ArtifactKind::ALL {
             assert_eq!(ArtifactKind::from_domain_tag(kind.domain_tag()), Some(kind));
         }
-        assert_eq!(ArtifactKind::from_domain_tag(0), None);
-        assert_eq!(ArtifactKind::from_domain_tag(25), None);
-        assert_eq!(ArtifactKind::from_domain_tag(255), None);
-        for tag in 1..=24_u8 {
-            let kind = ArtifactKind::from_domain_tag(tag).expect("dense tag");
-            assert_eq!(kind.domain_tag(), tag);
-            assert_eq!(ArtifactKind::ALL[usize::from(tag) - 1], kind);
+        for retired in [0_u8, 3, 8, 9, 13, 14, 21, 26, 255] {
+            assert_eq!(ArtifactKind::from_domain_tag(retired), None);
         }
         let names: std::collections::BTreeSet<&str> =
             ArtifactKind::ALL.iter().map(|kind| kind.name()).collect();
@@ -886,10 +853,11 @@ mod tests {
         assert_eq!(ArtifactKind::EdgeCert.domain_tag(), 18);
         assert_eq!(ArtifactKind::JudgeKey.domain_tag(), 19);
         assert_eq!(ArtifactKind::HookTape.domain_tag(), 20);
-        assert_eq!(ArtifactKind::LratCert.domain_tag(), 21);
         assert_eq!(ArtifactKind::SignOffRecord.domain_tag(), 22);
         assert_eq!(ArtifactKind::RevocationRecord.domain_tag(), 23);
         assert_eq!(ArtifactKind::TransparencyCheckpoint.domain_tag(), 24);
+        assert_eq!(ArtifactKind::KayoTrace.domain_tag(), 25);
+        assert_eq!(ArtifactKind::KayoTrace.name(), "KayoTrace");
         let d1 = compute_blob_digest(ArtifactKind::OutcomeRecord, b"payload");
         let d2 = compute_blob_digest(ArtifactKind::DepSet, b"payload");
         assert_ne!(d1, d2);

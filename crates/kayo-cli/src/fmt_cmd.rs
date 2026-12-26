@@ -19,14 +19,12 @@ use kayo_dsl::lang::core_eval::NormativeLimits;
 use kayo_dsl::lang::core_ir::CoreGrammar;
 use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
 use kayo_lang_verify::lang::tool_registry::{DiscoveredToolHandler, discover_project_tools};
-use kayo_dsl::lang::cst::{
-    expand_grammar_smashed_lines, format_grammar_source_cow_with_lints, lint_grammar_smashed_lines,
-    parse_grammar_cst_resilient,
-};
+use kayo_dsl::lang::cst::parse_grammar_cst_resilient;
 use kayo_dsl::lang::fmt::{
-    FormatError, SmashedLineLint, SourceCorpusExclusionCache, expand_smashed_lines,
-    fmt_policy_blake3, format_source_cow_with_lints, lint_kayo_smashed_lines, parse_kayo_cst,
-    sort_imports,
+    FormatError, SmashedLineLint, SourceCorpusExclusionCache, expand_grammar_smashed_lines,
+    expand_smashed_lines, fmt_policy_blake3, format_grammar_source_cow_with_lints,
+    format_source_cow_with_lints, lint_grammar_smashed_lines, lint_kayo_smashed_lines,
+    parse_kayo_cst, sort_imports,
 };
 use kayo_dsl::lang::grammar_lr::grammar_fmt_policy_blake3;
 use kayo_process::{GitIndexSourceProvider, SourceProvider as _};
@@ -114,6 +112,7 @@ pub struct FmtArgs {
 
 #[derive(Debug, Serialize)]
 struct FmtReport {
+    schema: &'static str,
     check_mode: bool,
     checked: usize,
     formatted: usize,
@@ -1811,7 +1810,8 @@ fn discover_staged_files(
     top: &Path,
 ) -> Result<(Vec<DiscoveredFile>, usize), CliError> {
     let mut provider = GitIndexSourceProvider::new(top);
-    let mut excl_cache = SourceCorpusExclusionCache::new();
+    let mut excl_cache =
+        SourceCorpusExclusionCache::with_resolver(kayo_dsl::lang::flow::resolve_source_corpus_files);
     let mut files = Vec::with_capacity(inputs.len());
     let mut skipped = 0usize;
     for abs in inputs {
@@ -1858,7 +1858,8 @@ fn discover_active_files(
     }
     let mut skipped = 0usize;
     let mut active = Vec::with_capacity(files.len());
-    let mut excl_cache = SourceCorpusExclusionCache::new();
+    let mut excl_cache =
+        SourceCorpusExclusionCache::with_resolver(kayo_dsl::lang::flow::resolve_source_corpus_files);
     for file in files {
         if excl_cache.is_excluded_canonical(&file.canonical) {
             skipped += 1;
@@ -1888,6 +1889,7 @@ fn assemble_report(
     per_file: Vec<(PathBuf, FileOutcome)>,
 ) -> FmtReport {
     let mut report = FmtReport {
+        schema: "kayo-fmt/1",
         check_mode,
         checked,
         formatted: 0,

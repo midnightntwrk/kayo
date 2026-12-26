@@ -1,0 +1,29 @@
+#run C1330-FLOAT-MINVALUE-T442-NEGATIVE-FIELD #default ("float-format-nonpositive-field" = "some-value") {
+Lblgo{}()
+
+}
+[]
+module C1330-FLOAT-MINVALUE-T442-NEGATIVE-FIELD
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lbld{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblhit{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblmv{}(SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.minValue")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblhit{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortF{}))) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbld{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblhit{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbld{}(), Lblhit{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortF{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lbld{}(), Lblc{}(X0:SortF{}))) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblhit{}(), Lblc{}(X0:SortF{}))) [constructor{}()]
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortF{}), Lblc{}(Y0:SortF{})), Lblc{}(\and{SortF{}}(X0:SortF{}, Y0:SortF{}))) [constructor{}()]
+  axiom{} \or{SortS{}}(Lblgo{}(), Lbld{}(), Lblhit{}(), \exists{SortS{}}(X0:SortF{}, Lblc{}(X0:SortF{})), \bottom{SortS{}}()) [constructor{}()]
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblmv{}(\dv{SortN{}}("53"), \dv{SortN{}}("-1")))) []
+  axiom{} \rewrites{SortS{}} (Lblc{}(X0:SortF{}), Lblhit{}()) []
+endmodule []

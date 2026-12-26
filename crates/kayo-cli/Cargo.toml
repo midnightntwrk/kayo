@@ -11,11 +11,21 @@ description = "Unified CLI for Kayo executable semantics, differential checking,
 name = "kayo"
 path = "src/main.rs"
 
+[[test]]
+name = "corpus_integration"
+required-features = ["legacy-kore-k"]
+
 [features]
-default = ["embedded-k-prelude", "wit-validate"]
-flow-adapters = ["dep:kayo-flow-adapters"]
+default = ["wit-validate"]
 wit-validate = ["kayo-hooks/wit-validate"]
+legacy-kore-k = [
+  "dep:kayo-k-frontend",
+  "dep:kayo-check",
+  "dep:kayo-verify-kore",
+  "dep:kayo-kore-corpus",
+]
 embedded-k-prelude = [
+  "legacy-kore-k",
   "kayo-k-frontend/embedded-k-prelude",
   "kayo-check/embedded-k-prelude",
   "kayo-verify-kore/embedded-k-prelude",
@@ -26,31 +36,32 @@ wasm-hooks = [
   "kayo-symbolic/wasm-hooks",
   "kayo-lang-verify/wasm-hooks",
   "kayo-dsl/wasm-hooks",
-  "kayo-flow-adapters?/wasm-hooks",
 ]
 
 [dependencies]
 blake3 = { workspace = true }
 clap = { workspace = true }
-kayo-bundle = { workspace = true }
 kayo-cas-core = { workspace = true, features = ["store"] }
-kayo-check = { workspace = true }
+kayo-check = { workspace = true, optional = true }
 kayo-dsl = { workspace = true }
-kayo-flow-adapters = { workspace = true, optional = true }
-kayo-k-frontend = { workspace = true }
+kayo-k-frontend = { workspace = true, optional = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
-kayo-kore-corpus = { workspace = true, default-features = false }
+kayo-kore-corpus = { workspace = true, default-features = false, optional = true }
 kayo-lang-verify = { workspace = true }
 kayo-par = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
-kayo-verify-kore = { workspace = true, default-features = false }
+kayo-telemetry = { workspace = true }
+kayo-verify-kore = { workspace = true, default-features = false, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+
+[dev-dependencies]
+kayo-verify = { workspace = true }
 
 [lints]
 workspace = true

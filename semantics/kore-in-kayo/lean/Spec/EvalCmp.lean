@@ -1,22 +1,8 @@
 module
 public import Spec.EvalDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsCollCmp
-public import Spec.BuiltinsFloatCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.BuiltinsJsonCmp
-public import Spec.BuiltinsRangemapCmp
-public import Spec.BuiltinsScalarCmp
-public import Spec.BuiltinsWorldCmp
-public import Spec.HookViewsCmp
 public import Spec.HooksCmp
-public import Spec.MatchingCmp
-public import Spec.MintWidthCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
+public import Spec.LooseCmp
 public import Spec.UnwrittenCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -26,6 +12,18 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+def __kayo_tag_Cover : Cover → Nat
+  | .None => 0
+  | .Sure => 1
+  | .Needs _ => 2
+def __kayo_cmp_Cover (x y : Cover) : Ordering :=
+  match x with
+  | .None => match y with | .None => Ordering.eq | _ => compare 0 (__kayo_tag_Cover y)
+  | .Sure => match y with | .Sure => Ordering.eq | _ => compare 1 (__kayo_tag_Cover y)
+  | .Needs a0 => match y with | .Needs b0 => (KayoCmp.kCmp a0 b0) | _ => compare 2 (__kayo_tag_Cover y)
+instance : KayoCmp Cover := ⟨__kayo_cmp_Cover⟩
+instance : BEq Cover := ⟨fun x y => __kayo_cmp_Cover x y == .eq⟩
+instance : KayoKeyOrd Cover := ⟨fun x y => __kayo_cmp_Cover x y == .lt⟩
 def __kayo_tag_Ev : Ev → Nat
   | .Val _ => 0
   | .Stop _ => 1

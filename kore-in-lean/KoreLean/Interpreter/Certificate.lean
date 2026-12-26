@@ -43,7 +43,14 @@ def check (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
   discovered [root] rows && sources.contains root &&
     rows.all fun r => replayRow step r && r.result.successors.all sources.contains
 
-/-- Use hash buckets only for search. Replay does not trust any hash equality. -/
+private def checkSingleton (step : Stepper) (root : Pat) (r : Row) : Bool :=
+  [root].contains r.source && [r.source].contains root &&
+    (replayRow step r && r.result.successors.all [r.source].contains)
+
+private theorem checkSingleton_eq (step : Stepper) (root : Pat) (r : Row) :
+    checkSingleton step root r = check step root [r] := by
+  simp [check, checkSingleton, discovered]
+
 def fingerprint : Pat → UInt64 := Pat.fold fun p hashes =>
   let seed := match p with
     | .var x => hash x.name
@@ -51,6 +58,60 @@ def fingerprint : Pat → UInt64 := Pat.fold fun p hashes =>
     | .lit t | .dv _ t => hash t
     | _ => 0
   hashes.foldl mixHash seed
+
+local instance : Hashable Pat := ⟨fingerprint⟩
+
+private def discoveredIndexed (known : Std.HashSet Pat) : Certificate → Bool
+  | [] => true
+  | r :: rs =>
+    known.contains r.source && discoveredIndexed (known.insertMany r.result.successors) rs
+
+private theorem discoveredIndexed_eq (rows : Certificate) (known : List Pat)
+    (index : Std.HashSet Pat) (same : ∀ p, index.contains p = known.contains p) :
+    discoveredIndexed index rows = discovered known rows := by
+  induction rows generalizing known index with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [discoveredIndexed, discovered, same, ih]
+    intro p
+    rw [Std.HashSet.contains_insertMany_list, List.contains_append, same, Bool.or_comm]
+
+private def discoveredFast (known : List Pat) (rows : Certificate) : Bool :=
+  discoveredIndexed (Std.HashSet.ofList known) rows
+
+@[csimp] private theorem discovered_eq_fast : @discovered = @discoveredFast := by
+  funext known rows
+  exact (discoveredIndexed_eq rows known _ (fun _ => Std.HashSet.contains_ofList)).symm
+
+private def checkIndexed (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
+  discovered [root] rows &&
+    let sources := Std.HashSet.ofList (rows.map Row.source)
+    sources.contains root &&
+      rows.all fun r => replayRow step r && r.result.successors.all sources.contains
+
+private theorem check_eq_indexed : @check = @checkIndexed := by
+  funext step root rows
+  have members : (Std.HashSet.ofList (rows.map Row.source)).contains =
+      (rows.map Row.source).contains :=
+    funext fun _ => Std.HashSet.contains_ofList
+  unfold check checkIndexed
+  simp only [members, Bool.and_assoc]
+
+private def checkFast (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
+  match rows with
+  | [] => false
+  | [r] => checkSingleton step root r
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ => checkIndexed step root rows
+  | _ => check step root rows
+
+@[csimp] private theorem check_eq_fast : @check = @checkFast := by
+  funext step root rows
+  unfold checkFast
+  split
+  · rfl
+  · exact (checkSingleton_eq ..).symm
+  · rw [check_eq_indexed]
+  · rfl
 
 structure Work where
   todo : List Pat
@@ -80,6 +141,30 @@ def advance (step : Stepper) (w : Work) : Tick :=
       | .error e => .halt (.error e)
       | .ok result => .progress (w.record p ps result)
 
+def Work.recordKnown (w : Work) (p : Pat) (ps : List Pat) (result : Expansion)
+    (key : UInt64) (bucket : List Pat) : Work :=
+  { todo := result.successors ++ ps
+    seen := w.seen.insert key (p :: bucket)
+    log := ⟨p, result⟩ :: w.log }
+
+private def advanceFast (step : Stepper) (w : Work) : Tick :=
+  match w.todo with
+  | [] => .halt (.ok w.log.reverse)
+  | p :: ps =>
+    let key := fingerprint p
+    let bucket := w.seen.getD key []
+    if bucket.contains p then
+      .progress { w with todo := ps }
+    else
+      match step p with
+      | .error e => .halt (.error e)
+      | .ok result => .progress (w.recordKnown p ps result key bucket)
+
+@[csimp] private theorem advance_eq_fast : @advance = @advanceFast := by
+  funext step w
+  unfold advance advanceFast
+  cases w.todo <;> rfl
+
 def search (step : Stepper) (w : Work) : Nat → Option (Except End Certificate)
   | 0 => none
   | n + 1 =>
@@ -89,177 +174,5 @@ def search (step : Stepper) (w : Work) : Nat → Option (Except End Certificate)
 
 def explore (step : Stepper) (root : Pat) (budget : Nat) :=
   search step { todo := [root] } budget
-
--- ============================================================================
--- Acyclic Derivation-Witness Store & Cyclic Exact-Expansion Certificate (WB-05)
--- ============================================================================
-
-/-- Local normalization phase tags interpreted inside one `Pat.bottomUp` pass
-    with node `cap` and guard checker `check`. -/
-inductive NormTag where
-  | values
-  | simplifyRoot
-  | equationRoot
-  | definedAndMeet
-  | fullPass
-  deriving Inhabited, Repr, BEq, DecidableEq
-
-/-- One derivation witness entry in an acyclic store. Every dependency index in
-    `deps` must point strictly backwards (`< idx`), keeping derivation proofs
-    acyclic even when the state graph contains cycles (`a -> b -> a`). -/
-structure DerivNode where
-  term : Pat
-  tag : NormTag
-  guard : Option Pat := none
-  deps : List Nat := []
-  deriving Inhabited, Repr, BEq
-
-abbrev DerivStore := List DerivNode
-
-def acyclicallyValidFrom (idx : Nat) : DerivStore → Bool
-  | [] => true
-  | node :: rest => node.deps.all (· < idx) && acyclicallyValidFrom (idx + 1) rest
-
-/-- Every derivation node references only strictly earlier witness indices. -/
-def acyclicallyValid (store : DerivStore) : Bool :=
-  acyclicallyValidFrom 0 store
-
-/-- Exact-expansion state row partitioning successors into applicable winners
-    and uncovered residuals, alongside blockers, finals, and witness indices. -/
-structure ExpandedRow where
-  source : Pat
-  winners : List Pat
-  residuals : List Pat := []
-  blockers : List Pat := []
-  finals : List Pat := []
-  witnessIds : List Nat := []
-  deriving Inhabited, Repr, BEq
-
-def ExpandedRow.allSuccessors (r : ExpandedRow) : List Pat :=
-  r.winners ++ r.residuals
-
-def ExpandedRow.toRow (r : ExpandedRow) : Row :=
-  ⟨r.source, ⟨r.finals, r.allSuccessors⟩⟩
-
-/-- Paired acyclic derivation-witness store + cyclic state-graph expansion table. -/
-structure ExactCertificate where
-  store : DerivStore := []
-  rows : List ExpandedRow
-  deriving Inhabited, Repr, BEq
-
-def ExactCertificate.toCertificate (c : ExactCertificate) : Certificate :=
-  c.rows.map ExpandedRow.toRow
-
-def ExactCertificate.allFinals (c : ExactCertificate) : List Pat :=
-  outputs c.toCertificate
-
-/-- Replay one exact-expansion row against `step`, certifying witness bounds and
-    exact completeness of both `finals` and `winners ++ residuals`. -/
-def replayExpanded (step : Stepper) (storeLen : Nat) (r : ExpandedRow) : Bool :=
-  r.witnessIds.all (· < storeLen) &&
-    match step r.source with
-    | .ok e => e.finals == r.finals && e.successors == r.allSuccessors
-    | .error _ => false
-
-/-- Executable checker certifying:
-    1. Derivation witness store is strictly acyclic (`acyclicallyValid`),
-    2. State graph is discovered from `root` and closed under `winners ++ residuals`
-       (accepting arbitrary state cycles `a -> b -> a` and equal-priority branching
-       `a -> b, a -> c` without dropping finals),
-    3. Every row matches `step` with exact `finals` and `successors` completeness. -/
-def checkExact (step : Stepper) (root : Pat) (cert : ExactCertificate) : Bool :=
-  let base := cert.toCertificate
-  let sources := base.map Row.source
-  acyclicallyValid cert.store &&
-    discovered [root] base &&
-    sources.contains root &&
-    cert.rows.all fun r =>
-      replayExpanded step cert.store.length r &&
-        r.allSuccessors.all sources.contains
-
-theorem replayExpanded_implies_replayRow {step : Stepper} {storeLen : Nat} {r : ExpandedRow}
-    (h : replayExpanded step storeLen r = true) :
-    replayRow step r.toRow = true := by
-  unfold replayExpanded at h
-  simp only [Bool.and_eq_true] at h
-  unfold replayRow ExpandedRow.toRow
-  cases hs : step r.source with
-  | error e => simp [hs] at h
-  | ok e =>
-    simpa [hs] using h.2
-
-/-- Soundness bridge: an accepted `ExactCertificate` always yields a valid base
-    `Certificate` accepted by `Exec.check` (and therefore implies `Backend.ValidGraph`). -/
-theorem checkExact_implies_check {step : Stepper} {root : Pat} {cert : ExactCertificate}
-    (h : checkExact step root cert = true) :
-    check step root cert.toCertificate = true := by
-  simp only [checkExact, Bool.and_eq_true, List.all_eq_true] at h
-  rcases h with ⟨⟨⟨_, hdisc⟩, hroot⟩, hrows⟩
-  simp only [check, Bool.and_eq_true, List.all_eq_true]
-  refine ⟨⟨hdisc, hroot⟩, ?_⟩
-  intro row hmem
-  rw [ExactCertificate.toCertificate, List.mem_map] at hmem
-  rcases hmem with ⟨r, hr, rfl⟩
-  have hrOk := hrows r hr
-  exact ⟨replayExpanded_implies_replayRow hrOk.1, hrOk.2⟩
-
-section ExactCertificateWitnesses
-
-private def patA : Pat := .app ⟨"a", []⟩ []
-private def patB : Pat := .app ⟨"b", []⟩ []
-private def patC : Pat := .app ⟨"c", []⟩ []
-
-private def branchStepper : Stepper
-  | p =>
-    if p == patA then .ok ⟨[], [patB, patC]⟩
-    else if p == patB then .ok ⟨[patB], []⟩
-    else if p == patC then .ok ⟨[patC], []⟩
-    else .error (.undetermined "stuck")
-
-private def cycleStepper : Stepper
-  | p =>
-    if p == patA then .ok ⟨[], [patB]⟩
-    else if p == patB then .ok ⟨[], [patA]⟩
-    else .error (.undetermined "stuck")
-
-/-- Equal-priority branching (`a -> b`, `a -> c`) preserves both finals `[b, c]`. -/
-theorem branch_preserves_both_finals :
-    let cert : ExactCertificate :=
-      { store := [{ term := patA, tag := .fullPass, deps := [] }]
-        rows :=
-          [ { source := patA, winners := [patB, patC], witnessIds := [0] }
-          , { source := patB, winners := [], finals := [patB] }
-          , { source := patC, winners := [], finals := [patC] } ] }
-    checkExact branchStepper patA cert = true ∧ cert.allFinals = [patB, patC] := by
-  decide
-
-/-- Dropping an equal-priority branch (`a -> c`) is rejected by `checkExact`. -/
-theorem branch_rejects_dropped_final :
-    let bad : ExactCertificate :=
-      { store := []
-        rows :=
-          [ { source := patA, winners := [patB] }
-          , { source := patB, winners := [], finals := [patB] } ] }
-    checkExact branchStepper patA bad = false := by
-  decide
-
-/-- Cyclic state graphs (`a -> b -> a`) are accepted while derivation witnesses stay acyclic. -/
-theorem cyclic_state_graph_accepted :
-    let cert : ExactCertificate :=
-      { store :=
-          [ { term := patA, tag := .values, deps := [] }
-          , { term := patB, tag := .equationRoot, deps := [0] } ]
-        rows :=
-          [ { source := patA, winners := [patB], witnessIds := [0] }
-          , { source := patB, winners := [patA], witnessIds := [1] } ] }
-    checkExact cycleStepper patA cert = true := by
-  decide
-
-/-- A cyclic derivation-witness store (self-dependency `deps := [0]` at index 0) is rejected. -/
-theorem cyclic_derivation_store_rejected :
-    acyclicallyValid [{ term := patA, tag := .fullPass, deps := [0] }] = false := by
-  decide
-
-end ExactCertificateWitnesses
 
 end KoreLean.Exec
