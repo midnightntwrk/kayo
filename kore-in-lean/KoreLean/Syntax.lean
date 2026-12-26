@@ -9,6 +9,55 @@ inductive KSort where
 
 abbrev SortEnv := String → KSort
 
+
+@[inline] private def rebuild1 {α ρ : Type} (f : α → ρ)
+    (a : α) (da : Option α) : Option ρ :=
+  match da with
+  | none => none
+  | _ => some (f (da.getD a))
+
+private theorem rebuild1_eq {α ρ : Type} (f : α → ρ)
+    (a : α) (da : Option α) :
+    (rebuild1 f a da).getD (f a) =
+      f (da.getD a) := by
+  cases da <;> rfl
+
+@[inline] private def rebuild2 {α β ρ : Type} (f : α → β → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) : Option ρ :=
+  match da, db with
+  | none, none => none
+  | _, _ => some (f (da.getD a) (db.getD b))
+
+private theorem rebuild2_eq {α β ρ : Type} (f : α → β → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) :
+    (rebuild2 f a da b db).getD (f a b) =
+      f (da.getD a) (db.getD b) := by
+  cases da <;> cases db <;> rfl
+
+@[inline] private def rebuild3 {α β γ ρ : Type} (f : α → β → γ → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) (c : γ) (dc : Option γ) : Option ρ :=
+  match da, db, dc with
+  | none, none, none => none
+  | _, _, _ => some (f (da.getD a) (db.getD b) (dc.getD c))
+
+private theorem rebuild3_eq {α β γ ρ : Type} (f : α → β → γ → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) (c : γ) (dc : Option γ) :
+    (rebuild3 f a da b db c dc).getD (f a b c) =
+      f (da.getD a) (db.getD b) (dc.getD c) := by
+  cases da <;> cases db <;> cases dc <;> rfl
+
+@[inline] private def rebuild4 {α β γ δ ρ : Type} (f : α → β → γ → δ → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) (c : γ) (dc : Option γ) (d : δ) (dd : Option δ) : Option ρ :=
+  match da, db, dc, dd with
+  | none, none, none, none => none
+  | _, _, _, _ => some (f (da.getD a) (db.getD b) (dc.getD c) (dd.getD d))
+
+private theorem rebuild4_eq {α β γ δ ρ : Type} (f : α → β → γ → δ → ρ)
+    (a : α) (da : Option α) (b : β) (db : Option β) (c : γ) (dc : Option γ) (d : δ) (dd : Option δ) :
+    (rebuild4 f a da b db c dc d dd).getD (f a b c d) =
+      f (da.getD a) (db.getD b) (dc.getD c) (dd.getD d) := by
+  cases da <;> cases db <;> cases dc <;> cases dd <;> rfl
+
 namespace KSort
 
 /- Lean's derived BEq for nested inductives is partial. Use a transparent
@@ -63,6 +112,40 @@ mutual
     | [] => []
     | s :: ss => subst σ s :: substList σ ss
 end
+
+
+mutual
+  def substChange (σ : SortEnv) : KSort → Option KSort
+    | .var n => let t := σ n; if t == .var n then none else some t
+    | .app n ss => rebuild1 (app n) ss (substListChange σ ss)
+  def substListChange (σ : SortEnv) : List KSort → Option (List KSort)
+    | [] => none
+    | s :: ss => rebuild2 List.cons s (substChange σ s) ss (substListChange σ ss)
+end
+
+mutual
+  theorem substChange_eq (σ : SortEnv) (s : KSort) :
+      (substChange σ s).getD s = s.subst σ := by
+    cases s with
+    | var n =>
+      simp only [substChange, subst, beq_iff_eq]
+      split <;> simp_all
+    | app n ss => rw [substChange, rebuild1_eq, substListChange_eq σ ss, subst]
+  theorem substListChange_eq (σ : SortEnv) (ss : List KSort) :
+      (substListChange σ ss).getD ss = substList σ ss := by
+    cases ss with
+    | nil => rfl
+    | cons s ss => rw [substListChange, rebuild2_eq, substChange_eq σ s, substListChange_eq σ ss, substList]
+end
+
+def substFast (σ : SortEnv) (s : KSort) := (substChange σ s).getD s
+def substListFast (σ : SortEnv) (ss : List KSort) := (substListChange σ ss).getD ss
+
+@[csimp] theorem subst_eq_fast : @subst = @substFast :=
+  funext fun σ => funext fun s => (substChange_eq σ s).symm
+
+@[csimp] theorem substList_eq_fast : @substList = @substListFast :=
+  funext fun σ => funext fun ss => (substListChange_eq σ ss).symm
 
 mutual
   def fold {α : Type} (v : String → α) (f : String → List α → α) : KSort → α
@@ -373,6 +456,103 @@ mutual
     | [] => []
     | p :: ps => subst σ θ p :: substList σ θ ps
 end
+
+
+private def changeVar (sort : KSort → Option KSort) (x : Var) : Option Var :=
+  rebuild1 (fun s => { x with ty := s }) x.ty (sort x.ty)
+
+mutual
+  @[specialize] def substChange (sort : KSort → Option KSort)
+      (sorts : List KSort → Option (List KSort)) (θ : Var → Option Pat) : Pat → Option Pat
+    | .var x => match θ x with
+      | some q => some q
+      | none => rebuild1 var x (changeVar sort x)
+    | .lit _ => none
+    | .app h ps =>
+      let head := rebuild1 (fun ss => { h with sorts := ss }) h.sorts (sorts h.sorts)
+      rebuild2 app h head ps (substListChange sort sorts θ ps)
+    | .top s => rebuild1 top s (sort s)
+    | .bot s => rebuild1 bot s (sort s)
+    | .un o s p => rebuild2 (un o) s (sort s) p (substChange sort sorts θ p)
+    | .bin o s p q =>
+      rebuild3 (bin o) s (sort s) p (substChange sort sorts θ p) q (substChange sort sorts θ q)
+    | .bind b s x p =>
+      rebuild3 (bind b) s (sort s) x (changeVar sort x)
+        p (substChange sort sorts (fun y => if x == y then none else θ y) p)
+    | .test o a s p => rebuild3 (test o) a (sort a) s (sort s) p (substChange sort sorts θ p)
+    | .cmp o a s p q => rebuild4 (cmp o) a (sort a) s (sort s)
+        p (substChange sort sorts θ p) q (substChange sort sorts θ q)
+    | .dv s t => rebuild1 (fun a => dv a t) s (sort s)
+  @[specialize] def substListChange (sort : KSort → Option KSort)
+      (sorts : List KSort → Option (List KSort)) (θ : Var → Option Pat) : List Pat → Option (List Pat)
+    | [] => none
+    | p :: ps => rebuild2 List.cons p (substChange sort sorts θ p) ps (substListChange sort sorts θ ps)
+end
+
+section
+variable {σ : SortEnv} {sort : KSort → Option KSort} {sorts : List KSort → Option (List KSort)}
+mutual
+  theorem substChange_eq
+    (hs : ∀ s, (sort s).getD s = s.subst σ) (hl : ∀ ss, (sorts ss).getD ss = KSort.substList σ ss)
+      (θ : Var → Option Pat) (p : Pat) :
+      (substChange sort sorts θ p).getD p = p.subst σ θ := by
+    have hv (x : Var) : (changeVar sort x).getD x = x.subst σ := by
+      unfold changeVar Var.subst
+      exact (rebuild1_eq (fun s => { x with ty := s }) x.ty (sort x.ty)).trans
+        (congrArg (fun s => { x with ty := s }) (hs x.ty))
+    cases p with
+    | var x => cases hit : θ x <;> simp [substChange, subst, hit, rebuild1_eq, hv]
+    | app h ps =>
+      have hh : (rebuild1 (fun ss => { h with sorts := ss }) h.sorts (sorts h.sorts)).getD h =
+          h.subst σ := by
+        cases h
+        simp [Head.subst, rebuild1_eq, hl]
+      simp only [substChange, subst, rebuild2_eq, hh, substListChange_eq hs hl θ ps]
+    | lit _ => rfl
+    | top _ | bot _ | dv _ _ => simp only [substChange, subst, rebuild1_eq, hs]
+    | un _ _ a | bind _ _ _ a | test _ _ _ a =>
+      simp only [substChange, subst, rebuild2_eq, rebuild3_eq, hs, hv, substChange_eq hs hl _ a]
+    | bin _ _ a b | cmp _ _ _ a b =>
+      simp only [substChange, subst, rebuild3_eq, rebuild4_eq, hs,
+        substChange_eq hs hl θ a, substChange_eq hs hl θ b]
+  theorem substListChange_eq
+    (hs : ∀ s, (sort s).getD s = s.subst σ) (hl : ∀ ss, (sorts ss).getD ss = KSort.substList σ ss)
+      (θ : Var → Option Pat) (ps : List Pat) :
+      (substListChange sort sorts θ ps).getD ps = substList σ θ ps := by
+    cases ps with
+    | nil => rfl
+    | cons a as' =>
+      rw [substListChange, rebuild2_eq, substChange_eq hs hl θ a, substListChange_eq hs hl θ as', substList]
+end
+end
+
+def substFast (σ : SortEnv) (θ : Var → Option Pat) (p : Pat) :=
+  (substChange (KSort.substChange σ) (KSort.substListChange σ) θ p).getD p
+
+@[csimp] theorem subst_eq_fast : @subst = @substFast :=
+  funext fun σ => funext fun θ => funext fun p =>
+    (substChange_eq (KSort.substChange_eq σ) (KSort.substListChange_eq σ) θ p).symm
+
+def substListFast (σ : SortEnv) (θ : Var → Option Pat) (ps : List Pat) :=
+  (substListChange (KSort.substChange σ) (KSort.substListChange σ) θ ps).getD ps
+
+@[csimp] theorem substList_eq_fast : @substList = @substListFast :=
+  funext fun σ => funext fun θ => funext fun ps =>
+    (substListChange_eq (KSort.substChange_eq σ) (KSort.substListChange_eq σ) θ ps).symm
+
+def substTerms (θ : Var → Option Pat) (p : Pat) :=
+  (substChange (fun _ => none) (fun _ => none) θ p).getD p
+
+theorem substTerms_eq (θ : Var → Option Pat) (p : Pat) :
+    substTerms θ p = p.subst KSort.var θ := by
+  have ids : ∀ ss, KSort.substList KSort.var ss = ss := by
+    intro ss
+    induction ss using KSort.rec_1 (motive_1 := fun s => s.subst KSort.var = s) <;>
+      simp_all [KSort.subst, KSort.substList]
+  apply substChange_eq (σ := KSort.var)
+  · intro s
+    cases s <;> simp [KSort.subst, ids]
+  · exact fun ss => (ids ss).symm
 
 def instantiate (p : Pat) (σ : SortEnv) : Pat := p.subst σ (fun _ => none)
 

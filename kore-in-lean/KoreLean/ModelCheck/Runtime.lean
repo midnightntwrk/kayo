@@ -1,5 +1,6 @@
 import KoreLean.ModelCheck.Profiles
-import KoreLean.Proofs.Generated.TokenDecision
+import KoreLean.ModelCheck.Token
+import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Proofs.Mixed.Conditional
 import KoreLean.Parser.CellSource
 import KoreLean.Parser.RuleAliases

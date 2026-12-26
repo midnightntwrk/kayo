@@ -30,6 +30,28 @@ instance : Monad (KayoProg σ τ ε) where
   pure a := .done (.ok (.ok a))
   bind := bind
 
+instance : LawfulMonad (KayoProg σ τ ε) :=
+  LawfulMonad.mk' (KayoProg σ τ ε)
+    (id_map := by
+      intro α x
+      induction x with
+      | done v =>
+        cases v with
+        | ok r => cases r <;> rfl
+        | _ => rfl
+      | req s k ih =>
+        change KayoProg.req s (fun t => id <$> k t) = _
+        exact congrArg (KayoProg.req s) (funext ih))
+    (pure_bind := fun _ _ => rfl)
+    (bind_assoc := by
+      intro α β γ x f g
+      induction x with
+      | done v =>
+        cases v with
+        | ok r => cases r <;> rfl
+        | _ => rfl
+      | req s k ih => exact congrArg (KayoProg.req s) (funext ih))
+
 instance : KayoLift (KayoProg σ τ ε) where
   kLift
     | .ok v => .done (.ok (.ok v))

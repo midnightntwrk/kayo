@@ -53,6 +53,24 @@ private def inOrder (a b : Pat × Pat) : Bool :=
 def ordered (k : Kind) (xs : Rows Pat) : Rows Pat :=
   if k = .list then xs else xs.mergeSort inOrder
 
+private def decorate (x : Pat × Pat) := (PatternOrder.key x.1, x)
+
+def orderedFast (k : Kind) (xs : Rows Pat) : Rows Pat :=
+  if k = .list then xs else
+    ((xs.map decorate).mergeSort (fun a b => !PatternOrder.before b.1 a.1)).map Prod.snd
+
+@[csimp] theorem ordered_eq_fast : @ordered = @orderedFast := by
+  funext k xs
+  unfold ordered orderedFast
+  split
+  · rfl
+  · rw [List.map_mergeSort (s := inOrder)]
+    · simp [List.map_map, Function.comp_def, decorate]
+    · intro a ha b hb
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp ha
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp hb
+      rfl
+
 theorem ordered_perm (k : Kind) (xs : Rows Pat) : (ordered k xs).Perm xs := by
   unfold ordered
   split

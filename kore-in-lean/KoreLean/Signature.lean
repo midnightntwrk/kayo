@@ -200,6 +200,38 @@ def sortOK (sig : Signature) (params : List String) : KSort → Bool :=
     | none => false
     | some d => d.params.length == xs.length && xs.all id
 
+mutual
+  @[specialize] def checkSort (v : String → Bool) (app : String → Nat → Bool) : KSort → Bool
+    | .var n => v n
+    | .app n ss => app n ss.length && checkSorts v app ss
+
+  @[specialize] def checkSorts (v : String → Bool) (app : String → Nat → Bool) : List KSort → Bool
+    | [] => true
+    | s :: ss => checkSort v app s && checkSorts v app ss
+end
+
+theorem checkSort_eq (v : String → Bool) (app : String → Nat → Bool)
+    (f : String → List Bool → Bool) (hf : ∀ n xs, f n xs = (app n xs.length && xs.all id)) :
+    checkSort v app = KSort.fold v f := by
+  funext t
+  induction t using KSort.rec (motive_2 := fun ss =>
+      checkSorts v app ss = (KSort.foldList v f ss).all id ∧
+      (KSort.foldList v f ss).length = ss.length) with
+  | var => rfl
+  | app n ss ih => rw [checkSort, KSort.fold, hf, ih.1, ih.2]
+  | nil => exact ⟨rfl, rfl⟩
+  | cons s ss ih rest => simp [checkSorts, KSort.foldList, ih, rest]
+
+private def sortFast (sig : Signature) (params : List String) : KSort → Bool :=
+  checkSort params.contains fun n arity => sig.sorts[n]?.any fun d => d.params.length == arity
+
+@[csimp] theorem sortOK_eq_fast : @sortOK = @sortFast := by
+  funext sig params
+  symm
+  apply checkSort_eq
+  intro n xs
+  cases sig.sorts[n]? <;> rfl
+
 def profile? (sig : Signature) (h : Head) : Option (List KSort × KSort) := do
   let d ← sig.symbols[h.name]?
   guard (d.params.length == h.sorts.length)

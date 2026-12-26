@@ -43,6 +43,14 @@ def check (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
   discovered [root] rows && sources.contains root &&
     rows.all fun r => replayRow step r && r.result.successors.all sources.contains
 
+private def checkSingleton (step : Stepper) (root : Pat) (r : Row) : Bool :=
+  [root].contains r.source && [r.source].contains root &&
+    (replayRow step r && r.result.successors.all [r.source].contains)
+
+private theorem checkSingleton_eq (step : Stepper) (root : Pat) (r : Row) :
+    checkSingleton step root r = check step root [r] := by
+  simp [check, checkSingleton, discovered]
+
 def fingerprint : Pat → UInt64 := Pat.fold fun p hashes =>
   let seed := match p with
     | .var x => hash x.name
@@ -75,19 +83,35 @@ private def discoveredFast (known : List Pat) (rows : Certificate) : Bool :=
   funext known rows
   exact (discoveredIndexed_eq rows known _ (fun _ => Std.HashSet.contains_ofList)).symm
 
-private def checkFast (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
+private def checkIndexed (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
   discovered [root] rows &&
     let sources := Std.HashSet.ofList (rows.map Row.source)
     sources.contains root &&
       rows.all fun r => replayRow step r && r.result.successors.all sources.contains
 
-@[csimp] private theorem check_eq_fast : @check = @checkFast := by
+private theorem check_eq_indexed : @check = @checkIndexed := by
   funext step root rows
   have members : (Std.HashSet.ofList (rows.map Row.source)).contains =
       (rows.map Row.source).contains :=
     funext fun _ => Std.HashSet.contains_ofList
-  unfold check checkFast
+  unfold check checkIndexed
   simp only [members, Bool.and_assoc]
+
+private def checkFast (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
+  match rows with
+  | [] => false
+  | [r] => checkSingleton step root r
+  | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ => checkIndexed step root rows
+  | _ => check step root rows
+
+@[csimp] private theorem check_eq_fast : @check = @checkFast := by
+  funext step root rows
+  unfold checkFast
+  split
+  · rfl
+  · exact (checkSingleton_eq ..).symm
+  · rw [check_eq_indexed]
+  · rfl
 
 structure Work where
   todo : List Pat
@@ -116,6 +140,30 @@ def advance (step : Stepper) (w : Work) : Tick :=
       match step p with
       | .error e => .halt (.error e)
       | .ok result => .progress (w.record p ps result)
+
+def Work.recordKnown (w : Work) (p : Pat) (ps : List Pat) (result : Expansion)
+    (key : UInt64) (bucket : List Pat) : Work :=
+  { todo := result.successors ++ ps
+    seen := w.seen.insert key (p :: bucket)
+    log := ⟨p, result⟩ :: w.log }
+
+private def advanceFast (step : Stepper) (w : Work) : Tick :=
+  match w.todo with
+  | [] => .halt (.ok w.log.reverse)
+  | p :: ps =>
+    let key := fingerprint p
+    let bucket := w.seen.getD key []
+    if bucket.contains p then
+      .progress { w with todo := ps }
+    else
+      match step p with
+      | .error e => .halt (.error e)
+      | .ok result => .progress (w.recordKnown p ps result key bucket)
+
+@[csimp] private theorem advance_eq_fast : @advance = @advanceFast := by
+  funext step w
+  unfold advance advanceFast
+  cases w.todo <;> rfl
 
 def search (step : Stepper) (w : Work) : Nat → Option (Except End Certificate)
   | 0 => none

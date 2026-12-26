@@ -91,14 +91,14 @@ private theorem byteFold (bs : ByteArray) (step : Nat → UInt8 → Option Nat) 
   simp only [ByteArray.size_data, dite_eq_left (Nat.le_refl _)]
   exact loop _ _ _
 
-@[csimp] theorem TokenMatcher.matchesSpec_eq_fast : @TokenMatcher.matchesSpec = @TokenMatcher.matches := by
+theorem TokenMatcher.matchesSpec_eq_fast : @TokenMatcher.matchesSpec = @TokenMatcher.matches := by
   funext matcher tok
   unfold TokenMatcher.matchesSpec TokenMatcher.matches
   rw [byteList, Array.foldlM_toList, byteFold]
   cases tok.isEmpty <;> simp
 
 def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bool :=
-  (dfaMatcher start stateOff trans accept).matchesSpec tok
+  (dfaMatcher start stateOff trans accept).matches tok
 
 def TokenMatcher.prefix (matcher : TokenMatcher) (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Nat → Option Nat → Option Nat

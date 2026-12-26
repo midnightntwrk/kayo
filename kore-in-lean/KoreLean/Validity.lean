@@ -14,24 +14,101 @@ namespace P1
 def paramsOK (params : List String) : KSort → Bool :=
   KSort.fold params.contains (fun _ xs => xs.all id)
 
+private def resolves (env : List Var) (x : Var) : Bool :=
+  match env.find? (Var.sameName x) with
+  | some y => y.ty == x.ty
+  | none => true
+
+private def bindingStep (params : List String) (q : Pat)
+    (cs : List (List Var → Bool)) (env : List Var) : Bool :=
+  q.localSorts.all (paramsOK params) &&
+    match q with
+    | .var x => resolves env x
+    | .bind _ _ x _ => cs.all fun c => c (x :: env)
+    | _ => cs.all fun c => c env
+
 /-- An inner binder shadows all uses of the same kind and name for condition 5. -/
 def bindingOK (params : List String) (p : Pat) : Bool :=
-  let check : Pat → List (List Var → Bool) → List Var → Bool := fun q cs env =>
-    q.localSorts.all (paramsOK params) &&
-      match q with
-      | .var x =>
-        match env.find? (Var.sameName x) with
-        | some y => y.ty == x.ty
-        | none => true
-      | .bind _ _ x _ => cs.all fun c => c (x :: env)
-      | _ => cs.all fun c => c env
-  p.fold check []
+  p.fold (bindingStep params) []
 
 def namesOK (sig : Signature) : Pat → Bool := Pat.every fun p =>
   p.localSorts.all (KSort.fold (fun _ => true) fun n xs => sig.sorts.contains n && xs.all id) &&
     match p with
     | .app h _ => sig.symbols.contains h.name
     | _ => true
+
+private def paramsFast (params : List String) : KSort → Bool :=
+  Signature.checkSort params.contains fun _ _ => true
+
+@[csimp] private theorem paramsOK_eq : @paramsOK = @paramsFast := by
+  funext params
+  symm
+  apply Signature.checkSort_eq
+  simp
+
+@[inline] private def allLocalSorts (ok : KSort → Bool) : Pat → Bool
+  | .app h _ => h.sorts.all ok
+  | .bind _ s x _ => ok s && ok x.ty
+  | .test _ a s _ | .cmp _ a s _ _ => ok a && ok s
+  | .var x => ok x.ty
+  | .lit _ => true
+  | .dv s _ | .top s | .bot s | .un _ s _ | .bin _ s _ _ => ok s
+
+private theorem allLocalSorts_eq (ok : KSort → Bool) (p : Pat) :
+    allLocalSorts ok p = p.localSorts.all ok := by
+  cases p <;> simp [allLocalSorts, Pat.localSorts, Pat.annotatedSort?]
+
+mutual
+  private def bindingAt (params : List String) (env : List Var) (p : Pat) : Bool :=
+    allLocalSorts (paramsOK params) p && match p with
+    | .var x => resolves env x
+    | .app _ ps => bindingArgs params env ps
+    | .bind _ _ x a => bindingAt params (x :: env) a
+    | .un _ _ a | .test _ _ _ a => bindingAt params env a
+    | .bin _ _ a b | .cmp _ _ _ a b => bindingAt params env a && bindingAt params env b
+    | _ => true
+
+  private def bindingArgs (params : List String) (env : List Var) : List Pat → Bool
+    | [] => true
+    | p :: ps => bindingAt params env p && bindingArgs params env ps
+end
+
+mutual
+  private theorem bindingAt_eq (params : List String) (env : List Var) (p : Pat) :
+      bindingAt params env p = p.fold (bindingStep params) env := by
+    cases p <;> simp [bindingAt, allLocalSorts_eq, bindingAt_eq, bindingArgs_eq,
+      Pat.fold, bindingStep]
+
+  private theorem bindingArgs_eq (params : List String) (env : List Var) (ps : List Pat) :
+      bindingArgs params env ps = (Pat.foldList (bindingStep params) ps).all (· env) := by
+    cases ps <;> simp [bindingArgs, bindingAt_eq, bindingArgs_eq, Pat.foldList]
+end
+
+private def bindingFast (params : List String) := bindingAt params []
+
+@[csimp] theorem bindingOK_eq_fast : @bindingOK = @bindingFast := by
+  funext params p
+  exact (bindingAt_eq params [] p).symm
+
+private def declared (sig : Signature) : KSort → Bool :=
+  Signature.checkSort (fun _ => true) fun n _ => sig.sorts.contains n
+
+private def namedNode (sig : Signature) (p : Pat) : Bool :=
+  allLocalSorts (declared sig) p &&
+    match p with
+    | .app h _ => sig.symbols.contains h.name
+    | _ => true
+
+private def namesFast (sig : Signature) := Pat.every (namedNode sig)
+
+@[csimp] private theorem namesOK_eq : @namesOK = @namesFast := by
+  funext sig
+  unfold namesOK namesFast
+  congr 1
+  funext p
+  unfold namedNode declared
+  rw [allLocalSorts_eq, Signature.checkSort_eq _ _
+    (fun n xs => sig.sorts.contains n && xs.all id) (by intros; rfl)]
 
 def argumentsOK (sig : Signature) (args : List Pat) (tys : List KSort) : Bool :=
   args.length == tys.length && (args.zip tys).all fun pair =>
@@ -68,6 +145,24 @@ def nodeOK (sig : Signature) (params : List String) (p : Pat) : Bool :=
     | .bind op s x a =>
       x.isSet == op.fixed && (!op.fixed || x.ty == s) && sig.result? a == some s
     | _ => true
+
+private def nodeFast (sig : Signature) (params : List String) (p : Pat) : Bool :=
+  allLocalSorts (sig.sortOK params) p &&
+    match p with
+    | .app h args =>
+      match sig.profile? h with
+      | none => false
+      | some (tys, _) => argumentsOK sig args tys
+    | .un _ s a | .test _ s _ a => sig.result? a == some s
+    | .bin _ s a b | .cmp _ s _ a b => sig.result? a == some s && sig.result? b == some s
+    | .bind op s x a =>
+      x.isSet == op.fixed && (!op.fixed || x.ty == s) && sig.result? a == some s
+    | _ => true
+
+@[csimp] private theorem nodeOK_eq : @nodeOK = @nodeFast := by
+  funext sig params p
+  unfold nodeOK nodeFast
+  rw [allLocalSorts_eq]
 
 def patternOK (sig : Signature) (params : List String) (p : Pat) : Bool :=
   bindingOK params p && p.every (nodeOK sig params) && (sig.result? p).isSome
@@ -322,6 +417,185 @@ def definitionChecks (d : Definition) : List Check :=
      (patterns s).all (Pat.every (nodeOK sig s.params))⟩,
    ⟨"kk:t751-string-literal-pattern", across fun _ => aliasBodyOK⟩,
    ⟨"kk:t419-alias-sentence", across aliasOK⟩]
+
+private theorem sort_checks (sig : Signature) (params : List String) (s : KSort)
+    (h : sig.sortOK params s = true) : paramsOK params s = true ∧ declared sig s = true := by
+  rw [paramsOK_eq]
+  rw [Signature.sortOK_eq_fast] at h
+  induction s using KSort.rec (motive_2 := fun ss =>
+      Signature.checkSorts params.contains
+        (fun n k => sig.sorts[n]?.any fun d => d.params.length == k) ss = true →
+      Signature.checkSorts params.contains (fun _ _ => true) ss = true ∧
+      Signature.checkSorts (fun _ => true) (fun n _ => sig.sorts.contains n) ss = true) with
+  | var => exact ⟨h, rfl⟩
+  | app n ss ih =>
+    obtain ⟨head, tail⟩ := Bool.and_eq_true_iff.mp h
+    have named : sig.sorts.contains n = true := by
+      rw [Std.HashMap.contains_eq_isSome_getElem?]
+      cases e : sig.sorts[n]? <;> simp_all
+    exact ⟨(ih tail).1, Bool.and_eq_true_iff.mpr ⟨named, (ih tail).2⟩⟩
+  | nil => exact ⟨rfl, rfl⟩
+  | cons t ts ih rest =>
+    rename_i ok
+    obtain ⟨a,b⟩ := Bool.and_eq_true_iff.mp ok
+    exact ⟨Bool.and_eq_true_iff.mpr ⟨(ih a).1, (rest b).1⟩,
+      Bool.and_eq_true_iff.mpr ⟨(ih a).2, (rest b).2⟩⟩
+
+private theorem local_checks (sig : Signature) (params : List String) (p : Pat)
+    (h : allLocalSorts (sig.sortOK params) p = true) :
+    allLocalSorts (paramsOK params) p = true ∧ allLocalSorts (declared sig) p = true := by
+  simp only [allLocalSorts_eq, List.all_eq_true] at *
+  exact ⟨fun s hs => (sort_checks sig params s (h s hs)).1,
+    fun s hs => (sort_checks sig params s (h s hs)).2⟩
+
+mutual
+  private def inspect (sig : Signature) (params : List String) (env : List Var)
+      (expected : Option KSort) (p : Pat) : Bool :=
+    allLocalSorts (sig.sortOK params) p &&
+    match p with
+    | .app h ps =>
+      match sig.profile? h with
+      | none => false
+      | some (tys, result) => expected.all (result == ·) && inspectArgs sig params env ps tys
+    | .var x => expected.all (p.annotatedSort? == some ·) && resolves env x
+    | .bind op s x a =>
+      expected.all (p.annotatedSort? == some ·) && (x.isSet == op.fixed && (!op.fixed || x.ty == s) &&
+        inspect sig params (x :: env) (some s) a)
+    | .un _ s a | .test _ s _ a => expected.all (p.annotatedSort? == some ·) && inspect sig params env (some s) a
+    | .bin _ s a b | .cmp _ s _ a b =>
+      expected.all (p.annotatedSort? == some ·) && (inspect sig params env (some s) a && inspect sig params env (some s) b)
+    | _ => expected.all (p.annotatedSort? == some ·)
+
+  private def inspectArgs (sig : Signature) (params : List String) (env : List Var) :
+      List Pat → List KSort → Bool
+    | [], [] => true
+    | p :: ps, s :: ss => inspect sig params env (some s) p && inspectArgs sig params env ps ss
+    | _, _ => false
+end
+
+mutual
+  private theorem inspect_ok (sig : Signature) (params : List String) (env : List Var)
+      (expected : Option KSort) (p : Pat) (h : inspect sig params env expected p = true) :
+      bindingAt params env p = true ∧ p.checkTree (namedNode sig) = true ∧
+      p.checkTree (nodeFast sig params) = true ∧ expected.all (sig.result? p == some ·) = true := by
+    rw [inspect.eq_def, Bool.and_eq_true] at h
+    obtain ⟨ok, children⟩ := h
+    obtain ⟨pars, names⟩ := local_checks sig params p ok
+    rw [bindingAt.eq_def, Pat.checkTree.eq_def, Pat.checkTree.eq_def]
+    rw [namedNode.eq_def, nodeFast.eq_def]
+    simp only [ok, pars, names, Bool.true_and]
+    cases p with
+    | app head ps =>
+      cases prof : sig.profile? head with
+      | none => simp [prof] at children
+      | some pair =>
+        obtain ⟨ts,t⟩ := pair
+        simp only [prof, Bool.and_eq_true] at children
+        have known : sig.symbols.contains head.name = true := by
+          rw [Std.HashMap.contains_eq_isSome_getElem?]
+          unfold Signature.profile? at prof
+          cases e : sig.symbols[head.name]? <;> simp_all
+        have args := inspectArgs_ok sig params env ps ts children.2
+        cases expected <;> simp_all [Signature.result?]
+    | bind op s x a =>
+      simp only [Bool.and_eq_true] at children
+      have body := inspect_ok sig params (x :: env) (some s) a children.2.2
+      simp_all [Signature.result?]
+    | un _ s a | test _ s _ a =>
+      simp only [Bool.and_eq_true] at children
+      have body := inspect_ok sig params env (some s) a children.2
+      simp_all [Signature.result?]
+    | bin _ s a b | cmp _ s _ a b =>
+      simp only [Bool.and_eq_true] at children
+      have left := inspect_ok sig params env (some s) a children.2.1
+      have right := inspect_ok sig params env (some s) b children.2.2
+      simp_all [Signature.result?]
+    | _ => simp_all [Signature.result?]
+
+  private theorem inspectArgs_ok (sig : Signature) (params : List String) (env : List Var)
+      (ps : List Pat) (ts : List KSort) (h : inspectArgs sig params env ps ts = true) :
+      bindingArgs params env ps = true ∧ Pat.checkTrees (namedNode sig) ps = true ∧
+      Pat.checkTrees (nodeFast sig params) ps = true ∧ argumentsOK sig ps ts = true := by
+    rw [argumentsOK_eq_check]
+    cases ps with
+    | nil => cases ts <;> simp_all [inspectArgs, bindingArgs, Pat.checkTrees, checkArguments]
+    | cons p ps =>
+      cases ts with
+      | nil => simp [inspectArgs] at h
+      | cons t ts =>
+        rw [inspectArgs, Bool.and_eq_true] at h
+        have head := inspect_ok sig params env (some t) p h.1
+        have tail := inspectArgs_ok sig params env ps ts h.2
+        simp_all [bindingArgs, Pat.checkTrees, checkArguments, argumentsOK_eq_check]
+end
+
+private theorem inspect_pattern (sig : Signature) (params : List String) (p : Pat)
+    (h : inspect sig params [] none p = true) :
+    bindingOK params p = true ∧ namesOK sig p = true ∧ p.every (nodeOK sig params) = true := by
+  obtain ⟨b,n,t,_⟩ := inspect_ok sig params [] none p h
+  rw [bindingOK_eq_fast, namesOK_eq, nodeOK_eq, Pat.every_eq_checkTree]
+  exact ⟨b, (Pat.checkTree_eq _ _).symm.trans n, t⟩
+
+private def patternFast (sig : Signature) (params : List String) (p : Pat) : Bool :=
+  (inspect sig params [] none p || (bindingOK params p && p.every (nodeOK sig params))) &&
+    (sig.result? p).isSome
+
+@[csimp] private theorem patternOK_eq : @patternOK = @patternFast := by
+  funext sig params p
+  unfold patternOK patternFast
+  cases h : inspect sig params [] none p with
+  | false => rfl
+  | true =>
+    obtain ⟨b,_,t⟩ := inspect_pattern sig params p h
+    rw [b, t]
+    rfl
+
+private def inspectSentence (sig : Signature) (s : Sentence) : Bool :=
+  (declSorts s).all (paramsOK s.params) &&
+    (patterns s).all (inspect sig s.params [] none) &&
+    match s with
+    | .aliasDecl _ l _ => bindingOK s.params l
+    | _ => true
+
+private theorem inspectSentence_ok (sig : Signature) (s : Sentence)
+    (h : inspectSentence sig s = true) :
+    bound s = true ∧ (patterns s).all (namesOK sig) = true ∧
+      (patterns s).all (Pat.every (nodeOK sig s.params)) = true := by
+  simp only [inspectSentence, bound, Bool.and_eq_true, List.all_eq_true] at *
+  have ok := fun p hp => inspect_pattern sig s.params p (h.1.2 p hp)
+  exact ⟨⟨⟨h.1.1, fun p hp => (ok p hp).1⟩, h.2⟩, fun p hp => (ok p hp).2.1,
+    fun p hp => (ok p hp).2.2⟩
+
+private def definitionChecksFused (d : Definition) : List Check :=
+  let scopes := d.modules.map fun m => (Signature.ofModule d m.name, m.sentences)
+  let across := fun (p : Signature → Sentence → Bool) =>
+    scopes.all fun pair => pair.2.all (p pair.1)
+  let ok := across inspectSentence
+  [⟨"kore:empty-definition", !d.modules.isEmpty⟩,
+   ⟨"kk:t414-duplicate-declaration", uniqueNames d⟩,
+   ⟨"kk:t418-variable-binding", ok || d.modules.all fun m => m.sentences.all bound⟩,
+   ⟨"kk:t415-import-order", importsOK [] d.modules⟩,
+   ⟨"kk:t416-undeclared-in-scope", across fun sig s => (declSorts s).all (sig.sortOK s.params)⟩,
+   ⟨"kk:t417-undeclared-use", ok || across fun sig s => (patterns s).all (namesOK sig)⟩,
+   ⟨"kk:t412-ill-sorted-application", ok || across fun sig s =>
+     (patterns s).all (Pat.every (nodeOK sig s.params))⟩,
+   ⟨"kk:t751-string-literal-pattern", across fun _ => aliasBodyOK⟩,
+   ⟨"kk:t419-alias-sentence", across aliasOK⟩]
+
+@[csimp] theorem definitionChecks_eq_fused : @definitionChecks = @definitionChecksFused := by
+  funext d
+  unfold definitionChecks definitionChecksFused
+  dsimp only
+  cases h : (d.modules.map fun m => (Signature.ofModule d m.name, m.sentences)).all
+      (fun pair => pair.2.all (inspectSentence pair.1)) with
+  | false => rfl
+  | true =>
+    simp only [List.all_eq_true, List.forall_mem_map] at h
+    have ok := fun m hm s hs => inspectSentence_ok _ _ (h m hm s hs)
+    simp only [Bool.true_or, List.cons.injEq, Check.mk.injEq, true_and, and_true,
+      List.all_eq_true, List.forall_mem_map]
+    exact ⟨fun m hm s hs => (ok m hm s hs).1,
+      fun m hm s hs => List.all_eq_true.mp (ok m hm s hs).2.1, fun m hm s hs => List.all_eq_true.mp (ok m hm s hs).2.2⟩
 
 def requestChecks (x : Request) : List Check :=
   let sig := x.signature

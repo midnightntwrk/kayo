@@ -1,4 +1,3 @@
-import KoreLean.Proofs.Generated.Finite
 import KoreLean.Proofs.Boolean.Profile
 import KoreLean.Proofs.Integer.Algebra
 import KoreLean.Proofs.Mixed.Carrier

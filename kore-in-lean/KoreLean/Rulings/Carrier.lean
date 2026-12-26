@@ -681,12 +681,46 @@ def check (ctx : Context) (q : Quantified) :=
     empty ctx q.sort (q.body.subst KSort.var q.replace) &&
     q.consequence.all (empty ctx q.sort)
 
+private def parts? : Pat → Option (Var × Pat × Option Pat)
+  | .bin .imp _ (.top _) (.bind .ex _ v p) => some (v,p,none)
+  | .bin .imp _ (.un .neg _ (.bind .ex _ v p)) d => some (v,p,some d)
+  | _ => none
+
+private def quantifiedShape (p : Pat) := (parts? p).isSome
+
+private theorem quantifiedShape_instantiate (σ : SortEnv) (p : Pat) :
+    quantifiedShape (p.instantiate σ) = quantifiedShape p := by
+  cases p with
+  | bin op s l r =>
+    cases op <;> try rfl
+    cases l with
+    | top =>
+      cases r with
+      | bind b => cases b <;> rfl
+      | _ => rfl
+    | un op _ a =>
+      cases op <;> try rfl
+      cases a with
+      | bind b => cases b <;> rfl
+      | _ => rfl
+    | _ => rfl
+  | _ => rfl
+
+private def candidate (σ : SortEnv) (p : Pat) := parts? (p.instantiate σ)
+
+private def candidateFast (σ : SortEnv) (p : Pat) :=
+  if quantifiedShape p then parts? (p.instantiate σ) else none
+
+@[csimp] private theorem candidate_eq : @candidate = @candidateFast := by
+  funext σ p
+  unfold candidate candidateFast
+  rw [← quantifiedShape_instantiate σ p]
+  unfold quantifiedShape
+  cases parts? (p.instantiate σ) <;> rfl
+
 def find? (ctx : Context) (s : KSort) : Option Quantified :=
   ctx.sig.axioms.findSome? fun f => do
-    let (v,body,rhs) ← match f.body.instantiate (fun _ => s) with
-      | .bin .imp _ (.top _) (.bind .ex _ v p) => some (v,p,none)
-      | .bin .imp _ (.un .neg _ (.bind .ex _ v p)) d => some (v,p,some d)
-      | _ => none
+    let (v,body,rhs) ← candidate (fun _ => s) f.body
     ctx.sig.axioms.findSome? fun law => do
       let .bin .disj _ (.app h []) (.bot _) := law.body | none
       let q := Quantified.mk f s v h body rhs

@@ -1,4 +1,5 @@
 import KoreLean.Interpreter.Normalize.Logic
+import KoreLean.Interpreter.Normalize.Certified
 
 namespace KoreLean.Exec.Context
 
@@ -101,87 +102,6 @@ def solve (ctx : Context) : Nat → Bindings → List Goal → Option (List Bind
   | 0, _, _ :: _ => none
   | fuel + 1, env, g :: rest => ctx.solveStep (ctx.solve fuel) env g.1 g.2.1 g.2.2 rest
 
-
-def preview (ctx : Context) (pattern value : Pat) : Pat :=
-  match pattern, value with
-  | .app h [.app k [_,_],_], .app g [x,y] =>
-    if h == k && h == g && (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "LIST.concat" then
-      match y with
-      | .app j [z,rest] => if j == h then .app h [.app h [x,z],rest] else value
-      | _ => match (ctx.sig.result? value).bind (Builtin.Collections.roles? ctx.sig .list) with
-        | some r => .app h [value, .app r.unit []]
-        | none => value
-    else value
-  | .app h [_,_], .app g [_] =>
-    if (ctx.info.plain[h.name]?).bind (Builtin.hookName? ·.attrs) == some "LIST.concat" &&
-       (ctx.info.plain[g.name]?).bind (Builtin.hookName? ·.attrs) == some "LIST.element" then
-      match (ctx.sig.result? value).bind (Builtin.Collections.roles? ctx.sig .list) with
-      | some r => .app h [value, .app r.unit []]
-      | none => value
-    else value
-  | .app ⟨"inj",[b,c]⟩ [_], .app ⟨"inj",[a,_]⟩ [v] =>
-    if a != b && ctx.info.direct.contains (a,b) then
-      .app (injection b c).head [.app (injection a b).head [v]]
-    else value
-  | _,_ => value
-
-mutual
-  def guess (ctx : Context) (env : Bindings) : Pat → Pat → Option Bindings
-    | .var x, v =>
-      match env.lookup x with
-      | some old => if old == v then some env else none
-      | none => some ((x,v) :: env)
-    | p@(.app h xs), v => do
-      let .app g ys := ctx.preview p v | none
-      guard (h == g)
-      ctx.guessArgs env xs ys
-    | .bin .conj _ a b, v => do ctx.guess (← ctx.guess env a v) b v
-    | p, q => if p == q then some env else none
-  termination_by structural p => p
-  def guessArgs (ctx : Context) (env : Bindings) : List Pat → List Pat → Option Bindings
-    | [], [] => some env
-    | p :: ps, v :: vs => do ctx.guessArgs (← ctx.guess env p v) ps vs
-    | _, _ => none
-  termination_by structural ps => ps
-end
-
-def guessPremise (ctx : Context) (env : Bindings) : Pat → Option Bindings
-  | .bin .conj _ p q => do ctx.guessPremise (← ctx.guessPremise env p) q
-  | .cmp .mem _ _ (.var x) p => do ctx.guess env p (← env.lookup x)
-  | _ => some env
-
-/-- A parent passes the checked argument values down to its premise and
-    right side. A hit reuses exactly the same closed singleton. -/
-def readyValue (ctx : Context) (p : Pat) : Bool :=
-  p.closed && ctx.singleton p && p.every (P1.nodeOK ctx.sig [])
-
-def storedChild (ctx : Context) (v : Pat) : Pat → Bool
-  | .app h ps => ps.contains v && (Builtin.call? ctx.sig h ps).isNone
-  | _ => false
-
-def appChild (v : Pat) : Pat → Bool
-  | .app _ ps => ps.contains v
-  | _ => false
-
-def checkedValueWith (ctx : Context) (reuseHooks : Bool) (known : List Pat) (p : Pat) : Bool :=
-  known.contains p || known.any (ctx.storedChild p) ||
-    if reuseHooks && known.any (appChild p) then ctx.singleton p
-    else match p with
-    | .app h ps =>
-      if ctx.functional h && P1.nodeOK ctx.sig [] p then
-        if (Builtin.call? ctx.sig h ps).isNone then
-          ps.all (ctx.checkedValueWith reuseHooks known)
-        else
-          (reuseHooks && ps.any known.contains && ps.all (ctx.checkedValueWith reuseHooks known)) ||
-            ctx.readyValue p
-      else ctx.readyValue p
-    | _ => ctx.readyValue p
-
-def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
-  ctx.checkedValueWith false known p
-
-def checkedGroundValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
-  ctx.checkedValueWith true known p
 
 def groundAll (check : Pat → Pat) : Pat → Bool
   | .bin .conj _ p q => isTop (check p) && groundAll check q
@@ -384,6 +304,21 @@ def groundPremiseCachedM (check : Pat → GroundM Pat) (cache : SizeTree.Lookup)
       groundAllM check (p.subst KSort.var (fun x => env.lookup x))
     else return false
 
+private def groundPremiseTermsM (check : Pat → GroundM Pat) (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) :
+    Option Pat → GroundM Bool
+  | none => pure true
+  | some p => do
+    chargeTerm cap p
+    unless fitsTemplateCached cache cap env p do throw .output
+    if p.freeVars.all fun x => (env.lookup x).isSome then
+      groundAllM check (p.substTerms (fun x => env.lookup x))
+    else return false
+
+@[csimp] private theorem groundPremiseCachedM_eq_terms :
+    @groundPremiseCachedM = @groundPremiseTermsM := by
+  funext check cache cap env input
+  cases input <;> simp only [groundPremiseTermsM, groundPremiseCachedM, Pat.substTerms_eq]
+
 def groundPremiseM (check : Pat → GroundM Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings)
     (p : Option Pat) : GroundM Bool :=
   groundPremiseCachedM check (SizeTree.Lookup.ofList cache) cap env p
@@ -539,6 +474,279 @@ def groundEvalM (ctx : Context) (cap : Nat) :
           (ctx.groundEvalM cap n none done) p
         ctx.groundBranchM cap (ctx.groundEvalM cap n) parent done p branch
 
+/-- Only values can short-circuit evaluation. The original size forest
+    exists solely for exact erasure to the metered specification. -/
+structure CertifiedFrame (ctx : Context) where
+  values : List Pat
+  cache : List (ValueTree ctx)
+  original : Erased (List SizeTree)
+
+namespace CertifiedFrame
+
+variable {ctx : Context}
+
+noncomputable def erase (ds : CertifiedFrame ctx) : GroundFrame :=
+  ⟨ds.values, ds.original.out⟩
+
+def start (ctx : Context) (ds : GroundFrame) : CertifiedFrame ctx :=
+  ⟨ds.values, [], Erased.mk ds.sizes⟩
+
+theorem start_eq (ctx : Context) (ds : GroundFrame) : (start ctx ds).erase = ds := by
+  simp [start, erase, Erased.out_mk]
+
+private theorem unpack_values (ctx : Context) (a b : GroundFrame) (ps vs : List Pat)
+    (same : a.values = b.values) : (ctx.unpack a ps vs).values = (ctx.unpack b ps vs).values := by
+  rw [unpack.eq_def, unpack.eq_def (prior := b)]
+  split
+  · apply unpack_values
+    apply unpack_values
+    simp [expose, same]
+  · exact unpack_values _ _ _ _ _ same
+  · exact same
+termination_by sizeOf ps
+
+def opened (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat) : List Pat :=
+  (ctx.unpack ⟨ds.values, []⟩ ps vs).values
+
+theorem opened_eq (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat) :
+    opened ctx ds ps vs = (ctx.unpack ds.erase ps vs).values :=
+  unpack_values ctx _ _ _ _ rfl
+
+private def collectArgs (ctx : Context) (cache : List (ValueTree ctx)) (acc : Certificates ctx) :
+    List Pat → List Pat → Certificates ctx
+  | p@(.app ..) :: ps, v :: vs =>
+    let next := match ValueTree.lookup cache v with
+      | some t => ctx.guessCertified acc p t
+      | none => acc
+    collectArgs ctx cache next ps vs
+  | _ :: ps, _ :: vs => collectArgs ctx cache acc ps vs
+  | _, _ => acc
+
+def bind (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat)
+    (env : Bindings) (hits : Certificates ctx) (cap : Nat) : CertifiedFrame ctx :=
+  let hits := collectArgs ctx ds.cache hits ps vs
+  let prior := hits.map CertifiedBinding.tree ++ ds.cache
+  let cache := env.filterMap fun (x,p) =>
+    match hits.find? (fun b => b.variableName == x && b.tree.term == p) with
+    | some b => some b.tree
+    | none => match p with
+      | .app .. => ValueTree.certify ctx prior cap p
+      | _ => none
+  ⟨env.map Prod.snd, cache,
+    Erased.mk ((ctx.unpack ds.erase ps vs).bind (env.map Prod.snd) cap).sizes⟩
+
+theorem bind_eq (ctx : Context) (ds : CertifiedFrame ctx) (ps vs : List Pat)
+    (env : Bindings) (hits : Certificates ctx) (cap : Nat) :
+    (bind ctx ds ps vs env hits cap).erase =
+    (ctx.unpack ds.erase ps vs).bind (env.map Prod.snd) cap := by
+  simp only [bind, erase, Erased.out_mk]
+  rfl
+
+noncomputable def result (r : CertifiedFrame ctx × Pat) := (r.1.erase, r.2)
+
+end CertifiedFrame
+
+abbrev CertifiedRecur (ctx : Context) := CertifiedFrame ctx → Pat → GroundM Pat
+
+private theorem premise_sizes (check : Pat → GroundM Pat) (xs ys : List SizeTree)
+    (cap : Nat) (env : Bindings) (p : Option Pat) :
+    groundPremiseCachedM check (SizeTree.Lookup.ofList xs) cap env p =
+    groundPremiseCachedM check (SizeTree.Lookup.ofList ys) cap env p := by
+  cases p <;> simp only [groundPremiseCachedM, fitsTemplateCached_eq, fitsTemplate, substCost_eq]
+
+def groundCallCertified (ctx : Context) (known : CertifiedFrame ctx) (check : CertifiedRecur ctx)
+    (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) :
+    GroundM (Option (CertifiedFrame ctx × Pat)) := do
+  if !(h == eqn.head) then return none
+  let some initial := ctx.guessArgs [] eqn.args args | return none
+  if !ctx.directed h eqn then return none
+  let some (env,hits) := ctx.guessPremiseCertified known.cache cap initial eqn.premise | return none
+  let inst := fun p : Pat => p.substTerms (fun x => env.lookup x)
+  let lhs := Pat.app eqn.head eqn.args
+  chargeTerm cap lhs
+  let opened := CertifiedFrame.opened ctx known eqn.args args
+  let done := CertifiedFrame.bind ctx known eqn.args args env hits cap
+  let sizes := SizeTree.Lookup.ofList (ValueTree.sizes done.cache)
+  unless fitsTemplateCached sizes cap env lhs do throw .output
+  if !(inst lhs == .app h args) then return none
+  if !(env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
+      ValueTree.check ctx done.cache opened b.2) then return none
+  if !(← groundPremiseCachedM (check done) sizes (cap * 8) env eqn.premise) then return none
+  chargeTerm cap eqn.rhs
+  unless fitsTemplateCached sizes cap env eqn.rhs do throw .output
+  if eqn.rhs.freeVars.all fun x => (env.lookup x).isSome then
+    return some (done, inst eqn.rhs)
+  else return none
+
+private theorem map_iteM {α β : Type} (f : α → β) (c : Prop) [Decidable c] (a b : GroundM α) :
+    f <$> (if c then a else b) = if c then f <$> a else f <$> b := by split <;> rfl
+
+theorem groundCallCertified_eq (ctx : Context) (known : CertifiedFrame ctx)
+    (check : CertifiedRecur ctx) (spec : GroundRecur) (same : ∀ ds, check ds = spec ds.erase)
+    (cap : Nat) (h : Head) (args : List Pat) (eqn : Equation) :
+    Option.map CertifiedFrame.result <$> ctx.groundCallCertified known check cap h args eqn =
+      ctx.groundCallM known.erase spec cap h args eqn := by
+  unfold groundCallCertified groundCallM guessPremiseCertified
+  cases h == eqn.head
+  · rfl
+  cases ctx.guessArgs [] eqn.args args with
+  | none => rfl
+  | some initial =>
+    cases ctx.directed h eqn
+    · rfl
+    cases he : eqn.premise.elim (some initial) (ctx.guessPremise initial) with
+    | none => simp only [he]; rfl
+    | some env =>
+      simp only [he, Option.map_some, Bool.not_true, Bool.false_eq_true, ↓reduceIte, map_bind,
+        Pat.substTerms_eq, ValueTree.check_eq, CertifiedFrame.opened_eq, same, CertifiedFrame.bind_eq,
+        fitsTemplateCached_eq, fitsTemplate, substCost_eq]
+      simp only [premise_sizes _ _ []]
+      simp only [map_iteM, map_bind, map_pure, Option.map_some, Option.map_none,
+        CertifiedFrame.result, CertifiedFrame.bind_eq]
+
+private def selectMap {α β : Type} (f : α → β) : Equation.Selection α → Equation.Selection β
+  | .Unique x => .Unique (f x)
+  | .Conflict => .Conflict
+  | .NoMatch => .NoMatch
+
+private def winningMap {α β : Type} (f : α → β) (w : Equation.Winning α) : Equation.Winning β :=
+  w.map fun (x,r,c) => (f x,r,c)
+
+private theorem select_map {α β γ : Type} (f : β → γ) (key : γ → Pat)
+    (rank : α → Option Int) (xs : List α) (call : α → GroundM (Option β)) :
+    selectMap f <$> uniqueMatchM (key ∘ f) rank xs call =
+      uniqueMatchM key rank xs (fun x => Option.map f <$> call x) := by
+  have aux (ys : List α) (acc : Equation.Winning β) :
+      selectMap f <$> uniqueMatchM.go (key ∘ f) rank call ys acc =
+        uniqueMatchM.go key rank (fun x => Option.map f <$> call x) ys (winningMap f acc) := by
+    induction ys generalizing acc with
+    | nil =>
+      rw [uniqueMatchM.go, uniqueMatchM.go, map_pure]
+      rcases acc with _|⟨_,_,(_|_)⟩ <;> rfl
+    | cons x ys ih =>
+      rw [uniqueMatchM.go, uniqueMatchM.go, map_bind]
+      congr 1
+      funext u
+      have eq : (winningMap f acc).any (fun a => rank x != a.2.1) =
+          acc.any (fun a => rank x != a.2.1) := by cases acc <;> rfl
+      rw [eq]
+      split
+      · exact ih _
+      rw [map_bind, bind_map_left]
+      congr 1
+      funext v
+      cases v with
+      | none => exact ih _
+      | some y =>
+        dsimp only [Option.map]
+        have eqHit : Equation.bottomHit? (key ∘ f) y = Equation.bottomHit? key (f y) := rfl
+        rw [eqHit, map_iteM]
+        cases Equation.bottomHit? key (f y)
+        · rw [ih]
+          cases acc <;> rfl
+        · rw [map_pure]; rfl
+  exact aux xs none
+
+def groundRootCertified (ctx : Context) (known : CertifiedFrame ctx)
+    (recur : CertifiedRecur ctx) (cap : Nat) : Pat → GroundM Pat
+  | raw@(.app h args) => do
+    let out := ctx.groundHost raw
+    if out != raw then emitGround out else
+    match ctx.info.equations[h.name]? with
+    | none => return raw
+    | some eqns =>
+      match ← uniqueMatchM (ctx.respell ∘ Prod.snd) Equation.rank eqns
+          (ctx.groundCallCertified known recur cap h args) with
+      | .Unique (done, rhs) => recur done (ctx.respell rhs)
+      | .NoMatch => return raw
+      | .Conflict => throw .conflict
+  | p => emitGround (ctx.groundRoot ⟨known.values, []⟩ (fun _ => id) cap p)
+
+theorem groundRootCertified_eq (ctx : Context) (known : CertifiedFrame ctx)
+    (recur : CertifiedRecur ctx) (spec : GroundRecur) (same : ∀ ds, recur ds = spec ds.erase)
+    (cap : Nat) (p : Pat) :
+    ctx.groundRootCertified known recur cap p = ctx.groundRootM known.erase spec cap p := by
+  cases p <;> try rfl
+  case cmp op a s p q => cases op <;> rfl
+  case app h args =>
+    rw [groundRootCertified, groundRootM]
+    dsimp only
+    split
+    · rfl
+    split
+    · rfl
+    next eqns he =>
+      have matched := select_map (CertifiedFrame.result (ctx := ctx))
+        (ctx.respell ∘ Prod.snd) Equation.rank eqns (ctx.groundCallCertified known recur cap h args)
+      simp only [groundCallCertified_eq ctx known recur spec same] at matched
+      rw [← matched, bind_map_left]
+      change (uniqueMatchM _ _ _ _ >>= _) = _
+      congr 1
+      funext sel
+      cases sel with
+      | Unique pair => exact congrFun (same pair.1) _
+      | _ => rfl
+
+def groundBranchCertified (ctx : Context) (cap : Nat)
+    (eval : Option Head → CertifiedRecur ctx)
+    (parent : Option Head) (done : CertifiedFrame ctx) (p : Pat) : BranchAttempt → GroundM Pat
+  | .selected q => eval none done q
+  | .residual q => deferProbe q (ctx.groundRootCertified done (eval none) cap q)
+  | .ordinary => do
+    let spine := ctx.spineHead p
+    let q ← descendM (eval spine done) p
+    if spine.isSome && spine == parent then
+      return q
+    deferProbe q (ctx.groundRootCertified done (eval none) cap q)
+
+theorem groundBranchCertified_eq (ctx : Context) (cap : Nat)
+    (eval : Option Head → CertifiedRecur ctx) (spec : Option Head → GroundRecur)
+    (same : ∀ parent ds, eval parent ds = spec parent ds.erase)
+    (parent : Option Head) (done : CertifiedFrame ctx) (p : Pat) (attempt : BranchAttempt) :
+    ctx.groundBranchCertified cap eval parent done p attempt =
+      ctx.groundBranchM cap spec parent done.erase p attempt := by
+  cases attempt <;> simp only [groundBranchCertified, groundBranchM, same,
+    groundRootCertified_eq ctx done (eval none) (spec none) (same none)]
+
+def groundEvalCertified (ctx : Context) (cap : Nat) :
+    Nat → Option Head → CertifiedRecur ctx
+  | 0, _, _, p => do
+    spendWork 1
+    modify fun a => { a with truncated := true }
+    return p
+  | n + 1, parent, done, p => do
+    spendWork 1
+    if done.values.contains p then return p
+    deferProbe p do
+      let denied ← ctx.denyCaseM
+        (fun vs => ctx.groundEvalCertified cap n none {done with values := vs ++ done.values})
+        cap p
+      match denied with
+      | some s =>
+        spendOutput 1
+        return .bot s
+      | none =>
+        let branch ← ctx.chooseBranchM (ctx.groundEvalCertified cap n none done) p
+        ctx.groundBranchCertified cap (ctx.groundEvalCertified cap n) parent done p branch
+
+theorem groundEvalCertified_eq (ctx : Context) (cap n : Nat) (parent : Option Head)
+    (done : CertifiedFrame ctx) :
+    ctx.groundEvalCertified cap n parent done = ctx.groundEvalM cap n parent done.erase := by
+  induction n generalizing parent done with
+  | zero => rfl
+  | succ n ih =>
+    funext p
+    rw [groundEvalCertified, groundEvalM]
+    simp only [ih, groundBranchCertified_eq ctx cap _ _ ih]
+    rfl
+
+def groundEvalFast (ctx : Context) (cap n : Nat) (parent : Option Head) (done : GroundFrame) :=
+  ctx.groundEvalCertified cap n parent (CertifiedFrame.start ctx done)
+
+@[csimp] theorem groundEvalM_eq_fast : @groundEvalM = @groundEvalFast := by
+  funext ctx cap n parent done
+  rw [groundEvalFast, groundEvalCertified_eq, CertifiedFrame.start_eq]
+
 def groundRoundsM (ctx : Context) (cap depth : Nat) :
     Nat → Pat → GroundM Pat
   | 0, _ => throw .rounds
@@ -577,5 +785,6 @@ def groundOutcome (ctx : Context) (p : Pat) : GroundOutcome :=
   | .ok (q, _) => .stable q
   | .error .conflict => .conflict
   | .error cut => .exhausted cut
+
 
 end KoreLean.Exec.Context

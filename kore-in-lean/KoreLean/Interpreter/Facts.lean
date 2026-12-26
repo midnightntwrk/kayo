@@ -71,33 +71,41 @@ def buildOverloads (sig : Signature) (rs : Readings) (groups : EquationOrder.Fam
   (sig.axioms.filter fun f => p.retained f && EquationOrder.direct rs groups f).foldl
     (overloadStep sig (selected rs)) {}
 
-private def singletonOverload (f : Formula) : Bool :=
+private def overloadIf (sig : Signature) (q : Priority.Consult) (keep : Formula → Bool)
+    (m : OverloadIndex) (f : Formula) : OverloadIndex :=
   match overloadPairs f with
-  | [_] => true
-  | _ => false
+  | [(small, big)] =>
+    if !keep f then m else
+    let options := (Equation.candidate? q (.ax f)).toList ++ Equation.derived sig q f ++
+      Equation.mirrored sig q f
+    match options.find? fun eqn => eqn.head.name == big && overloadTarget eqn == some small with
+    | some eqn => m.insert big ((small, eqn) :: m.getD big [])
+    | none => m
+  | _ => m
 
-private theorem overloadStep_inert (sig : Signature) (q : Priority.Consult) (m : OverloadIndex)
-    (f : Formula) (h : singletonOverload f = false) : overloadStep sig q m f = m := by
-  unfold overloadStep singletonOverload at *
-  split <;> simp_all
+private theorem overloadIf_eq (sig : Signature) (q : Priority.Consult) (keep : Formula → Bool)
+    (m : OverloadIndex) (f : Formula) :
+    overloadIf sig q keep m f = if keep f then overloadStep sig q m f else m := by
+  unfold overloadIf overloadStep
+  split <;> cases keep f <;> rfl
 
 private def buildOverloadsFast (sig : Signature) (rs : Readings) (groups : EquationOrder.Families) :
     OverloadIndex :=
   let p := CellErratum.plan sig
-  (sig.axioms.filter fun f => singletonOverload f && p.retained f && EquationOrder.direct rs groups f).foldl
-    (overloadStep sig (selected rs)) {}
+  sig.axioms.foldl (overloadIf sig (selected rs) fun f =>
+    p.retained f && EquationOrder.direct rs groups f) {}
 
 @[csimp] theorem buildOverloads_eq_fast : @buildOverloads = @buildOverloadsFast := by
   funext sig rs groups
   unfold buildOverloads buildOverloadsFast
+  dsimp only
   generalize sig.axioms = fs
   generalize ({} : OverloadIndex) = m
   induction fs generalizing m with
   | nil => rfl
   | cons f fs ih =>
-    cases mark : singletonOverload f <;>
-      cases keep : ((CellErratum.plan sig).retained f && EquationOrder.direct rs groups f) <;>
-      simp [Bool.and_assoc, overloadStep_inert, *]
+    rw [List.filter_cons, List.foldl_cons, overloadIf_eq]
+    split <;> simp [ih]
 
 def overloadIndex (sig : Signature) (rs : Readings) : OverloadIndex :=
   buildOverloads sig rs (EquationOrder.families sig)

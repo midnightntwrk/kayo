@@ -59,6 +59,38 @@ def inspect (ctx : Context) (p : Pat) : Option Witness := do
   let xs := alternatives ctx h ps
   xs.findSome? (against ctx p xs)
 
+private def oneOpen (ctx : Context) (p : Pat) : Option Witness :=
+  if ctx.apart p p && ctx.inhabited p then
+    if ctx.atMostOne p then some (.multiple p p) else some (.incompatible p p p)
+  else none
+
+private theorem singleton_eq (ctx : Context) (h : Head) (ps : List Pat) :
+    let p := Pat.app h ps
+    [p].findSome? (against ctx p [p]) = oneOpen ctx p := by
+  cases a : ctx.apart (.app h ps) (.app h ps) <;>
+    cases b : ctx.inhabited (.app h ps) <;> cases c : ctx.atMostOne (.app h ps) <;>
+    simp [against, many, parts, incompatible, disjoint, oneOpen, a, b, c]
+
+private def inspectFast (ctx : Context) (p : Pat) : Option Witness :=
+  if ctx.groundMode && !p.closed && !ctx.apart p p then none else inspect ctx p
+
+@[csimp] theorem inspect_eq_fast : @inspect = @inspectFast := by
+  funext ctx p
+  unfold inspectFast
+  split
+  · next neg =>
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at neg
+      cases p with
+      | app h ps =>
+        have one := singleton_eq ctx h ps
+        simp only [oneOpen, neg.2, Bool.false_and, Bool.false_eq_true, ite_false] at one
+        unfold inspect
+        cases ctx.sig.result? (.app h ps) <;>
+          cases ok : P1.patternOK ctx.sig [] (.app h ps) <;>
+          simp [guard, alternatives, neg.1.1, neg.1.2, one]
+      | _ => rfl
+  · rfl
+
 private def applicationNode (p : Pat) (children : List (List Pat)) : List Pat :=
   match p with
   | .app .. => p :: children.flatten

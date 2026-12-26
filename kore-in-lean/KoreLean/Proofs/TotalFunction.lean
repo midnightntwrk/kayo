@@ -56,7 +56,9 @@ theorem valid : P1.Answerable (request full) := by
   · exact ⟨by change ["M"].Nodup; decide, by change ["S","g"].Nodup; decide,
       by simp [request, ss, Sentence.params, g]⟩
   · simp [request, ss] <;> exact ⟨rfl, rfl⟩
-  · simp [request, ss, P1.Across, P1.declSorts, g] <;> exact sorts
+  · simp [request, ss, P1.Across, P1.declSorts, g,
+      Signature.ofModule, Definition.scope, KModule.imports]
+    simp only [Signature.sortOK, s, KSort.fold, Signature.lookup_sort] <;> rfl
   · simp [request, ss, P1.Across, P1.patterns]
   · simp [request, ss, P1.Across, P1.patterns]
   · simp [request, ss, P1.Across, P1.aliasBodyOK]
@@ -77,7 +79,9 @@ theorem declared : Declared (request full).signature (g full) op := by
 theorem recognized (host : Builtin.Host) :
     (Exec.Context.make (request full) host).functional op.head = full := by
   have found : (Exec.Context.make (request full) host).info.plain[op.head.name]? = some (g full) := by
-    change (Exec.declarationIndex (request full).signature)[op.head.name]? = _
+    have proj (x : Request) (h : Builtin.Host) (n : String) :
+        (Exec.Context.make x h).info.plain[n]? = (Exec.declarationIndex x.signature)[n]? := rfl
+    rw [proj]
     rw [Exec.declarationIndex, decls, List.foldl_cons, List.foldl_nil, Std.HashMap.getElem?_insert]
     rfl
   have none : (Exec.Context.make (request full) host).info.functions = .ofList [] := by
@@ -146,7 +150,7 @@ theorem realizes : ∃ w : Frame, w.Realizes standard (request full) ∧ w.M = m
   obtain ⟨c, allowed⟩ := Registry.admits
   have none : (request full).signature.rules = [] := by rw [Signature.rules, noAxioms] <;> rfl
   refine ⟨⟨standard, (request full).signature, c, model full, fun _ => 50⟩,
-    ⟨rfl, rfl, fun _ _ h => by contradiction, allowed, ?_, ?_, fun _ _ _ h => False.elim h⟩, rfl⟩
+    ⟨rfl, rfl, fun _ _ h => False.elim (List.not_mem_nil h), allowed, ?_, ?_, fun _ _ _ h => False.elim h⟩, rfl⟩
   · change ModelsText standard (request full).signature c (fun _ => 50) (model full)
     exact {
       sorted := ⟨fun _ _ => ⟨(), trivial⟩, fun _ _ _ _ _ _ _ _ _ => trivial,
@@ -155,7 +159,7 @@ theorem realizes : ∃ w : Frame, w.Realizes standard (request full) ∧ w.M = m
       sentences := by
         intro _ mem
         rw [noAxioms] at mem
-        contradiction
+        exact False.elim (List.not_mem_nil mem)
       aliases := fun d l r mem => False.elim (unopposed_no_alias (clear full) d l r mem)
       injections := Builtin.injections_of_clear (clear full) _
       units := Units.of_clear (clear full)
@@ -165,7 +169,7 @@ theorem realizes : ∃ w : Frame, w.Realizes standard (request full) ∧ w.M = m
   · intro _ rule _ _ _ _ matched
     have mem : rule ∈ (request full).signature.rules := matched.1
     rw [none] at mem
-    contradiction
+    exact False.elim (List.not_mem_nil mem)
 
 theorem corrected :
     P3 standard (request true) ∧

@@ -1,5 +1,6 @@
 import KayoPrelude.Collections
 import KayoPrelude.Float
+import KayoPrelude.Fuel
 import KayoPrelude.Machine
 
 namespace KayoSpec.Tests
@@ -13,6 +14,36 @@ example (x : KayoRes Nat) : (do let a ← x; pure a) = x := by simp
 example (x : KayoErr String Nat) : (do let a ← x; pure a) = x := by simp
 example : kayoFinishOpt (kayoUnwrapOpt none) = .ok (none : Option Nat) := rfl
 example : kayoFinishErr (kayoUnwrapErr (.error 1)) = .ok (.error 1 : Except Nat Bool) := rfl
+
+example (xs : List Nat) (f : Nat → KayoRes (Option String)) :
+    kayoFilterMapGather xs f = xs.filterMapM f := kayoFilterMapGather_eq xs f
+
+#guard kayoFilterMapGather [] (fun x : Nat => KayoRes.ok (some x)) == .ok []
+#guard kayoFilterMapGather [1, 2, 3] (fun _ => KayoRes.ok (none : Option Nat)) == .ok []
+#guard kayoFilterMapGather [1, 2, 3] (fun x => KayoRes.ok (some (x + 1))) == .ok [2, 3, 4]
+#guard kayoFilterMapGather [1, 2, 3, 1] (fun x =>
+  KayoRes.ok (if x == 2 then none else some x)) == .ok [1, 3, 1]
+#guard kayoFilterMapGather [1, 2, 3] (fun x =>
+  if x == 1 then KayoRes.ok (some x) else .refused (toString x)) == .refused "2"
+#guard kayoFilterMapGather [1, 2] (fun x =>
+  if x == 1 then KayoOpt.propNone else .refused "late") == (KayoOpt.propNone : KayoOpt (List Nat))
+#guard kayoFilterMapGather [1, 2] (fun x =>
+  KayoErr.propErr x) == (KayoErr.propErr 1 : KayoErr Nat (List Nat))
+#guard (kayoFilterMapGather [1, 2, 3] (fun x => do
+  return some (← KayoProg.request x)) : KayoProg Nat Nat Unit (List Nat)).eval
+    (fun x => .ok (x + 1)) matches .ok (.ok [2, 3, 4])
+#guard (kayoFilterMapGather [1, 2] (fun x => do
+  return some (← KayoProg.request x)) : KayoProg Nat Nat Unit (List Nat)).eval
+    (fun x => if x == 1 then .timeout else .refused "late") matches .timeout
+
+example (xs : List String) : KayoSet.allUniqueStrings xs = KayoSet.uniqueGo ∅ xs :=
+  congrFun KayoSet.allUniqueStrings_eq_fast xs
+
+#guard KayoSet.allUniqueStrings []
+#guard KayoSet.allUniqueStrings ["β", "", "a", "A", "界"]
+#guard !KayoSet.allUniqueStrings ["β", "", "a", "β"]
+#guard !KayoSet.allUniqueStrings ["", ""]
+#guard KayoSet.allUniqueStrings ((List.range 512).map toString)
 
 example : FuelMono (runFuel (fun _ n => Outcome.ok (n + 1 : Nat))) :=
   runFuel_mono_of_step_mono _ (fun _ _ _ _ _ => rfl)
@@ -161,6 +192,10 @@ example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
 
 #guard kayoTemporalScanEndpoints [1, 2, 3] (fun a b =>
   if a == 2 then .ok (some b) else .ok none) == .ok (some 3)
+#guard kayoTemporalScanEndpoints [1, 2, 3] (fun a b =>
+  if b == 3 then .ok (some a) else .ok none) == .ok (some 1)
+#guard kayoTemporalScanEndpoints [1, 2, 3] (fun a b =>
+  if b == 2 then .refused "first" else .ok (some a)) == .refused "first"
 #guard kayoTemporalScanEndpoints [1, 2, 3] (fun _ _ => .refused "halt") ==
   (.refused "halt" : KayoRes (Option Nat))
 
