@@ -12,22 +12,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Args, ValueEnum};
-use kayo_cas_core::{ContentDigest, store::CasStore};
+use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest, store::CasStore};
 use kayo_dsl::lang::core_eval::{
-    NormativeLimits, PreparedProgram, StepTraceEntry, TraceEnd,
+    MachineTraceRecorder, NormativeLimits, StepTraceEntry, TraceAction, TraceEnd,
 };
-use kayo_dsl::lang::core_ir::{CoreMachine, CoreProgram, TypeExpr};
+use kayo_dsl::lang::core_ir::{CoreMachine, CoreProgram, TypeExpr, VariantKind};
 use kayo_dsl::lang::elaborate_project_or_path;
-use kayo_dsl::lang::project::{WasmHooks, load_project};
+use kayo_dsl::lang::project::{WasmHooks, check_hook_replay, load_project};
 use kayo_dsl::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
+use kayo_hooks::tape::HookCassette;
 use kayo_lang_verify::lang::itf_export::export_trace_to_itf_json;
 use kayo_lang_verify::lang::itf_replay::{
-    REPLAY_SCHEMA_V1, ReplayError, ReplaySpecSnapshot, decode_itf_value, decode_itf_variant,
-    elaborate_from_snapshot, machine_exec_digest, replay_itf_trace,
+    REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayError, ReplaySpecSnapshot,
+    decode_itf_value, decode_itf_variant, elaborate_from_snapshot, machine_exec_digest,
+    replay_itf_trace,
 };
 use kayo_lang_verify::lang::kayotrc::{
-    KAYOTRC_MAGIC, KayotrcIncarnation, KayotrcReader, KayotrcWriteInput, WireBigInt, WireVal,
-    pin_trace_in_cas, seek_session_with_hooks_at, write_kayotrc_bytes,
+    KAYOTRC_MAGIC, KayotrcIncarnation, KayotrcReader, KayotrcWriteInput, WireBigInt, WireTraceEnd,
+    WireVal, build_replaying_hooks_at, pin_trace_in_cas, write_kayotrc_bytes,
 };
 use kayo_lang_verify::lang::slicing::{
     ThinSliceOptions, WhyNotRuleVerdict, thin_slice, why_not_rule, why_value,
@@ -587,6 +589,181 @@ fn run_replay(args: &TraceArgs, json_output: bool) -> Result<(bool, String), Cli
     }
 }
 
+struct KtrcFailureCtx<'a> {
+    args: &'a TraceArgs,
+    spec_path: &'a Path,
+    machine: Option<&'a str>,
+    machine_digest: Option<&'a str>,
+    total_steps: usize,
+    json_output: bool,
+}
+
+fn render_ktrc_replay_failure(
+    ctx: &KtrcFailureCtx<'_>,
+    error_kind: &str,
+    error: String,
+) -> Result<(bool, String), CliError> {
+    if ctx.json_output {
+        let report = TraceReplayReport {
+            verified: false,
+            file: ctx.args.file.display().to_string(),
+            spec: ctx.spec_path.display().to_string(),
+            machine: ctx.machine.map(str::to_owned),
+            machine_digest: ctx.machine_digest.map(str::to_owned),
+            total_steps: Some(ctx.total_steps),
+            end: None,
+            kayo: None,
+            step: None,
+            error_kind: Some(error_kind.to_owned()),
+            error: Some(error),
+        };
+        return Ok((false, render_json(&report)?));
+    }
+    Ok((false, format!("replay failed ({error_kind}): {error}\n")))
+}
+
+fn prepare_core_for_ktrc_init_state<'a>(
+    core: &'a CoreProgram,
+    machine_name: &str,
+    init_state: Option<&str>,
+) -> Result<std::borrow::Cow<'a, CoreProgram>, CliError> {
+    let Some(state_name) = init_state else {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    };
+    let machine = core
+        .machines
+        .iter()
+        .find(|m| m.name == machine_name)
+        .ok_or_else(|| CliError::InvalidArgument(format!("unknown machine `{machine_name}`")))?;
+    let idx = machine
+        .states
+        .iter()
+        .position(|v| v.name == state_name)
+        .ok_or_else(|| {
+            CliError::InvalidArgument(format!(
+                "ktrc init_state `{state_name}` not found on machine `{machine_name}`"
+            ))
+        })?;
+    if !matches!(machine.states[idx].kind, VariantKind::Unit) {
+        return Err(CliError::InvalidArgument(format!(
+            "ktrc init_state `{state_name}` on `{machine_name}` must be a unit variant"
+        )));
+    }
+    if idx == 0 {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    }
+    let target = machine_name.to_owned();
+    let resealed = core.try_reseal(|d| {
+        for m in d.machines.iter_mut().filter(|m| m.name == target) {
+            m.states.swap(0, idx);
+        }
+    })?;
+    Ok(std::borrow::Cow::Owned(resealed))
+}
+
+fn load_ktrc_hook_cassettes(
+    cas_dir: Option<&Path>,
+    hook_tape_digests: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, HookCassette>, CliError> {
+    if hook_tape_digests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let dir = resolve_cas_dir(cas_dir)?;
+    let store = CasStore::open(&dir)?;
+    let mut out = BTreeMap::new();
+    for (hook, hex) in hook_tape_digests {
+        let digest = kayo_cas_core::store::parse_digest_hex(hex).map_err(|e| {
+            CliError::InvalidArgument(format!(
+                "invalid CAS HookTape digest `{hex}` for hook `{hook}`: {e}"
+            ))
+        })?;
+        let Some((kind, payload)) = store.get_blob(&digest)? else {
+            return Err(CliError::InvalidArgument(format!(
+                "missing CAS HookTape blob {digest} for hook `{hook}` in {}",
+                dir.display()
+            )));
+        };
+        if kind != ArtifactKind::HookTape {
+            return Err(CliError::InvalidArgument(format!(
+                "CAS blob {digest} for hook `{hook}` has kind {kind:?}, expected HookTape"
+            )));
+        }
+        let cassette = HookCassette::decode(&payload).map_err(|e| {
+            CliError::InvalidArgument(format!("failed to decode HookTape `{hook}`: {e}"))
+        })?;
+        out.insert(hook.clone(), cassette);
+    }
+    Ok(out)
+}
+
+fn verify_ktrc_replayed_steps(
+    reader: &mut KayotrcReader,
+    replayed: &MachineTraceRecorder,
+    expected_steps: u64,
+    expected_end: &WireTraceEnd,
+) -> Result<Option<(&'static str, String)>, CliError> {
+    let replayed_steps = replayed.steps();
+    if replayed_steps.len() as u64 != expected_steps {
+        return Ok(Some((
+            "step-count-mismatch",
+            format!(
+                "replayed {} step(s), but ktrc trace recorded {expected_steps} step(s)",
+                replayed_steps.len(),
+            ),
+        )));
+    }
+
+    for (idx, rep) in replayed_steps.iter().enumerate() {
+        let rec = reader
+            .read_step(idx as u64)
+            .map_err(|e| CliError::InvalidArgument(format!("ktrc read step {idx}: {e}")))?;
+        let mut recorded_tapes = BTreeMap::new();
+        for (k, wv) in rec.tapes {
+            let val = wv.into_val().map_err(|e| {
+                CliError::InvalidArgument(format!("ktrc step {idx} tape `{k}` decode: {e}"))
+            })?;
+            recorded_tapes.insert(k, val);
+        }
+        let recorded_state = rec.state.into_val().map_err(|e| {
+            CliError::InvalidArgument(format!("ktrc step {idx} state decode: {e}"))
+        })?;
+        let (replayed_tapes, replayed_state) = match &rep.state_after {
+            Val::Step(sv) => (&sv.tapes, &sv.state),
+            other => {
+                return Ok(Some((
+                    "state-divergence",
+                    format!("step {idx}: unexpected non-Step replayed value {other:?}"),
+                )));
+            }
+        };
+        if rec.rule_name != rep.rule_name
+            || &recorded_tapes != replayed_tapes
+            || &recorded_state != replayed_state
+        {
+            return Ok(Some((
+                "state-divergence",
+                format!(
+                    "divergence at step {idx}: recorded rule `{}` vs replayed `{}` (tapes_match={}, state_match={})",
+                    rec.rule_name,
+                    rep.rule_name,
+                    &recorded_tapes == replayed_tapes,
+                    &recorded_state == replayed_state
+                ),
+            )));
+        }
+    }
+
+    let replayed_end = WireTraceEnd::from(replayed.end());
+    if &replayed_end != expected_end {
+        return Ok(Some((
+            "end-mismatch",
+            format!("terminal end mismatch: recorded {expected_end:?}, replayed {replayed_end:?}"),
+        )));
+    }
+
+    Ok(None)
+}
+
 fn run_ktrc_replay(
     args: &TraceArgs,
     spec_path: &Path,
@@ -594,43 +771,31 @@ fn run_ktrc_replay(
     wasm_hooks: &WasmHooks,
     json_output: bool,
 ) -> Result<(bool, String), CliError> {
-    let mut reader =
-        KayotrcReader::open(&args.file).map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+    let mut reader = Box::new(
+        KayotrcReader::open(&args.file).map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+    );
     let header = reader.header().clone();
+    let total_steps_usize = usize::try_from(header.total_steps).unwrap_or(usize::MAX);
     let current_digest = machine_exec_digest(core, &header.machine)?;
+    let fail_ctx = KtrcFailureCtx {
+        args,
+        spec_path,
+        machine: Some(&header.machine),
+        machine_digest: Some(&current_digest),
+        total_steps: total_steps_usize,
+        json_output,
+    };
     if current_digest != header.spec_digest {
-        let report = TraceReplayReport {
-            verified: false,
-            file: args.file.display().to_string(),
-            spec: spec_path.display().to_string(),
-            machine: Some(header.machine),
-            machine_digest: Some(current_digest),
-            total_steps: Some(usize::try_from(header.total_steps).unwrap_or(usize::MAX)),
-            end: None,
-            kayo: None,
-            step: None,
-            error_kind: Some("stale-digest".to_owned()),
-            error: Some(format!(
-                "machine digest mismatch: recorded {}, current {}",
-                header.spec_digest,
-                machine_exec_digest(core, &reader.header().machine).unwrap_or_default()
-            )),
-        };
-        if json_output {
-            return Ok((false, render_json(&report)?));
-        }
-        return Ok((
-            false,
+        return render_ktrc_replay_failure(
+            &fail_ctx,
+            "stale-digest",
             format!(
-                "replay failed (stale-digest): {}\n",
-                report.error.unwrap_or_default()
+                "machine digest mismatch: recorded {}, current {current_digest}",
+                header.spec_digest
             ),
-        ));
+        );
     }
 
-    let target_step = args
-        .at
-        .map_or_else(|| header.total_steps.saturating_sub(1), |n| n as u64);
     let mut init_tapes = BTreeMap::new();
     for (k, wv) in header.init_tapes {
         init_tapes.insert(
@@ -642,25 +807,54 @@ fn run_ktrc_replay(
     let actions = reader
         .read_all_actions()
         .map_err(|e| CliError::InvalidArgument(format!("ktrc action decode: {e}")))?;
+    if header.total_steps > 1 && actions.is_empty() {
+        return render_ktrc_replay_failure(
+            &fail_ctx,
+            "empty-actions",
+            format!(
+                "ktrc trace records {} step(s) but contains zero replay actions",
+                header.total_steps
+            ),
+        );
+    }
+
     let limits = NormativeLimits::try_from(header.limits)
         .map_err(|e| CliError::InvalidArgument(format!("ktrc limits decode: {e}")))?;
-    let prepared = PreparedProgram::new(core);
-    let mut cache = kayo_lang_verify::lang::kayotrc::CheckpointCache::default();
-    let (_session, _hooks) = seek_session_with_hooks_at(
-        &prepared,
+    let cassettes = load_ktrc_hook_cassettes(args.cache_dir.as_deref(), &header.hook_tape_digests)?;
+    let effective_hooks = if cassettes.is_empty() {
+        wasm_hooks.clone()
+    } else {
+        build_replaying_hooks_at(wasm_hooks, &cassettes, &BTreeMap::new())
+            .map_err(|e| CliError::InvalidArgument(format!("ktrc hook replay setup: {e}")))?
+    };
+    let effective_core =
+        prepare_core_for_ktrc_init_state(core, &header.machine, header.init_state.as_deref())?;
+    let trace_actions: Vec<TraceAction<'_>> =
+        actions.iter().map(ReplayAction::to_trace_action).collect();
+    let replayed = MachineTraceRecorder::record(
+        &effective_core,
         &header.machine,
-        &init_tapes,
-        &actions,
-        wasm_hooks,
-        &BTreeMap::new(),
+        init_tapes,
+        &trace_actions,
+        &effective_hooks,
         limits,
-        &mut cache,
-        target_step,
-    )
-    .map_err(|e| CliError::InvalidArgument(format!("ktrc replay failed: {e}")))?;
+    );
 
-    let mut engine = TraceEngine::open(&args.file)
-        .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+    if !cassettes.is_empty()
+        && let Err(err) = check_hook_replay(&effective_hooks)
+    {
+        return render_ktrc_replay_failure(&fail_ctx, "hook-replay-mismatch", err.to_string());
+    }
+
+    if let Some((kind, detail)) =
+        verify_ktrc_replayed_steps(&mut reader, &replayed, header.total_steps, &header.end)?
+    {
+        return render_ktrc_replay_failure(&fail_ctx, kind, detail);
+    }
+
+    let mut engine = Box::new(
+        TraceEngine::open(&args.file).map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+    );
     let step = match args.at {
         Some(n) => {
             let norm = engine
@@ -676,7 +870,7 @@ fn run_ktrc_replay(
         spec: spec_path.display().to_string(),
         machine: Some(header.machine),
         machine_digest: Some(current_digest),
-        total_steps: Some(usize::try_from(header.total_steps).unwrap_or(usize::MAX)),
+        total_steps: Some(total_steps_usize),
         end: Some(engine.end_summary()),
         kayo: Some(json!({ "format": "ktrc", "schema": header.schema })),
         step,
@@ -1022,8 +1216,9 @@ fn extract_guide_actions_from_file(
         .map(|r| r.name.as_str())
         .collect();
     let mut actions = Vec::new();
-    let start = if fork_at + 1 < guide.total_steps() {
-        fork_at + 1
+    let next_step = fork_at.saturating_add(1);
+    let start = if next_step < guide.total_steps() {
+        next_step
     } else {
         1
     };
@@ -1053,6 +1248,12 @@ fn run_fork(
 ) -> Result<(bool, String), CliError> {
     let mut engine = TraceEngine::open(&args.file)
         .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+    if fork_at >= engine.total_steps() {
+        return Err(CliError::InvalidArgument(format!(
+            "fork step {fork_at} out of range (trace has {} state(s))",
+            engine.total_steps()
+        )));
+    }
     let (core, wasm_hooks) = load_optional_core_for_engine(args, &engine)?.ok_or_else(|| {
         CliError::InvalidArgument(
             "`--fork-at` requires `--spec <path>` (or a trace with a pinned CAS spec snapshot)"
@@ -1388,6 +1589,182 @@ fn generic_itf_to_val(v: &Value) -> Val {
     }
 }
 
+struct ExtractedItfReplayMeta {
+    init_state: Option<String>,
+    limits: NormativeLimits,
+    actions: Vec<ReplayAction>,
+    hook_tape_digests: BTreeMap<String, String>,
+    hook_tape_refs: Vec<ContentDigest>,
+}
+
+fn decode_itf_replay_actions_for_pin(
+    raw_actions: &[Value],
+    core: Option<&CoreProgram>,
+    machine: Option<&CoreMachine>,
+) -> Vec<ReplayAction> {
+    let mut actions = Vec::with_capacity(raw_actions.len());
+    for item in raw_actions {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = match obj.get("kind").and_then(Value::as_str) {
+            Some(k) => k,
+            None if obj.contains_key("rule") => "invoke",
+            None => continue,
+        };
+        match kind {
+            "resume" => match obj.get("max_steps").and_then(Value::as_u64) {
+                None => actions.push(ReplayAction::Resume),
+                Some(max_steps) => actions.push(ReplayAction::ResumeSteps { max_steps }),
+            },
+            "invoke" => {
+                let Some(rule_name) = obj.get("rule").and_then(Value::as_str) else {
+                    continue;
+                };
+                let raw_args = obj
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let param_tys: Vec<&TypeExpr> = machine
+                    .and_then(|m| {
+                        m.rules.iter().find(|r| {
+                            r.name == rule_name && (r.has_input_parens || r.input.is_some())
+                        })
+                    })
+                    .map(|r| {
+                        r.input
+                            .iter()
+                            .chain(&r.extra_inputs)
+                            .map(|(_, ty)| ty)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut decoded_args = Vec::with_capacity(raw_args.len());
+                for (idx, raw) in raw_args.iter().enumerate() {
+                    let val = match (core, param_tys.get(idx)) {
+                        (Some(c), Some(ty)) => {
+                            decode_itf_value(c, ty, raw).unwrap_or_else(|_| generic_itf_to_val(raw))
+                        }
+                        _ => generic_itf_to_val(raw),
+                    };
+                    decoded_args.push(val);
+                }
+                actions.push(ReplayAction::Invoke {
+                    rule: rule_name.to_owned(),
+                    args: decoded_args,
+                });
+            }
+            _ => {}
+        }
+    }
+    actions
+}
+
+fn extract_itf_replay_meta_for_pin(
+    file: &Path,
+    store: &CasStore,
+    core: Option<&CoreProgram>,
+    machine: Option<&CoreMachine>,
+) -> ExtractedItfReplayMeta {
+    let default = ExtractedItfReplayMeta {
+        init_state: None,
+        limits: NormativeLimits::DEFAULT,
+        actions: Vec::new(),
+        hook_tape_digests: BTreeMap::new(),
+        hook_tape_refs: Vec::new(),
+    };
+    let Ok(meta) = std::fs::metadata(file) else {
+        return default;
+    };
+    if meta.len() >= LARGE_ITF_THRESHOLD_BYTES {
+        return default;
+    }
+    let Ok(text) = read_bounded_utf8(file) else {
+        return default;
+    };
+    let Ok(itf) = serde_json::from_str::<Value>(&text) else {
+        return default;
+    };
+    let Some(replay) = itf["#meta"]["kayo"]["replay"].as_object() else {
+        return default;
+    };
+
+    let init_state = replay
+        .get("init_state")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    let limits = replay
+        .get("limits")
+        .and_then(Value::as_object)
+        .map_or(NormativeLimits::DEFAULT, |lim| NormativeLimits {
+            machine_steps: lim
+                .get("machine_steps")
+                .and_then(Value::as_u64)
+                .unwrap_or(NormativeLimits::DEFAULT_MACHINE_STEPS),
+            call_depth: lim
+                .get("call_depth")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(NormativeLimits::DEFAULT_CALL_DEPTH),
+            call_fuel: lim
+                .get("call_fuel")
+                .and_then(Value::as_u64)
+                .unwrap_or(NormativeLimits::DEFAULT_CALL_FUEL),
+        });
+
+    let actions = replay
+        .get("actions")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |raw| {
+            decode_itf_replay_actions_for_pin(raw, core, machine)
+        });
+
+    let mut hook_tape_digests = BTreeMap::new();
+    let mut hook_tape_refs = Vec::new();
+    if let Some(cassettes_obj) = replay.get("hooks_cassette").and_then(Value::as_object) {
+        for (hook, val) in cassettes_obj {
+            if let Some(hex_str) = val.as_str()
+                && let Some(bytes) = decode_hex_bytes_opt(hex_str)
+                && let Ok(cassette) = HookCassette::decode(&bytes)
+            {
+                let encoded = cassette.encode();
+                if let Ok(digest) = store.put_blob_durable_with_refs(
+                    ArtifactKind::HookTape,
+                    CAS_BLOB_SCHEMA_VERSION,
+                    &[],
+                    &encoded,
+                ) {
+                    hook_tape_digests.insert(hook.clone(), digest.to_string());
+                    hook_tape_refs.push(digest);
+                }
+            }
+        }
+    }
+
+    ExtractedItfReplayMeta {
+        init_state,
+        limits,
+        actions,
+        hook_tape_digests,
+        hook_tape_refs,
+    }
+}
+
+fn decode_hex_bytes_opt(hex: &str) -> Option<Vec<u8>> {
+    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let s = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "linearly converts normalized TraceEngine steps and metadata into a KayotrcWriteInput archive"
@@ -1397,6 +1774,7 @@ fn convert_engine_to_ktrc_bytes(
     core: Option<&CoreProgram>,
     machine: Option<&CoreMachine>,
     spec_snapshot_digest: Option<String>,
+    replay_meta: ExtractedItfReplayMeta,
 ) -> Result<Vec<u8>, CliError> {
     let machine_name = machine
         .map(|m| m.name.clone())
@@ -1503,16 +1881,26 @@ fn convert_engine_to_ktrc_bytes(
         _ => TraceEnd::Ok,
     };
 
+    let schema = if replay_meta
+        .actions
+        .iter()
+        .any(|a| matches!(a, ReplayAction::ResumeSteps { .. }))
+    {
+        REPLAY_SCHEMA_V2.to_owned()
+    } else {
+        REPLAY_SCHEMA_V1.to_owned()
+    };
+
     let input = KayotrcWriteInput {
         machine: machine_name,
         spec_digest,
-        schema: REPLAY_SCHEMA_V1.to_owned(),
+        schema,
         spec_snapshot_digest,
-        hook_tape_digests: BTreeMap::new(),
+        hook_tape_digests: replay_meta.hook_tape_digests,
         init_tapes,
-        init_state: None,
-        limits: NormativeLimits::DEFAULT,
-        actions: Vec::new(),
+        init_state: replay_meta.init_state,
+        limits: replay_meta.limits,
+        actions: replay_meta.actions,
         steps,
         step_incarnations,
         incarnations,
@@ -1529,10 +1917,11 @@ fn run_pin(
 ) -> Result<(bool, String), CliError> {
     let cas_dir = resolve_cas_dir(args.cache_dir.as_deref())?;
     let store = CasStore::open(&cas_dir)?;
-    let mut engine = TraceEngine::open(&args.file)
-        .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+    let mut engine = Box::new(
+        TraceEngine::open(&args.file).map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+    );
 
-    let mut refs: Vec<ContentDigest> = Vec::new();
+    let mut ref_set: BTreeSet<ContentDigest> = BTreeSet::new();
     let mut spec_snapshot_digest: Option<String> = None;
     let loaded_spec = if let Some(spec_path) = args.spec.as_deref() {
         let (core, _) = load_spec_with_hooks(spec_path)?;
@@ -1543,15 +1932,15 @@ fn run_pin(
         let digest = snap
             .store_in_cas(&store)
             .map_err(|e| CliError::InvalidArgument(format!("CAS snapshot store failed: {e}")))?;
-        refs.push(digest);
+        ref_set.insert(digest);
         spec_snapshot_digest = Some(digest.to_string());
-        Some((core, machine_name))
+        Some((Box::new(core), machine_name))
     } else {
         if let Some(existing_snap) = engine.spec_snapshot_digest()
             && let Ok(digest) = kayo_cas_core::store::parse_digest_hex(&existing_snap)
             && store.get_blob(&digest)?.is_some()
         {
-            refs.push(digest);
+            ref_set.insert(digest);
             spec_snapshot_digest = Some(existing_snap);
         }
         None
@@ -1559,20 +1948,37 @@ fn run_pin(
 
     let already_ktrc = is_ktrc_file(&args.file)?;
     let ktrc_bytes = if already_ktrc {
+        let reader = Box::new(
+            KayotrcReader::open(&args.file)
+                .map_err(|e| CliError::InvalidArgument(e.to_string()))?,
+        );
+        for (hook, hex) in &reader.header().hook_tape_digests {
+            let digest = kayo_cas_core::store::parse_digest_hex(hex).map_err(|e| {
+                CliError::InvalidArgument(format!(
+                    "invalid HookTape digest `{hex}` for hook `{hook}` in ktrc header: {e}"
+                ))
+            })?;
+            ref_set.insert(digest);
+        }
         std::fs::read(&args.file)?
     } else {
-        let core_ref = loaded_spec.as_ref().map(|(c, _)| c);
+        let core_ref = loaded_spec.as_ref().map(|(c, _)| c.as_ref());
         let machine_ref = loaded_spec
             .as_ref()
             .and_then(|(c, mname)| c.machines.iter().find(|m| m.name == *mname));
+        let replay_meta =
+            extract_itf_replay_meta_for_pin(&args.file, &store, core_ref, machine_ref);
+        ref_set.extend(replay_meta.hook_tape_refs.iter().copied());
         convert_engine_to_ktrc_bytes(
             &mut engine,
             core_ref,
             machine_ref,
             spec_snapshot_digest.clone(),
+            replay_meta,
         )?
     };
 
+    let refs: Vec<ContentDigest> = ref_set.into_iter().collect();
     let (trace_digest, pinned_blobs) = pin_trace_in_cas(&store, root_name, &ktrc_bytes, &refs)
         .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
 
@@ -2102,7 +2508,170 @@ mod tests {
         let ktrc_bytes = load_trace_from_cas(&store, &digest)
             .expect("load from cas")
             .expect("trace blob exists");
-        let reloaded = TraceEngine::from_ktrc_bytes(ktrc_bytes).expect("valid pinned ktrc");
+        let reloaded = TraceEngine::from_ktrc_bytes(ktrc_bytes.clone()).expect("valid pinned ktrc");
         assert_eq!(reloaded.total_steps(), 3);
+
+        // [M1] Verify pinned .ktrc converted from .itf.json preserved ReplayActions & replays cleanly!
+        let extracted_ktrc = dir.path().join("extracted_bank.ktrc");
+        std::fs::write(&extracted_ktrc, &ktrc_bytes).expect("write extracted ktrc");
+        let (rep_ok, rep_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            extracted_ktrc.to_str().expect("extracted"),
+            "--replay",
+            "--spec",
+            spec_s,
+            "--json",
+        ]);
+        assert!(rep_ok, "pinned .itf.json -> .ktrc must remain replayable: {rep_json}");
+        let rep_val: Value = serde_json::from_str(&rep_json).expect("replay json");
+        assert_eq!(rep_val["verified"], true);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "regression tests for H4 (ktrc replay tampering/empty-actions), H5 (fork-at u64::MAX), and M1 (hook_tape_digests GC pinning)"
+    )]
+    fn trace_cli_hardening_ktrc_replay_verification_fork_overflow_and_pin_hook_refs() {
+        let (dir, spec_dir, itf_path, _ktrc_path) = write_fixture_dir(SPEC);
+        let core = elaborate_spec(SPEC).expect("elaborate");
+        let init_tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, 1))]);
+        let actions = vec![
+            ReplayAction::invoke("add", vec![Val::Int(IntWidth::U8, 2)]),
+            ReplayAction::Resume,
+        ];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let trace = MachineTraceRecorder::record(
+            &core,
+            "Counter",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Counter",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+
+        // [H4a] Tampered .ktrc state must fail --replay with state-divergence (even with --at 0!).
+        let mut tampered_input = KayotrcWriteInput::from_recorder_and_meta(&trace, &meta);
+        if let Val::Step(sv) = &mut tampered_input.steps[1].state_after {
+            let mut mutated = (**sv).clone();
+            mutated
+                .tapes
+                .insert("x".to_owned(), Val::Int(IntWidth::U8, 99));
+            tampered_input.steps[1].state_after = Val::Step(Arc::new(mutated));
+        }
+        let tampered_path = dir.path().join("tampered.ktrc");
+        write_kayotrc_file(&tampered_path, &tampered_input).expect("write tampered ktrc");
+        let (ok_tampered, tampered_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            tampered_path.to_str().expect("tampered"),
+            "--replay",
+            "--spec",
+            spec_dir.to_str().expect("spec"),
+            "--at",
+            "0",
+            "--json",
+        ]);
+        assert!(!ok_tampered, "tampered ktrc must fail replay: {tampered_json}");
+        let tv: Value = serde_json::from_str(&tampered_json).expect("tampered json");
+        assert_eq!(tv["verified"], false);
+        assert_eq!(tv["error_kind"], "state-divergence");
+
+        // [H4b] Empty-actions .ktrc with total_steps > 1 must fail --replay with empty-actions.
+        let mut empty_actions_input = KayotrcWriteInput::from_recorder_and_meta(&trace, &meta);
+        empty_actions_input.actions.clear();
+        let empty_act_path = dir.path().join("empty_actions.ktrc");
+        write_kayotrc_file(&empty_act_path, &empty_actions_input).expect("write empty actions");
+        let (ok_empty, empty_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            empty_act_path.to_str().expect("empty"),
+            "--replay",
+            "--spec",
+            spec_dir.to_str().expect("spec"),
+            "--json",
+        ]);
+        assert!(!ok_empty, "empty-actions ktrc must fail replay: {empty_json}");
+        let ev: Value = serde_json::from_str(&empty_json).expect("empty json");
+        assert_eq!(ev["verified"], false);
+        assert_eq!(ev["error_kind"], "empty-actions");
+
+        // [H5] --fork-at u64::MAX --guided-by must return InvalidArgument without overflow panic.
+        let max_u64 = u64::MAX.to_string();
+        let cli_overflow = Cli::try_parse_from([
+            "kayo",
+            "trace",
+            itf_path.to_str().expect("itf"),
+            "--fork-at",
+            &max_u64,
+            "--spec",
+            spec_dir.to_str().expect("spec"),
+            "--guided-by",
+            itf_path.to_str().expect("guide"),
+            "--json",
+        ])
+        .expect("parse overflow cli");
+        let Command::Trace(overflow_args) = cli_overflow.command else {
+            panic!("expected Command::Trace");
+        };
+        let overflow_err = run(&overflow_args, true).expect_err("must reject u64::MAX fork_at");
+        assert!(
+            matches!(overflow_err, CliError::InvalidArgument(_)),
+            "{overflow_err:?}"
+        );
+
+        // [M1] Pinning a .ktrc with hook_tape_digests pins those HookTape blobs so GC keeps them!
+        let cas_dir = dir.path().join("cas_hooks");
+        let store = CasStore::open(&cas_dir).expect("open cas");
+        let hook_cassette = HookCassette { calls: Vec::new() };
+        let hook_bytes = hook_cassette.encode();
+        let hook_digest = store
+            .put_blob_durable_with_refs(
+                ArtifactKind::HookTape,
+                CAS_BLOB_SCHEMA_VERSION,
+                &[],
+                &hook_bytes,
+            )
+            .expect("store hook tape");
+        let mut with_hook = KayotrcWriteInput::from_recorder_and_meta(&trace, &meta);
+        with_hook
+            .hook_tape_digests
+            .insert("Sensor".to_owned(), hook_digest.to_string());
+        let hook_ktrc = dir.path().join("with_hook.ktrc");
+        write_kayotrc_file(&hook_ktrc, &with_hook).expect("write hook ktrc");
+
+        let (ok_pin, pin_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            hook_ktrc.to_str().expect("hook ktrc"),
+            "--pin",
+            "hook-trace-root",
+            "--cache-dir",
+            cas_dir.to_str().expect("cas"),
+            "--json",
+        ]);
+        assert!(ok_pin, "{pin_json}");
+        let pv: Value = serde_json::from_str(&pin_json).expect("pin json");
+        assert_eq!(pv["pinned_blobs"], 2, "must pin both trace + HookTape: {pv}");
+
+        let gc = store.gc(&[]).expect("gc keeps trace + HookTape");
+        assert_eq!(gc.kept_entries, 2);
+        assert_eq!(gc.swept_entries, 0);
+        assert!(
+            store.get_blob(&hook_digest).expect("get hook").is_some(),
+            "HookTape blob must survive GC via pinned trace ref"
+        );
     }
 }

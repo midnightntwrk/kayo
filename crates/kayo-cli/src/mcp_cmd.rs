@@ -24,7 +24,7 @@ use kayo_lang_verify::lang::tool_provider::{
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
 use kayo_lang_verify::lang::trace_engine::{
     BisectMode, LARGE_ITF_THRESHOLD_BYTES, ProbeAction, ReplayProbeOptions, SummaryMode,
-    TraceEngine, TracePredicate, WatchDirection, render_bounded_json, truncate_json_strings,
+    TraceEngine, TracePredicate, WatchDirection, truncate_json_strings, truncate_utf8_bytes,
 };
 use serde_json::{Map as JsonMap, Value, json};
 
@@ -81,6 +81,10 @@ const MAX_TRACE_MAX_BYTES: usize = 262_144;
 const DEFAULT_MCP_PROBE_STEPS: u64 = 256;
 /// Hard upper bound on counterfactual steps for `kayo_trace_replay_probe`.
 const MAX_MCP_PROBE_STEPS: u64 = 2_048;
+/// Hard upper bound on explicit `actions` items accepted by `kayo_trace_replay_probe`.
+const MAX_MCP_PROBE_ACTIONS: usize = 2_048;
+/// Hard upper bound on `tape_overrides` entries accepted by `kayo_trace_replay_probe`.
+const MAX_MCP_TAPE_OVERRIDES: usize = 256;
 /// Default host budget work-step cap for `kayo_trace_replay_probe`.
 const DEFAULT_MCP_PROBE_WORK_STEPS: u64 = 100_000;
 /// Hard upper bound on host budget work steps for `kayo_trace_replay_probe`.
@@ -240,6 +244,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
     Ok(())
 }
 
+#[derive(Debug)]
 struct RpcError {
     code: i64,
     message: String,
@@ -335,8 +340,27 @@ struct TraceEngineCache {
 impl TraceEngineCache {
     fn fingerprint(path: &Path) -> Result<(TraceCacheKey, bool), io::Error> {
         let canonical_path = fs::canonicalize(path)?;
+        let pre_meta = fs::metadata(&canonical_path)?;
+        if !pre_meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "trace path `{}` is not a regular file",
+                    canonical_path.display()
+                ),
+            ));
+        }
         let mut file = File::open(&canonical_path)?;
         let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "trace path `{}` is not a regular file",
+                    canonical_path.display()
+                ),
+            ));
+        }
         let file_len = meta.len();
         let mtime_nanos = meta
             .modified()
@@ -1345,7 +1369,15 @@ impl McpSession<'_> {
         };
         let tape_overrides = match arguments.get("tape_overrides") {
             None | Some(Value::Null) => BTreeMap::new(),
-            Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Some(Value::Object(map)) => {
+                if map.len() > MAX_MCP_TAPE_OVERRIDES {
+                    return Err(RpcError::invalid_params(format!(
+                        "`tape_overrides` has {} entries, exceeding maximum {MAX_MCP_TAPE_OVERRIDES}",
+                        map.len()
+                    )));
+                }
+                map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            }
             Some(_) => {
                 return Err(RpcError::invalid_params(
                     "`tape_overrides` must be a JSON object",
@@ -1358,8 +1390,16 @@ impl McpSession<'_> {
         };
         let actions: Vec<ProbeAction> = match arguments.get("actions") {
             None | Some(Value::Null) => Vec::new(),
-            Some(val @ Value::Array(_)) => serde_json::from_value(val.clone())
-                .map_err(|e| RpcError::invalid_params(format!("invalid `actions`: {e}")))?,
+            Some(val @ Value::Array(arr)) => {
+                if arr.len() > MAX_MCP_PROBE_ACTIONS {
+                    return Err(RpcError::invalid_params(format!(
+                        "`actions` has {} items, exceeding maximum {MAX_MCP_PROBE_ACTIONS}",
+                        arr.len()
+                    )));
+                }
+                serde_json::from_value(val.clone())
+                    .map_err(|e| RpcError::invalid_params(format!("invalid `actions`: {e}")))?
+            }
             Some(_) => {
                 return Err(RpcError::invalid_params("`actions` must be a JSON array"));
             }
@@ -1496,15 +1536,31 @@ fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcErr
     if serde_json::to_string(&shrunk).is_ok_and(|s| s.len() <= max_bytes) {
         return Ok(shrunk);
     }
-    let preview_cap = max_bytes.saturating_sub(160).max(64);
-    let bounded = render_bounded_json(&payload, preview_cap)
-        .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
-    Ok(json!({
-        "truncated": true,
-        "total_bytes": bounded.total_bytes,
-        "max_bytes": max_bytes,
-        "preview": bounded.data,
-    }))
+    let make_envelope = |preview: &str| {
+        json!({
+            "truncated": true,
+            "total_bytes": total_bytes,
+            "max_bytes": max_bytes,
+            "preview": preview,
+        })
+    };
+    let mut lo = 0_usize;
+    let mut hi = encoded.len().min(max_bytes);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let (prefix, _) = truncate_utf8_bytes(&encoded, mid);
+        let candidate = make_envelope(prefix);
+        let cand_len = serde_json::to_string(&candidate)
+            .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?
+            .len();
+        if cand_len <= max_bytes {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let (best_prefix, _) = truncate_utf8_bytes(&encoded, lo);
+    Ok(make_envelope(best_prefix))
 }
 
 fn parse_bounded_trace_max_bytes(map: &JsonMap<String, Value>) -> Result<usize, RpcError> {
@@ -2427,7 +2483,8 @@ fn core_trace_tool_schemas() -> Vec<Value> {
                     "tape_overrides",
                     json!({
                         "type": "object",
-                        "description": "Optional map of tape names to ITF-encoded override values."
+                        "maxProperties": MAX_MCP_TAPE_OVERRIDES,
+                        "description": "Optional map of tape names to ITF-encoded override values (max 256 entries)."
                     }),
                 ),
                 (
@@ -2440,7 +2497,8 @@ fn core_trace_tool_schemas() -> Vec<Value> {
                     "actions",
                     json!({
                         "type": "array",
-                        "description": "Optional explicit ProbeAction list (`invoke`, `resume`, `resume_steps`)."
+                        "maxItems": MAX_MCP_PROBE_STEPS,
+                        "description": "Optional explicit ProbeAction list (`invoke`, `resume`, `resume_steps`, max 2048 items)."
                     }),
                 ),
                 ("guided", bool_prop("Replay remaining actions from the trace after `fork_at` when `actions` is empty.")),
@@ -3729,5 +3787,74 @@ mod tests {
         assert!(tiny_text.len() <= 512, "bounded len {} > 512", tiny_text.len());
         let parsed_tiny: Value = serde_json::from_str(tiny_text).expect("valid UTF-8 JSON");
         assert_eq!(tiny_resp["result"]["structuredContent"], parsed_tiny);
+    }
+
+    #[test]
+    fn mcp_trace_hardening_rejects_non_regular_files_oversized_inputs_and_quote_dense_overflow() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir_path = tmp.path().join("subdir");
+        fs::create_dir_all(&dir_path).expect("mkdir subdir");
+
+        // [H1] Directory must be rejected cleanly by TraceEngineCache::fingerprint & MCP tool.
+        let dir_err = TraceEngineCache::fingerprint(&dir_path)
+            .expect_err("directory must be rejected as non-regular file");
+        assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput, "{dir_err}");
+
+        #[cfg(unix)]
+        {
+            let dev_zero = Path::new("/dev/zero");
+            if dev_zero.exists() {
+                let dev_err = TraceEngineCache::fingerprint(dev_zero)
+                    .expect_err("/dev/zero must be rejected before open/read");
+                assert_eq!(dev_err.kind(), io::ErrorKind::InvalidInput, "{dev_err}");
+            }
+        }
+
+        // [H2] >2048 actions or >256 tape_overrides rejected with -32602 before deserializing.
+        let dummy_trace = tmp.path().join("t.itf.json");
+        fs::write(&dummy_trace, r##"{"#meta":{"format":"ITF"},"vars":[],"states":[{}]}"##)
+            .expect("write dummy trace");
+        let trace_s = dummy_trace.to_str().expect("path");
+        let too_many_actions = vec![json!({"kind": "resume"}); MAX_MCP_PROBE_ACTIONS + 1];
+        let mut too_many_overrides = JsonMap::new();
+        for i in 0..=MAX_MCP_TAPE_OVERRIDES {
+            too_many_overrides.insert(format!("t{i}"), json!(1));
+        }
+
+        let wire = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kayo_trace_summary","arguments":{"trace_path":dir_path.to_str().expect("dir")}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kayo_trace_replay_probe","arguments":{"trace_path":trace_s,"fork_at":0,"actions":too_many_actions}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kayo_trace_replay_probe","arguments":{"trace_path":trace_s,"fork_at":0,"tape_overrides":Value::Object(too_many_overrides)}}}),
+        );
+        let resps = run_session(&wire, &McpArgs::default());
+        assert_eq!(resps.len(), 4, "{resps:?}");
+        assert_eq!(resps[1]["result"]["isError"], json!(true), "{:?}", resps[1]);
+        assert!(
+            resps[1]["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("not a regular file")),
+            "{}",
+            resps[1]
+        );
+        assert_eq!(resps[2]["error"]["code"], JSONRPC_INVALID_PARAMS, "{}", resps[2]);
+        assert_eq!(resps[3]["error"]["code"], JSONRPC_INVALID_PARAMS, "{}", resps[3]);
+
+        // [H3] Quote/backslash-dense payload forcing fallback envelope strictly obeys max_bytes=512.
+        let dense_str = "\"\\".repeat(200);
+        let mut dense_map = JsonMap::new();
+        for i in 0..30 {
+            dense_map.insert(format!("k{i}"), Value::String(dense_str.clone()));
+        }
+        let bounded = bound_trace_payload(Value::Object(dense_map), 512).expect("bound dense");
+        assert_eq!(bounded["truncated"], json!(true), "{bounded}");
+        assert!(bounded["preview"].is_string(), "expected fallback preview: {bounded}");
+        let encoded = serde_json::to_string(&bounded).expect("serialize bounded");
+        assert!(
+            encoded.len() <= 512,
+            "fallback envelope len {} exceeded max_bytes 512: {encoded}",
+            encoded.len()
+        );
     }
 }
