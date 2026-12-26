@@ -588,6 +588,7 @@ pub(super) fn run_kayo_corpus_audit(
         mutations,
         curated,
         properties,
+        Vec::new(),
         properties_checked,
         proofs,
     );
@@ -823,6 +824,7 @@ fn audit_prepared_driver<'scope>(
     let spec_legs = manifest.spec_legs();
     let oracle_legs = Some(manifest.object_legs())
         .filter(|legs| manifest.spec.driver == "source" && !legs.is_empty());
+    let root_scope_plan = super::root_scope::RootScope::new(base_core);
     let extra_needs_proofs = (manifest.spec.driver == "source"
         && (manifest.proves_objects()
             || manifest
@@ -834,7 +836,7 @@ fn audit_prepared_driver<'scope>(
         || base_core
             .grammars
             .iter()
-            .any(|g| g.scanner_machine().is_some());
+            .any(|g| root_scope_plan.owns_grammar(&g.name) && g.scanner_machine().is_some());
     let plan = opts.resolve_plan(
         objects.legs.as_deref(),
         flow_meta,
@@ -1582,7 +1584,12 @@ fn audit_prepared_driver<'scope>(
             .filter(|id| root_scope.owns_law_obligation(id))
             .cloned(),
     );
-    rich_hits.extend(law_eval.active_hits().cloned());
+    rich_hits.extend(
+        law_eval
+            .active_hits()
+            .filter(|id| root_scope.owns_law_obligation(id))
+            .cloned(),
+    );
     let mut waiver_universe = active_universe.clone();
     let mut waiver_hits = rich_hits.clone();
     // `active_universe` (and therefore `waiver_universe`) already includes all structurally
@@ -1609,7 +1616,11 @@ fn audit_prepared_driver<'scope>(
             &loaded.wasm_hooks,
             fmt_completeness.as_ref().map(|fc| fc.mode.as_str()),
         );
-    let unverified_law_antecedents = law_eval.unverified_for_strict(&waived_obligation_ids);
+    let unverified_law_antecedents: Vec<String> = law_eval
+        .unverified_for_strict(&waived_obligation_ids)
+        .into_iter()
+        .filter(|id| root_scope.owns_law_obligation(id))
+        .collect();
 
     clock.record(|t| &mut t.coverage_ms);
     let timer = crate::lang::Profile::start("proof.windows");
@@ -1745,6 +1756,7 @@ fn audit_prepared_driver<'scope>(
         mutations,
         curated,
         properties,
+        flow_report.checks,
         properties_checked,
         proofs,
     );
@@ -1770,7 +1782,11 @@ fn audit_prepared_driver<'scope>(
     };
     clock.record(|t| &mut t.flow_ms);
     SemanticCoverageAxis {
-        proved_law_antecedents: law_eval.proved,
+        proved_law_antecedents: law_eval
+            .proved
+            .into_iter()
+            .filter(|id| root_scope.owns_law_obligation(id))
+            .collect(),
         unverified_law_antecedents,
     }
     .attach(&axes, &mut report)?;
@@ -2788,7 +2804,14 @@ struct GrammarToolingAxis;
 impl AuditAxis for GrammarToolingAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         use kayo_lang_verify::lang::backend::Backend as _;
-        if ctx.base_core.grammars.is_empty() {
+        let scope = super::root_scope::RootScope::new(ctx.base_core);
+        let root_grammars: Vec<_> = ctx
+            .base_core
+            .grammars
+            .iter()
+            .filter(|g| scope.owns_grammar(&g.name))
+            .collect();
+        if root_grammars.is_empty() {
             return Ok(());
         }
         let mut tooling_pass = 0usize;
@@ -2796,7 +2819,7 @@ impl AuditAxis for GrammarToolingAxis {
         let mut tooling_errs: Vec<String> = Vec::new();
         match kayo_lang_verify::lang::backend::tooling::ToolingBackend.emit(ctx.base_core) {
             Ok(tooling_out) => {
-                for g in &ctx.base_core.grammars {
+                for g in &root_grammars {
                     match kayo_lang_verify::lang::backend::tooling::verify_tooling_with_purdom(
                         g,
                         &tooling_out,
@@ -2810,7 +2833,7 @@ impl AuditAxis for GrammarToolingAxis {
                 }
             }
             Err(err) => {
-                tooling_fail = ctx.base_core.grammars.len();
+                tooling_fail = root_grammars.len();
                 tooling_errs.push(format!("ToolingBackend::emit failed: {err}"));
             }
         }
@@ -2845,7 +2868,14 @@ struct GrammarGenParityAxis;
 impl AuditAxis for GrammarGenParityAxis {
     fn attach(self, ctx: &AxisContext<'_, '_>, report: &mut AuditReport) -> Result<(), LangError> {
         let legs = &ctx.plan.fuzz_legs.value;
-        if ctx.base_core.grammars.is_empty() || legs.is_empty() {
+        let scope = super::root_scope::RootScope::new(ctx.base_core);
+        if !ctx
+            .base_core
+            .grammars
+            .iter()
+            .any(|g| scope.owns_grammar(&g.name))
+            || legs.is_empty()
+        {
             return Ok(());
         }
         let tier2_eval = (ctx.manifest.spec.driver == "source"
@@ -2964,7 +2994,13 @@ impl AuditAxis for TransformAxis {
             ctx.spec_root,
             ctx.flow_meta.audit.require_fmt,
             &valid_corpus_sources,
+            Some(ctx.outcomes),
         );
+        report.cache_hits = ctx.outcomes.hits.load(std::sync::atomic::Ordering::Relaxed);
+        report.cache_misses = ctx
+            .outcomes
+            .misses
+            .load(std::sync::atomic::Ordering::Relaxed);
         let tf_failed = transform_summary.failures.len();
         report.axes.push(super::AxisScore::build(
             "checks",
@@ -3329,11 +3365,17 @@ fn fmt_metamorphic_row(
     }
 }
 
-/// Runs [`check_source_transforms`] on the entry module of the specification at `entry_path`.
+/// Runs [`check_source_transforms`] on the entry module of the specification at `entry_path`,
+/// reusing a verified CAS result keyed by `(base_core.semantic_digest, blake3(entry_src))` when
+/// `outcomes` provides an active cache.
 ///
 /// Self-tests are removed, so only digests are compared: evaluating them again for each transform
 /// takes over 10 s on `kore-in-kayo`.
-fn check_entry_transforms(entry_path: &Path) -> Result<Vec<String>, LangError> {
+fn check_entry_transforms_cached(
+    base_core: Option<&crate::lang::core_ir::CoreProgram>,
+    entry_path: &Path,
+    outcomes: Option<&Outcomes<'_>>,
+) -> Result<Vec<String>, LangError> {
     let manifest = if entry_path.is_dir() {
         entry_path.join("kayo.toml")
     } else {
@@ -3350,7 +3392,28 @@ fn check_entry_transforms(entry_path: &Path) -> Result<Vec<String>, LangError> {
         context: entry.display().to_string(),
         detail: e.to_string(),
     })?;
-    check_source_transforms(
+    let cache_slot = base_core.zip(outcomes).and_then(|(core, o)| {
+        let cache = o.cache?;
+        let tc = crate::lang::cache::ToolDeps::NONE.project(o.toolchain().clone());
+        if cache.is_persistent() && !tc.is_persistable() {
+            return None;
+        }
+        let src_hash = blake3::hash(src.as_bytes());
+        let key = crate::lang::cache::CacheKey::from_parts(
+            "entry-transforms",
+            1,
+            tc,
+            &[core.semantic_digest.as_bytes(), src_hash.as_bytes()],
+        );
+        Some((cache, o, key))
+    });
+    if let Some((cache, o, ref key)) = cache_slot
+        && let Some(cached) = crate::lang::cache::load_outcome_record::<Vec<String>>(cache, key)
+    {
+        o.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Ok(cached);
+    }
+    let broken = check_source_transforms(
         &src,
         &mut EvaluationCache::default(),
         |src| {
@@ -3361,7 +3424,17 @@ fn check_entry_transforms(entry_path: &Path) -> Result<Vec<String>, LangError> {
             outcome: (),
             coverage: (),
         },
-    )
+    )?;
+    if let Some((cache, o, ref key)) = cache_slot {
+        o.misses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::lang::cache::store_outcome_record(cache, key, &broken);
+    }
+    Ok(broken)
+}
+
+#[cfg(test)]
+fn check_entry_transforms(entry_path: &Path) -> Result<Vec<String>, LangError> {
+    check_entry_transforms_cached(None, entry_path, None)
 }
 
 #[expect(
@@ -3376,6 +3449,7 @@ fn audit_core_transforms(
     spec_root: &Path,
     require_fmt_fixed_point: bool,
     valid_corpus_sources: &[(String, String)],
+    outcomes: Option<&Outcomes<'_>>,
 ) -> super::TransformAuditSummary {
     let base_table = base_core.digest_table();
     let mut failures = Vec::new();
@@ -3393,7 +3467,7 @@ fn audit_core_transforms(
     }
 
     // 2. The shared source transforms keep World-1 digests.
-    match check_entry_transforms(entry_path) {
+    match check_entry_transforms_cached(Some(base_core), entry_path, outcomes) {
         Ok(broken) => {
             passed += SourceTransform::ALL
                 .iter()
@@ -4858,7 +4932,7 @@ mod tests {
         std::fs::write(&entry, main.replace("test t", "fn __kayo_transform_probe() -> Int { 1 }\ntest t"))
             .expect("write");
         let core = load_and_elaborate_with_overrides(&entry, &BTreeMap::new()).expect("spec").1;
-        let summary = audit_core_transforms(&core, 0, &entry, dir.path(), false, &[]);
+        let summary = audit_core_transforms(&core, 0, &entry, dir.path(), false, &[], None);
         assert!(
             summary.failures.iter().any(|f| f.starts_with("source-transform: IndependentFn:")),
             "{:?}",

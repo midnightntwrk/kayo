@@ -1225,6 +1225,9 @@ pub struct AuditReport {
     /// User-declared metamorphic `[[property]]` determinations from `FLOW.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<FlowPropertyResult>,
+    /// Domain-scoped cross-projection `[[check]]` results from `hillclimb.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<crate::lang::flow::CrossProjectionCheckResult>,
     /// Gated assertions and advisory measurements on the sealed specification.
     #[serde(default)]
     pub spec_properties: Vec<SpecProperty>,

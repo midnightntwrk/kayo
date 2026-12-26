@@ -10,7 +10,10 @@ use super::{
     LegRunStatus, ProofAuditSummary, SpecCoverageReport, SubjectRow,
 };
 use crate::lang::backend::lean::obligations::Check;
+use crate::lang::flow::CrossProjectionCheckResult;
 use crate::lang::hillclimb::MutationKillReport;
+
+const MAX_CHECK_WITNESS_GAPS: usize = 10;
 
 /// Disjoint per-determination counts whose sum is the corpus length.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -65,6 +68,7 @@ pub(super) fn finalize_audit_report(
     mut mutations: MutationKillReport,
     curated_mutations: Option<CuratedMutationSummary>,
     properties: Vec<FlowPropertyResult>,
+    checks: Vec<CrossProjectionCheckResult>,
     spec_properties: Vec<super::SpecProperty>,
     mut proofs: ProofAuditSummary,
 ) -> AuditReport {
@@ -218,6 +222,118 @@ pub(super) fn finalize_audit_report(
             &mut soundness_failures,
             &mut gaps,
         ));
+    }
+
+    // --- Section 1a: Domain-Scoped Cross-Projection Checks (`[[check]]` in hillclimb.toml) ---
+    for chk in &checks {
+        let label = format!("Check `{}` ({})", chk.name, chk.projections.join(" == "));
+        let check_row = if chk.xpass {
+            AxisScore::build(
+                "checks",
+                format!("check:{}", chk.name),
+                label,
+                true,
+                0,
+                chk.holds,
+                chk.case_waived,
+                0,
+                "mutations",
+            )
+            .with_gaps(chk.gaps)
+        } else if chk.waived {
+            AxisScore::build(
+                "checks",
+                format!("check:{}", chk.name),
+                label,
+                false,
+                chk.holds,
+                0,
+                chk.case_waived + chk.does_not_hold + chk.inconclusive,
+                chk.skipped,
+                "mutations",
+            )
+            .with_gaps(chk.gaps)
+        } else {
+            AxisScore::build(
+                "checks",
+                format!("check:{}", chk.name),
+                label,
+                chk.skipped == 0 || chk.inconclusive > 0,
+                chk.holds,
+                chk.does_not_hold,
+                chk.case_waived,
+                chk.inconclusive + chk.skipped,
+                "mutations",
+            )
+            .with_gaps(chk.gaps)
+        };
+        axes.push(check_row);
+
+        if chk.xpass {
+            let summary = format!(
+                "Check `{}`: XPass — waived check now holds on all {} case(s); remove `waive`",
+                chk.name, chk.holds
+            );
+            soundness_failures.push(summary.clone());
+            gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "cross-checks".to_owned(),
+                id: format!("check:{}", chk.name),
+                file: Some(target.clone()),
+                summary,
+                action: format!(
+                    "Remove the stale `waive` of `[[check]]` `{}` in `{target}`",
+                    chk.name
+                ),
+            });
+        } else if !chk.waived && (chk.does_not_hold > 0 || chk.inconclusive > 0) {
+            if chk.soundness_faults > 0 {
+                soundness_failures.push(format!(
+                    "Check `{}` has {} soundness fault(s) ({} DoesNotHold, {} Inconclusive)",
+                    chk.name, chk.soundness_faults, chk.does_not_hold, chk.inconclusive
+                ));
+            } else {
+                soundness_failures.push(format!(
+                    "Check `{}` ({}) failed: {} DoesNotHold, {} Inconclusive",
+                    chk.name,
+                    chk.projections.join(" == "),
+                    chk.does_not_hold,
+                    chk.inconclusive
+                ));
+            }
+            let ordered_witnesses = chk
+                .witnesses
+                .iter()
+                .filter(|w| w.detail.contains("soundness fault"))
+                .chain(
+                    chk.witnesses
+                        .iter()
+                        .filter(|w| !w.detail.contains("soundness fault")),
+                );
+            for w in ordered_witnesses.take(MAX_CHECK_WITNESS_GAPS) {
+                let is_fault = w.detail.contains("soundness fault");
+                gaps.push(GapItem {
+                    severity: GapSeverity::Soundness,
+                    axis: "cross-checks".to_owned(),
+                    id: format!("check:{}::{}", chk.name, w.case_id),
+                    file: cases
+                        .iter()
+                        .find(|c| c.id == w.case_id)
+                        .map(|c| c.path.clone())
+                        .or_else(|| Some(target.clone())),
+                    summary: format!("Check `{}` on `{}`: {}", chk.name, w.case_id, w.detail),
+                    action: if is_fault {
+                        FAULT_ACTION.to_owned()
+                    } else {
+                        format!(
+                            "Inspect projections [{}] on `{}`",
+                            chk.projections.join(", "),
+                            w.case_id
+                        )
+                    },
+                });
+            }
+        }
     }
 
     // --- Section 2: Coverage (Obligations Reached) ---
@@ -1173,6 +1289,7 @@ pub(super) fn finalize_audit_report(
         mutations: Box::new(mutations),
         curated_mutations,
         properties,
+        checks,
         spec_properties,
         proofs,
         cases,
@@ -1648,6 +1765,7 @@ mod tests {
             coverage,
             super::MutationKillReport::default(),
             curated,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             proofs,
