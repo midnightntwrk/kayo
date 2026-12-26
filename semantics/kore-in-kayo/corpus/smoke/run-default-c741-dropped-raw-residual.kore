@@ -1,0 +1,22 @@
+#run DROP-RAW-RESID #default ("float-root-inexact-rounding" = "unnamed-or-none") {
+Lblgo{}()
+
+}
+[]
+module DROP-RAW-RESID
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortF{}) : SortS{} []
+  symbol Lbld{}() : SortS{} []
+  hooked-symbol Lblroot{}(SortF{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.root")]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}(K0:SortF{}))) []
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbld{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lblc{}(X0:SortF{}))) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(), Lbld{}())) []
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblc{}(X0:SortF{}), Lbld{}())) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(), Lblc{}(Lblroot{}(\dv{SortF{}}("2.0"), \dv{SortN{}}("2")))) []
+  axiom{} \rewrites{SortS{}} (Lblc{}(X:SortF{}), Lbld{}()) []
+endmodule []

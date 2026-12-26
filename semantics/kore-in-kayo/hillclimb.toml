@@ -3826,7 +3826,7 @@ expect = "ok:finals:[sm{Sort8{}}(el{}(z{}()))]"
 id = "unsupported-c1595-mintwidth-t800-nat-only-parts-explicit"
 file = "corpus/smoke/unsupported-c1595-mintwidth-t800-nat-only-parts-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook:MINT.uvalue"
+expect = "ok:open:[kk:t800-mint-kore-width]"
 
 [[case]]
 id = "open-c9723-getmint-byte-top-bit-unsigned-explicit"
@@ -5131,6 +5131,78 @@ tags = ["core"]
 expect = "ok:finals:[\\and{SortT{}}(Lblbad{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblc{}()),Lblst{}(Lblf{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lblf{}(Lblb{}())),\\not{SortT{}}(Lblst{}(Lblc{}())))]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-default-c840-self-equation-final"
+file = "corpus/smoke/run-default-c840-self-equation-final.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblf{}(Lbla{}())]"
+
+[[case]]
+id = "run-default-c9465-growing-equation-ruleless"
+file = "corpus/smoke/run-default-c9465-growing-equation-ruleless.kore"
+tags = ["core"]
+expect = "ok:finals:[f{}(a{}())]"
+
+[[case]]
+id = "run-default-c9459-growing-closed-head"
+file = "corpus/smoke/run-default-c9459-growing-closed-head.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "open-c9102-growing-universal-var-explicit"
+file = "corpus/smoke/open-c9102-growing-universal-var-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "run-default-c7840-stated-unequal-axiom"
+file = "corpus/smoke/run-default-c7840-stated-unequal-axiom.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c7841-sort-param-equation-eq"
+file = "corpus/smoke/run-default-c7841-sort-param-equation-eq.kore"
+tags = ["core"]
+expect = "ok:finals:[finish{}()]"
+
+[[case]]
+id = "open-c4464-total-bottom-functional-explicit"
+file = "corpus/smoke/open-c4464-total-bottom-functional-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "run-default-c9523-ground-congruence-closure"
+file = "corpus/smoke/run-default-c9523-ground-congruence-closure.kore"
+tags = ["core"]
+expect = "ok:finals:[b{}()]"
+
+[[case]]
+id = "run-default-c7750-direct-univ-eq-match"
+file = "corpus/smoke/run-default-c7750-direct-univ-eq-match.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c7822-off-relation-inj-bottom"
+file = "corpus/smoke/run-default-c7822-off-relation-inj-bottom.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c741-dropped-raw-residual"
+file = "corpus/smoke/run-default-c741-dropped-raw-residual.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lbld{}(),\\ceil{SortF{},SortS{}}(Lblroot{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortN{}}(\"2\"))))]"
+
+[[case]]
+id = "run-explicit-c9848-dropped-ctor-nonempty"
+file = "corpus/smoke/run-explicit-c9848-dropped-ctor-nonempty.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblk{}(Lbla{}())]"
+
 [[obligation]]
 id = "p1:parse-error"
 category = "P1 Refusals"
@@ -6326,6 +6398,41 @@ description = "A carrier bound with De Morgan apartness and ground equalities (`
 cases = ["nomodel-c5290-fcticket-unread-apart-pigeonhole", "nomodel-c4565-gateread2-t421-next-no-rule"]
 rules = ["fn::rf_cb_or_apart", "fn::rf_cb_eq_facts", "fn::gk_stuck_next"]
 
+[[obligation]]
+id = "p2:self-and-growing-equations"
+category = "P2 Rewriting"
+description = "A tautological self-equation holds as a residual (`t11`, `t13`), and a witnessed closed self-looping equation in a ruleless theory settles to the start (`t06`)"
+cases = ["run-default-c840-self-equation-final", "run-default-c9465-growing-equation-ruleless"]
+rules = ["fn::diverges_ruleless", "fn::trace_diverge", "fn::winning_eqn", "fn::closed_loop_eqn", "fn::ctor_ctx_calls", "fn::ctors_apart_list", "fn::ctors_apart_pat"]
+
+[[obligation]]
+id = "p2:growing-rewrite-nontermination"
+category = "P2 Rewriting"
+description = "Universal-variable and reachable closed head-image rewrite rules conclude empty finals (`t02`, `t06`) and cite `t03`/`t397` where totality rests on `functional`"
+cases = ["run-default-c9459-growing-closed-head", "open-c9102-growing-universal-var-explicit"]
+rules = ["fn::never_final_cover", "fn::universal_var_cover", "fn::close_heads", "fn::rule_cover"]
+
+[[obligation]]
+id = "p2:stated-inequality-and-sort-param-eq"
+category = "P2 Rewriting"
+description = "Universally stated inequalities decide ground disequalities (`t746`), and sort-parametric equation right-hand sides match their ground sort instances (`t418`)"
+cases = ["run-default-c7840-stated-unequal-axiom", "run-default-c7841-sort-param-equation-eq"]
+rules = ["fn::stated_unequal", "fn::pair_matches_ground", "fn::syn_match_pat", "fn::sort_instance_same"]
+
+[[obligation]]
+id = "p2:ground-congruence-and-inj-relation"
+category = "P2 Rewriting"
+description = "Ground congruence closure and linear universal equalities match equated terms (`t746`), while off-relation self-injections never decompose subsort injections (`t413`)"
+cases = ["run-default-c9523-ground-congruence-closure", "run-default-c7750-direct-univ-eq-match", "run-default-c7822-off-relation-inj-bottom"]
+rules = ["fn::ground_cc_equal", "fn::direct_univ_eq_side", "fn::cc_close", "fn::cc_union", "fn::cc_find"]
+
+[[obligation]]
+id = "p2:total-bottom-dropped-raw-and-nonempty"
+category = "P2 Rewriting"
+description = "Total-bottom equations open on `t397` in explicit mode, dropped partial hook residuals carry `\\ceil` (`t423`), and dropped plain constructor variables remain nonempty (`t400`)"
+cases = ["open-c4464-total-bottom-functional-explicit", "run-default-c741-dropped-raw-residual", "run-explicit-c9848-dropped-ctor-nonempty"]
+rules = ["fn::total_bottom_halt", "fn::all_args_denote_one", "fn::loose_raw_terms", "fn::denotes_nonempty"]
+
 [[property]]
 name = "t424-default-explicit-parting"
 description = "One `t424` request ends in finals in default mode and stays open in explicit mode"
@@ -6550,7 +6657,6 @@ name = "same-theory-reorder-c6802-acread-t836-c-functional-attribute-ac--explici
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6802-acread-t836-c-functional-attribute-ac--explicit", "c4464-singlesb2-t836-c-functional-attribute--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6803-acread-t31-ediv-min-lemmas-ac"
@@ -6619,14 +6725,12 @@ name = "same-theory-reorder-c7751-naming-r4name07-imports-v-u"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c7751-naming-r4name07-imports-v-u", "c7750-naming-r4name07-imports-u-v"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c7751-naming-r4name07-imports-v-u--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c7751-naming-r4name07-imports-v-u--explicit", "c7750-naming-r4name07-imports-u-v--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c7753-naming-r4name08-kywd-other-first"
@@ -7029,7 +7133,6 @@ name = "same-theory-commute-c9848-representative-cover-pattern-pair-commuted--ex
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9848-representative-cover-pattern-pair-commuted--explicit", "c9846-representative-cover-pattern-pair--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c9850-representative-mutual-cover-smaller-commuted"

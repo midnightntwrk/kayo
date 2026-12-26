@@ -3090,3 +3090,75 @@ misunderstanding = "an off-cone `owise` function whose cases leave cone argument
   file = "families.kayo"
   find = "let ow_clean = clean_owise_fns(n, cone, ss);"
   replace = "let ow_clean = if false { clean_owise_fns(n, cone, ss) } else { Set::empty() };"
+
+[[mutation]]
+id = "self-equation-loops-to-budget"
+misunderstanding = "a direct self-equation `f(a) = f(a)` keeps recursing until budget exhaustion instead of holding as a residual (`t11`, `t13`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "} else if ur == [app] {"
+  replace = "} else if false && ur == [app] {"
+
+[[mutation]]
+id = "ruleless-growing-equation-unwitnessed"
+misunderstanding = "a witnessed closed self-looping equation in a ruleless theory ends at `budget` instead of settling to the start (`t06`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "trace_diverge(rigid, f, Map::get_or(rigid.eqns, f, []), start, 12)"
+  replace = "false && trace_diverge(rigid, f, Map::get_or(rigid.eqns, f, []), start, 12)"
+
+[[mutation]]
+id = "closed-head-rewrite-nontermination-unchecked"
+misunderstanding = "universal-variable and closed head-image rewrite rules ignore non-termination coverage and run to `budget` (`t02`, `t06`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "match never_final_cover(th, s) {"
+  replace = "match if false { never_final_cover(th, s) } else { Cover::None } {"
+
+[[mutation]]
+id = "stated-unequal-axiom-ignored"
+misunderstanding = "a universally stated `\\not(\\equals(p, q))` axiom is ignored when deciding ground disequalities (`t746`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if stated_apart(th, a, b) || stated_unequal(th, a, b) {"
+  replace = "if stated_apart(th, a, b) {"
+
+[[mutation]]
+id = "sort-param-equation-instance-unread"
+misunderstanding = "a sort-parametric equation right-hand side is not matched against its ground sort instance (`t418`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "} else if sort_instance_same(th, a, b) || sort_instance_same(th, b, a) {"
+  replace = "} else if false && (sort_instance_same(th, a, b) || sort_instance_same(th, b, a)) {"
+
+[[mutation]]
+id = "ground-congruence-closure-disabled"
+misunderstanding = "ground congruence closure over stated equalities is skipped during matching (`t746`)"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "} else if ground_cc_equal(th, p, t) {"
+  replace = "} else if false && ground_cc_equal(th, p, t) {"
+
+[[mutation]]
+id = "off-relation-inj-decomposes-subsort"
+misunderstanding = "an off-relation self-injection `inj{S,S}` matches and decomposes a genuine subsort injection `inj{Sub,S}` (`t413`)"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "([a, c], [b, d], [x], [y]) => if f == \"inj\" && c == d && is_subsort(edges, a, c) && is_subsort(edges, b, a) {"
+  replace = "([a, c], [b, d], [x], [y]) => if f == \"inj\" && c == d && is_subsort(edges, b, a) {"
+
+[[mutation]]
+id = "total-bottom-explicit-drops-t397"
+misunderstanding = "a `functional` symbol equated to `\\bottom` does not open on `t397` in explicit mode"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if th.explicit && !Map::contains(th.readings, \"functional-attribute-meaning\") && !stated_valued_sym(th, app_head(app)) {"
+  replace = "if false && th.explicit && !Map::contains(th.readings, \"functional-attribute-meaning\") && !stated_valued_sym(th, app_head(app)) {"
+
+[[mutation]]
+id = "dropped-ctor-requires-one-value-reading"
+misunderstanding = "a dropped plain constructor variable requires the `one-value` reading even though every `t400` reading is nonempty"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some(v) => !denotes_nonempty(th, v),"
+  replace = "Option::Some(v) => !denotes_one(th, v),"
