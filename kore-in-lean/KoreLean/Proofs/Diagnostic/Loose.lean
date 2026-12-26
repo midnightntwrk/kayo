@@ -299,6 +299,26 @@ theorem mint (h : Checked q x) : MInt.Laws x.signature c (q.model more) := by
   obtain ⟨_,_,name,nat,census⟩ := plainSort h lookup
   simp [MInt.Marked,MInt.Mark,name,nat,MInt.Literals,census] at mark
 
+private theorem spreadResult {key xs k}
+    (graph : BinaryFloat.Graph c key xs (.spread k))
+    (named : key = "FLOAT.abs" ∨ key = "MINT.integer") :
+    ∃ f, k = .nan f := by
+  cases graph with
+  | special g => cases g
+  | conversionOf g => cases g
+  | observation g => cases g
+  | string2nan => exact ⟨_,rfl⟩
+  | offSyntax => exact absurd named (by decide)
+  | mixed mem => rcases named with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at mem
+  | unnamed g =>
+    cases g with
+    | arith mem => rcases named with rfl | rfl <;> simp [BinaryFloat.arithKeys] at mem
+    | abs | neg | indeterminate | zeroTimesInfinity | zeroDivisor => exact ⟨_,rfl⟩
+    | select op | function op | bound op | totalZero op | functionZero op =>
+      cases op <;> exact absurd named (by decide)
+    | integral op mem => rcases named with eq | eq <;> simp [eq,BinaryFloat.integralKeys] at mem
+    | _ => exact absurd named (by decide)
+
 theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more) := by
   have noBool := (domain (more := more) h).bools
   have noText := (domain (more := more) h).interprets strings (by decide)
@@ -326,11 +346,11 @@ theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more)
       exact floatsOnly dom
     | int | bool =>
       cases args with
-      | nil => contradiction
+      | nil => exact False.elim need
       | @cons _ a _ _ _ _ arg _ =>
         cases a with
         | fp | spread => exact floatsOnly arg.1
-        | int | bool | text => contradiction
+        | int | bool | text => exact False.elim need
   have name : head.name = d.name := congrArg (fun o : Operation => o.head.name) decl.2.2.2
   have div : q.partialOp = false := Bool.eq_false_iff.mpr fun on => by
     simp [integral,(h.div on).2.2.1] at off
@@ -368,40 +388,8 @@ theorem floats (h : Checked q x) : BinaryFloat.Laws x.signature c (q.model more)
         | conversionOf s => cases s
         | _ => contradiction
   | spread k =>
-    cases k with
-    | some => exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm⟩
-    | nan _ | anyNaN _ => exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm, trivial⟩
-    | none =>
-      exfalso
-      cases graph with
-      | special s => cases s
-      | conversionOf s => cases s
-      | observation s => cases s
-      | offSyntax => rcases keyEq with h1 | h2 <;> contradiction
-      | mixed hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at hm
-      | unnamed u =>
-        cases u with
-        | arith hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.arithKeys] at hm
-        | select op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | function op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | bound op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | _ => rcases keyEq with h1 | h2 <;> contradiction
-    | zero _ =>
-      exfalso
-      cases graph with
-      | special s => cases s
-      | conversionOf s => cases s
-      | observation s => cases s
-      | mixed hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.mixedKeys] at hm
-      | unnamed u =>
-        cases u with
-        | arith hm => rcases keyEq with rfl | rfl <;> simp [BinaryFloat.arithKeys] at hm
-        | select op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | function op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | totalZero op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | functionZero op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | integral op => cases op <;> (rcases keyEq with h1 | h2 <;> contradiction)
-        | _ => rcases keyEq with h1 | h2 <;> contradiction
+    obtain ⟨_,rfl⟩ := spreadResult graph keyEq
+    exact ⟨vs.headD (0 : Nat), fun y => (relHead y).trans eq_comm, trivial⟩
 
 theorem attributes (h : Checked q x) (ext : ExtendsReadings c x.readings) :
     AttributeLaws x.signature c (q.model more) := by

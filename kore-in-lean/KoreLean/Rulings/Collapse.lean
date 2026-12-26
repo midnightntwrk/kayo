@@ -1,3 +1,4 @@
+import KoreLean.Rulings.Unwritten
 import KoreLean.Rulings.HookImages
 import KoreLean.Rulings.CyclicCast
 import KoreLean.Rulings.UnaryTerms
