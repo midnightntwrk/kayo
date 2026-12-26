@@ -20,6 +20,7 @@ pub mod ide_wasm;
 pub mod itf_export;
 pub mod itf_replay;
 mod native_runner;
+pub use native_runner::{NativeJsonOutcome, NativeJsonSession};
 pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;

@@ -42,7 +42,7 @@ pub use flow_gate::{
 pub use frontend::{
     FALLBACK_GRAMMAR_DIGEST_DOMAIN, KBubbleKind, KCompileRequest, KFrontend, KFrontendError,
     KPatchOutcome, KRuleBubble, KRulePatch, KSource, KSourceSet, KSyntaxParser, KWorkspace,
-    RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
+    KayoKFrontend, RustKFrontend, SYNTAX_FALLBACK_UNAVAILABLE,
 };
 pub use kayo_cas_core::fs::CacheMode;
 pub use lockfile::{
