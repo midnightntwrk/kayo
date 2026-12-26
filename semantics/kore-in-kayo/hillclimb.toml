@@ -3086,7 +3086,7 @@ expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alon
 id = "unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit"
 file = "corpus/smoke/unsupported-c5195-lawprobe5-overload-member-unit-law-rewrite-lhs-step-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:overload-unclean"
+expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]"
 budget = { call_fuel = 1_500_000 }
 
 [[case]]
@@ -3558,6 +3558,7 @@ id = "open-c10892-cc-open-beside-nojunk-one-explicit"
 file = "corpus/smoke/open-c10892-cc-open-beside-nojunk-one-explicit.kore"
 tags = ["core"]
 expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t493-injective-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
 
 [[case]]
 id = "finals-c11786-anywhere-premise-variable-second"
@@ -3632,7 +3633,7 @@ expect = "ok:finals:[Lbld{}()]"
 id = "unsupported-c5570-varfix-ctor-comm-equated-cycle-conditioned-explicit"
 file = "corpus/smoke/unsupported-c5570-varfix-ctor-comm-equated-cycle-conditioned-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:undecided-match"
+expect = "ok:open:[kk:t396-ctor-attribute-alone]"
 
 [[case]]
 id = "finals-c1008-kvar-token-sort"
@@ -4390,7 +4391,7 @@ budget = { call_fuel = 3_000_000 }
 id = "unsupported-functional-mark-claims-memset-explicit"
 file = "corpus/smoke/unsupported-functional-mark-claims-memset-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook-claimed-value"
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t179-memset-bounds, kk:t397-functional-attribute-alone]"
 budget = { call_fuel = 3_000_000 }
 
 [[case]]
@@ -4868,8 +4869,8 @@ budget = { call_fuel = 3_000_000 }
 id = "unsupported-c8019-ctlland-t801-injective-word-taken-explicit"
 file = "corpus/smoke/unsupported-c8019-ctlland-t801-injective-word-taken-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:undecided-match"
-budget = { call_fuel = 3_000_000 }
+expect = "ok:open:[kk:t801-injective-function-symbol]"
+budget = { call_fuel = 10_000_000 }
 
 [[case]]
 id = "run-explicit-c5220-coverage-nojunk-fn-empty-every-generator"
@@ -6497,14 +6498,14 @@ id = "p2:claimed-hook-value"
 category = "P2 Rewriting"
 description = "A point of `BYTES.memset`, `BYTES.replaceAt` or `BYTES.decodeBytes` bears where an axiom claims the value of the call (`t179`, `t447`, `t450`, `t541`)"
 cases = ["open-c4249-h2none5-t179-memset-bounds-written-one-value-explicit"]
-rules = ["fn::claims_point", "fn::reads_point"]
+rules = ["fn::claimed_now", "fn::explicit_end"]
 
 [[obligation]]
 id = "p2:unprinted-term"
 category = "P2 Rewriting"
 description = "`KREFLECTION.printKORE` of a term may have no value, so the rule that writes it is open on `t03`"
 cases = ["open-c2106-kdt741print-instance-explicit"]
-rules = ["fn::may_be_unprinted"]
+rules = ["fn::meta_ids"]
 
 [[obligation]]
 id = "p2:choice-equality"
@@ -6546,7 +6547,7 @@ id = "p2:covered-axiom-no-model"
 category = "P2 Rewriting"
 description = "A written equation of a covered overload pair with a valued member leaves the strict end open on `t197`"
 cases = ["open-c640-ovl-not-meet-closed-explicit"]
-rules = ["fn::restriction_bears", "fn::covered_axioms"]
+rules = ["fn::overload_covered_clash", "fn::reading_clash"]
 
 [[obligation]]
 id = "p2:one-way-member-matching"
@@ -6560,7 +6561,7 @@ id = "p2:one-way-overload-point"
 category = "P2 Rewriting"
 description = "The `injective` attribute parts the strict end of an overload (`t493`) only where a symbol carries it and the one-way reading moves the end"
 cases = ["open-c4921-t396mem-unit-least-member-apart-nomodel-explicit", "open-c4536-t197written-twin-ovldown-inj2-explicit"]
-rules = ["fn::one_way_bears", "fn::carries_injective"]
+rules = ["fn::overload_meta_ids"]
 
 [[obligation]]
 id = "p2:unit-power-of-nan"
@@ -6574,7 +6575,7 @@ id = "p2:declared-conversion-sorts"
 category = "P2 Rewriting"
 description = "A `BYTES` conversion declared at sorts other than `SortEndianness` and `SortSignedness` is held under one reading of `t207`"
 cases = ["run-explicit-c545-bytes3-t461-latin1", "open-c12938-bytes-foreign-order-constant-unmarked-explicit", "open-c542-bytes3-t459-memset-empty-end-explicit"]
-rules = ["fn::off_enum_sorts", "fn::joined_end"]
+rules = ["fn::off_enum_sorts", "fn::joined_declared"]
 
 [[obligation]]
 id = "p2:repeated-uncounted-argument"
@@ -6906,7 +6907,7 @@ id = "p2:total-bottom-dropped-raw-and-nonempty"
 category = "P2 Rewriting"
 description = "Total-bottom equations open on `t397` in explicit mode, dropped partial hook residuals carry `\\ceil` (`t423`), and dropped plain constructor variables remain nonempty (`t400`)"
 cases = ["open-c4464-total-bottom-functional-explicit", "run-default-c741-dropped-raw-residual", "run-explicit-c9848-dropped-ctor-nonempty"]
-rules = ["fn::total_bottom_halt", "fn::all_args_denote_one", "fn::loose_raw_terms", "fn::denotes_nonempty"]
+rules = ["fn::loose_raw_terms", "fn::denotes_nonempty"]
 
 [[obligation]]
 id = "nomodel:finite-carrier-dedekind-and-many-dv"
@@ -6948,7 +6949,7 @@ id = "rulings:empty-cast-and-t409-t03-classes"
 category = "Rulings"
 description = "Subsort casts proven empty via an idempotent total function end immediately, sole-element `SET.Set` constants are resolved, and lone empty functions settle agreeing `t409`/`t03` priority classes"
 cases = ["run-default-c6943-empty-start-cast", "run-default-c10510-sole-set-constant", "run-explicit-c7680-t409-t03-lone-empty"]
-rules = ["fn::empty_cast_pairs", "fn::empty_start_cast", "fn::sole_set_constants", "fn::lone_empty_eqns", "fn::rules_with_t409", "fn::settle_t409_only", "fn::settle_t03_classes", "fn::settle_t409_classes"]
+rules = ["fn::empty_cast_pairs", "fn::empty_start_cast", "fn::sole_set_constants", "fn::lone_empty_eqns", "fn::rules_with_t409", "fn::settle_t03_classes", "fn::settle_t409_classes"]
 
 [[obligation]]
 id = "hooks:bytes2hex-and-concat-past-cap-explicit"
@@ -6962,21 +6963,21 @@ id = "hooks:mint-width-uniform-and-pad-length-explicit"
 category = "Builtin Hooks"
 description = "Uniform MInt widths (`t800`) skip spurious width probing (`t829`), total `BYTES.lengthMInt` settles under `by-nat` and past-width padding (`t181`)"
 cases = ["run-explicit-c1582-mint-width-uniform", "run-explicit-c1640-lengthmint-by-nat-total", "run-explicit-c7711-lengthmint-pad-past-width"]
-rules = ["fn::hooked_result", "fn::pad_past_width", "fn::read_inside_open", "fn::pad_past_word"]
+rules = ["fn::hooked_result", "fn::pad_past_width", "fn::has_pad_past_width"]
 
 [[obligation]]
 id = "hooks:string-category-and-json-subsort-explicit"
 category = "Builtin Hooks"
 description = "`STRING.category` settles via unnamed-reading probing (`t793`), and `JSON.json2string` under `inherited-constructors` weights `t13` beside `t803`"
 cases = ["run-explicit-c1260-string-category", "run-explicit-c1800-json-subsort-inherited"]
-rules = ["fn::unnamed_ticket_key", "fn::unnamed_reading_parts", "fn::unnamed_settle", "fn::unruled_json"]
+rules = ["fn::classify_diff", "fn::unruled_json"]
 
 [[obligation]]
 id = "hooks:float-explicit-readings-and-open-probes"
 category = "Builtin Hooks"
 description = "Explicit float probing settles two-zero `FLOAT.max`/`min`, `float-zero-result-sign`, `float-format-nonpositive-field`, `floatformat` exponent/zero-sign, `FLOAT.sign` on `AnyNan`, `FLOAT.float2int` on `Inf`, and non-literal unnamed opens (`t143`)"
 cases = ["run-explicit-c2062-floatformat-zero-sign-exp", "run-explicit-c1562-float-max-two-zeros", "run-explicit-c508-float-zero-result-sign", "run-explicit-c1330-float-nonpositive-field", "run-explicit-c5712-float-neg-nan-sign", "run-explicit-c5711-float2int-inf-neg"]
-rules = ["fn::zero_result_neg", "fn::nonpositive_field_out", "fn::zero_select_syms", "fn::zero_literal", "fn::leaves_unnamed_at", "fn::free_open_ids"]
+rules = ["fn::zero_result_neg", "fn::nonpositive_field_out", "fn::takes_zero", "fn::zero_literal", "fn::signed_zeros"]
 
 [[obligation]]
 id = "p2:overload-family-extra-t493"

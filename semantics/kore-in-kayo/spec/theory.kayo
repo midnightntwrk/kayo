@@ -1160,7 +1160,7 @@ pub fn ctors_rigid(th: Theory) -> Bool {
 }
 
 fn read_total(attrs: List<KoreApp>, resolved: Map<Str, Str>) -> Bool {
-    (has_attr(attrs, "functional") && Map::get(resolved, "functional-attribute-meaning") != Option::Some("stated-laws-only")) || (has_attr(attrs, "total") && (has_attr(attrs, "function") || Map::get(resolved, "total-attribute-meaning") != Option::Some("states-nothing")))
+    (has_attr(attrs, "functional") && Map::get(resolved, "functional-attribute-meaning") != Option::Some("stated-laws-only")) || (has_attr(attrs, "total") && (has_attr(attrs, "function") || Map::get(resolved, "total-attribute-meaning") != Option::Some("states-nothing"))) || (!has_attr(attrs, "function") && has_attr(attrs, "injective") && Map::get(resolved, "injective-attribute-meaning") == Option::Some("unique-output"))
 }
 
 fn total_table(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Set<Str> {
@@ -2950,7 +2950,11 @@ fn collect_piece(rd: Reader, params: List<Str>, direct: Bool, attrs: List<KoreAp
                 } else {
                     Collected::Collected(insert_rule(r, rules), eqns, bottom, unread, kept, aside)
                 },
-                Shape::EqnShape(f, e) => Collected::Collected(rules, Map::insert(eqns, f, insert_eqn(e, Map::get_or(eqns, f, []))), bottom, unread, kept, aside),
+                Shape::EqnShape(f, e) => if has_attr(attrs, "non-executable") && Map::get(rd.resolved, "equation-nonexecutable-beside-owise") == Option::Some("outside-order") {
+                    Collected::Collected(rules, eqns, bottom, unread, kept, aside)
+                } else {
+                    Collected::Collected(rules, Map::insert(eqns, f, insert_eqn(e, Map::get_or(eqns, f, []))), bottom, unread, kept, aside)
+                },
                 Shape::Contradiction => Collected::Collected(rules, eqns, true, unread, kept, aside),
                 Shape::Known(k) => if k == HELD_BACK {
                     Collected::Collected(rules, eqns, bottom, unread, flat, List::push(aside, body))
@@ -3405,27 +3409,169 @@ fn resolve_plain_fn_eqs(funcs: Set<Str>, eqns: Map<Str, List<Eqn>>, unread: List
     }
 }
 
-pub fn build_theory(nmods: List<KoreModule>, root: Str, mode: KoreMode, resolved: Map<Str, Str>, start: KorePattern) -> Built {
+pub struct BaseTheory {
+    nmods: List<KoreModule>,
+    root: Str,
+    written: List<KoreSentence>,
+    sig: Sig,
+    raw_start: KorePattern,
+    start: KorePattern,
+    has_mint: Bool,
+    respelt0: List<KoreSentence>,
+    aliases0: Map<Str, AliasDef>,
+    closed_al0: Map<Str, AliasDef>,
+    pre_unmet0: List<KoreSentence>,
+    units0: Map<Str, Str>,
+    low_units0: Map<Str, Str>,
+    unit_read0: Bool,
+    hooks0: Map<Str, Str>,
+    sort_hooks0: Map<Str, Str>,
+    colls0: Map<Str, Coll>,
+    coll_syms0: Map<Str, Coll>,
+    jw0: JwView,
+    range_decls0: List<KoreSentence>,
+    subsorts0: List<(KoreSort, KoreSort)>,
+    float_on0: Bool,
+    jw_on0: Bool,
+    range_on0: Bool,
+    make_on0: Bool,
+    partial_on0: Bool,
+    cast0: Option<Str>,
+    marks_part0: Bool,
+}
+
+pub fn build_base(nmods: List<KoreModule>, root: Str, start: KorePattern) -> Option<BaseTheory> {
     let written = scope_sentences(nmods, root);
-    let words = word_table(written, start, resolved);
-    match literal_ticket(words, resolved, written, start) {
+    let raw_aliases = alias_table(written);
+    let raw_closed = closed_aliases(raw_aliases);
+    match expand_aliases(raw_aliases, raw_closed, start) {
+        Option::None => Option::None,
+        Option::Some(start_exp) => {
+            let sig = sig_of_module(nmods, root);
+            let has_mint = List::fold(written, false, |acc, s| acc || match s {
+                KoreSentence::HookedSortDecl(_, _, attrs) => hook_name(attrs) == Option::Some("MINT.MInt"),
+                _ => false,
+            });
+            let respelt0 = List::map(written, |x| untopped(x));
+            let units0 = unit_table(respelt0);
+            let low_units0 = low_unit_table(respelt0);
+            let aliases0 = alias_table(respelt0);
+            let closed_al0 = closed_aliases(aliases0);
+            let pre_unmet0 = unit_law_applied(units0, low_units0, aliases0, overloads_faced(respelt0));
+            let hooks0 = hook_table(respelt0);
+            let sort_hooks0 = sort_hook_table(respelt0);
+            let colls0 = coll_table(sig.symbols, hooks0, respelt0);
+            let coll_syms0 = coll_sym_table(colls0);
+            let jw0 = build_view(respelt0);
+            let range_decls0 = range_decl_table(respelt0);
+            let subsorts0 = subsort_edges(respelt0);
+            let float_on0 = List::fold(Map::entries(sort_hooks0), false, |acc, (_, h)| acc || h == "FLOAT.Float") || List::fold(Map::entries(hooks0), false, |acc, (_, h)| acc || Str::starts_with(h, "FLOAT.") || h == "STRING.string2float" || h == "STRING.floatFormat");
+            let jw_on0 = jw0.json || jw0.world || jw0.subst;
+            let range_on0 = range_decls0 != [] || List::fold(Map::entries(hooks0), false, |acc, (_, h)| acc || Str::starts_with(h, "RANGEMAP."));
+            let make_on0 = List::fold(Map::entries(hooks0), false, |acc, (_, h)| acc || h == "LIST.make");
+            let partial_on0 = List::fold(Map::entries(sort_hooks0), false, |acc, (n, h)| acc || ((h == "LIST.List" || h == "SET.Set" || h == "MAP.Map") && Map::get(colls0, n) == Option::None));
+            Option::Some(new BaseTheory {
+                nmods: nmods,
+                root: root,
+                written: written,
+                sig: sig,
+                raw_start: start,
+                start: start_exp,
+                has_mint: has_mint,
+                respelt0: respelt0,
+                aliases0: aliases0,
+                closed_al0: closed_al0,
+                pre_unmet0: pre_unmet0,
+                units0: units0,
+                low_units0: low_units0,
+                unit_read0: unit_reads(units0, respelt0),
+                hooks0: hooks0,
+                sort_hooks0: sort_hooks0,
+                colls0: colls0,
+                coll_syms0: coll_syms0,
+                jw0: jw0,
+                range_decls0: range_decls0,
+                subsorts0: subsorts0,
+                float_on0: float_on0,
+                jw_on0: jw_on0,
+                range_on0: range_on0,
+                make_on0: make_on0,
+                partial_on0: partial_on0,
+                cast0: cast_symbol(respelt0),
+                marks_part0: marks_part(respelt0),
+            })
+        },
+    }
+}
+
+pub fn structural_differs(a: Map<Str, Str>, b: Map<Str, Str>) -> Bool {
+    List::fold([
+        "mint-kore-width",
+        "mint-literal-out-of-range",
+        "mint-literal-suffix-against-marks",
+        "function-attribute-with-arguments",
+        "functional-attribute-meaning",
+        "total-attribute-meaning",
+        "constructor-term-value-count",
+        "injective-attribute-meaning",
+        "injective-function-symbol-meaning",
+        "constructor-attribute-meaning",
+        "overload-uncovered-arguments",
+        "overload-covered-arguments",
+        "constructor-overloading-function",
+        "priority-not-a-numeral",
+        "rule-with-two-priorities",
+        "rule-owise-beside-priority",
+        "equation-owise-beside-priority",
+        "rewrite-free-set-variable",
+        "kore-anywhere-apart",
+        "equation-nonexecutable-beside-owise",
+        "hook-constant-recognition",
+    ], false, |acc, k| acc || Map::get(a, k) != Map::get(b, k))
+}
+
+pub fn settled_readings_of(marks_part_flag: Bool, resolved: Map<Str, Str>) -> Map<Str, Str> {
+    if Map::contains(resolved, "hook-constant-recognition") || marks_part_flag {
+        resolved
+    } else {
+        Map::insert(resolved, "hook-constant-recognition", "by-id")
+    }
+}
+
+pub fn build_from_base(base: BaseTheory, mode: KoreMode, resolved: Map<Str, Str>) -> Built {
+    let words = if base.has_mint {
+        word_table(base.written, base.raw_start, resolved)
+    } else {
+        word_table([], base.raw_start, resolved)
+    };
+    let lit_stop = if base.has_mint {
+        literal_ticket(words, resolved, base.written, base.raw_start)
+    } else {
+        Option::None
+    };
+    match lit_stop {
         Option::Some(t) => Built::Stop(KoreEnd::Unsupported(t)),
         Option::None => {
-            let respelt = List::map(respell_sentences(words, resolved, written), |x| untopped(x));
-            let sig = sig_of_module(nmods, root);
-            let aliases = alias_table(respelt);
-            let ss = apart_floors(named_literals(left_literals(unmet_equalities(resolved, unit_law_applied(unit_table(respelt), low_unit_table(respelt), aliases, overloads_faced(respelt))))));
+            let (aliases, closed_al, pre_unmet, unit_read) = if base.has_mint {
+                let respelt = List::map(respell_sentences(words, resolved, base.written), |x| untopped(x));
+                let al = alias_table(respelt);
+                let u = unit_table(respelt);
+                (al, closed_aliases(al), unit_law_applied(u, low_unit_table(respelt), al, overloads_faced(respelt)), unit_reads(u, respelt))
+            } else {
+                (base.aliases0, base.closed_al0, base.pre_unmet0, base.unit_read0)
+            };
+            let ss = apart_floors(named_literals(left_literals(unmet_equalities(resolved, pre_unmet))));
             let funcs = function_names(ss, resolved);
             let ends = rule_ends(ss);
             let rd = new Reader {
-                sig: sig,
+                sig: base.sig,
                 funcs: funcs,
                 ctors: constructor_names(ss),
-                hooks: hook_table(ss),
+                hooks: base.hooks0,
                 injections: cast_names(ss),
                 resolved: resolved,
-                start: start,
-                live: List::fold(ends, [start], |acc, (l, r)| List::push(List::push(acc, l), r)),
+                start: base.start,
+                live: List::fold(ends, [base.start], |acc, (l, r)| List::push(List::push(acc, l), r)),
                 steps: ends,
                 valued: total_table(ss, resolved),
                 bare_consts: List::fold(ss, Set::empty(), |acc, s| match s {
@@ -3438,11 +3584,11 @@ pub fn build_theory(nmods: List<KoreModule>, root: Str, mode: KoreMode, resolved
                 }),
                 imp_eqns: imp_eqn_heads(funcs, ss),
             };
-            match collect(rd, aliases, closed_aliases(aliases), ss) {
+            match collect(rd, aliases, closed_al, ss) {
                 Collected::Collected(rules, eqns, bottom, unread, flat, aside) => {
                     let (unread2, flat2) = resolve_plain_fn_eqs(funcs, eqns, unread, flat);
-                    assemble(
-                        sig.symbols,
+                    assemble_base(
+                        base,
                         funcs,
                         ss,
                         flat2,
@@ -3454,7 +3600,7 @@ pub fn build_theory(nmods: List<KoreModule>, root: Str, mode: KoreMode, resolved
                         mode,
                         resolved,
                         words,
-                        unit_reads(unit_table(respelt), respelt),
+                        unit_read,
                     )
                 },
             }
@@ -3569,14 +3715,6 @@ fn marks_part(ss: List<KoreSentence>) -> Bool {
         KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => kywd_parts(n, attrs),
         _ => false,
     })
-}
-
-fn settled_readings(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Map<Str, Str> {
-    if Map::contains(resolved, "hook-constant-recognition") || marks_part(ss) {
-        resolved
-    } else {
-        Map::insert(resolved, "hook-constant-recognition", "by-id")
-    }
 }
 
 fn equated_sides(funcs: Set<Str>, body: KorePattern) -> List<Str> {
@@ -3870,8 +4008,8 @@ fn weighed_stop(stop: Option<KoreEnd>) -> Bool {
     }
 }
 
-fn assemble(
-    syms: Map<Str, SymInfo>,
+fn assemble_base(
+    base: BaseTheory,
     funcs: Set<Str>,
     ss: List<KoreSentence>,
     flat: List<KoreSentence>,
@@ -3888,16 +4026,17 @@ fn assemble(
     if bottom {
         Built::Stop(KoreEnd::NoModel([T840]))
     } else {
+        let syms = base.sig.symbols;
         let total = total_table(flat, resolved);
         let stop = match unread {
             [t, more @ ..] => Option::Some(unread_end(ss, t, more)),
             [] => Option::None,
         };
-        let hooks = hook_table(ss);
-        let colls = coll_table(syms, hooks, ss);
-        let sort_hooks = sort_hook_table(ss);
-        let view = build_view(ss);
-        let ranges = range_decl_table(ss);
+        let hooks = base.hooks0;
+        let colls = base.colls0;
+        let sort_hooks = base.sort_hooks0;
+        let view = base.jw0;
+        let ranges = base.range_decls0;
         let plain = beside_overloads(syms, funcs, hooks, flat);
         let written = equated_names(funcs, plain);
         let equated = List::fold(law_ctors(ss), written, |acc, n| Set::insert(acc, n));
@@ -3911,13 +4050,15 @@ fn assemble(
         };
         let apart = apart_table(flat);
         let injective = injective_table(flat, resolved);
+        let units = base.units0;
+        let low_units = base.low_units0;
         Built::Ready(new Theory {
             syms: syms,
             funcs: funcs,
             hooks: hooks,
             sort_hooks: sort_hooks,
             colls: colls,
-            coll_syms: coll_sym_table(colls),
+            coll_syms: base.coll_syms0,
             apart: apart,
             injective: injective,
             inj_marks: List::filter(marked_names(syms, injective_table(ss, Map::insert(Map::empty(), "injective-attribute-meaning", "injectivity-unless-equated"))), |n| carries_injective(ss, n)),
@@ -3928,13 +4069,13 @@ fn assemble(
             comm_heads: comm_functions(ss),
             uncounted_terms: uncounted_term_table(ss),
             uncounted: uncounted_table(ss, flat),
-            shape_clash: low_unit_table(ss) != Map::empty() || List::fold(Map::entries(syms), false, |acc, (n, _)| acc || (Set::contains(unit_shapes(ss), n) && Set::contains(written_injective(flat), n))),
-            units: unit_table(ss),
-            low_units: low_unit_table(ss),
-            unit_void: unit_clash(unit_table(ss), flat),
+            shape_clash: low_units != Map::empty() || List::fold(Map::entries(syms), false, |acc, (n, _)| acc || (Set::contains(unit_shapes(ss), n) && Set::contains(written_injective(flat), n))),
+            units: units,
+            low_units: low_units,
+            unit_void: unit_clash(units, flat),
             unit_read: unit_read,
             unit_ctors: List::filter_map(ss, |s| match s {
-                KoreSentence::SymbolDecl(KoreHead::Head(n, []), _, _, attrs) => if bare(attrs, "constructor") && (Map::contains(unit_table(ss), n) || Map::contains(low_unit_table(ss), n)) {
+                KoreSentence::SymbolDecl(KoreHead::Head(n, []), _, _, attrs) => if bare(attrs, "constructor") && (Map::contains(units, n) || Map::contains(low_units, n)) {
                     Option::Some(n)
                 } else {
                     Option::None
@@ -3945,10 +4086,10 @@ fn assemble(
             idems: law_head_table(ss, true),
             ctors: ctor_table(ss),
             total: total,
-            subsorts: subsort_edges(ss),
+            subsorts: base.subsorts0,
             rules: rules,
-            eqns: drop_laws(coll_sym_table(colls), eqns),
-            readings: settled_readings(ss, resolved),
+            eqns: drop_laws(base.coll_syms0, eqns),
+            readings: settled_readings_of(base.marks_part0, resolved),
             explicit: match mode {
                 KoreMode::Explicit => true,
                 KoreMode::Default => false,
@@ -3961,11 +4102,11 @@ fn assemble(
             jw: view,
             range_decls: ranges,
             open_literals: open_literal_table(ss),
-            float_on: List::fold(Map::entries(sort_hooks), false, |acc, (_, h)| acc || h == "FLOAT.Float") || List::fold(Map::entries(hooks), false, |acc, (_, h)| acc || Str::starts_with(h, "FLOAT.") || h == "STRING.string2float" || h == "STRING.floatFormat"),
-            jw_on: view.json || view.world || view.subst,
-            range_on: ranges != [] || List::fold(Map::entries(hooks), false, |acc, (_, h)| acc || Str::starts_with(h, "RANGEMAP.")),
-            make_on: List::fold(Map::entries(hooks), false, |acc, (_, h)| acc || h == "LIST.make"),
-            partial_on: List::fold(Map::entries(sort_hooks), false, |acc, (n, h)| acc || ((h == "LIST.List" || h == "SET.Set" || h == "MAP.Map") && Map::get(colls, n) == Option::None)),
+            float_on: base.float_on0,
+            jw_on: base.jw_on0,
+            range_on: base.range_on0,
+            make_on: base.make_on0,
+            partial_on: base.partial_on0,
             equated: equated,
             equated_on: equated != Set::empty(),
             equated_ctors: equated_ctor_table(funcs, eqns, ss),
@@ -3975,7 +4116,7 @@ fn assemble(
             } else {
                 Set::empty()
             },
-            cast: cast_symbol(ss),
+            cast: base.cast0,
             ovl: no_overloads(),
             stop: stop2,
             anywhere: no_anywhere(),
@@ -3985,9 +4126,4 @@ fn assemble(
             weighed: weighed_stop(stop2) && List::fold(unread, true, |acc, t| acc && t == EQUATED_CTOR),
         }, ss)
     }
-}
-
-pub fn alias_closed(nmods: List<KoreModule>, root: Str, p: KorePattern) -> Option<KorePattern> {
-    let aliases = alias_table(scope_sentences(nmods, root));
-    expand_aliases(aliases, closed_aliases(aliases), p)
 }

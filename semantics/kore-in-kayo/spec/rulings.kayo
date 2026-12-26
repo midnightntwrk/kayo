@@ -1,7 +1,9 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KoreModule, KorePattern, KoreSentence, KoreSort};
 import signature::{bare, has, has_attr, scope_sentences, simplification_attr};
 import theory::{Prio, Rule, Theory, direct_children, reading, stated_body};
+import domain::{hook_name};
 import eval::{evaluate};
+import facts::{void_facts};
 import refute::{refute};
 import refute_hooks::{hook_clash};
 import refute_ground::{BRIEF, ground_clash, unbounded};
@@ -210,31 +212,152 @@ pub fn told(ss: List<KoreSentence>, e: KoreEnd) -> KoreEnd {
     }
 }
 
-pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
-    match hook_clash(th, ss, start) {
-        Option::Some(e) => Option::Some(e),
-        Option::None => if th.unit_void != [] {
-            Option::Some(KoreEnd::NoModel(th.unit_void))
-        } else {
-            match refute(th, ss, start) {
-                Option::Some(KoreEnd::NoModel(ids)) => Option::Some(KoreEnd::NoModel(union_routes(th, ss, start, if th.unit_read && has(ids, T836) {
-                    List::concat(["kk:t100-ctor-unit"], ids)
+fn sort_attrs_of(ss: List<KoreSentence>, r: KoreSort) -> List<KoreApp> {
+    match r {
+        KoreSort::App(n, []) => List::fold(ss, [], |acc, s| match s {
+            KoreSentence::SortDecl(m, _, attrs) => if m == n {
+                attrs
+            } else {
+                acc
+            },
+            KoreSentence::HookedSortDecl(m, _, attrs) => if m == n {
+                attrs
+            } else {
+                acc
+            },
+            _ => acc,
+        }),
+        _ => [],
+    }
+}
+
+fn array_ctor_clash(ss: List<KoreSentence>) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(_, []), [l, n, KoreSort::App("SortKItem", [])], KoreSort::App("SortArray", []), attrs) => has_attr(attrs, "constructor") && has_attr(sort_attrs_of(ss, l), "hook") && has_attr(sort_attrs_of(ss, n), "hook"),
+        _ => false,
+    })
+}
+
+fn injective_fn_clash(th: Theory, ss: List<KoreSentence>) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(f, _), _, _, attrs) => has_attr(attrs, "function") && has_attr(attrs, "injective") && (has_attr(attrs, "unit") || (bare(attrs, "comm") && th.apart != Set::empty()) || List::fold(ss, false, |b, x| b || match x {
+            KoreSentence::Axiom(_, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(g, _, _)), KorePattern::Bottom(_)), _) => g == f,
+            _ => false,
+        })),
+        KoreSentence::HookedSymbolDecl(_, _, _, attrs) => has_attr(attrs, "function") && has_attr(attrs, "injective") && hook_name(attrs) == Option::Some("LIST.make"),
+        _ => false,
+    })
+}
+
+fn token_only_clash(ss: List<KoreSentence>) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), _, r, attrs) => {
+            let rattrs = sort_attrs_of(ss, r);
+            hook_name(attrs) == Option::Some("STRING.string2token") && has_attr(rattrs, "hasDomainValues") && !has_attr(rattrs, "hook") && List::fold(ss, false, |b, x| b || match x {
+                KoreSentence::Axiom(_, KorePattern::Not(_, KorePattern::And(_, [KorePattern::App(KoreApp::App(g, _, [KorePattern::ElemVar(_)])), KorePattern::App(_)])), _) => g == f,
+                _ => false,
+            })
+        },
+        _ => false,
+    })
+}
+
+fn io_exhaustive_clash(ss: List<KoreSentence>) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(_, []), _, KoreSort::App(n, _), attrs) => has_attr(attrs, "constructor") && (n == "SortIOInt" || n == "SortIOString"),
+        _ => false,
+    })
+}
+
+fn overload_covered_clash(th: Theory) -> Bool {
+    th.ovl.links != Set::empty()
+}
+
+fn powmod_one_value_clash(th: Theory, ss: List<KoreSentence>) -> Option<List<Str>> {
+    List::fold(ss, Option::None, |acc, s| match acc {
+        Option::Some(_) => acc,
+        Option::None => match s {
+            KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(f, [], ps)))), attrs) => if x == y && !simplification_attr(attrs) && Map::get(th.hooks, f) == Option::Some("INT.powmod") && List::len(ps) == 3 && List::fold(ps, true, |ok, p| ok && match p {
+                KorePattern::ElemVar(_) => true,
+                _ => false,
+            }) {
+                let is_tf = List::fold(ss, false, |b, d| b || match d {
+                    KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, dattrs) => g == f && bare(dattrs, "function") && bare(dattrs, "total"),
+                    _ => false,
+                });
+                Option::Some(if is_tf {
+                    ["kk:t465-total-with-function", T836]
                 } else {
-                    ids
-                }))),
-                Option::None => match ground_clash(th, ss, start) {
-                    [] => {
-                        let pairs = empty_cast_pairs(ss, axiom_bodies(ss));
-                        if pairs != [] && empty_start_cast(th, pairs, start) {
-                            Option::Some(KoreEnd::Finals([]))
-                        } else {
-                            Option::None
-                        }
+                    [T836]
+                })
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+    })
+}
+
+fn law_ctor_clash(th: Theory, ss: List<KoreSentence>) -> Bool {
+    th.unit_ctors != [] || List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(f, ps), [a, b], r, attrs) => bare(attrs, "constructor") && !Set::contains(th.ovl.members, f) && ((ps == [] && a != b && a != r && b != r && has_attr(attrs, "unit")) || (ps != [] && bare(attrs, "comm") && a == b && a == r)),
+        _ => false,
+    })
+}
+
+fn reading_clash(th: Theory, ss: List<KoreSentence>) -> Option<KoreEnd> {
+    if reading(th, "array-value-identity") == Option::Some("maps") && array_ctor_clash(ss) {
+        Option::Some(KoreEnd::NoModel(["kk:t764-array-sort"]))
+    } else if reading(th, "injective-function-symbol-meaning") == Option::Some("injective-word") && injective_fn_clash(th, ss) {
+        Option::Some(KoreEnd::NoModel(["kk:t801-injective-function-symbol"]))
+    } else if reading(th, "hookless-token-sort-inhabitants") == Option::Some("only-dvs") && token_only_clash(ss) {
+        Option::Some(KoreEnd::NoModel(["kk:t766-token-sort-only-tokens"]))
+    } else if reading(th, "io-result-sort-membership") == Option::Some("exhaustive") && io_exhaustive_clash(ss) {
+        Option::Some(KoreEnd::NoModel(["kk:t770-io-result-error-sorts"]))
+    } else if reading(th, "overload-covered-arguments") == Option::Some("distinct") && overload_covered_clash(th) {
+        Option::Some(KoreEnd::NoModel(["kk:t197-overload-ctor"]))
+    } else if law_ctor_clash(th, ss) && reading(th, "constructor-attribute-meaning") == Option::Some("no-confusion") {
+        Option::Some(KoreEnd::NoModel(["kk:t396-ctor-attribute-alone"]))
+    } else if th.unit_ctors != [] && reading(th, "injective-attribute-meaning") == Option::Some("injectivity-axiom") && List::fold(th.unit_ctors, false, |acc, n| acc || has(th.inj_marks, n)) {
+        Option::Some(KoreEnd::NoModel(["kk:t493-injective-attribute-alone"]))
+    } else if reading(th, "injective-attribute-meaning") == Option::Some("injectivity-axiom") && th.inj_marks != [] && th.equated_on && void_facts(th) {
+        Option::Some(KoreEnd::NoModel(["kk:t493-injective-attribute-alone"]))
+    } else {
+        match powmod_one_value_clash(th, ss) {
+            Option::Some(ids) => Option::Some(KoreEnd::NoModel(ids)),
+            Option::None => Option::None,
+        }
+    }
+}
+
+pub fn before_search(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {
+    match reading_clash(th, ss) {
+        Option::Some(e) => Option::Some(e),
+        Option::None => match hook_clash(th, ss, start) {
+            Option::Some(e) => Option::Some(e),
+            Option::None => if th.unit_void != [] {
+                Option::Some(KoreEnd::NoModel(th.unit_void))
+            } else {
+                match refute(th, ss, start) {
+                    Option::Some(KoreEnd::NoModel(ids)) => Option::Some(KoreEnd::NoModel(union_routes(th, ss, start, if th.unit_read && has(ids, T836) {
+                        List::concat(["kk:t100-ctor-unit"], ids)
+                    } else {
+                        ids
+                    }))),
+                    Option::None => match ground_clash(th, ss, start) {
+                        [] => {
+                            let pairs = empty_cast_pairs(ss, axiom_bodies(ss));
+                            if pairs != [] && empty_start_cast(th, pairs, start) {
+                                Option::Some(KoreEnd::Finals([]))
+                            } else {
+                                Option::None
+                            }
+                        },
+                        ids => Option::Some(KoreEnd::NoModel(ids)),
                     },
-                    ids => Option::Some(KoreEnd::NoModel(ids)),
-                },
-                other => other,
-            }
+                    other => other,
+                }
+            },
         },
     }
 }
@@ -246,23 +369,6 @@ fn rules_with_t409(rules: List<Rule>, n: Int) -> List<Rule> {
     })
 }
 
-fn settle_t409_only(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
-    if out == KoreEnd::Open(["kk:t409-priority-not-numeral"]) {
-        let th_low = new Theory { ..th, rules: rules_with_t409(th.rules, 0 - 1) };
-        let th_mid = new Theory { ..th, rules: rules_with_t409(th.rules, 50) };
-        match (evaluate(th_low, start), evaluate(th_mid, start)) {
-            (KoreEnd::Finals(a), KoreEnd::Finals(b)) => if a == b {
-                KoreEnd::Finals(a)
-            } else {
-                out
-            },
-            _ => out,
-        }
-    } else {
-        out
-    }
-}
-
 fn settle_t03_classes(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
     let t03_open = match out {
         KoreEnd::Open(ids) => has(ids, "kk:t03-applied-rule-blocks") && List::fold(ids, true, |acc, id| acc && (id == "kk:t03-applied-rule-blocks" || id == "kk:t409-priority-not-numeral")),
@@ -271,8 +377,8 @@ fn settle_t03_classes(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd {
     if t03_open && !Map::contains(th.readings, "rule-blocks-with-undefined-result") {
         let th_on = new Theory { ..th, readings: Map::insert(th.readings, "rule-blocks-with-undefined-result", "applied-blocks") };
         let th_off = new Theory { ..th, readings: Map::insert(th.readings, "rule-blocks-with-undefined-result", "undefined-rhs-does-not-block") };
-        let on = settle_t409_only(th_on, start, evaluate(th_on, start));
-        let off = settle_t409_only(th_off, start, evaluate(th_off, start));
+        let on = evaluate(th_on, start);
+        let off = evaluate(th_off, start);
         match (on, off) {
             (KoreEnd::Finals(a), KoreEnd::Finals(b)) => if a == b {
                 KoreEnd::Finals(a)
@@ -307,29 +413,7 @@ fn settle_t409_classes(th: Theory, start: KorePattern, out: KoreEnd) -> KoreEnd 
 }
 
 pub fn after_search(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
-    let out = settle_t409_classes(th, start, refine_end(th, start, e));
-    if !th.explicit || th.unit_ctors == [] || reading(th, "constructor-attribute-meaning") != Option::None {
-        out
-    } else {
-        match out {
-            KoreEnd::Finals(_) => KoreEnd::Open(unit_points(th, [])),
-            KoreEnd::Open(ids) => KoreEnd::Open(unit_points(th, ids)),
-            _ => out,
-        }
-    }
-}
-
-fn unit_points(th: Theory, ids: List<Str>) -> List<Str> {
-    let marked = List::fold(th.unit_ctors, false, |acc, n| acc || List::fold(th.inj_marks, false, |hit, m| hit || m == n)) && reading(th, "injective-attribute-meaning") == Option::None;
-    List::fold(if marked {
-        ["kk:t396-ctor-attribute-alone", "kk:t493-injective-attribute-alone"]
-    } else {
-        ["kk:t396-ctor-attribute-alone"]
-    }, ids, |acc, x| if List::fold(acc, false, |hit, y| hit || y == x) {
-        acc
-    } else {
-        List::push(acc, x)
-    })
+    settle_t409_classes(th, start, refine_end(th, start, e))
 }
 
 fn priority_marked(attrs: List<KoreApp>) -> Bool {
