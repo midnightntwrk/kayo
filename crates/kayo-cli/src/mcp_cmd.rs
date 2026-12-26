@@ -14,7 +14,10 @@ use kayo_dsl::lang::core_eval::{HostBudgetLimits, NormativeLimits};
 use kayo_dsl::lang::core_ir::{CoreProgram, IfaceKind, TypeExpr};
 use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
-use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
+use kayo_dsl::lang::{
+    LoadMode, load_and_elaborate_with_mode_confined,
+    load_and_elaborate_with_sources_confined_and_mode,
+};
 use kayo_lang_verify::lang::kayotrc::KAYOTRC_MAGIC;
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
 use kayo_lang_verify::lang::slicing::{ThinSliceOptions, thin_slice, why_not_rule, why_value};
@@ -69,6 +72,10 @@ const MAX_MCP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRACE_CACHE_ENTRIES: usize = 16;
 /// Maximum cached elaborated `CoreProgram` instances per MCP server session.
 const MAX_SPEC_CACHE_ENTRIES: usize = 8;
+/// Hard cap on dependency files hashed per `SpecCache` entry (entries exceeding this bypass caching).
+const MAX_SPEC_CACHE_DEP_FILES: usize = 256;
+/// Hard cap on total bytes hashed per `SpecCache` entry (16 MiB; entries exceeding this bypass caching).
+const MAX_SPEC_CACHE_TOTAL_HASH_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum estimated RAM bytes retained across cached `TraceEngine` instances (128 MiB).
 const MAX_TRACE_CACHE_RAM_BYTES: usize = 128 * 1024 * 1024;
 /// Head and tail sample window size for O(1) trace cache fingerprint hashing.
@@ -500,14 +507,44 @@ impl TraceEngineCache {
     }
 }
 
+fn check_spec_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), RpcError> {
+    if let Some(root) = confined_root {
+        let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            canon_root.join(path)
+        };
+        let normalized = normalize_lexical(&joined);
+        if !normalized.starts_with(&canon_root) {
+            return Err(RpcError::invalid_params(format!(
+                "path `{}` escapes configured `--workspace-root`",
+                path.display()
+            )));
+        }
+    }
+    check_path_confined(path, confined_root).map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("escapes configured `--workspace-root`")
+            || msg.contains("escapes confined root")
+        {
+            RpcError::invalid_params(msg)
+        } else {
+            RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
+        }
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct SpecCacheKey {
-    canonical_path: PathBuf,
-    fingerprint: [u8; 32],
+    canonical_spec_path: PathBuf,
+    canonical_confined_root: Option<PathBuf>,
 }
 
 struct SpecCacheEntry {
     core: Arc<CoreProgram>,
+    dep_files: Vec<PathBuf>,
+    fingerprint: [u8; 32],
     last_used: u64,
 }
 
@@ -518,103 +555,74 @@ struct SpecCache {
 }
 
 impl SpecCache {
-    fn hash_file_meta_and_content(hasher: &mut blake3::Hasher, path: &Path) -> Result<(), io::Error> {
-        const MAX_CONTENT_HASH_BYTES: u64 = 1024 * 1024;
-        let canon = fs::canonicalize(path)?;
-        let meta = fs::metadata(&canon)?;
-        let file_len = meta.len();
-        let mtime_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        let path_bytes = canon.as_os_str().as_encoded_bytes();
-        hasher.update(&(path_bytes.len() as u64).to_le_bytes());
-        hasher.update(path_bytes);
-        hasher.update(&file_len.to_le_bytes());
-        hasher.update(&mtime_nanos.to_le_bytes());
-        if meta.is_file() && file_len <= MAX_CONTENT_HASH_BYTES {
-            let bytes = fs::read(&canon)?;
+    /// Hashes the exact dependency file list after verifying confinement on every path before
+    /// any stat/read. Returns:
+    /// - `Ok(Some(digest))` when every dependency is confined, readable, and within hard caps.
+    /// - `Ok(None)` when caps are exceeded or a dependency is no longer readable (caller should
+    ///   bypass cache / reload).
+    /// - `Err(RpcError)` when any dependency escapes `confined_root` (`-32602`).
+    fn hash_dep_files(
+        dep_files: &[PathBuf],
+        confined_root: Option<&Path>,
+    ) -> Result<Option<[u8; 32]>, RpcError> {
+        if dep_files.is_empty() || dep_files.len() > MAX_SPEC_CACHE_DEP_FILES {
+            return Ok(None);
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kayo-mcp:spec-deps-fp:v2\0");
+        let mut total_bytes = 0_u64;
+        for dep in dep_files {
+            if let Err(err) = check_spec_path_confined(dep, confined_root) {
+                if err.code == JSONRPC_INVALID_PARAMS {
+                    return Err(err);
+                }
+                return Ok(None);
+            }
+            let Ok(canon) = fs::canonicalize(dep) else {
+                return Ok(None);
+            };
+            let Ok(meta) = fs::metadata(&canon) else {
+                return Ok(None);
+            };
+            if !meta.is_file() {
+                return Ok(None);
+            }
+            let file_len = meta.len();
+            total_bytes = total_bytes.saturating_add(file_len);
+            if total_bytes > MAX_SPEC_CACHE_TOTAL_HASH_BYTES {
+                return Ok(None);
+            }
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            let Ok(file) = File::open(&canon) else {
+                return Ok(None);
+            };
+            let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
+            let cap_plus_one = MAX_SPEC_CACHE_TOTAL_HASH_BYTES
+                .saturating_sub(total_bytes.saturating_sub(file_len))
+                .saturating_add(1);
+            if file.take(cap_plus_one).read_to_end(&mut bytes).is_err() {
+                return Ok(None);
+            }
+            if bytes.len() as u64 > file_len.max(MAX_SPEC_CACHE_TOTAL_HASH_BYTES)
+                || total_bytes
+                    .saturating_sub(file_len)
+                    .saturating_add(bytes.len() as u64)
+                    > MAX_SPEC_CACHE_TOTAL_HASH_BYTES
+            {
+                return Ok(None);
+            }
+            let path_bytes = canon.as_os_str().as_encoded_bytes();
+            hasher.update(&(path_bytes.len() as u64).to_le_bytes());
+            hasher.update(path_bytes);
             hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&mtime_nanos.to_le_bytes());
             hasher.update(&bytes);
         }
-        Ok(())
-    }
-
-    fn collect_spec_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), io::Error> {
-        let mut stack = vec![dir.to_path_buf()];
-        while let Some(cur) = stack.pop() {
-            for entry in fs::read_dir(&cur)? {
-                let entry = entry?;
-                let path = entry.path();
-                let ftype = entry.file_type()?;
-                if ftype.is_dir() {
-                    let skip = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.starts_with('.') || n == "target" || n == "node_modules"
-                    });
-                    if !skip {
-                        stack.push(path);
-                    }
-                } else if ftype.is_file() {
-                    let keep = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.eq_ignore_ascii_case("kayo.toml")
-                            || Path::new(n)
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|e| e.eq_ignore_ascii_case("kayo"))
-                    });
-                    if keep {
-                        out.push(fs::canonicalize(&path)?);
-                    }
-                }
-            }
-        }
-        out.sort();
-        out.dedup();
-        Ok(())
-    }
-
-    fn fingerprint(path: &Path) -> Result<SpecCacheKey, io::Error> {
-        let canonical_path = fs::canonicalize(path)?;
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kayo-mcp:spec-fp:v1\0");
-
-        let is_manifest_root = canonical_path.is_dir()
-            || canonical_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
-        if is_manifest_root {
-            let root_dir = if canonical_path.is_dir() {
-                canonical_path.as_path()
-            } else {
-                canonical_path.parent().unwrap_or_else(|| Path::new("."))
-            };
-            let mut files = Vec::new();
-            Self::collect_spec_files(root_dir, &mut files)?;
-            for file in &files {
-                Self::hash_file_meta_and_content(&mut hasher, file)?;
-            }
-        } else {
-            Self::hash_file_meta_and_content(&mut hasher, &canonical_path)?;
-        }
-
-        Ok(SpecCacheKey {
-            canonical_path,
-            fingerprint: *hasher.finalize().as_bytes(),
-        })
-    }
-
-    fn evict_path_stale(&mut self, canonical_path: &Path) {
-        let stale: Vec<SpecCacheKey> = self
-            .entries
-            .keys()
-            .filter(|k| k.canonical_path == canonical_path)
-            .cloned()
-            .collect();
-        for key in stale {
-            self.entries.remove(&key);
-        }
+        Ok(Some(*hasher.finalize().as_bytes()))
     }
 
     fn evict_lru_one(&mut self) -> bool {
@@ -634,35 +642,66 @@ impl SpecCache {
         spec_path: &Path,
         confined_root: Option<&Path>,
     ) -> Result<Arc<CoreProgram>, RpcError> {
-        let key = Self::fingerprint(spec_path).map_err(|e| {
+        // Confined-first check BEFORE any canonicalize/stat/read on `spec_path`.
+        check_spec_path_confined(spec_path, confined_root)?;
+
+        let canonical_spec_path = fs::canonicalize(spec_path).map_err(|e| {
             RpcError::new(
                 JSONRPC_INTERNAL_ERROR,
                 format!("failed to stat spec `{}`: {e}", spec_path.display()),
             )
         })?;
+        let canonical_confined_root = confined_root
+            .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+        let key = SpecCacheKey {
+            canonical_spec_path,
+            canonical_confined_root,
+        };
+
         self.access_clock = self.access_clock.wrapping_add(1);
         let tick = self.access_clock;
 
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.last_used = tick;
-            return Ok(Arc::clone(&entry.core));
-        }
-
-        self.evict_path_stale(&key.canonical_path);
-        let core = Arc::new(load_trace_spec_confined(spec_path, confined_root)?);
-
-        while self.entries.len() >= MAX_SPEC_CACHE_ENTRIES {
-            if !self.evict_lru_one() {
-                break;
+        if let Some((dep_files, recorded_fp)) = self
+            .entries
+            .get(&key)
+            .map(|e| (e.dep_files.clone(), e.fingerprint))
+        {
+            match Self::hash_dep_files(&dep_files, confined_root) {
+                Ok(Some(current_fp)) if current_fp == recorded_fp => {
+                    if let Some(entry) = self.entries.get_mut(&key) {
+                        entry.last_used = tick;
+                        return Ok(Arc::clone(&entry.core));
+                    }
+                }
+                Ok(_) => {
+                    self.entries.remove(&key);
+                }
+                Err(confinement_err) => {
+                    self.entries.remove(&key);
+                    return Err(confinement_err);
+                }
             }
         }
-        self.entries.insert(
-            key,
-            SpecCacheEntry {
-                core: Arc::clone(&core),
-                last_used: tick,
-            },
-        );
+
+        let (core, dep_files) = load_trace_spec_confined(spec_path, confined_root)?;
+        let core = Arc::new(core);
+
+        if let Some(fingerprint) = Self::hash_dep_files(&dep_files, confined_root)? {
+            while self.entries.len() >= MAX_SPEC_CACHE_ENTRIES {
+                if !self.evict_lru_one() {
+                    break;
+                }
+            }
+            self.entries.insert(
+                key,
+                SpecCacheEntry {
+                    core: Arc::clone(&core),
+                    dep_files,
+                    fingerprint,
+                    last_used: tick,
+                },
+            );
+        }
         Ok(core)
     }
 }
@@ -1667,7 +1706,7 @@ fn is_trace_mcp_tool(tool: &str) -> bool {
 fn load_trace_spec_confined(
     spec_path: &Path,
     confined_root: Option<&Path>,
-) -> Result<CoreProgram, RpcError> {
+) -> Result<(CoreProgram, Vec<PathBuf>), RpcError> {
     let map_err = |msg: String| {
         if msg.contains("escapes configured `--workspace-root`")
             || msg.contains("escapes confined root")
@@ -1677,6 +1716,7 @@ fn load_trace_spec_confined(
             RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
         }
     };
+    let mut dep_files: Vec<PathBuf> = Vec::new();
     let entry_path = if spec_path.is_dir()
         || spec_path
             .file_name()
@@ -1688,7 +1728,10 @@ fn load_trace_spec_confined(
         } else {
             spec_path.to_path_buf()
         };
-        check_path_confined(&manifest_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(&manifest_path, confined_root)?;
+        if let Ok(canon_manifest) = fs::canonicalize(&manifest_path) {
+            dep_files.push(canon_manifest);
+        }
         let manifest_bytes =
             read_bounded_bytes(&manifest_path).map_err(|e| map_err(e.to_string()))?;
         let manifest_str = String::from_utf8(manifest_bytes)
@@ -1700,21 +1743,64 @@ fn load_trace_spec_confined(
         let manifest = KayoManifest::parse(&manifest_str, root_dir)
             .map_err(|e| map_err(e.to_string()))?;
         let entry = manifest.entry_path();
-        check_path_confined(&entry, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(&entry, confined_root)?;
         entry
     } else {
-        check_path_confined(spec_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(spec_path, confined_root)?;
+        let mut cursor = spec_path.parent();
+        let canon_root =
+            confined_root.map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
+        while let Some(dir) = cursor {
+            if let Some(root) = canon_root.as_deref() {
+                let Ok(canon_dir) = fs::canonicalize(dir) else {
+                    break;
+                };
+                if !canon_dir.starts_with(root) {
+                    break;
+                }
+            }
+            let cand = dir.join("kayo.toml");
+            if cand.is_file() {
+                check_spec_path_confined(&cand, confined_root)?;
+                if let Ok(canon_cand) = fs::canonicalize(&cand) {
+                    dep_files.push(canon_cand);
+                }
+                break;
+            }
+            cursor = dir.parent();
+        }
         spec_path.to_path_buf()
     };
 
-    let (_, core) = load_and_elaborate_with_mode_confined(
+    let (_, loaded_sources, core) = load_and_elaborate_with_sources_confined_and_mode(
         &entry_path,
         &BTreeMap::new(),
         confined_root,
         LoadMode::World1,
     )
     .map_err(|e| map_err(e.to_string()))?;
-    Ok(core)
+
+    for src in &loaded_sources {
+        if src.file.as_os_str().is_empty() {
+            continue;
+        }
+        check_spec_path_confined(&src.file, confined_root)?;
+        if let Ok(canon) = fs::canonicalize(&src.file) {
+            if let Some(parent) = canon.parent() {
+                let maybe_manifest = parent.join("kayo.toml");
+                if maybe_manifest.is_file()
+                    && check_spec_path_confined(&maybe_manifest, confined_root).is_ok()
+                    && let Ok(canon_m) = fs::canonicalize(&maybe_manifest)
+                {
+                    dep_files.push(canon_m);
+                }
+            }
+            dep_files.push(canon);
+        }
+    }
+    dep_files.sort();
+    dep_files.dedup();
+    Ok((core, dep_files))
 }
 
 fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
@@ -4258,6 +4344,116 @@ mod tests {
         assert!(
             pinned_session.spec_cache.entries.is_empty(),
             "pinned fast-path must not populate SpecCache"
+        );
+    }
+
+    #[test]
+    fn mcp_spec_cache_tracks_imported_kayo_and_manifest_and_enforces_confinement_first() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        let proj = ws.join("proj");
+        fs::create_dir_all(&proj).expect("mkdir proj");
+
+        let helper_path = proj.join("helper.kayo");
+        let entry_a = proj.join("main_a.kayo");
+        let entry_b = proj.join("main_b.kayo");
+        let manifest_path = proj.join("kayo.toml");
+
+        fs::write(&helper_path, "pub fn thresh() -> U8 { 0 }\n").expect("write helper v1");
+        fs::write(
+            &entry_a,
+            "import helper::{thresh};\n\
+             machine Vault {\n\
+                 tapes { bal: U8, }\n\
+                 states { Open, Sealed, }\n\
+                 rule seal(): Open -> Sealed { bal: b, } where { requires b == thresh(); }\n\
+             }\n",
+        )
+        .expect("write main_a");
+        fs::write(
+            &entry_b,
+            "machine AltVault {\n\
+                 tapes { bal: U8, }\n\
+                 states { Open, Sealed, }\n\
+                 rule seal(): Open -> Sealed { bal: b, } where { requires b == 9; }\n\
+             }\n",
+        )
+        .expect("write main_b");
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"proj\"\nentry = \"main_a.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+
+        let canon_ws = fs::canonicalize(&ws).expect("canon ws");
+        let mut cache = SpecCache::default();
+
+        // (a) Editing a secondary imported `.kayo` file when `spec_path` is the entry `.kayo` file
+        // invalidates the cached CoreProgram!
+        let c1 = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("load entry_a v1");
+        let c1_hit = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("hit entry_a v1");
+        assert!(Arc::ptr_eq(&c1, &c1_hit), "unchanged entry + import must hit cache");
+
+        fs::write(&helper_path, "pub fn thresh() -> U8 { 8 }\n").expect("edit helper v2");
+        let c2 = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("load entry_a v2 after helper edit");
+        assert!(
+            !Arc::ptr_eq(&c1, &c2),
+            "editing imported helper.kayo must invalidate SpecCache"
+        );
+        assert_ne!(c1.semantic_digest, c2.semantic_digest);
+
+        // (b) Editing `kayo.toml` (switching entry from main_a.kayo -> main_b.kayo) invalidates the cache!
+        let m1 = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("load manifest v1");
+        assert!(m1.machines.iter().any(|m| m.name == "Vault"));
+        let m1_hit = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("hit manifest v1");
+        assert!(Arc::ptr_eq(&m1, &m1_hit));
+
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"proj\"\nentry = \"main_b.kayo\"\n",
+        )
+        .expect("edit kayo.toml -> main_b");
+        let m2 = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("load manifest v2");
+        assert!(
+            !Arc::ptr_eq(&m1, &m2),
+            "editing kayo.toml must invalidate SpecCache"
+        );
+        assert!(
+            m2.machines.iter().any(|m| m.name == "AltVault"),
+            "reloaded manifest must resolve main_b.kayo"
+        );
+
+        // (c) Unconfined `spec_path` (nonexistent or outside workspace root) fails with -32602
+        // BEFORE touching disk!
+        let outside_nonexistent = tmp.path().join("outside_missing.kayo");
+        let err_missing = cache
+            .get_or_load(&outside_nonexistent, Some(&canon_ws))
+            .expect_err("unconfined nonexistent path must fail");
+        assert_eq!(
+            err_missing.code, JSONRPC_INVALID_PARAMS,
+            "unconfined path must fail with -32602 before stat/read: {err_missing:?}"
+        );
+
+        let outside_existing = tmp.path().join("outside_real.kayo");
+        fs::write(&outside_existing, "fn x() -> Int { 1 }\n").expect("write outside");
+        let err_existing = cache
+            .get_or_load(&outside_existing, Some(&canon_ws))
+            .expect_err("unconfined existing path must fail");
+        assert_eq!(
+            err_existing.code, JSONRPC_INVALID_PARAMS,
+            "unconfined existing path must fail with -32602: {err_existing:?}"
         );
     }
 }

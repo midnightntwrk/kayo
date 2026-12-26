@@ -1804,6 +1804,8 @@ fn generic_itf_to_val(v: &Value) -> Val {
 }
 
 struct ExtractedItfReplayMeta {
+    has_replay: bool,
+    machine_digest: Option<String>,
     init_state: Option<String>,
     limits: NormativeLimits,
     actions: Vec<ReplayAction>,
@@ -1878,6 +1880,10 @@ fn decode_itf_replay_actions_for_pin(
     actions
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "extracts all ADR-015 #meta.kayo.replay fields and HookTape CAS blobs for lossless pinning"
+)]
 fn extract_itf_replay_meta_for_pin(
     file: &Path,
     store: &CasStore,
@@ -1885,6 +1891,8 @@ fn extract_itf_replay_meta_for_pin(
     machine: Option<&CoreMachine>,
 ) -> ExtractedItfReplayMeta {
     let default = ExtractedItfReplayMeta {
+        has_replay: false,
+        machine_digest: None,
         init_state: None,
         limits: NormativeLimits::DEFAULT,
         actions: Vec::new(),
@@ -1910,6 +1918,10 @@ fn extract_itf_replay_meta_for_pin(
         return default;
     };
 
+    let machine_digest = replay
+        .get("machine_digest")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let init_state = replay
         .get("init_state")
         .and_then(Value::as_str)
@@ -1980,6 +1992,8 @@ fn extract_itf_replay_meta_for_pin(
     }
 
     ExtractedItfReplayMeta {
+        has_replay: true,
+        machine_digest,
         init_state,
         limits,
         actions,
@@ -2020,9 +2034,18 @@ fn convert_engine_to_ktrc_bytes(
         .or_else(|| engine.recorded_machine())
         .unwrap_or_else(|| "Unknown".to_owned());
     let spec_digest = match (core, machine) {
-        (Some(c), Some(m)) => machine_exec_digest(c, &m.name).unwrap_or_else(|_| c.semantic_digest.clone()),
+        (Some(c), Some(m)) => {
+            machine_exec_digest(c, &m.name).unwrap_or_else(|_| c.semantic_digest.clone())
+        }
         (Some(c), None) => c.semantic_digest.clone(),
-        _ => String::new(),
+        _ => replay_meta
+            .machine_digest
+            .or_else(|| {
+                engine
+                    .crash_meta()
+                    .and_then(|c| c.spec_world1_digest.clone())
+            })
+            .unwrap_or_default(),
     };
     let tape_types: BTreeMap<&str, &TypeExpr> = machine
         .map(|m| m.tapes.iter().map(|t| (t.name.as_str(), &t.ty)).collect())
@@ -2195,7 +2218,9 @@ fn convert_engine_to_ktrc_bytes(
         _ => TraceEnd::Ok,
     };
 
-    let schema = if replay_meta
+    let schema = if !replay_meta.has_replay {
+        String::new()
+    } else if replay_meta
         .actions
         .iter()
         .any(|a| matches!(a, ReplayAction::ResumeSteps { .. }))
@@ -3323,5 +3348,128 @@ mod tests {
                 .expect("parse fork itf");
         assert_eq!(parsed_fork_itf["#meta"]["format"], "ITF");
         assert_eq!(parsed_fork_itf["states"][1]["x"], json!({ "#bigint": "12" }));
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verifies spec-less replay pin digest preservation and non-replay crash trace schema fidelity"
+    )]
+    fn trace_cli_pin_preserves_non_replay_crash_schema_and_spec_less_machine_digest() {
+        let (dir, _spec_dir, itf_path, _ktrc_path) = write_fixture_dir(SPEC);
+        let cas_dir = dir.path().join("cas_h5");
+
+        // 1. Pinning a replay `.itf.json` WITHOUT `--spec` must preserve `machine_digest` and schema!
+        let orig_itf: Value =
+            serde_json::from_str(&std::fs::read_to_string(&itf_path).expect("read itf"))
+                .expect("parse itf");
+        let expected_digest = orig_itf["#meta"]["kayo"]["replay"]["machine_digest"]
+            .as_str()
+            .expect("machine_digest")
+            .to_owned();
+
+        let (ok_rep_pin, rep_pin_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            itf_path.to_str().expect("itf"),
+            "--pin",
+            "replay-nospec-root",
+            "--cache-dir",
+            cas_dir.to_str().expect("cas"),
+            "--json",
+        ]);
+        assert!(ok_rep_pin, "{rep_pin_json}");
+        let rpv: Value = serde_json::from_str(&rep_pin_json).expect("pin json");
+        let store = CasStore::open(&cas_dir).expect("open cas");
+        let rep_digest = kayo_cas_core::store::parse_digest_hex(
+            rpv["trace_digest"].as_str().expect("trace_digest"),
+        )
+        .expect("digest");
+        let rep_bytes = load_trace_from_cas(&store, &rep_digest)
+            .expect("load")
+            .expect("present");
+        let rep_reader = KayotrcReader::from_bytes(rep_bytes).expect("open pinned replay");
+        assert_eq!(rep_reader.header().schema, REPLAY_SCHEMA_V1);
+        assert_eq!(rep_reader.header().spec_digest, expected_digest);
+
+        // 2. Pinning a non-replay crash `.itf.json` must NOT fabricate `#meta.kayo.replay`!
+        let crash_itf_path = dir.path().join("crash_only.itf.json");
+        let crash_itf = json!({
+            "#meta": {
+                "format": "ITF",
+                "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+                "kayo": {
+                    "end": { "kind": "ok" },
+                    "crash": {
+                        "entry": "wal.kayo",
+                        "spec_world1_digest": "world1-deadbeef",
+                        "refinement": "WalRefinesKv",
+                        "depth": 1,
+                        "diagnosis": "missing-barrier",
+                        "mismatch": "stale data"
+                    }
+                }
+            },
+            "vars": ["x", "kayo::incarnation", "kayo::rule", "kayo::inputs"],
+            "states": [
+                {
+                    "#meta": { "index": 0 },
+                    "x": { "#bigint": "0" },
+                    "kayo::incarnation": { "#bigint": "0" },
+                    "kayo::rule": "kayo::init",
+                    "kayo::inputs": []
+                },
+                {
+                    "#meta": { "index": 1 },
+                    "x": { "#bigint": "1" },
+                    "kayo::incarnation": { "#bigint": "1" },
+                    "kayo::rule": "kayo::crash",
+                    "kayo::inputs": [{ "tape": "x", "fault": "drop" }]
+                }
+            ]
+        });
+        std::fs::write(
+            &crash_itf_path,
+            serde_json::to_string_pretty(&crash_itf).expect("ser"),
+        )
+        .expect("write crash itf");
+
+        let (ok_crash_pin, crash_pin_json) = parse_and_run(&[
+            "kayo",
+            "trace",
+            crash_itf_path.to_str().expect("crash itf"),
+            "--pin",
+            "crash-only-root",
+            "--cache-dir",
+            cas_dir.to_str().expect("cas"),
+            "--json",
+        ]);
+        assert!(ok_crash_pin, "{crash_pin_json}");
+        let cpv: Value = serde_json::from_str(&crash_pin_json).expect("crash pin json");
+        let crash_digest = kayo_cas_core::store::parse_digest_hex(
+            cpv["trace_digest"].as_str().expect("trace_digest"),
+        )
+        .expect("digest");
+        let crash_bytes = load_trace_from_cas(&store, &crash_digest)
+            .expect("load crash")
+            .expect("present crash");
+        let mut crash_reader =
+            KayotrcReader::from_bytes(crash_bytes).expect("open pinned crash ktrc");
+        assert!(
+            crash_reader.header().schema.is_empty(),
+            "non-replay crash trace must keep empty schema, got `{}`",
+            crash_reader.header().schema
+        );
+        assert_eq!(crash_reader.header().spec_digest, "world1-deadbeef");
+        let roundtrip_itf =
+            export_ktrc_to_itf_json(&mut crash_reader).expect("export crash ktrc to itf");
+        assert!(
+            roundtrip_itf["#meta"]["kayo"].get("replay").is_none(),
+            "pinned non-replay crash trace must not fabricate #meta.kayo.replay: {roundtrip_itf}"
+        );
+        assert_eq!(
+            roundtrip_itf["#meta"]["kayo"]["crash"]["refinement"],
+            "WalRefinesKv"
+        );
     }
 }
