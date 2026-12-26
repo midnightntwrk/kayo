@@ -93,10 +93,8 @@ fn utf8_code(s: Str, i: U64, width: U64) -> Int {
         lead % 32
     } else if width == 3 {
         lead % 16
-    } else if width == 4 {
-        lead % 8
     } else {
-        lead
+        lead % 8
     };
     utf8_tail(s, i + 1, width - 1, head)
 }

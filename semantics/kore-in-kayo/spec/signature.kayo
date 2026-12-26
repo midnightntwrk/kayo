@@ -102,11 +102,7 @@ fn states_law(a: KoreApp) -> Bool {
 
 fn stated(s: KoreSentence) -> KoreSentence {
     match s {
-        KoreSentence::Axiom(ps, body, attrs) => if List::fold(attrs, true, |acc, a| acc && states_law(a)) {
-            s
-        } else {
-            KoreSentence::Axiom(ps, body, List::filter(attrs, |a| states_law(a)))
-        },
+        KoreSentence::Axiom(ps, body, attrs) => KoreSentence::Axiom(ps, body, List::filter(attrs, |a| states_law(a))),
         _ => s,
     }
 }
@@ -193,8 +189,6 @@ pub fn annotated(p: KorePattern) -> Option<KoreSort> {
     match p {
         KorePattern::ElemVar(KoreElemVar::ElemVar(_, s)) => Option::Some(s),
         KorePattern::SetVar(KoreSetVar::SetVar(_, s)) => Option::Some(s),
-        KorePattern::App(_) => Option::None,
-        KorePattern::StrLit(_) => Option::None,
         KorePattern::Top(s) => Option::Some(s),
         KorePattern::Bottom(s) => Option::Some(s),
         KorePattern::Not(s, _) => Option::Some(s),
@@ -213,8 +207,7 @@ pub fn annotated(p: KorePattern) -> Option<KoreSort> {
         KorePattern::Next(s, _) => Option::Some(s),
         KorePattern::Rewrites(s, _, _) => Option::Some(s),
         KorePattern::Dv(s, _) => Option::Some(s),
-        KorePattern::LeftAssoc(_) => Option::None,
-        KorePattern::RightAssoc(_) => Option::None,
+        _ => Option::None,
     }
 }
 

@@ -220,35 +220,10 @@ pub fn pow_bits(a: Int, b: Int) -> Int {
 }
 
 pub fn answer_pow(a: Int, b: Int) -> IntAnswer {
-    if b < 0 {
-        if int_abs(a) == 1 {
-            IntAnswer::Value(int_pow(a, 0 - b))
-        } else {
-            IntAnswer::NoValue
-        }
-    } else if int_abs(a) > 1 && pow_bits(a, b) > HOST_INT_BITS {
+    if int_abs(a) > 1 && pow_bits(a, b) > HOST_INT_BITS {
         IntAnswer::Past
     } else {
         IntAnswer::Value(int_pow(a, b))
-    }
-}
-
-pub fn answer_powmod(a: Int, b: Int, c: Int) -> IntAnswer {
-    if c == 0 {
-        IntAnswer::NoValue
-    } else if b < 0 {
-        if int_abs(a) == 1 {
-            IntAnswer::Value(int_tmod(int_pow(a, 0 - b), c))
-        } else {
-            IntAnswer::NoValue
-        }
-    } else {
-        let r = int_modpow(int_abs(a), b, int_abs(c));
-        if a < 0 && b % 2 == 1 {
-            IntAnswer::Value(0 - r)
-        } else {
-            IntAnswer::Value(r)
-        }
     }
 }
 
@@ -339,17 +314,13 @@ pub fn int_binary(key: Str, a: Int, b: Int) -> Option<IntAnswer> {
         }
     } else if key == "INT.shl" {
         Option::Some(answer_shl(a, b))
-    } else if key == "INT.pow" {
-        Option::Some(answer_pow(a, b))
     } else {
         Option::None
     }
 }
 
 pub fn int_ternary(key: Str, a: Int, b: Int, c: Int) -> Option<IntAnswer> {
-    if key == "INT.powmod" {
-        Option::Some(answer_powmod(a, b, c))
-    } else if key == "INT.bitRange" {
+    if key == "INT.bitRange" {
         Option::Some(answer_bit_range(a, b, c))
     } else if key == "INT.signExtendBitRange" {
         Option::Some(answer_sign_extend(a, b, c))
@@ -508,7 +479,12 @@ pub fn powmod_answer(a: Int, b: Int, c: Int) -> Answer {
     } else if b < 0 {
         pow_negative("int-powmod-negative", a, b, c)
     } else {
-        from_int_answer(answer_powmod(a, b, c))
+        let r = int_modpow(int_abs(a), b, int_abs(c));
+        if a < 0 && b % 2 == 1 {
+            Answer::Val(HVal::I(0 - r))
+        } else {
+            Answer::Val(HVal::I(r))
+        }
     }
 }
 

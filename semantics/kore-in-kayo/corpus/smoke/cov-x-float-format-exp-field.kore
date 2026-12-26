@@ -1,0 +1,23 @@
+#run M #default ("float-exponent-value" = "field", "float-exponent-subnormal" = "field", "floatformat-negative-zero-sign" = "negative-sign", "floatformat-input-precision" = "own-precision", "floatformat-exponent-digits" = "two-digit", "float-nan-literal-identity" = "one-positive-nan") {
+  Lblc{}(
+    Lblexpo{}(\dv{SortF{}}("1.0p53x11")),
+    Lblexpo{}(\dv{SortF{}}("0.0p53x11")),
+    Lblexpo{}(\dv{SortF{}}("1.0e-40p24x8")),
+    Lblff{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortT{}}("%RE")),
+    Lblff{}(\dv{SortF{}}("-Infinityp53x11"), \dv{SortT{}}("%Re")),
+    Lblff{}(\dv{SortF{}}("NaNp53x11"), \dv{SortT{}}("%RF")),
+    Lblff{}(\dv{SortF{}}("NaNp53x11"), \dv{SortT{}}("%Rf")),
+    Lblff{}(\dv{SortF{}}("0.0p53x11"), \dv{SortT{}}("%Ra")),
+    Lblff{}(\dv{SortF{}}("-0.0p53x11"), \dv{SortT{}}("%RA"))
+  )
+}
+[]
+module M
+  sort S{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  symbol Lblc{}(SortN{}, SortN{}, SortN{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}) : S{} [constructor{}(), functional{}()]
+  hooked-symbol Lblexpo{}(SortF{}) : SortN{} [function{}(), hook{}("FLOAT.exponent")]
+  hooked-symbol Lblff{}(SortF{}, SortT{}) : SortT{} [function{}(), hook{}("STRING.floatFormat")]
+endmodule []
