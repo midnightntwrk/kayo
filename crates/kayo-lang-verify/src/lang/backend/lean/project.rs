@@ -734,6 +734,30 @@ fn qualified(name: &str) -> bool {
     })
 }
 
+fn generated_manifest(output: &BackendOutput, root: &SpecRoot) -> String {
+    output
+        .files
+        .iter()
+        .map(|f| &f.path)
+        .filter(|p| is_generated_module(root, p))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .fold(String::new(), |mut text, path| {
+            let _ = writeln!(text, "{path}");
+            text
+        })
+}
+
+fn law_alias_file(
+    core: &CoreProgram,
+    root: &SpecRoot,
+    path: &Path,
+) -> Result<EmittedFile, LangError> {
+    let source = fs::read_to_string(path).map_err(|e| backend_error(&e))?;
+    let mapping = toml::from_str(&source).map_err(|e| backend_error(&e))?;
+    emit_law_aliases(core, root, mapping)
+}
+
 fn emit_law_aliases(
     core: &CoreProgram,
     root: &SpecRoot,
@@ -934,6 +958,36 @@ require «kayo-prelude» from {dep}
         Self::write_with_aliases(core, layout.root(), output, dir)
     }
 
+    /// Compare generated Lean, aliases and the ownership manifest without writing to the checkout.
+    ///
+    /// # Errors
+    /// Fails on generation errors, missing files and stale contents.
+    pub fn check_library(core: &CoreProgram, root: SpecRoot, dir: &Path) -> Result<(), LangError> {
+        let layout = LeanLayout::for_package(core, root, dir)?;
+        let root = layout.root();
+        let mut output = Self::emit_library(core, &layout)?;
+        let aliases = dir.join("law-proofs.toml");
+        if aliases.try_exists().map_err(|e| backend_error(&e))? {
+            output.files.push(law_alias_file(core, root, &aliases)?);
+        }
+        output.files.push(EmittedFile {
+            path: format!("{}/{GENERATED}", root.module()),
+            contents: generated_manifest(&output, root),
+        });
+        for file in output.files {
+            let path = dir.join(file.path);
+            if fs::read(&path).map_err(|e| backend_error(&format!("{}: {e}", path.display())))?
+                != file.contents.as_bytes()
+            {
+                return Err(backend_error(&format!(
+                    "stale generated file {}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn write_with_aliases(
         core: &CoreProgram,
         root: &SpecRoot,
@@ -941,9 +995,9 @@ require «kayo-prelude» from {dep}
         out_dir: &Path,
     ) -> Result<usize, LangError> {
         if let Some(path) = kayo_process::env_config::lean_law_aliases() {
-            let source = fs::read_to_string(path).map_err(|e| backend_error(&e))?;
-            let mapping = toml::from_str(&source).map_err(|e| backend_error(&e))?;
-            output.files.push(emit_law_aliases(core, root, mapping)?);
+            output
+                .files
+                .push(law_alias_file(core, root, path.as_ref())?);
         }
         Self::write_project(output, root, out_dir)
     }
@@ -955,12 +1009,8 @@ require «kayo-prelude» from {dep}
     ) -> Result<usize, LangError> {
         let mut changed = 0;
         let manifest = out_dir.join(root.module()).join(GENERATED);
-        let generated = output
-            .files
-            .iter()
-            .filter(|file| is_generated_module(root, &file.path))
-            .map(|file| file.path.clone())
-            .collect::<BTreeSet<_>>();
+        let new = generated_manifest(&output, root);
+        let generated: BTreeSet<_> = new.lines().collect();
         for file in output.files {
             let path = out_dir.join(file.path);
             if fs::read(&path).is_ok_and(|b| b == file.contents.as_bytes()) {
@@ -985,10 +1035,6 @@ require «kayo-prelude» from {dep}
                     Err(e) => return Err(backend_error(&e)),
                 }
             }
-        }
-        let mut new = String::new();
-        for path in generated {
-            let _ = writeln!(new, "{path}");
         }
         if new != old {
             fs::write(manifest, new).map_err(|e| backend_error(&e))?;

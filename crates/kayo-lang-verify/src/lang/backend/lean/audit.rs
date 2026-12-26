@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Error};
+use std::io::{self, BufRead, BufReader, Error, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -370,8 +370,59 @@ pub fn sandbox_required() -> bool {
     !kayo_process::env_config::lean_no_sandbox()
 }
 
+const MAX_TEXT: u64 = 64 * 1024 * 1024;
+const MAX_STDERR: u64 = 1024 * 1024;
+
+fn read_text(path: impl AsRef<Path>) -> io::Result<String> {
+    let mut text = String::new();
+    if fs::File::open(path.as_ref())?
+        .take(MAX_TEXT + 1)
+        .read_to_string(&mut text)? as u64
+        > MAX_TEXT
+    {
+        return Err(Error::other(format!(
+            "{} exceeds audit text limit",
+            path.as_ref().display()
+        )));
+    }
+    Ok(text)
+}
+
+fn export_lines(mut reader: impl BufRead, limit: u64) -> impl Iterator<Item = io::Result<String>> {
+    std::iter::from_fn(move || {
+        let mut line = String::new();
+        match reader.by_ref().take(limit + 1).read_line(&mut line) {
+            Ok(0) => None,
+            Ok(n) if n as u64 > limit => {
+                Some(Err(Error::other("Lean export record exceeds audit limit")))
+            }
+            Ok(_) => {
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                Some(Ok(line))
+            }
+            Err(e) => Some(Err(e)),
+        }
+    })
+}
+
+fn drain_stderr(stderr: Option<impl Read>) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = stderr {
+        pipe.by_ref().take(MAX_STDERR).read_to_end(&mut bytes)?;
+        if io::copy(&mut pipe, &mut io::sink())? > 0 {
+            return Err(Error::other("Lean exporter stderr exceeds audit limit"));
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn check_toolchain(dir: &Path) -> io::Result<()> {
-    let actual = fs::read_to_string(dir.join("lean-toolchain"))?;
+    let actual = read_text(dir.join("lean-toolchain"))?;
     if actual.trim() != TOOLCHAIN {
         return Err(Error::other(format!(
             "expected toolchain {TOOLCHAIN}, found {}",
@@ -412,8 +463,7 @@ pub(super) fn required_packages(dir: &Path) -> io::Result<BTreeSet<PathBuf>> {
 }
 
 fn uses_sources_config(dir: &Path) -> bool {
-    fs::read_to_string(dir.join("lakefile.lean"))
-        .is_ok_and(|src| src.contains("get_config? sources"))
+    read_text(dir.join("lakefile.lean")).is_ok_and(|src| src.contains("get_config? sources"))
 }
 
 fn checked_output(output: &kayo_process::ProcessOutput, label: &str) -> io::Result<String> {
@@ -570,17 +620,11 @@ fn collect_export_opaques(
         .take_stdout()
         .ok_or_else(|| Error::other("missing leanexport stdout pipe"))?;
     let stderr = child.take_stderr();
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut s) = stderr {
-            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
-        }
-        buf
-    });
+    let err_thread = std::thread::spawn(move || drain_stderr(stderr));
     let mut opaques = BTreeSet::new();
     let mut names = BTreeMap::<u64, String>::new();
     names.insert(0, String::new());
-    for line in BufReader::new(stdout).lines() {
+    for line in export_lines(BufReader::new(stdout), MAX_TEXT) {
         let line = line?;
         if line.is_empty() || line.starts_with("{\"ie\":") || line.starts_with("{\"il\":") {
             continue;
@@ -596,7 +640,9 @@ fn collect_export_opaques(
         }
     }
     let status = child.wait()?;
-    let stderr_text = err_thread.join().unwrap_or_default();
+    let stderr_text = err_thread
+        .join()
+        .map_err(|_| Error::other("stderr reader panicked"))??;
     if !status.success() {
         return Err(Error::other(format!(
             "leanexport {modules:?} failed ({status}): {stderr_text}"
@@ -730,29 +776,8 @@ fn verify_leanexport_policy(
     if modules.is_empty() {
         return Err(Error::other("no Lean modules found to audit"));
     }
-    if policy.permits_kore_lean_records() {
-        let export = tempfile::NamedTempFile::new()?;
-        return Ok(export_package(stage, modules, policy, export.path())?.theorems);
-    }
-    let stdlib = stdlib_opaques()?;
-    let theorems = discover_package_theorems(&stage.original)?;
-    let env = vec![("LEAN_PATH".to_owned(), stage.lean_path()?.into())];
-    let spec = stage
-        .exporter("leanexport", modules, &[], env)?
-        .stderr_mode(kayo_process::StderrMode::Piped);
-    read_export(&spec, |export| {
-        let violations = Vec::new();
-        verify_export(
-            export.lines(),
-            stdlib,
-            violations,
-            &theorems,
-            &BTreeSet::new(),
-            policy,
-            io::sink(),
-        )
-        .map(|constants| constants.theorems)
-    })
+    let export = tempfile::NamedTempFile::new()?;
+    Ok(export_package(stage, modules, policy, export.path())?.theorems)
 }
 
 /// Run the exporter `spec` and `read` its output.
@@ -769,16 +794,12 @@ fn read_export<T>(
         .take_stdout()
         .ok_or_else(|| Error::other("missing Lean export stdout pipe"))?;
     let stderr = child.take_stderr();
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(mut s) = stderr {
-            let _ = std::io::Read::read_to_string(&mut s, &mut buf);
-        }
-        buf
-    });
+    let err_thread = std::thread::spawn(move || drain_stderr(stderr));
     let result = read(BufReader::new(stdout));
     let status = child.wait()?;
-    let stderr_text = err_thread.join().unwrap_or_default();
+    let stderr_text = err_thread
+        .join()
+        .map_err(|_| Error::other("stderr reader panicked"))??;
     if !status.success() {
         let read_error = result.err().map(|e| format!("\n{e}")).unwrap_or_default();
         return Err(Error::other(format!(
@@ -885,7 +906,7 @@ fn malformed_export(e: serde_json::Error) -> Error {
 /// user declarations placed inside reserved `Init`/`Std`/`Lean` namespaces.
 fn scan_implemented_by(files: &[PathBuf]) -> io::Result<()> {
     for path in files {
-        let src = fs::read_to_string(path)?;
+        let src = read_text(path)?;
         if contains_code_token(&src, "implemented_by") {
             return Err(Error::other(format!(
                 "{} contains forbidden `implemented_by` attribute",
@@ -1181,9 +1202,9 @@ fn verify_all_modules_are_default_targets(dir: &Path, modules: &[String]) -> io:
     let lakefile_lean = dir.join("lakefile.lean");
     let lakefile_toml = dir.join("lakefile.toml");
     let manifest_text = if lakefile_lean.is_file() {
-        fs::read_to_string(&lakefile_lean)?
+        read_text(&lakefile_lean)?
     } else if lakefile_toml.is_file() {
-        fs::read_to_string(&lakefile_toml)?
+        read_text(&lakefile_toml)?
     } else {
         return Err(Error::other(format!(
             "missing lakefile.lean or lakefile.toml in {}",
@@ -1283,6 +1304,9 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
     false
 }
 
+const PROVENANCE_POLICY: &str = "toolchain-olean-v1";
+const PROVENANCE: &str = include_str!("audit/Provenance.lean");
+
 /// Lean program of [`export_package`], after [`refine::NAME_PARTS_HEADER`], run as
 /// `<search path> <package directory> <dependency directory> <KoreLean library> <audited module>...`.
 ///
@@ -1315,6 +1339,7 @@ def main (args : List String) : IO Unit := do
   let stdlib ← IO.FS.realPath (toolchain / "lib" / "lean")
   let env ← importModules (audited.map ({ module := · })) {} (loadExts := false)
   let mut constants := #[]
+  kayoCheckOrigins env
   let mut opaques := #[]
   let mut koreReprs := #[]
   let mut foreignKore := #[]
@@ -1329,8 +1354,9 @@ def main (args : List String) : IO Unit := do
       reaches := reaches || importReaches
     reachesKore := reachesKore.insert m reaches
     let olean ← findOLean m
-    if m.getRoot == `KoreLean && !inside (← IO.FS.realPath koreLib) (← IO.FS.realPath olean) then
-      foreignKore := foreignKore.push m
+    if m.getRoot == `KoreLean then
+      unless inside (← IO.FS.realPath koreLib) (← IO.FS.realPath olean) do
+        foreignKore := foreignKore.push m
     if own.any (inside · olean) then
       unless audited.contains m do
         unselected := unselected.push m
@@ -1350,6 +1376,7 @@ def main (args : List String) : IO Unit := do
         if info matches .opaqueInfo _ && info.name.toString.startsWith "KoreLean.instRepr" then
           koreReprs := koreReprs.push info.name
   IO.println (Json.mkObj [("own", toJson (constants.map kayoNameParts)),
+    ("provenance", toJson "toolchain-olean-v1"),
     ("stdlib_opaques", toJson (opaques.map kayoNameParts)),
     ("kore_lean_repr_opaques", toJson (koreReprs.map kayoNameParts)),
     ("kore_lean", toJson (env.header.moduleNames.filter (·.getRoot == `KoreLean))),
@@ -1362,6 +1389,7 @@ def main (args : List String) : IO Unit := do
 /// First line that [`PACKAGE_EXPORT_PROGRAM`] prints.
 #[derive(Deserialize)]
 struct PackageConstants {
+    provenance: String,
     /// Constants that the export must declare.
     own: Vec<LeanName>,
     /// The `opaque` constants of the imported `Init`, `Std` and `Lean` modules of the toolchain.
@@ -1402,6 +1430,7 @@ fn export_package(
     let source = [
         "import LeanExport.Basic\n",
         refine::NAME_PARTS_HEADER,
+        PROVENANCE,
         PACKAGE_EXPORT_PROGRAM,
     ]
     .concat();
@@ -1449,7 +1478,7 @@ fn read_package_export(
     out: impl io::Write,
 ) -> io::Result<ExportedConstants> {
     validate_kore_lean_roots(&policy.allow_kore_lean_roots).map_err(Error::other)?;
-    let mut lines = export.lines();
+    let mut lines = export_lines(export, MAX_TEXT);
     let first = lines
         .next()
         .ok_or_else(|| Error::other("the Lean export is empty"))??;
@@ -1457,6 +1486,9 @@ fn read_package_export(
     let rendered = |names: &[LeanName]| -> BTreeSet<String> {
         names.iter().map(LeanName::to_string).collect()
     };
+    if constants.provenance != PROVENANCE_POLICY {
+        return Err(Error::other("missing standard declaration provenance"));
+    }
     let opaques = rendered(&constants.stdlib_opaques);
     let kore_lean_reprs = rendered(&constants.kore_lean_repr_opaques);
     let own = rendered(&constants.own);
@@ -1793,6 +1825,7 @@ fn replay_tools(
         tools.insert(name.to_owned(), executable_digest(path)?);
         Ok(())
     };
+    add("lean", &bin.join("lean"))?;
     add("lake", &bin.join("lake"))?;
     add(LEAN_DEFAULT, &bin.join("leanchecker"))?;
     if policy.paranoid {
@@ -1803,11 +1836,16 @@ fn replay_tools(
     if let Some(sandbox) = sandbox {
         add("bwrap", &sandbox.bwrap)?;
     }
+    let probe = blake3::hash([PROVENANCE, PACKAGE_EXPORT_PROGRAM].concat().as_bytes());
+    tools.insert(
+        "provenance".to_owned(),
+        format!("{TOOLCHAIN}/{PROVENANCE_POLICY}/{probe}"),
+    );
     Ok(tools)
 }
 
 /// The trust base of a package audit under `(sandboxed, paranoid)`: the executable digest of
-/// `lake`, `leanchecker`, every bundled kernel when paranoid, and `bwrap` plus `env` when
+/// `lean`, `lake`, `leanchecker`, the provenance policy, every bundled kernel when paranoid, and `bwrap` plus `env` when
 /// sandboxed, folded into one digest. Memoised per process on each executable's [`FileStat`].
 ///
 /// # Errors
@@ -2912,7 +2950,7 @@ fn visit_theorems(
         {
             continue;
         }
-        let src = strip_comments_and_strings(&fs::read_to_string(&path)?);
+        let src = strip_comments_and_strings(&read_text(&path)?);
         let mut ns_stack: Vec<String> = Vec::new();
         for raw in src.lines() {
             let mut line = raw.trim();
@@ -3125,7 +3163,7 @@ def s : String := "implemented_by"
         export_package(&stage, &modules, &AuditPolicy::default(), &out).unwrap();
         let mut names = BTreeMap::from([(0, String::new())]);
         let mut declared = BTreeSet::new();
-        for line in fs::read_to_string(&out).unwrap().lines() {
+        for line in read_text(&out).unwrap().lines() {
             let record = serde_json::from_str(line).unwrap();
             record_export_name(&record, &mut names);
             declared.extend(declared_name_ids(&record).map(|id| names[&id].clone()));
@@ -3142,7 +3180,7 @@ def s : String := "implemented_by"
     fn package_constant_missing_from_the_export_fails() {
         let read = |declared: &str| {
             let export = format!(
-                "{{\"own\":{declared},\"stdlib_opaques\":[],\"kore_lean\":[]}}\n\
+                "{{\"own\":{declared},\"provenance\":\"toolchain-olean-v1\",\"stdlib_opaques\":[],\"kore_lean\":[]}}\n\
                  {{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"Own\"}}}}\n\
                  {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"kept\"}}}}\n\
                  {{\"in\":3,\"str\":{{\"pre\":1,\"str\":\"lost\"}}}}\n\
@@ -3215,7 +3253,7 @@ def s : String := "implemented_by"
         let source = "import Dep\ntheorem fine : True := trivial\n";
         let dir = dependent_package(source, "../dep", "Dep", "import Leaf\n");
         let dep = dir.path().join("dep");
-        let lakefile = fs::read_to_string(dep.join("lakefile.toml")).unwrap();
+        let lakefile = read_text(dep.join("lakefile.toml")).unwrap();
         write_files(
             dir.path(),
             &[
@@ -3687,7 +3725,7 @@ def s : String := "implemented_by"
         let stage = Stage::prepare(dir.path(), &AuditPolicy::default()).unwrap();
         assert!(!marker.exists());
         assert!(!stage.package.join("lakefile.lean").exists());
-        let config = fs::read_to_string(stage.package.join("lakefile.toml")).unwrap();
+        let config = read_text(stage.package.join("lakefile.toml")).unwrap();
         assert!(config.contains("[[lean_lib]]"), "{config}");
         assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["fine"]);
         assert!(!marker.exists());
@@ -3910,7 +3948,7 @@ def s : String := "implemented_by"
         let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
         for targets in [format!("{exe}{evil}"), evil.to_owned()] {
             let dir = generated_package(HARD_SPEC, honest);
-            let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+            let lakefile = read_text(dir.path().join("lakefile.toml")).unwrap();
             let lakefile = lakefile.replace("\"Proofs\"]", "\"Proofs\", \"src\", \"Evil\"]");
             let source = "[[lean_lib]]\nname = \"src\"\n";
             write_files(
@@ -3927,7 +3965,7 @@ def s : String := "implemented_by"
         // A package's own `lean_exe` sharing the exact same source file as its library (like
         // `kayo lean obligations`'s `check-obligations`) is valid and must be accepted.
         let dir = generated_package(HARD_SPEC, honest);
-        let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+        let lakefile = read_text(dir.path().join("lakefile.toml")).unwrap();
         let own_exe = "[[lean_exe]]\nname = \"chk\"\nroot = \"Proofs\"\n";
         write_files(dir.path(), &[("lakefile.toml", &format!("{lakefile}{own_exe}"))]);
         assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["Proofs.fine"]);
@@ -3980,7 +4018,7 @@ def s : String := "implemented_by"
     fn two_libraries_of_a_package_can_share_a_source_file() {
         let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
         let dir = generated_package(HARD_SPEC, honest);
-        let lakefile = fs::read_to_string(dir.path().join("lakefile.toml")).unwrap();
+        let lakefile = read_text(dir.path().join("lakefile.toml")).unwrap();
         let shared = "[[lean_lib]]\nname = \"All\"\nroots = [\"Spec\", \"Proofs\"]\n";
         write_files(dir.path(), &[("lakefile.toml", &format!("{lakefile}{shared}"))]);
         assert_eq!(audit(dir.path(), false).unwrap().theorem_names, ["Proofs.fine"]);
@@ -4326,7 +4364,7 @@ def s : String := "implemented_by"
     fn repr_opaques_are_permitted_only_from_the_exported_kore_lean_set() {
         let read = |listed: &str, policy: &AuditPolicy| {
             let export = format!(
-                "{{\"own\":[],\"stdlib_opaques\":[],{listed}\"kore_lean\":[]}}\n\
+                "{{\"own\":[],\"provenance\":\"toolchain-olean-v1\",\"stdlib_opaques\":[],{listed}\"kore_lean\":[]}}\n\
                  {{\"in\":1,\"str\":{{\"pre\":0,\"str\":\"KoreLean\"}}}}\n\
                  {{\"in\":2,\"str\":{{\"pre\":1,\"str\":\"instReprFoo\"}}}}\n\
                  {{\"opaque\":{{\"name\":2}}}}\n"
@@ -4363,7 +4401,7 @@ def s : String := "implemented_by"
             let dir = equivalence_package(SPEC, PROOFS, equiv);
             if equiv.contains("import Evil") {
                 let proof = dir.path().join("proof");
-                let mut lakefile = fs::read_to_string(proof.join("lakefile.toml")).unwrap();
+                let mut lakefile = read_text(proof.join("lakefile.toml")).unwrap();
                 lakefile.push_str("[[require]]\nname = \"evil\"\npath = \"../evil\"\n");
                 write_files(
                     dir.path(),
@@ -4411,7 +4449,7 @@ def s : String := "implemented_by"
                 allow_kore_lean: false,
                 allow_kore_lean_roots: vec![root.to_owned()],
             };
-            let header = r#"{"own":[],"stdlib_opaques":[],"kore_lean":[]}"#;
+            let header = r#"{"own":[],"provenance":"toolchain-olean-v1","stdlib_opaques":[],"kore_lean":[]}"#;
             let read = read_package_export(
                 header.as_bytes(),
                 &BTreeSet::new(),
@@ -4433,7 +4471,7 @@ def s : String := "implemented_by"
 
     #[test]
     fn kore_lean_modules_without_an_importer_are_rejected() {
-        let header = r#"{"own":[],"stdlib_opaques":[],"kore_lean":["KoreLean.Logic"]}"#;
+        let header = r#"{"own":[],"provenance":"toolchain-olean-v1","stdlib_opaques":[],"kore_lean":["KoreLean.Logic"]}"#;
         let read = read_package_export(
             header.as_bytes(),
             &BTreeSet::new(),
@@ -4454,6 +4492,58 @@ def s : String := "implemented_by"
         assert_eq!(run("echo whole").unwrap(), ["whole"]);
         let error = run("echo whole; echo reason >&2; exit 3").unwrap_err().to_string();
         assert!(error.contains("reason"), "{error}");
+    }
+
+    #[test]
+    fn bounded_readers_reject_oversize_and_missing_provenance() {
+        assert_eq!(
+            export_lines(&b"abc\nlast"[..], 4)
+                .collect::<io::Result<Vec<_>>>()
+                .unwrap(),
+            ["abc", "last"]
+        );
+        for text in ["longer", "longer\n"] {
+            assert!(export_lines(text.as_bytes(), 4).next().unwrap().is_err());
+        }
+        assert!(drain_stderr(Some(io::repeat(0).take(MAX_STDERR + 1))).is_err());
+        let header = r#"{"own":[],"stdlib_opaques":[],"kore_lean":[]}"#;
+        assert!(
+            read_package_export(
+                header.as_bytes(),
+                &BTreeSet::new(),
+                &AuditPolicy::default(),
+                io::sink()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn default_audit_authenticates_standard_origins() {
+        for (source, name) in [
+            (REDEFINED_NAT, "Nat.add"),
+            ("prelude\naxiom propext : Prop\n", "propext"),
+        ] {
+            let dir = proof_package(source);
+            let error = audit(dir.path(), false).unwrap_err().to_string();
+            assert!(
+                error.contains("untrusted standard declarations") && error.contains(name),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_audit_checks_transitive_origins_and_allows_fresh_names() {
+        let dir = dependent_package("prelude\nimport Foreign\n", "dep", "Foreign", REDEFINED_NAT);
+        let error = rejection(&dir.path().join("proof"));
+        assert!(
+            error.contains("untrusted standard declarations") && error.contains("Nat.add"),
+            "{error}"
+        );
+
+        let dir = proof_package("theorem Nat.kayoArithmetic : 1 + 1 = 2 := rfl\n");
+        audit(dir.path(), false).expect("authentic arithmetic under a fresh name");
     }
 
     #[test]
