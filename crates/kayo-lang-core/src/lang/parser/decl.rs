@@ -294,13 +294,6 @@ impl Parser {
         let mut fns = Vec::new();
         let mut laws = Vec::new();
         while *self.peek_kind() != TokenKind::RBrace && *self.peek_kind() != TokenKind::Eof {
-            let functional = self.parse_functional_attr()?;
-            if functional && *self.peek_kind() != TokenKind::KwFn {
-                return Err(LangError::parse(
-                    self.span(),
-                    "`#[functional]` must annotate an effect `fn`",
-                ));
-            }
             if *self.peek_kind() == TokenKind::KwFn {
                 let fsp = self.bump().span;
                 let (fname, _) = self.expect_ident()?;
@@ -314,7 +307,6 @@ impl Parser {
                     name: fname,
                     params,
                     ret_ty,
-                    functional,
                     span: fsp.merge(end),
                 });
             } else if *self.peek_kind() == TokenKind::KwLaw || self.at_contextual("premise") {
@@ -336,24 +328,6 @@ impl Parser {
             laws,
             span: start.merge(end),
         })
-    }
-
-    /// Optional `#[functional]` prefix on an effect operation.
-    fn parse_functional_attr(&mut self) -> Result<bool, LangError> {
-        if *self.peek_kind() != TokenKind::Hash {
-            return Ok(false);
-        }
-        self.bump();
-        self.expect(&TokenKind::LBracket, "`[`")?;
-        let (name, sp) = self.expect_ident()?;
-        if name != "functional" {
-            return Err(LangError::parse(
-                sp,
-                format!("unknown effect operation attribute `#[{name}]`"),
-            ));
-        }
-        self.expect(&TokenKind::RBracket, "`]`")?;
-        Ok(true)
     }
 
     /// `law name: LawBody [using ...];` or `premise name: LawBody [using ...];`

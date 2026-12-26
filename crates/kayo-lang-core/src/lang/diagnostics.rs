@@ -539,8 +539,8 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
         phase: DiagnosticPhase::Static,
         category: DiagnosticCategory::MachinesAndTypestates,
         summary: "An else clause's condition (or an earlier clause) is not a function of the configuration",
-        explanation: "A rule and its else twin are disjoint only if the condition denotes one value. `unconstrained` values and effect operations without `#[functional]` can make both `C` and `!C` hold, which would make the step relation depend on rule order.",
-        how_to_fix: "Mark deterministic effect operations `#[functional]`, or remove `unconstrained` from the condition and the clauses before it.",
+        explanation: "A rule and its else twin are disjoint only if the condition denotes one value. Effect operations and sub-machine runs can make both `C` and `!C` hold, which would make the step relation depend on rule order.",
+        how_to_fix: "Remove effect operations and sub-machine runs from the condition and the clauses before it.",
     },
     DiagnosticDoc {
         code: "else-arm-unknown-tape",

@@ -268,6 +268,7 @@ fn fixed_width_refusing_ops_are_bounds_checked_and_may_refuse() {
          fn bad_sext(a: U8, n: U32) -> U8 { U8::sext(a, n) }",
     )
     .expect("elaborate");
+    let (smt_plan, _) = kayo_dsl::lang::smt_ir::Plan::lower(&core);
     for (name, codes) in [
         ("bad", &["div-by-zero", "signed-div-overflow"][..]),
         ("bad_rem", &["div-by-zero"][..]),
@@ -275,9 +276,9 @@ fn fixed_width_refusing_ops_are_bounds_checked_and_may_refuse() {
     ] {
         let location = format!("fn {name}");
         assert!(
-            core.smt.bounds.iter().any(|(loc, _)| *loc == location),
+            smt_plan.bounds.iter().any(|(loc, _)| *loc == location),
             "{location} has no SMT bounds check (unsupported: {:?})",
-            core.smt.unsupported_bounds
+            smt_plan.unsupported_bounds
         );
         let ef = &core.fn_effects[name];
         assert!(ef.may_refuse, "{name}: {ef:?}");

@@ -3,7 +3,7 @@ use super::{
     Binding, CoreMachine, CoreProgram, E, Expr, Lower, Query, RuleDecl, Scope, SmtBoolOp, TypeExpr,
     WhereClause,
 };
-use crate::lang::core_ir::state_pat_name;
+use kayo_lang_core::lang::core_ir::state_pat_name;
 use std::collections::BTreeMap;
 
 #[doc(hidden)]
@@ -347,11 +347,11 @@ pub fn independent(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SmtCmpOp, flatten_conjuncts};
+    use crate::{SmtCmpOp, flatten_conjuncts};
     use super::{E, independent};
 
     fn goal(src: &str, secrets: &[&str]) -> E {
-        let core = crate::lang::elaborate_spec(src).expect("valid spec");
+        let core = kayo_lang_core::lang::elaborate_spec(src).expect("valid spec");
         let m = core.machines.iter().find(|m| m.name == "Leak").expect("Leak");
         let r = m.rules.iter().find(|r| r.name == "go").expect("go");
         let secrets: Vec<String> = secrets.iter().map(|s| (*s).to_owned()).collect();

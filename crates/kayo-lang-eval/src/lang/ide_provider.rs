@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! `CoreEval`-backed [`kayo_lang_core::lang::ide_contract::IdeSemanticProvider`] and structural
+//! `CoreEval`-backed [`crate::lang::ide_contract::IdeSemanticProvider`] and structural
 //! `struct` field projection into the fixed IDE contract.
 
 use std::borrow::Cow;
@@ -13,10 +13,10 @@ use kayo_lang_core::lang::core_ir::{
     TestDecl, TypeExpr, VarId, VariantKind, for_each_child,
 };
 use kayo_lang_core::lang::slice::SliceProfile;
-use kayo_lang_core::lang::ide::{
+use crate::lang::ide::{
     IdeDiagnostic, IdeHover, IdeRange, IdeSeverity, IdeSymbol, LineIndex, LineText,
 };
-use kayo_lang_core::lang::ide_contract::{
+use crate::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeProviderError, IdeRef, IdeRelatedInfo, IdeSemanticOutput,
     IdeSemanticProvider,
 };
@@ -2980,7 +2980,7 @@ fn val_to_core_expr(core: &CoreProgram, val: &Val, ty: &CoreTy) -> Result<Expr, 
 mod tests {
     use super::*;
     use kayo_lang_core::lang::elaborate_spec;
-    use kayo_lang_core::lang::ide::GenericDslEngine;
+    use crate::lang::ide::GenericDslEngine;
     use serde_json::json;
 
     #[cfg(not(target_arch = "wasm32"))]

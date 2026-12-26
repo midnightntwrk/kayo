@@ -10,20 +10,20 @@ use super::print::{
     format_grammar_cst_cow, format_grammar_cst_once, format_node_ir, lint_arena_smashed_lines,
     verify_grammar_cst_idempotent,
 };
-use crate::lang::core_ir::CoreGrammar;
-use crate::lang::cst::{
+use kayo_lang_core::lang::core_ir::CoreGrammar;
+use kayo_lang_core::lang::cst::{
     GrammarCstResult, parse_grammar_cst_resilient, parse_grammar_cst_with_options,
     rebuild_cst_for_trivia_rewrite,
 };
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::ResilientFormatResult;
-use crate::lang::fmt::lint::{SmashedLineLint, collect_fmt_off_byte_ranges_arena};
-use crate::lang::fmt::oracle::{
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::ResilientFormatResult;
+use crate::lint::{SmashedLineLint, collect_fmt_off_byte_ranges_arena};
+use crate::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_token_spelling_fidelity_arena,
 };
-use crate::lang::syntax_tree::{NodeId, SyntaxArena};
-use crate::lang::trivia::TriviaKind;
+use kayo_lang_core::lang::syntax_tree::{NodeId, SyntaxArena};
+use kayo_lang_core::lang::trivia::TriviaKind;
 
 /// Detailed result of formatting a user-defined [`CoreGrammar`] source string.
 #[derive(Debug, Clone)]
@@ -52,7 +52,7 @@ pub fn try_format_grammar_source_detailed_with_lr_hits(
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
     let parsed =
-        crate::lang::cst::parse_grammar_cst_with_runtime_and_lr_hits(&rt, src, false, Some(lr_hits));
+        kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime_and_lr_hits(&rt, src, false, Some(lr_hits));
     if !parsed.is_ok() {
         return None;
     }
@@ -72,7 +72,7 @@ pub fn format_grammar_source_detailed_with_lr_hits(
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
     let parsed =
-        crate::lang::cst::parse_grammar_cst_with_runtime_and_lr_hits(&rt, src, false, Some(lr_hits));
+        kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime_and_lr_hits(&rt, src, false, Some(lr_hits));
     format_parsed_with_runtime(&rt, &policy, src, &parsed, None, true)
 }
 
@@ -103,7 +103,7 @@ pub fn format_grammar_source_cow_with_lints<'a>(
 ) -> Result<FormatCowOutput<'a>, String> {
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
-    let before = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let before = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
     let (cow, _, _, before_lints, lints) =
         format_parsed_cow_with_runtime(&rt, &policy, src, &before, None, false)?;
     Ok((cow, before_lints, lints))
@@ -127,7 +127,7 @@ pub fn format_grammar_source_with_lints(
 pub fn lint_grammar_smashed_lines(g: &CoreGrammar, src: &str) -> Vec<SmashedLineLint> {
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
-    let parsed = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let parsed = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
     if !parsed.is_ok() {
         return Vec::new();
     }
@@ -230,7 +230,7 @@ fn format_parsed_cow_with_runtime<'a>(
         ));
     }
     if let Err(detail) =
-        crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(&before.arena, &after.arena)
+        crate::oracle::check_verbatim_regions_fidelity_arena(&before.arena, &after.arena)
     {
         return Err(format!(
             "generic formatter self-check failed: verbatim region drifted ({detail})"
@@ -259,7 +259,7 @@ fn reparse_and_check_tokens(
     before: &GrammarCstResult,
     formatted: &str,
 ) -> Result<GrammarCstResult, String> {
-    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, false);
+    let after = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, false);
     if !after.is_ok() {
         let diag = after
             .diagnostics
@@ -291,14 +291,14 @@ fn ast_valid_after_separator_change(
     let has_user_actions = rt.table.cfg.prods.iter().any(|p| {
         matches!(
             p.action,
-            crate::lang::grammar_lr::CfgAction::UserRule { .. }
+            kayo_lang_core::lang::grammar_lr::CfgAction::UserRule { .. }
         )
     });
     if !has_user_actions {
         return true;
     }
-    let before_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
-    let after_ast = crate::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
+    let before_ast = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(rt, src, true);
+    let after_ast = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(rt, formatted, true);
     match (before_ast.ast.as_ref(), after_ast.ast.as_ref()) {
         (Some(b), Some(a)) => b == a || asts_equivalent_modulo_trailing_sep(Some(b), Some(a)),
         (None, None) => true,
@@ -313,11 +313,12 @@ fn ast_valid_after_separator_change(
 pub fn format_grammar_resilient(g: &CoreGrammar, src: &str) -> ResilientFormatResult {
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
-    let parsed = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let parsed = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
     format_resilient_from_parsed(&rt, &policy, src, &parsed)
 }
 
-pub(crate) fn format_resilient_from_parsed(
+#[doc(hidden)]
+pub fn format_resilient_from_parsed(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     src: &str,
@@ -346,7 +347,7 @@ pub(crate) fn format_resilient_from_parsed(
             preserved_error_nodes: parsed.diagnostics.len(),
         };
     }
-    let reparsed = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
+    let reparsed = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
     if check_resilient_token_preservation_arena(&parsed.arena, &reparsed.arena, &policy.separators)
         .is_ok()
         && check_comment_attachment_fidelity_arena(
@@ -355,7 +356,7 @@ pub(crate) fn format_resilient_from_parsed(
             policy.separators(),
         )
         .is_ok()
-        && crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(
+        && crate::oracle::check_verbatim_regions_fidelity_arena(
             &parsed.arena,
             &reparsed.arena,
         )
@@ -391,7 +392,7 @@ pub fn format_grammar_range(
 ) -> Result<Option<(usize, usize, String)>, String> {
     let rt = g.runtime_cache.runtime(g);
     let policy = cached_format_policy(g);
-    let parsed = crate::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
+    let parsed = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(&rt, src, false);
     Ok(format_range_from_parsed(
         &rt,
         &policy,
@@ -406,7 +407,8 @@ pub fn format_grammar_range(
     clippy::too_many_lines,
     reason = "snaps byte range to top-level declarations, formats with line/blank_line mode, and runs all 6 oracle checks"
 )]
-pub(crate) fn format_range_from_parsed(
+#[doc(hidden)]
+pub fn format_range_from_parsed(
     rt: &CompiledGrammarRuntime,
     policy: &CompiledFormatPolicy,
     src: &str,
@@ -492,7 +494,7 @@ pub(crate) fn format_range_from_parsed(
     candidate.push_str(&src[..snap_start]);
     candidate.push_str(&out);
     candidate.push_str(&src[snap_end..]);
-    let after = crate::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
+    let after = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(rt, &candidate, false);
     if parsed.is_ok() {
         if !after.is_ok() {
             return None;
@@ -521,7 +523,7 @@ pub(crate) fn format_range_from_parsed(
     {
         return None;
     }
-    if crate::lang::fmt::oracle::check_verbatim_regions_fidelity_arena(&parsed.arena, &after.arena)
+    if crate::oracle::check_verbatim_regions_fidelity_arena(&parsed.arena, &after.arena)
         .is_err()
     {
         return None;
@@ -594,7 +596,7 @@ fn collect_top_level_items_with_mode(
     mut cur_join: TopLevelJoin,
     out: &mut Vec<(NodeId, TopLevelJoin)>,
 ) {
-    let has_blocking_policy = |kind: crate::lang::syntax_tree::SyntaxKind| -> bool {
+    let has_blocking_policy = |kind: kayo_lang_core::lang::syntax_tree::SyntaxKind| -> bool {
         policy.prod_info_for(kind).is_some_and(|(prod_idx, pf)| {
             (pf.flags
                 & (super::policy::PF_MAYBE_STEERABLE
@@ -613,7 +615,7 @@ fn collect_top_level_items_with_mode(
                     })
         })
     };
-    let is_unwrappable_list = |kind: crate::lang::syntax_tree::SyntaxKind| -> bool {
+    let is_unwrappable_list = |kind: kayo_lang_core::lang::syntax_tree::SyntaxKind| -> bool {
         if has_blocking_policy(kind) {
             return false;
         }
@@ -622,8 +624,8 @@ fn collect_top_level_items_with_mode(
                 && m.default_sep.is_none()
                 && !matches!(
                     m.ebnf_list,
-                    crate::lang::cst::EbnfListKind::Sep(_)
-                        | crate::lang::cst::EbnfListKind::SepTrailing(_)
+                    kayo_lang_core::lang::cst::EbnfListKind::Sep(_)
+                        | kayo_lang_core::lang::cst::EbnfListKind::SepTrailing(_)
                 )
         })
     };
@@ -762,10 +764,10 @@ fn format_grammar_internal(
 /// (any enum's 1-arg singleton constructor vs 2-arg cons onto a 0-arg nil constructor of the same
 /// enum, without hardcoding variant names).
 fn asts_equivalent_modulo_trailing_sep(
-    a: Option<&crate::lang::val::Val>,
-    b: Option<&crate::lang::val::Val>,
+    a: Option<&kayo_lang_core::lang::val::Val>,
+    b: Option<&kayo_lang_core::lang::val::Val>,
 ) -> bool {
-    use crate::lang::val::{CtorVal, Val};
+    use kayo_lang_core::lang::val::{CtorVal, Val};
     fn eq(a: &Val, b: &Val) -> bool {
         if a == b {
             return true;

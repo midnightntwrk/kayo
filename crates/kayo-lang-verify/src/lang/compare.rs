@@ -4142,12 +4142,14 @@ fn exec_lean_driver(dir: &Path, spec_src: &str, boundary: Option<usize>) -> Cano
 }
 
 fn eval_core_tooling(core: &CoreProgram) -> CanonicalOutcome {
+    let has_generic_only_unimplemented =
+        crate::lang::backend::check_generic_effects(core, "tooling").is_err();
     let plain_hooks = core
         .hooks
         .iter()
         .filter(|h| h.generic_params.is_empty())
         .count();
-    if core.grammars.is_empty() && plain_hooks == 0 {
+    if core.grammars.is_empty() && plain_hooks == 0 && !has_generic_only_unimplemented {
         return CanonicalOutcome::NotApplicable;
     }
     let output = match ToolingBackend.emit(core) {
@@ -4779,27 +4781,27 @@ fn core_batch_fuel_is_independent_of_chunk_boundaries() {
 }
 
 #[cfg(test)]
-fn native_outcome_or_skip(src: &str) -> Option<CanonicalOutcome> {
+fn native_outcome(src: &str) -> CanonicalOutcome {
     let core = crate::lang::elaborate_spec(src).expect("spec elaborates");
-    match eval_core_native_with_hooks(&core, &BTreeMap::new()) {
-        CanonicalOutcome::NotRun { .. } => None,
-        outcome => Some(outcome),
-    }
+    let outcome = eval_core_native_with_hooks(&core, &BTreeMap::new());
+    assert!(
+        !matches!(outcome, CanonicalOutcome::NotRun { .. }),
+        "native test must run rustc cleanly, got {outcome:?}"
+    );
+    outcome
 }
 
 #[cfg(test)]
 #[test]
 fn native_keyword_idents_compile() {
-    let Some(outcome) = native_outcome_or_skip(
+    let outcome = native_outcome(
         "
         fn loop(n: Int) -> Int { n + 1 }
         fn try(type: Int) -> Int { loop(type) }
         fn gen(self: Int) -> Int { try(self) }
         test t { gen(40) }
     ",
-    ) else {
-        return;
-    };
+    );
     assert_eq!(
         outcome,
         CanonicalOutcome::Finished {
@@ -4824,9 +4826,7 @@ fn native_str_literal_never_trips_contract_gates() {
         .expect("lib.rs");
     assert!(validate_native_lib(&core, &lib.contents).is_ok());
     assert!(!lib.contents.contains("__kayo_fn_r#"));
-    let Some(outcome) = native_outcome_or_skip(src) else {
-        return;
-    };
+    let outcome = native_outcome(src);
     assert!(
         matches!(outcome, CanonicalOutcome::Finished { .. }),
         "unexpected outcome {outcome:?}"
@@ -4934,24 +4934,19 @@ fn hook_ipc_escaping() {
     );
     assert_eq!(hook_reply_frame(None), "@@@KAYO_HOOK_ERR 0\n\n");
 
-    let Ok(dir) = tempfile::tempdir() else {
-        return;
-    };
+    let dir = tempfile::tempdir().expect("create tempdir for hook_ipc_escaping");
     let src_path = dir.path().join("hook_ipc.rs");
     let bin_path = dir.path().join("hook_ipc");
     let driver = format!(
         "{NATIVE_HOOK_STDIO_SRC}fn main() {{\n    let r = dispatch_via_stdio(\"Hook\", \"op\", &[String::from({tricky:?})]);\n    println!(\"{{r:?}}\");\n}}\n"
     );
     fs::write(&src_path, driver).expect("write driver");
-    let built = match kayo_process::ProcessSpec::new("rustc")
+    let built = kayo_process::ProcessSpec::new("rustc")
         .args(["--edition=2024", "-o"])
         .arg(&bin_path)
         .arg(&src_path)
         .run()
-    {
-        Err(err) if err.is_not_found() => return,
-        other => other.expect("rustc runs"),
-    };
+        .expect("rustc runs");
     assert!(built.success(), "driver compiles: {}", built.stderr_lossy());
     let mut child = kayo_process::StreamingChild::spawn(
         &kayo_process::ProcessSpec::new(&bin_path).timeout(std::time::Duration::from_secs(30)),

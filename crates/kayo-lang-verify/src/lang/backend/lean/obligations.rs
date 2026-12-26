@@ -528,9 +528,9 @@ pub fn pending_laws<'a>(
     report: &ProveReport,
 ) -> Result<Vec<&'a LawDecl>, LangError> {
     let program = z3_program(core)?;
+    let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(&program);
     let assumed = assumed_premises(&program);
-    let mut expected: Vec<&str> = program
-        .smt
+    let mut expected: Vec<&str> = smt_plan
         .laws
         .iter()
         .map(|l| l.name.as_str())

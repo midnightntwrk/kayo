@@ -20,6 +20,8 @@ kayo-k-prelude = { path = "crates/kayo-k-prelude" }
 kayo-k-frontend = { path = "crates/kayo-k-frontend" }
 kayo-symbolic = { path = "crates/kayo-symbolic" }
 kayo-lang-core = { path = "crates/kayo-lang-core" }
+kayo-lang-fmt = { path = "crates/kayo-lang-fmt" }
+kayo-smt-ir = { path = "crates/kayo-smt-ir" }
 kayo-lang-eval = { path = "crates/kayo-lang-eval" }
 kayo-lang-kore = { path = "crates/kayo-lang-kore" }
 kayo-lang-verify = { path = "crates/kayo-lang-verify" }

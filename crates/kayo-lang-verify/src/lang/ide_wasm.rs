@@ -29,8 +29,8 @@ use kayo_lang_core::lang::core_ir::{
     BuiltinOp, CalleeTarget, CoreGrammar, CoreTy, DeclNamespace, Expr, IntWidth, LawBody, Param,
     Pat, WhereClause,
 };
-use kayo_lang_core::lang::ide::IdeHover;
-use kayo_lang_core::lang::ide_contract::{
+use kayo_lang_eval::lang::ide::IdeHover;
+use kayo_lang_eval::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeProviderError, IdeSemanticOutput, IdeSemanticProvider,
 };
 use kayo_lang_core::lang::manifest::IdeManifestSpec;
@@ -2867,7 +2867,7 @@ mod tests {
     use crate::lang::elaborate_spec;
     use crate::lang::ide_native::NativeIdeProvider;
     use crate::lang::project;
-    use kayo_lang_core::lang::ide::IdeRange;
+    use kayo_lang_eval::lang::ide::IdeRange;
     use serde_json::json;
 
     fn load_ide_fixture(

@@ -117,20 +117,22 @@ fn resolve_scanner_rows(
         let evidence = match z3_run {
             Z3Run::Unavailable => ScannerDisjointness::Z3Unavailable,
             Z3Run::ToolError(detail) => ScannerDisjointness::Z3ToolError(detail.clone()),
-            Z3Run::Ran { overlap_start } => ScannerDisjointness::Checked {
-                expected_pairs: core
-                    .smt
-                    .pairs
-                    .iter()
-                    .filter(|pair| pair.machine == scanner_name)
-                    .count(),
-                rows: overlaps
-                    .iter()
-                    .skip(*overlap_start)
-                    .filter(|ov| ov.machine == scanner_name)
-                    .map(|ov| (ov.pair.clone(), ov.status.clone(), ov.detail.clone()))
-                    .collect(),
-            },
+            Z3Run::Ran { overlap_start } => {
+                let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(core);
+                ScannerDisjointness::Checked {
+                    expected_pairs: smt_plan
+                        .pairs
+                        .iter()
+                        .filter(|pair| pair.machine == scanner_name)
+                        .count(),
+                    rows: overlaps
+                        .iter()
+                        .skip(*overlap_start)
+                        .filter(|ov| ov.machine == scanner_name)
+                        .map(|ov| (ov.pair.clone(), ov.status.clone(), ov.detail.clone()))
+                        .collect(),
+                }
+            }
         };
         upgrade_scanner_row(g_row, &evidence);
     }

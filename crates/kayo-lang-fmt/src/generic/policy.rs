@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::lang::core_ir::{CoreFormatDirective, CoreGrammar, FormatTarget};
-use crate::lang::cst::{EbnfListKind, GRAMMAR_NT_BASE, PrecArity};
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::grammar_lr::{CfgSym, CfgTerm};
-use crate::lang::syntax_tree::SyntaxKind;
+use kayo_lang_core::lang::core_ir::{CoreFormatDirective, CoreGrammar, FormatTarget};
+use kayo_lang_core::lang::cst::{EbnfListKind, GRAMMAR_NT_BASE, PrecArity};
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use kayo_lang_core::lang::grammar_lr::{CfgSym, CfgTerm};
+use kayo_lang_core::lang::syntax_tree::SyntaxKind;
 
 #[doc(hidden)]
 #[must_use]
@@ -487,7 +487,7 @@ impl CompiledFormatPolicy {
 
     #[expect(clippy::too_many_lines, reason = "precompiles per-production and per-terminal format tables")]
     pub(crate) fn from_spec_and_runtime(
-        spec: Option<&crate::lang::core_ir::CoreFormatSpec>,
+        spec: Option<&kayo_lang_core::lang::core_ir::CoreFormatSpec>,
         rt: &CompiledGrammarRuntime,
     ) -> Self {
         let mut raw = RawPolicyBuilder::default();
@@ -758,7 +758,7 @@ impl CompiledFormatPolicy {
             let mut changed = false;
             for prod in &rt.table.cfg.prods {
                 if prod.rhs.len() == 1
-                    && let crate::lang::grammar_lr::CfgSym::NonTerm(child_nt) = prod.rhs[0]
+                    && let kayo_lang_core::lang::grammar_lr::CfgSym::NonTerm(child_nt) = prod.rhs[0]
                     && prod.lhs < nt_sep.len()
                     && child_nt < nt_sep.len()
                     && nt_sep[prod.lhs].is_none()

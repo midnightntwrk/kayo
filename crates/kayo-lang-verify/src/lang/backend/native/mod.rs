@@ -70,6 +70,7 @@ impl Backend for NativeBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
         let source = core;
         let core = source.executable()?;
+        crate::lang::backend::check_generic_effects(core, "native")?;
         crate::lang::backend::check_tier_a_explicit_grammars(core, "native", "NativeBackend")?;
         check_native_idents(core).map_err(|detail| LangError::Backend {
             backend: "native",
@@ -144,6 +145,7 @@ pub fn emit_component_crate(
 ) -> Result<BackendOutput, LangError> {
     let digest = &core.semantic_digest;
     let core = core.executable()?;
+    crate::lang::backend::check_generic_effects(core, "native")?;
     let pkg_slug = package_name
         .map(kayo_hooks::to_wit_kebab)
         .filter(|s| !s.is_empty())

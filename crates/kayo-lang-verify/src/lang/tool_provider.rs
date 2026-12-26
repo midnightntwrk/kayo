@@ -22,7 +22,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use super::native_runner::{NativeJsonOutcome, NativeJsonSession, supports_native_json_fn};
 
 #[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
+use kayo_lang_eval::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
 
 /// Execution sandbox backend policy for invoking a `[tools]` handler rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

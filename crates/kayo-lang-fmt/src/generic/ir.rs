@@ -11,7 +11,7 @@
 //! - Single-door `kayo-fmt: off`/`on` verbatim handling in Pass 2 across both `Token` and
 //!   `BlockClose` ops.
 
-use crate::lang::syntax_tree::{NodeId, TokenId};
+use kayo_lang_core::lang::syntax_tree::{NodeId, TokenId};
 
 /// Pre-resolved spacing override on one edge (left or right) of a lowered token.
 ///

@@ -39,7 +39,7 @@ fn arithmetic(op: SmtArithOp, a: &str, b: &str) -> String {
 }
 
 fn refusal_code(w: W, op: SmtArithOp, val: &str, rhs: &str) -> String {
-    use crate::lang::val::prims::codes::{DIV_ZERO, OVERFLOW, UNDERFLOW};
+    use kayo_lang_core::lang::val::prims::codes::{DIV_ZERO, OVERFLOW, UNDERFLOW};
     let min = if w == W::I64 {
         fmt_smt_int(i64::MIN.into())
     } else {
@@ -101,7 +101,7 @@ const fn bv_bits(w: W) -> u32 {
 
 fn bv_signed_min_dec(n: u32) -> String {
     if n >= 128 {
-        crate::lang::u256::KayoU256::ONE.shl(n - 1).to_dec_string()
+        kayo_lang_core::lang::u256::KayoU256::ONE.shl(n - 1).to_dec_string()
     } else {
         (1_u128 << (n - 1)).to_string()
     }
@@ -109,9 +109,9 @@ fn bv_signed_min_dec(n: u32) -> String {
 
 fn bv_unsigned_max_dec(n: u32) -> String {
     if n >= 128 {
-        crate::lang::u256::KayoU256::ONE
+        kayo_lang_core::lang::u256::KayoU256::ONE
             .shl(n)
-            .wrapping_sub(crate::lang::u256::KayoU256::ONE)
+            .wrapping_sub(kayo_lang_core::lang::u256::KayoU256::ONE)
             .to_dec_string()
     } else {
         ((1_u128 << n) - 1).to_string()
@@ -742,7 +742,7 @@ impl Encoder {
                 let value = self.expr(value, path);
                 self.checks.push((
                     W::Int,
-                    format!("{}{label}", crate::lang::val::UNDEF_REFUSAL_PREFIX),
+                    format!("{}{label}", kayo_lang_core::lang::val::UNDEF_REFUSAL_PREFIX),
                     format!("(not {path})"),
                     undef_code(label),
                 ));
@@ -887,7 +887,7 @@ impl Query {
                 if op == TRY_CHECK_OP {
                     continue;
                 }
-                if !op.starts_with(crate::lang::val::UNDEF_REFUSAL_PREFIX) {
+                if !op.starts_with(kayo_lang_core::lang::val::UNDEF_REFUSAL_PREFIX) {
                     out.push((op, format!("{}(assert (not {check}))\n", enc.text)));
                 }
                 let _ = writeln!(enc.text, "(assert {check})");
@@ -984,10 +984,10 @@ fn extract_implication_premises(e: &E) -> Option<E> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Plan, Query};
+    use crate::{Plan, Query};
 
     fn law_query(law: &str) -> Query {
-        let core = crate::lang::elaborate_spec(law).expect("spec");
+        let core = kayo_lang_core::lang::elaborate_spec(law).expect("spec");
         let (plan, _) = Plan::lower(&core);
         plan.laws[0].cases.as_ref().expect("lowered")[0].1.clone()
     }

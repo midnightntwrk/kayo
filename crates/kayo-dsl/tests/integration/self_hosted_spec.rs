@@ -136,15 +136,13 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             .expect("filename")
             .to_string_lossy()
             .into_owned();
-        let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(g, &src) else {
-            rt_failures.push(format!("{name}: parse_cst_lr returned None"));
+        let parsed_arena = kayo_dsl::lang::cst::parse_grammar_cst_resilient(g, &src);
+        let Some(tree) = kayo_dsl::lang::cst::parse_ast_with_spans(g, &src) else {
+            rt_failures.push(format!("{name}: parse_ast_with_spans returned None"));
             continue;
         };
-        if kayo_dsl::lang::cst::cst_tree_from_green(g, &src).as_ref() != Some(&tree) {
-            rt_failures.push(format!("{name}: green CST adapter differs from parse_cst_lr"));
-        }
-        let reconstructed = kayo_dsl::lang::cst::unparse_cst(&tree);
-        if reconstructed == src {
+        let reconstructed = parsed_arena.arena.full_text();
+        if parsed_arena.is_ok() && reconstructed == src {
             cst_ok += 1;
         } else {
             rt_failures.push(format!("{name}: lossless CST mismatch"));
@@ -154,7 +152,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             rt_failures.push(format!("{name}: unparse_ast returned None"));
             continue;
         };
-        match kayo_dsl::lang::cst::parse_cst_lr(g, &unparsed) {
+        match kayo_dsl::lang::cst::parse_ast_with_spans(g, &unparsed) {
             Some(tree2) if tree2.ast == tree.ast => ast_rt_ok += 1,
             Some(tree2) => {
                 let mut detail = format!("{name}: AST mismatch after parse(unparse(ast))");
@@ -175,7 +173,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
             }
             None => {
                 let mut detail = format!(
-                    "{name}: parse_cst_lr(unparse(ast)) returned None (len={})",
+                    "{name}: parse_ast_with_spans(unparse(ast)) returned None (len={})",
                     unparsed.len()
                 );
                 if let Val::Ctor(cv) = tree.ast
@@ -188,7 +186,7 @@ fn self_hosted_kayo_grammar_is_proved_lr1_and_parses_all_corpus_and_spec_files()
                             vec![Val::List(vec![it.clone()].into()), Val::List(Vec::new().into())],
                         );
                         if let Some(u) = kayo_dsl::lang::cst::unparse_ast(g, &single)
-                            && kayo_dsl::lang::cst::parse_cst_lr(g, &u).is_none()
+                            && kayo_dsl::lang::cst::parse_ast_with_spans(g, &u).is_none()
                         {
                             detail = format!("{name}: item #{idx} failed reparse: {u}");
                             break;
@@ -1051,7 +1049,7 @@ fn standalone_kayo_regex_corpus_matches_rust_dfa_and_kayo_lang_three_way() {
             vec![Val::str(src.clone())],
             &BTreeMap::new(),
         );
-        let Some(tree) = kayo_dsl::lang::cst::parse_cst_lr(&regex_core.grammars[0], &src) else {
+        let Some(tree) = kayo_dsl::lang::cst::parse_ast_with_spans(&regex_core.grammars[0], &src) else {
             assert_eq!(
                 doc_out,
                 EvalOutcome::Finished(Val::Err(Box::new(Val::str("parse-error")))),

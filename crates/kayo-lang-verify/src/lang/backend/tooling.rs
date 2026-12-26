@@ -20,6 +20,7 @@ pub struct ToolingBackend;
 
 impl Backend for ToolingBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        crate::lang::backend::check_generic_effects(core, "tooling")?;
         let mut files = Vec::new();
         for g in &core.grammars {
             let slug = g.name.to_ascii_lowercase();
@@ -3866,5 +3867,27 @@ grammar BinG: Bytes <-> Pkt {
         LeanBackend
             .emit(&mixed)
             .expect("LeanBackend succeeds with mixed plain + generic effects");
+
+        let unimpl_spec = r#"
+            pub effect RawGeneric<T> {
+                fn op(x: T) -> T;
+            }
+            fn id(x: U8) -> U8 { x }
+        "#;
+        let unimpl = crate::lang::elaborate_spec(unimpl_spec).expect("elaborate unimplemented generic effect");
+        let err_tooling = ToolingBackend
+            .emit(&unimpl)
+            .expect_err("unimplemented generic effect must be explicitly refused by ToolingBackend");
+        assert!(
+            err_tooling.to_string().contains("generic-effect-unsupported"),
+            "{err_tooling}"
+        );
+        let err_native = NativeBackend
+            .emit(&unimpl)
+            .expect_err("unimplemented generic effect must be explicitly refused by NativeBackend");
+        assert!(
+            err_native.to_string().contains("generic-effect-unsupported"),
+            "{err_native}"
+        );
     }
 }

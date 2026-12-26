@@ -157,7 +157,11 @@ impl Project {
         assert!(report.contains("Wall time"), "{report}");
         Self::check_full_audit(&report);
         if name == "HardwareGb" {
-            assert!(report.contains("Evidence EffectComposition"), "{report}");
+            assert!(
+                (report.contains("Grade AuditedTrace") || report.contains("Grade ClosedKernelP2"))
+                    && report.contains("scope: EffectComposition"),
+                "{report}"
+            );
             assert!(
                 report.contains(
                     "EffectSim checked handled_forward_sim, handled_backward_sim and effect_swap_equiv"
@@ -165,7 +169,11 @@ impl Project {
                 "{report}"
             );
         } else {
-            assert!(report.contains("Evidence KoreLeanVerified"), "{report}");
+            assert!(
+                (report.contains("Grade AuditedTrace") || report.contains("Grade ClosedKernelP2"))
+                    && report.contains("scope: KoreLeanVerified"),
+                "{report}"
+            );
             assert!(
                 report.contains(
                     "Verified trace.kore against definition.kore via kore-lean --verify --eval-mode=cbv"

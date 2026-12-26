@@ -153,6 +153,76 @@ pub(crate) fn check_backend_call_targets(
     Ok(())
 }
 
+/// Ensures no generic `effect<T>` is silently dropped during backend lowering.
+///
+/// A generic `effect<T>` is valid only when it serves as a machine-header contract implemented by
+/// at least one concrete machine (whose methods are lowered via synthesized `__tool__*` functions)
+/// and is never referenced as an external hook slot. Any uninstantiated or external-hook generic
+/// `effect<T>` is explicitly refused instead of silently filtered out.
+pub(crate) fn check_generic_effects(
+    core: &CoreProgram,
+    backend: &'static str,
+) -> Result<(), LangError> {
+    use crate::lang::core_ir::{Expr, QualTarget, TypeExpr, for_each_child};
+
+    fn mentions_hook(e: &Expr, target_hook: &str, found: &mut bool) {
+        if *found {
+            return;
+        }
+        if let Expr::QualCall {
+            target: QualTarget::Hook { effect, .. },
+            ..
+        } = e
+            && effect == target_hook
+        {
+            *found = true;
+            return;
+        }
+        for_each_child(e, &mut |child| mentions_hook(child, target_hook, found));
+    }
+
+    for h in &core.hooks {
+        if h.generic_params.is_empty() {
+            continue;
+        }
+        let used_as_ext_hook = core
+            .machines
+            .iter()
+            .any(|m| m.hooks.iter().any(|name| name == &h.name))
+            || core
+                .tests
+                .iter()
+                .any(|t| t.hook_binds.iter().any(|hb| hb.hook == h.name))
+            || {
+                let mut found = false;
+                core.for_each_expr(|e| mentions_hook(e, &h.name, &mut found));
+                found
+            };
+        let has_concrete_impl = core.machines.iter().any(|m| {
+            m.generic_params.is_empty()
+                && m.ifaces
+                    .iter()
+                    .any(|iface| matches!(iface, TypeExpr::Named(name, _) if name == &h.name))
+        });
+        if used_as_ext_hook || !has_concrete_impl {
+            let params = h
+                .generic_params
+                .iter()
+                .map(|p| p.name())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(LangError::Backend {
+                backend,
+                detail: format!(
+                    "generic-effect-unsupported: generic effect `{}<{params}>` cannot be lowered as an external hook without a concrete machine implementation",
+                    h.name
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 use std::collections::BTreeSet;
 
 fn rule_arg_prefix(

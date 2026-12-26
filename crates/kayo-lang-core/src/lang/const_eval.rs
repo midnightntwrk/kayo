@@ -126,7 +126,6 @@ fn eval_const_expr_step(expr: &Expr, w: &mut ConstWorld<'_>, env: &Env) -> EvalF
         return EvalFlow::Incomplete(err.reason());
     }
     match expr {
-        Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => EvalFlow::Ok(Val::Unit),
         Expr::Int(n, _) => EvalFlow::Ok(coerce_type(
             &expr.ty().repr().unwrap_or(TypeExpr::Int),

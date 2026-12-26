@@ -11,13 +11,13 @@ use super::policy::{
     PF_EBNF_SEP_TRAILING, PF_INLINE, PF_LINE_NT, PF_SOFT_LINE, PF_STEERABLE,
     PF_STEERABLE_NO_TRAIL, PF_TIGHT, RootSpace, cached_format_policy,
 };
-use crate::lang::core_ir::CoreGrammar;
-use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_NT_BASE};
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::lint::{arena_token_trailing_fmt_toggle, comment_toggles_fmt};
-use crate::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
-use crate::lang::syntax_tree::{NodeId, SyntaxArena, SyntaxKind, TokenId};
-use crate::lang::trivia::TriviaKind;
+use kayo_lang_core::lang::core_ir::CoreGrammar;
+use kayo_lang_core::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_NT_BASE};
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::lint::{arena_token_trailing_fmt_toggle, comment_toggles_fmt};
+use kayo_lang_core::lang::grammar_lr::{CfgAction, CfgSym, CfgTerm};
+use kayo_lang_core::lang::syntax_tree::{NodeId, SyntaxArena, SyntaxKind, TokenId};
+use kayo_lang_core::lang::trivia::TriviaKind;
 
 
 /// High-level declarative `format { ... }` directive category for 2D formatter coverage.
@@ -467,7 +467,7 @@ pub(crate) fn reachable_lr_spacing_boundaries(
     let mut out = BTreeSet::new();
     for row in &table.actions {
         for (&a_tid, &act) in row {
-            let crate::lang::grammar_lr::LrAction::Shift(s1) = act else {
+            let kayo_lang_core::lang::grammar_lr::LrAction::Shift(s1) = act else {
                 continue;
             };
             let Some(a_term) = table.cfg.terms.get(a_tid) else {
@@ -483,8 +483,8 @@ pub(crate) fn reachable_lr_spacing_boundaries(
             for (&b_tid, &next_act) in next_row {
                 if matches!(
                     next_act,
-                    crate::lang::grammar_lr::LrAction::NonAssocError
-                        | crate::lang::grammar_lr::LrAction::Accept
+                    kayo_lang_core::lang::grammar_lr::LrAction::NonAssocError
+                        | kayo_lang_core::lang::grammar_lr::LrAction::Accept
                 ) {
                     continue;
                 }
@@ -880,7 +880,7 @@ pub(crate) fn purdom_production_coverage(
             }
         }
     }
-    let prod_ok = |prod: &crate::lang::grammar_lr::CfgProd| {
+    let prod_ok = |prod: &kayo_lang_core::lang::grammar_lr::CfgProd| {
         prod.rhs.iter().all(|&s| sym_productive(&productive, s))
     };
 
@@ -1021,10 +1021,10 @@ pub(crate) fn formable_merge_hazards_for_policy(
     let num_states = rt.table.actions.len();
     let can_follow = |tid_a: usize, tid_b: usize| -> bool {
         for state in 0..num_states {
-            if let crate::lang::cst_runtime::PackedAction::Shift(next_state) =
+            if let kayo_lang_core::lang::cst_runtime::PackedAction::Shift(next_state) =
                 rt.action(state, tid_a)
                 && rt.action(next_state as usize, tid_b)
-                    != crate::lang::cst_runtime::PackedAction::Error
+                    != kayo_lang_core::lang::cst_runtime::PackedAction::Error
             {
                 return true;
             }

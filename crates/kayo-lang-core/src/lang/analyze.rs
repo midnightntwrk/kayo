@@ -392,7 +392,6 @@ fn scan_direct_effects(
         }
         Expr::Try(_, TryKind::Option, _) => ef.propagates_opt = true,
         Expr::Try(_, TryKind::Result, _) => ef.propagates_err = true,
-        Expr::Unconstrained(_) => refuse("unconstrained"),
         Expr::Assert { .. } => refuse("assertion-failed"),
         Expr::Unary {
             op: UnOp::Neg,
@@ -1738,6 +1737,302 @@ pub(crate) fn compute_module_digests_with_table(
         digests.insert(m.id.clone(), hex.clone());
         m.digest = hex;
     }
+}
+
+/// Computes syntactic rule-pair overlap summaries purely on Core-IR (without invoking SMT lowering).
+///
+/// Marks a pair `(r, s)` disjoint when [`super::core_nodes::rules_provably_disjoint`] succeeds
+/// (same else-twin family, distinct typestate `From`, or disjoint tape patterns) or when their
+/// leading `WhereClause::Requires` guards syntactically contradict on shared tape/state bindings.
+pub(crate) fn compute_syntactic_overlaps(
+    data: &CoreProgramData,
+) -> super::core_ir::OverlapSummary {
+    let mut overlaps = super::core_ir::OverlapSummary::default();
+    for m in &data.machines {
+        for (i, r) in m.rules.iter().enumerate() {
+            if r.input.is_some() || r.has_input_parens {
+                continue;
+            }
+            for s in &m.rules[i + 1..] {
+                if s.input.is_some() || s.has_input_parens {
+                    continue;
+                }
+                if super::core_nodes::rules_provably_disjoint(r, s)
+                    || guards_syntactically_contradict(r, s)
+                {
+                    overlaps.proven_disjoint += 1;
+                } else {
+                    overlaps
+                        .unresolved
+                        .push(format!("{}: {} <-> {}", m.name, r.name, s.name));
+                }
+            }
+        }
+    }
+    overlaps
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SynAtom {
+    False,
+    Not(Box<SynAtom>),
+    Cmp(super::ast::BinOp, SynVal, SynVal),
+    Raw(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SynVal {
+    Tape(String),
+    Int(i128),
+    Bool(bool),
+    Str(String),
+    Raw(String),
+}
+
+fn rule_var_bindings(r: &super::core_nodes::CoreRule) -> BTreeMap<super::core_nodes::VarId, String> {
+    let mut map = BTreeMap::new();
+    for d in &r.diffs {
+        match &d.pat {
+            super::core_nodes::CorePat::Bind(v) | super::core_nodes::CorePat::At(v, _) => {
+                map.insert(v.clone(), format!("tape:{}", d.tape));
+            }
+            _ => {}
+        }
+    }
+    if let Some(st) = &r.state_trans {
+        match &st.from {
+            super::core_nodes::StatePat::Unit(_) => {}
+            super::core_nodes::StatePat::Tuple(_, ps) => {
+                for (idx, p) in ps.iter().enumerate() {
+                    if let super::core_nodes::CorePat::Bind(v)
+                    | super::core_nodes::CorePat::At(v, _) = p
+                    {
+                        map.insert(v.clone(), format!("state#{idx}"));
+                    }
+                }
+            }
+            super::core_nodes::StatePat::Struct(_, fs) => {
+                for fp in fs {
+                    if let super::core_nodes::FieldPat::Named(k, p) = fp
+                        && let super::core_nodes::CorePat::Bind(v)
+                        | super::core_nodes::CorePat::At(v, _) = p
+                    {
+                        map.insert(v.clone(), format!("state.{k}"));
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn syn_val(e: &Expr, env: &BTreeMap<super::core_nodes::VarId, String>) -> Option<SynVal> {
+    match e {
+        Expr::Var(v, _) => env.get(v).cloned().map(SynVal::Tape),
+        Expr::Int(n, _) => Some(SynVal::Int(*n)),
+        Expr::Bool(b, _) => Some(SynVal::Bool(*b)),
+        Expr::Str(s, _) => Some(SynVal::Str(s.clone())),
+        Expr::Const(c, _) => Some(SynVal::Raw(format!("const:{c}"))),
+        Expr::Unary {
+            op: super::ast::UnOp::Neg,
+            expr,
+            ..
+        } => match expr.as_ref() {
+            Expr::Int(n, _) => n.checked_neg().map(SynVal::Int),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn collect_guard_atoms(
+    e: &Expr,
+    env: &BTreeMap<super::core_nodes::VarId, String>,
+    out: &mut Vec<SynAtom>,
+) {
+    use super::ast::{BinOp, UnOp};
+    match e {
+        Expr::Bool(false, _) => out.push(SynAtom::False),
+        Expr::Bool(true, _) => {}
+        Expr::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            collect_guard_atoms(lhs, env, out);
+            collect_guard_atoms(rhs, env, out);
+        }
+        Expr::Unary {
+            op: UnOp::Not,
+            expr,
+            ..
+        } => {
+            let mut inner = Vec::new();
+            collect_guard_atoms(expr, env, &mut inner);
+            if inner.len() == 1 {
+                let atom = inner.remove(0);
+                match atom {
+                    SynAtom::Not(inner_atom) => out.push(*inner_atom),
+                    SynAtom::Cmp(op, l, r) => {
+                        let neg = match op {
+                            BinOp::Eq => Some(BinOp::Ne),
+                            BinOp::Ne => Some(BinOp::Eq),
+                            BinOp::Lt => Some(BinOp::Ge),
+                            BinOp::Le => Some(BinOp::Gt),
+                            BinOp::Gt => Some(BinOp::Le),
+                            BinOp::Ge => Some(BinOp::Lt),
+                            _ => None,
+                        };
+                        if let Some(nop) = neg {
+                            out.push(SynAtom::Cmp(nop, l, r));
+                        } else {
+                            out.push(SynAtom::Not(Box::new(SynAtom::Cmp(op, l, r))));
+                        }
+                    }
+                    other => out.push(SynAtom::Not(Box::new(other))),
+                }
+            }
+        }
+        Expr::Binary { op, lhs, rhs, .. }
+            if matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            ) =>
+        {
+            if let (Some(l), Some(r)) = (syn_val(lhs, env), syn_val(rhs, env)) {
+                out.push(SynAtom::Cmp(*op, l, r));
+            }
+        }
+        Expr::Var(v, _) => {
+            if let Some(name) = env.get(v) {
+                out.push(SynAtom::Raw(name.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn int_bounds(op: super::ast::BinOp, v: &SynVal, k: i128) -> Option<(&SynVal, Option<i128>, Option<i128>)> {
+    use super::ast::BinOp;
+    match op {
+        BinOp::Eq => Some((v, Some(k), Some(k))),
+        BinOp::Lt => k.checked_sub(1).map(|hi| (v, None, Some(hi))),
+        BinOp::Le => Some((v, None, Some(k))),
+        BinOp::Gt => k.checked_add(1).map(|lo| (v, Some(lo), None)),
+        BinOp::Ge => Some((v, Some(k), None)),
+        _ => None,
+    }
+}
+
+fn flip_cmp(op: super::ast::BinOp) -> super::ast::BinOp {
+    use super::ast::BinOp;
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+fn atom_interval(a: &SynAtom) -> Option<(&SynVal, Option<i128>, Option<i128>)> {
+    let SynAtom::Cmp(op, l, r) = a else {
+        return None;
+    };
+    if let SynVal::Int(k) = r {
+        int_bounds(*op, l, *k)
+    } else if let SynVal::Int(k) = l {
+        int_bounds(flip_cmp(*op), r, *k)
+    } else {
+        None
+    }
+}
+
+fn syn_atoms_contradict(a: &SynAtom, b: &SynAtom) -> bool {
+    use super::ast::BinOp;
+    if matches!(a, SynAtom::False) || matches!(b, SynAtom::False) {
+        return true;
+    }
+    if matches!(a, SynAtom::Not(inner) if inner.as_ref() == b)
+        || matches!(b, SynAtom::Not(inner) if inner.as_ref() == a)
+    {
+        return true;
+    }
+    if let (SynAtom::Cmp(op1, l1, r1), SynAtom::Cmp(op2, l2, r2)) = (a, b) {
+        if ((l1 == l2 && r1 == r2) || (l1 == r2 && r1 == l2))
+            && matches!((op1, op2), (BinOp::Eq, BinOp::Ne) | (BinOp::Ne, BinOp::Eq))
+        {
+            return true;
+        }
+        if *op1 == BinOp::Eq && *op2 == BinOp::Eq {
+            fn norm<'a>(l: &'a SynVal, r: &'a SynVal) -> Option<(&'a SynVal, &'a SynVal)> {
+                match (l, r) {
+                    (SynVal::Tape(_), SynVal::Int(_) | SynVal::Bool(_) | SynVal::Str(_)) => {
+                        Some((l, r))
+                    }
+                    (SynVal::Int(_) | SynVal::Bool(_) | SynVal::Str(_), SynVal::Tape(_)) => {
+                        Some((r, l))
+                    }
+                    _ => None,
+                }
+            }
+            if let (Some((t1, c1)), Some((t2, c2))) = (norm(l1, r1), norm(l2, r2))
+                && t1 == t2
+                && c1 != c2
+            {
+                return true;
+            }
+        }
+    }
+    if let (Some((v1, lo1, hi1)), Some((v2, lo2, hi2))) = (atom_interval(a), atom_interval(b))
+        && v1 == v2
+    {
+        let lo = match (lo1, lo2) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (x, y) => x.or(y),
+        };
+        let hi = match (hi1, hi2) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        };
+        if let (Some(lo), Some(hi)) = (lo, hi)
+            && lo > hi
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn guards_syntactically_contradict(
+    r: &super::core_nodes::CoreRule,
+    s: &super::core_nodes::CoreRule,
+) -> bool {
+    let mut atoms = Vec::new();
+    for rule in [r, s] {
+        let env = rule_var_bindings(rule);
+        for wc in &rule.where_clauses {
+            match wc {
+                super::core_nodes::WhereClause::Requires(e) => {
+                    collect_guard_atoms(e, &env, &mut atoms);
+                }
+                super::core_nodes::WhereClause::Let(..)
+                | super::core_nodes::WhereClause::Emit(..) => break,
+            }
+        }
+    }
+    if atoms.iter().any(|a| matches!(a, SynAtom::False)) {
+        return true;
+    }
+    for (i, a) in atoms.iter().enumerate() {
+        for b in &atoms[i + 1..] {
+            if syn_atoms_contradict(a, b) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

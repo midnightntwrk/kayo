@@ -917,8 +917,9 @@ law entry_check: forall x: Int . triple(x) == x + x + x;
             crate::lang::load_and_elaborate_with_overrides(&entry_path, &BTreeMap::new())
                 .expect("elaborate colliding-law project");
         let core = Arc::new(core);
-        assert!(core.smt.laws.iter().any(|l| l.name == "foo_m6helper"));
-        assert!(core.smt.laws.iter().any(|l| l.name == "foo"));
+        let (smt_plan, _) = crate::lang::smt_ir::Plan::lower(&core);
+        assert!(smt_plan.laws.iter().any(|l| l.name == "foo_m6helper"));
+        assert!(smt_plan.laws.iter().any(|l| l.name == "foo"));
         assert_eq!(
             core.decl_modules.get(DeclNamespace::Law, "foo_m6helper").map(String::as_str),
             Some("helper")

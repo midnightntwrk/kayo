@@ -272,14 +272,6 @@ impl<'a> LeanEmitCtx<'a> {
     )]
     fn emit_typed(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> Term {
         Term::Action(match expr {
-            Expr::Unconstrained(ty) => {
-                let result = ty
-                    .repr()
-                    .as_ref()
-                    .or(expected)
-                    .map_or_else(|| "_".to_owned(), |t| self.lean_type(t));
-                format!(r#"(KayoLift.kRefuse (α := {result}) "unconstrained")"#)
-            }
             Expr::Unit(_) => return Term::Value("()".into()),
             Expr::Int(n, ty) => {
                 return Term::Value(lean_int_lit(*n, expected.or(ty.repr().as_ref())));

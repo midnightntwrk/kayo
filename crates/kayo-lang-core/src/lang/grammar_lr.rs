@@ -4176,9 +4176,9 @@ grammar FloorGrammar : FloorLex <-> DivExpr {
 }
 "#;
         let core = elaborate_spec(src).expect("elaborate FloorGrammar");
-        let cst = crate::lang::cst::parse_cst_lr(&core.grammars[0], "10 // 3")
-            .expect("grammar with // operator should parse");
-        assert_eq!(crate::lang::cst::unparse_cst(&cst), "10 // 3");
+        let cst = crate::lang::cst::parse_grammar_cst_resilient(&core.grammars[0], "10 // 3");
+        assert!(cst.is_ok(), "grammar with // operator should parse");
+        assert_eq!(cst.arena.full_text(), "10 // 3");
 
         let hash_skip_src = r##"
 tokens HashLex {
@@ -4203,9 +4203,15 @@ grammar HashG : HashLex <-> HExpr {
 }
 "##;
         let core = elaborate_spec(hash_skip_src).expect("elaborate HashG");
-        let cst = crate::lang::cst::parse_cst_lr(&core.grammars[0], "# lead\n 1 + # mid\n 2")
-            .expect("custom #[skip] HashComment must be skipped cleanly");
-        assert_eq!(crate::lang::cst::unparse_cst(&cst), "# lead\n 1 + # mid\n 2");
+        let cst = crate::lang::cst::parse_grammar_cst_resilient(
+            &core.grammars[0],
+            "# lead\n 1 + # mid\n 2",
+        );
+        assert!(
+            cst.is_ok(),
+            "custom #[skip] HashComment must be skipped cleanly"
+        );
+        assert_eq!(cst.arena.full_text(), "# lead\n 1 + # mid\n 2");
     }
 
     #[test]
@@ -4248,11 +4254,11 @@ test ok_comment {
             Err(TriviaError::UnterminatedBlockComment { offset: 1 })
         );
         assert!(
-            crate::lang::cst::parse_cst_lr(grammar, "1 /* ok */ + 2").is_some(),
+            crate::lang::cst::parse_ast_with_spans(grammar, "1 /* ok */ + 2").is_some(),
             "closed block comment should parse"
         );
         assert!(
-            crate::lang::cst::parse_cst_lr(grammar, "1 + /* unterminated").is_none(),
+            crate::lang::cst::parse_ast_with_spans(grammar, "1 + /* unterminated").is_none(),
             "unterminated block comment must fail parse cleanly"
         );
     }

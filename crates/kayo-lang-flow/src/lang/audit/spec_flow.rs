@@ -2950,7 +2950,7 @@ impl AuditAxis for TransformAxis {
                     && !c.source.starts_with("// entry ")
                     && !c.id.contains("::")
                     && c.is_credit_eligible()
-                    && crate::lang::parser::parse_cst(&c.source).is_ok()
+                    && crate::lang::fmt::parse_kayo_cst(&c.source).is_ok()
             })
             .map(|c| (c.id.clone(), c.source.clone()))
             .collect();
@@ -3648,7 +3648,7 @@ fn audit_core_transforms(
                 }
                 match (
                     crate::lang::fmt::format_source(sample),
-                    crate::lang::cst::format_grammar_source(fmt_g, sample),
+                    crate::lang::fmt::generic::format_grammar_source(fmt_g, sample),
                 ) {
                     (Ok(aot_fmt), Ok(live_fmt)) if aot_fmt == live_fmt => {}
                     (Ok(aot_fmt), Ok(live_fmt)) => {

@@ -146,12 +146,12 @@ fn pinned_dumps_are_live() {
                 hosted(&ir, "eval_core_dump", &pinned),
                 hosted(&ir, "eval_core_dump", &dump)
             );
-            let formatted = kayo_dsl::lang::cst::format_grammar_source(&ir.grammars[0], &pinned)
+            let formatted = kayo_dsl::lang::fmt::generic::format_grammar_source(&ir.grammars[0], &pinned)
                 .expect("format pinned dump");
             let golden = root.join(case.file.with_file_name(format!("{name}.out.core")));
             let golden = fs::read_to_string(golden).expect("golden");
             assert_eq!(formatted, golden, "{}", case.id);
-            let fresh = kayo_dsl::lang::cst::format_grammar_source(&ir.grammars[0], &dump)
+            let fresh = kayo_dsl::lang::fmt::generic::format_grammar_source(&ir.grammars[0], &dump)
                 .expect("format generated dump");
             assert_eq!(fresh, golden, "stale {}", case.id);
         } else {

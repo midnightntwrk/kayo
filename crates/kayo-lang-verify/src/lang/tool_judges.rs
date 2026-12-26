@@ -13,7 +13,7 @@ use kayo_lang_core::lang::core_ir::{
     CalleeTarget, CoreGrammar, CoreProgram, CoreTy, Expr, FnDecl, FnOrigin, GrammarOp,
     GrammarSourceKind, IfaceKind, Param, TypeExpr, VarId,
 };
-use kayo_lang_core::lang::ide::WorkspaceEngine;
+use kayo_lang_eval::lang::ide::WorkspaceEngine;
 use kayo_lang_core::lang::parser::parse_program;
 use kayo_lang_core::lang::resolve::{OccurrenceKind, ResolvedTarget, resolve_program_index};
 use kayo_lang_core::lang::span::{LangError, Span};
@@ -743,7 +743,7 @@ fn line_col_to_byte_offset(src: &str, line: u32, col: u32) -> Option<usize> {
 
 fn apply_ide_edits(
     src: &str,
-    edits: &[(kayo_lang_core::lang::ide::IdeRange, String)],
+    edits: &[(kayo_lang_eval::lang::ide::IdeRange, String)],
 ) -> Option<String> {
     let mut byte_edits: Vec<(usize, usize, &str)> = Vec::with_capacity(edits.len());
     for (range, replacement) in edits {

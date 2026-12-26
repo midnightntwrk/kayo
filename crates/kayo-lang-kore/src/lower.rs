@@ -348,7 +348,6 @@ fn walk_hook_binds(hbs: &[HookBind], out: &mut BTreeSet<String>) {
 fn walk_mentions(e: &Expr, out: &mut BTreeSet<String>) {
     match e {
         Expr::Unit(_)
-        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)
@@ -929,7 +928,6 @@ impl<'a> Lowerer<'a> {
         let nt = cx.non_tail();
         let cx = &nt;
         match e {
-            Expr::Unconstrained(_) => rf("unconstrained"),
             Expr::Unit(_) => "VUnit()".to_owned(),
             Expr::Int(n, _) => Self::number(e, n),
             Expr::BigInt(n, _) => Self::number(e, n),

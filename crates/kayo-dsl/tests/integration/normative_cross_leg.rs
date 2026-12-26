@@ -6,7 +6,8 @@ use kayo_dsl::lang::backend::symbolic::SymbolicBackend;
 use kayo_dsl::lang::compare::{CanonicalOutcome, CompareLeg, RefusalPhase, evaluate_leg};
 use kayo_dsl::lang::core_eval::{EvalOutcome, Val, eval_program};
 use kayo_dsl::lang::elaborate_spec;
-use kayo_dsl::lang::parser::{parse_cst, parse_program};
+use kayo_dsl::lang::fmt::parse_kayo_cst as parse_cst;
+use kayo_dsl::lang::parser::parse_program;
 
 #[test]
 fn fuel_exhaustion_yields_incomplete_never_finished() {

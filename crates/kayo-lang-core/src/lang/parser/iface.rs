@@ -128,7 +128,6 @@ impl Parser {
                         name: fname,
                         params,
                         ret_ty,
-                        functional: false,
                         span: fsp.merge(end),
                     });
                 }

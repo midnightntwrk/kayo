@@ -24,13 +24,11 @@ pub mod cst;
 pub mod cst_runtime;
 pub mod desugar;
 pub mod diagnostics;
-pub mod fmt;
 pub mod grammar_gen;
 pub mod grammar_lr;
-mod grammar_obligations;
+#[doc(hidden)]
+pub mod grammar_obligations;
 pub mod hash;
-pub mod ide;
-pub mod ide_contract;
 pub mod instantiate;
 pub mod lockfile;
 #[doc(hidden)]
@@ -41,8 +39,6 @@ pub mod parser;
 mod qualify;
 pub mod resolve;
 pub mod slice;
-#[doc(hidden)]
-pub mod smt_ir;
 pub mod span;
 #[doc(hidden)]
 pub mod stage;
@@ -186,7 +182,7 @@ fn load_and_elaborate_with_options(
     Ok((program, core))
 }
 
-pub(crate) fn load_and_elaborate_with_sources_confined_and_mode(
+#[doc(hidden)] pub fn load_and_elaborate_with_sources_confined_and_mode(
     entry: &Path,
     overrides: &Overrides,
     confined_root: Option<&Path>,
@@ -241,9 +237,10 @@ fn diagnostic_name(program: &Program, source: &str, canonical: &str) -> String {
 }
 
 /// Source text of one loaded module.
-pub(crate) struct LoadedSource {
-    pub(crate) module: String,
-    pub(crate) file: std::path::PathBuf,
+#[doc(hidden)]
+pub struct LoadedSource {
+    pub module: String,
+    pub file: std::path::PathBuf,
     path: String,
     text: String,
     package_aliases: std::collections::BTreeMap<String, String>,
@@ -393,7 +390,7 @@ fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 
 /// Resolves an `import [package::]module` written inside `importer_file` to its target file path
 /// using the module loader's exact resolution rules.
-pub(crate) fn resolve_import_path_for_file(
+#[doc(hidden)] pub fn resolve_import_path_for_file(
     importer_file: &Path,
     package: Option<&str>,
     module: &str,
@@ -614,7 +611,8 @@ fn load_program_and_sources_confined(
     load_program_and_sources_confined_with_mode(entry, overrides, confined_root, LoadMode::World1)
 }
 
-fn load_program_and_sources_confined_with_mode(
+#[doc(hidden)]
+pub fn load_program_and_sources_confined_with_mode(
     entry: &Path,
     overrides: &Overrides,
     confined_root: Option<&Path>,
@@ -1452,7 +1450,7 @@ mod package_tests {
 
     /// `CHECKED` refuses at elaboration unless `cond` holds.
     fn checked(cond: &str) -> String {
-        format!("const CHECKED: U8 = if {cond} {{ 1 }} else {{ unconstrained<U8>() }};\n")
+        format!("const CHECKED: U8 = if {cond} {{ 1 }} else {{ undef(\"check_failed\") }};\n")
     }
 
     #[test]
@@ -2126,7 +2124,7 @@ mod tests {
              import crate::main::{entry_extra};\n\
              import crate::helper::{helper_val};\n\
              import dev_kit::kit::{dev_val};\n\
-             const CHECKED: U8 = if entry_val() == 15 && entry_extra() == 2 && helper_val() == 10 && dev_val() == 40 { 1 } else { unconstrained<U8>() };\n\
+             const CHECKED: U8 = if entry_val() == 15 && entry_extra() == 2 && helper_val() == 10 && dev_val() == 40 { 1 } else { undef(\"check_failed\") };\n\
              pub fn run_tool() -> U8 { entry_val() + entry_extra() + helper_val() + dev_val() }\n",
         );
 
@@ -2179,7 +2177,7 @@ mod tests {
         let tool_entry = ws.write(
             "app/tools/main.kayo",
             "import crate::main::{world_val};\n\
-             const CHECKED: U8 = if world_val() == 11 { 1 } else { unconstrained<U8>() };\n\
+             const CHECKED: U8 = if world_val() == 11 { 1 } else { undef(\"check_failed\") };\n\
              pub fn tool_val() -> U8 { world_val() + 1 }\n",
         );
         let (program, _) =
@@ -2207,8 +2205,8 @@ mod tests {
             "app/tools/ide.kayo",
             "import crate::main::{from_main};\n\
              import helper::{both};\n\
-             const CHECK_MAIN: U64 = if from_main() == 111 { 1 } else { unconstrained<U64>() };\n\
-             const CHECK_TOOL: U64 = if both() == 222 { 1 } else { unconstrained<U64>() };\n\
+             const CHECK_MAIN: U64 = if from_main() == 111 { 1 } else { undef(\"check_failed\") };\n\
+             const CHECK_TOOL: U64 = if both() == 222 { 1 } else { undef(\"check_failed\") };\n\
              pub fn main_val() -> U64 { from_main() }\n\
              pub fn tool_val() -> U64 { both() }\n",
         );
@@ -2257,15 +2255,15 @@ mod tests {
         let main_entry = ws.write(
             "app/src/main.kayo",
             "import w1_lib::m::{go};\n\
-             const W1_ASSERT_TRUE: U64 = if go(1) { 1 } else { unconstrained<U64>() };\n\
+             const W1_ASSERT_TRUE: U64 = if go(1) { 1 } else { undef(\"check_failed\") };\n\
              pub fn entry_go(x: U64) -> Bool { go(x) }\n",
         );
         let tool_entry = ws.write(
             "app/tools/t.kayo",
             "import crate::main::{entry_go};\n\
              import kayo_dap::dap::{DapLocal, all_locals_named};\n\
-             const TOOL_W1_ASSERT_TRUE: U64 = if entry_go(1) { 1 } else { unconstrained<U64>() };\n\
-             const TOOL_DEV_ASSERT_FALSE: U64 = if !all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None, presentation: Option::None }]) { 1 } else { unconstrained<U64>() };\n\
+             const TOOL_W1_ASSERT_TRUE: U64 = if entry_go(1) { 1 } else { undef(\"check_failed\") };\n\
+             const TOOL_DEV_ASSERT_FALSE: U64 = if !all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None, presentation: Option::None }]) { 1 } else { undef(\"check_failed\") };\n\
              pub fn check_both() -> Bool { entry_go(1) }\n",
         );
 

@@ -470,8 +470,7 @@ fn rewrite_expr(expr: &Expr, machines: &Rewrite<'_>) -> Expr {
                 .collect(),
             span: *span,
         },
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)

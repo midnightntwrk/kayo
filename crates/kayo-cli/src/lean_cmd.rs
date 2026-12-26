@@ -422,19 +422,18 @@ pub(super) fn run(cmd: &LeanCommand, json: bool) -> Result<bool, CliError> {
         LeanCommand::Obligations { file, out } => {
             let core = kayo_dsl::lang::elaborate_project_or_path(file)?;
             let report = kayo_dsl::lang::prove::prove_core_laws_with_z3(&core)?;
-            kayo_dsl::lang::backend::lean::obligations::write(&core, &report, out)?;
+            let emitted = kayo_dsl::lang::backend::lean::obligations::write(&core, &report, out)?;
             if json {
                 let payload = serde_json::json!({
                     "schema": "kayo-lean-obligations/1",
                     "file": file,
                     "out": out,
-                    "pending_laws": report.unknown,
+                    "pending_laws": emitted,
                 });
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "Wrote {} pending law(s) in {}",
-                    report.unknown,
+                    "Wrote {emitted} pending law(s) in {}",
                     out.display()
                 );
             }

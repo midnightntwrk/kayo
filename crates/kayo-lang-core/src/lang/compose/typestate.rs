@@ -340,7 +340,7 @@ fn repr_field(base: Expr, field: &str, span: Span) -> Expr {
 /// reads the types that it needs before it lowers the parts of `e`.
 fn lower_expr(e: &mut Expr, ctx: &mut SubmachineContext<'_>) -> Result<(), LangError> {
     match e {
-        Expr::Unconstrained(..) | Expr::MachineRun { .. } | Expr::TemporalMatch { .. } => {}
+        Expr::MachineRun { .. } | Expr::TemporalMatch { .. } => {}
         // `sub is SubMachine::StatePat` -> `sub.__state is SubMachine__State::StatePat`
         Expr::IsPat { expr: inner, pat, span } => {
             let state = ctx.machine(inner).and_then(|m| lowered_state_pat(pat, &m, ctx));

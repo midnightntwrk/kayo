@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 #[cfg(feature = "wasm-hooks")]
-use kayo_lang_core::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
+use kayo_lang_eval::lang::ide_contract::{CancelToken, IdeProviderError, IdeSemanticProvider};
 
 use super::native_runner::{NativeJsonOutcome, NativeJsonSession, supports_native_json_fn};
 use super::prove::{
@@ -2630,8 +2630,7 @@ fn substitute_expr_types(
 ) -> Result<(), LangError> {
     use kayo_lang_core::lang::core_ir::{CoreGenericArg, QueryClause};
     match expr {
-        Expr::Unconstrained(ty)
-        | Expr::Unit(ty)
+        Expr::Unit(ty)
         | Expr::Int(_, ty)
         | Expr::BigInt(_, ty)
         | Expr::Float(_, _, ty)

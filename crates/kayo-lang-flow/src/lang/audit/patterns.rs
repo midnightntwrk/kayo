@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::lang::core_eval::{EvalOutcome, Val, eval_query_by_name};
-use crate::lang::core_hash::hub_interface_digest;
+use crate::lang::fmt::hub_interface_digest;
 use crate::lang::core_ir::{CoreProgram, TypeExpr};
 use crate::lang::coverage::{
     BranchOwner, CoverageConfig, CoverageSchema, FnBranchMode, RichCaseCoverage, branch_records,
@@ -2377,7 +2377,7 @@ grammar G: GLex <-> Stmt {
 }
 "#;
         let base = crate::lang::elaborate_spec(base_src).expect("base");
-        let d_base = crate::lang::core_hash::hub_interface_digest(&base, "syntax_paths", "G::Expr");
+        let d_base = crate::lang::fmt::hub_interface_digest(&base, "syntax_paths", "G::Expr");
 
         // Adding an incoming parent edge `Stmt::Return -> Expr` MUST rotate `G::Expr` digest!
         let incoming = crate::lang::elaborate_spec(&base_src.replace(
@@ -2387,7 +2387,7 @@ grammar G: GLex <-> Stmt {
         .expect("incoming");
         assert_ne!(
             d_base,
-            crate::lang::core_hash::hub_interface_digest(&incoming, "syntax_paths", "G::Expr"),
+            crate::lang::fmt::hub_interface_digest(&incoming, "syntax_paths", "G::Expr"),
             "adding an incoming parent edge to Expr must rotate syntax_paths hub digest"
         );
 
@@ -2399,7 +2399,7 @@ grammar G: GLex <-> Stmt {
         .expect("passthrough");
         assert_ne!(
             d_base,
-            crate::lang::core_hash::hub_interface_digest(&passthrough, "syntax_paths", "G::Expr"),
+            crate::lang::fmt::hub_interface_digest(&passthrough, "syntax_paths", "G::Expr"),
             "adding a production through BracketVar passthrough must rotate syntax_paths hub digest"
         );
     }

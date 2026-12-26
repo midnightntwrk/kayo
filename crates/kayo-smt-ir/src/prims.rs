@@ -9,8 +9,8 @@
 
 use super::emit::Encoder;
 use super::{E, Mode, Query, W, arith_builtin};
-use crate::lang::core_ir::{BuiltinOp, IntWidth};
-use crate::lang::val::prims::{PrimOp, codes};
+use kayo_lang_core::lang::core_ir::{BuiltinOp, IntWidth};
+use kayo_lang_core::lang::val::prims::{PrimOp, codes};
 
 /// Operand bit width of `w` in `QF_BV`; `None` for unbounded `Int`.
 #[must_use]

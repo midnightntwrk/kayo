@@ -176,7 +176,8 @@ pub(super) fn private(name: &str, module: &str, span: Span) -> LangError {
 ///
 /// `import` and `use law_group` are bindings rather than declarations: a `use law_group` names a
 /// `law_group` owned by another module, so it never claims the [`Ns::LawGroup`] key itself.
-pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
+#[doc(hidden)]
+pub fn decl_key(item: &TopItem) -> Option<DeclKey> {
     let (ns, name) = match item {
         TopItem::Import { .. } | TopItem::UseLawGroup(_) => return None,
         TopItem::Const { name, .. } => (Ns::Constant, name),
@@ -200,7 +201,8 @@ pub(super) fn decl_key(item: &TopItem) -> Option<DeclKey> {
 }
 
 #[derive(Default)]
-pub(crate) struct Declarations<'a> {
+#[doc(hidden)]
+pub struct Declarations<'a> {
     pub(crate) types: super::typed_ir::TypeTable,
     pub(crate) effects: BTreeMap<&'a str, &'a HookDecl>,
     pub(crate) records: BTreeMap<&'a str, &'a [FieldDecl]>,
@@ -227,14 +229,16 @@ pub(crate) struct Declarations<'a> {
     pub(crate) queries: BTreeMap<&'a str, &'a QueryDecl>,
     pub(crate) constants: BTreeMap<&'a str, &'a TypeExpr>,
     pub(crate) methods: BTreeMap<(&'a str, &'a str), TypeExpr>,
-    pub(crate) tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
+    #[doc(hidden)]
+    pub tapes: BTreeMap<(&'a str, &'a str), &'a TypeExpr>,
     pub(crate) groups: BTreeMap<&'a str, &'a [TapeDecl]>,
     /// Declared `abi` interfaces.
     pub(crate) abis: BTreeMap<&'a str, &'a HookDecl>,
     /// Declared `relation`s (callable as `Bool` predicates in `law` / `premise` bodies only).
     pub(crate) relations: BTreeMap<&'a str, &'a RelationDecl>,
     /// Generic parameters of generic machines.
-    pub(crate) machine_generics: BTreeMap<&'a str, &'a [GenericParam]>,
+    #[doc(hidden)]
+    pub machine_generics: BTreeMap<&'a str, &'a [GenericParam]>,
     pub(crate) token_groups: BTreeMap<&'a str, &'a [super::ast::TokenGroupEntry]>,
     /// Generic calls with an argument that neither the call nor its context determines.
     pub(crate) ambiguous_calls: BTreeSet<super::typed_ir::NodeId>,
@@ -468,7 +472,8 @@ pub fn member_type(declared: &TypeExpr, params: &[String], args: &[TypeExpr]) ->
 
 impl<'a> Declarations<'a> {
     #[expect(clippy::too_many_lines, reason = "one registration arm per top-level declaration kind")]
-    pub(crate) fn new(program: &'a Program) -> Self {
+    #[doc(hidden)]
+    pub fn new(program: &'a Program) -> Self {
         let mut this = Self::default();
         for item in &program.items {
             match item {
@@ -1001,7 +1006,8 @@ pub(crate) const GRAMMAR_SUFFIXES: &[&str] = &[
 /// Synthesized callable suffixes generated for every `mapping` declaration.
 pub(crate) const MAPPING_SUFFIXES: &[&str] = &["_encode", "_decode"];
 
-pub(crate) fn resolve<'a>(
+#[doc(hidden)]
+pub fn resolve<'a>(
     program: &'a Program,
     decls: &Declarations<'a>,
 ) -> Result<NameTable<'a>, LangError> {
@@ -2216,7 +2222,6 @@ impl NameResolver<'_, '_> {
                 self.expr(cond)?;
                 self.opt(rest.as_deref())
             }
-            Expr::Unconstrained(ty, span) => self.ty(ty, *span),
             Expr::Unit(_)
             | Expr::Int(_, _)
             | Expr::BigInt(_, _)
@@ -2297,7 +2302,8 @@ fn collect_all_pat_binders(pat: &Pat, out: &mut BTreeMap<String, Vec<LocalBinder
     }
 }
 
-pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
+#[doc(hidden)]
+pub fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
     match pat {
         Pat::Var(n, sp) => {
             out.entry(n.clone()).or_insert(*sp);
@@ -2346,7 +2352,8 @@ pub(super) fn collect_pat_spans(pat: &Pat, out: &mut BTreeMap<String, Span>) {
 }
 
 /// Every name that `fields` bind, where a shorthand field takes the span of its enclosing pattern.
-pub(super) fn collect_field_pat_spans(
+#[doc(hidden)]
+pub fn collect_field_pat_spans(
     fields: &[super::ast::FieldPat],
     span: Span,
     out: &mut BTreeMap<String, Span>,
