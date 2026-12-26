@@ -1068,8 +1068,8 @@ def commonFinal (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Op
     for the group. Keep partial images as patterns, including empty ones. -/
 def peerCover (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
   (selected ctx.readings Point.blocking).isNone && ctx.inhabited p &&
-    rules.any fun j => ctx.inhabited j.row.rhs && rules.all fun i =>
-      i.rank == j.rank && i.row.lhs == p && i.row.blocker == i.row.rhs &&
+    rules.any (fun j => ctx.inhabited j.row.rhs) && rules.all fun i =>
+      some i.rank == rules.head?.map (·.rank) && i.row.lhs == p && i.row.blocker == i.row.rhs &&
       i.row.rhs.closed && ctx.atMostOne i.row.rhs && Schemas.determines i.rule
 
 /-- Bound the optional invariant check on large symbolic residuals.

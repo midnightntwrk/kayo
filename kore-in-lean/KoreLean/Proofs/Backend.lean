@@ -159,7 +159,7 @@ theorem peerImage (valid : P1.Answerable x) (hw : w.Realizes std x)
   have hη : η.Sorted ctx.sig KSort.var := by rw [← sig]; exact sorted
   simp only [Context.peerCover, Bool.and_eq_true, List.all_eq_true, List.any_eq_true,
     beq_iff_eq] at hit
-  obtain ⟨⟨_, live⟩, j, hj, cover, peers⟩ := hit
+  obtain ⟨⟨⟨_, live⟩, j, hj, cover⟩, peers⟩ := hit
   have image : ∀ i ∈ rules, ∀ a, w.M.denotes η p a → ∀ y, w.M.denotes η i.row.rhs y →
       w.Applies s i.rule a ∧ w.M.step s a y := by
     intro i hi a ha y hy
@@ -175,7 +175,7 @@ theorem peerImage (valid : P1.Answerable x) (hw : w.Realizes std x)
       obtain ⟨k, hk, rfl⟩ := plan.complete r a applied
       obtain ⟨_, labels⟩ := plan.labels
       have tie := (peers k hk).1.1.1.1.1
-      rw [labels k hk, labels i hi, rank, tie] at lt
+      rw [labels k hk, labels i hi, Option.some.inj (tie.trans rank.symm)] at lt
       exact Int.lt_irrefl _ lt
     refine ⟨app, Frame.step_of_unique hw.2.2.2 en matched ?_ ?_⟩
     · rw [obs.rhs]; exact hy
