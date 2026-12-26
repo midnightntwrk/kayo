@@ -140,19 +140,19 @@ macro_rules
       | exact arm_scope_keeps (unwrapped_ok (by with_reducible assumption))
       | exact where_true_keeps (lifted_ok (by with_reducible assumption))
       | exact where_false_keeps (lifted_ok (by with_reducible assumption))
-      | ((with_reducible (apply Keeps.unwrapped; assumption; solve_by_elim)); scope_eq))
+      | ((with_reducible (apply Keeps.unwrapped; assumption; apply_assumption <;> rfl)); scope_eq))
 
 macro "mode_step" : tactic => `(tactic|
   first
-    | exact Step.failed
-    | exact Step.done (P := Keeps _) rfl
-    | exact Step.lift (Sound.expect _ _)
-    | exact Step.lift (Sound.joined _ _ _)
-    | with_reducible (apply Step.lift; solve_by_elim)
-    | with_reducible (apply Step.unwrapped; assumption; solve_by_elim)
-    | (with_reducible (apply Step.rescope; solve_by_elim)); scope_eq
-    | (with_reducible (apply Step.rekeep; solve_by_elim)); scope_eq
     | with_reducible (apply Step.bind; intro _ _)
+    | with_reducible exact Step.failed
+    | exact Step.done (P := Keeps _) rfl
+    | with_reducible exact Step.lift (Sound.expect _ _)
+    | with_reducible exact Step.lift (Sound.joined _ _ _)
+    | with_reducible (apply Step.lift; apply_assumption <;> rfl)
+    | with_reducible (apply Step.unwrapped; assumption; apply_assumption <;> rfl)
+    | (with_reducible (apply Step.rescope; apply_assumption <;> rfl)); scope_eq
+    | (with_reducible (apply Step.rekeep; apply_assumption <;> rfl)); scope_eq
     | split)
 
 macro "mode_case" : tactic => `(tactic|
@@ -197,7 +197,7 @@ theorem verify_modes :
     (motive_9 := fun _ _ _ => True)
     (motive_10 := fun env b want => ∀ w, want = some w →
       Sound (Sub env.machine_states w) (__kayo_fn_verify_block env b want))
-  all_goals first | (intros; trivial) | skip
+  all_goals first | (intros; exact True.intro) | skip
   all_goals mode_case
 
 theorem verify_expr_mode_correct {env e want t}

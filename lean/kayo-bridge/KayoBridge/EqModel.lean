@@ -486,6 +486,34 @@ private theorem koreEvalExpr_encode (v : PureVal) :
     simp [hd, encodePureVal]
   | bool b => cases b <;> rfl
 
+private theorem decodeValInt_mismatchU256 (u : KayoU256) :
+    decodeValInt (valU256 u.val) = none := rfl
+
+private theorem decodeValInt_mismatchBool (b : Bool) :
+    decodeValInt (valBool b) = none := rfl
+
+private theorem decodeValU256_mismatchInt (n : Int) :
+    decodeValU256 (valInt 6 n) = none := rfl
+
+private theorem decodeValU256_mismatchBool (b : Bool) :
+    decodeValU256 (valBool b) = none := rfl
+
+private theorem liftUnary {x : Option PureVal} {f : Pat → Option Pat} {g : PureVal → Option PureVal}
+    (h : ∀ a, f (encodePureVal a) = (g a).map encodePureVal) :
+    (x.map encodePureVal >>= f) = (x >>= g).map encodePureVal := by
+  cases x with
+  | none => rfl
+  | some a => exact h a
+
+private theorem liftBinary {x y : Option PureVal} {f : Pat → Pat → Option Pat}
+    {g : PureVal → PureVal → Option PureVal}
+    (h : ∀ a b, f (encodePureVal a) (encodePureVal b) = (g a b).map encodePureVal) :
+    (do f (← x.map encodePureVal) (← y.map encodePureVal)) =
+      (do g (← x) (← y)).map encodePureVal := by
+  apply liftUnary
+  intro a
+  exact liftUnary (h a)
+
 /-- Exact equation: KORE equational evaluation commutes with `compilePureExpr` on every `PureExpr`. -/
 theorem koreEvalExpr_compile (e : PureExpr) :
     koreEvalExpr (compilePureExpr e) = (evalPure e).map encodePureVal := by
@@ -493,90 +521,35 @@ theorem koreEvalExpr_compile (e : PureExpr) :
   | intLit i => exact koreEvalExpr_encode (.int i)
   | u256Lit u => exact koreEvalExpr_encode (.u256 u)
   | boolLit b => exact koreEvalExpr_encode (.bool b)
-  | add a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb <;> simp [encodePureVal, koreAdd, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
-  | sub a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb <;> simp [encodePureVal, koreSub, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
-  | mul a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb <;> simp [encodePureVal, koreMul, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
+  | add a b iha ihb | sub a b iha ihb | mul a b iha ihb
+  | eqInt a b iha ihb | ltInt a b iha ihb =>
+    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, iha, ihb]
+    apply liftBinary
+    intro va vb
+    cases va <;> cases vb <;>
+      simp only [Option.map, encodePureVal, koreAdd, koreSub, koreMul, koreEqInt, koreLtInt,
+        decodeValInt_valInt, decodeValInt_mismatchU256, decodeValInt_mismatchBool]
   | neg a iha =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases va <;> simp [encodePureVal, koreNeg, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
-  | u256WrapAdd a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb
-        all_goals first
-          | exact koreU256WrapAdd_commute _ _
-          | simp [encodePureVal, koreU256WrapAdd, decodeValU256, valInt, valU256, valBool, ctor]
-  | u256WrapSub a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb
-        all_goals first
-          | exact koreU256WrapSub_commute _ _
-          | simp [encodePureVal, koreU256WrapSub, decodeValU256, valInt, valU256, valBool, ctor]
-  | eqInt a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb <;> simp [encodePureVal, koreEqInt, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
-  | ltInt a b iha ihb =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, iha, ihb]
-    cases evalPure a with
-    | none => rfl
-    | some va =>
-      cases evalPure b with
-      | none => rfl
-      | some vb =>
-        cases va <;> cases vb <;> simp [encodePureVal, koreLtInt, decodeValInt, valInt, valU256, valBool, ctor, decodeIntDV_intDV]
+    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, iha]
+    apply liftUnary
+    intro va
+    cases va <;>
+      simp only [Option.map, encodePureVal, koreNeg,
+        decodeValInt_valInt, decodeValInt_mismatchU256, decodeValInt_mismatchBool]
+  | u256WrapAdd a b iha ihb | u256WrapSub a b iha ihb =>
+    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, iha, ihb]
+    apply liftBinary
+    intro va vb
+    cases va <;> cases vb <;>
+      simp only [Option.map, encodePureVal, koreU256WrapAdd, koreU256WrapSub,
+        decodeValU256_valU256, decodeValU256_mismatchInt, decodeValU256_mismatchBool]
   | ite c t f ihc iht ihf =>
-    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, bind, Option.bind, ihc, iht, ihf]
-    cases evalPure c with
-    | none => rfl
-    | some vc =>
-      cases vc with
-      | bool b => cases b <;> rfl
-      | int _ => simp [encodePureVal, decodeValBool, valInt, ctor]
-      | u256 _ => simp [encodePureVal, decodeValBool, valU256, ctor]
+    simp only [compilePureExpr, evalPure, koreEvalExpr, ctor, ihc, iht, ihf]
+    apply liftUnary
+    intro vc
+    cases vc with
+    | bool b => cases b <;> rfl
+    | int _ | u256 _ => rfl
 
 /-- Bidirectional pure-expression adequacy: `evalPure` agrees with `koreEvalExpr` on all
     expressions, including negative integers and >64-bit `U256` arithmetic. -/
