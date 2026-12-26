@@ -208,7 +208,7 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     };
     let cache_mode = hillclimb_cache_mode(
         p.no_cache,
-        kayo_check::current_exe_digest().is_some(),
+        kayo_cas_core::exe_fingerprint().is_some(),
         crate::cache_adapter::default_user_cas_dir(),
     );
     let store = cache_mode
@@ -403,15 +403,15 @@ fn render_report_with_tools(
 }
 
 /// Explicit cache decision for `kayo hillclimb`: `--no-cache`, an unidentifiable executable, or
-/// no user cache directory all yield [`kayo_check::CacheMode::Disabled`].
+/// no user cache directory all yield [`kayo_cas_core::fs::CacheMode::Disabled`].
 fn hillclimb_cache_mode(
     no_cache: bool,
     exe_identified: bool,
     user_dir: Option<PathBuf>,
-) -> kayo_check::CacheMode {
+) -> kayo_cas_core::fs::CacheMode {
     match user_dir {
-        Some(dir) if !no_cache && exe_identified => kayo_check::CacheMode::Dir(dir),
-        _ => kayo_check::CacheMode::Disabled,
+        Some(dir) if !no_cache && exe_identified => kayo_cas_core::fs::CacheMode::Dir(dir),
+        _ => kayo_cas_core::fs::CacheMode::Disabled,
     }
 }
 
@@ -1171,7 +1171,7 @@ test run { (Count::run({ x: 0 }).last.tapes.x, weak(50)) }
         let dir = PathBuf::from("/cache/kayo");
         assert_eq!(
             hillclimb_cache_mode(false, true, Some(dir.clone())),
-            kayo_check::CacheMode::Dir(dir.clone())
+            kayo_cas_core::fs::CacheMode::Dir(dir.clone())
         );
         for (no_cache, exe, user_dir) in [
             (true, true, Some(dir.clone())),

@@ -4728,9 +4728,10 @@ machine Cell {{
             assert_eq!(rows[0].freshness, CampaignFreshness::Fresh, "{text:?}");
             assert!(rows[0].holds, "{:?}", rows[0].violations);
         }
-        assert!(!matches!(
-            Adapter::parse(" wasm "),
-            Ok(Adapter::Command(_))
+        assert!(Adapter::parse("core-eval").is_err());
+        assert!(matches!(
+            Adapter::parse(" my-adapter --flag "),
+            Ok(Adapter::Command(argv)) if argv == ["my-adapter", "--flag"]
         ));
         let default = Adapter::parse(DEFAULT_FUZZ_ADAPTER.as_str()).expect("default adapter");
         assert_eq!(default.label(), DEFAULT_FUZZ_ADAPTER.as_str());

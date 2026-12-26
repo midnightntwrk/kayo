@@ -1,9 +1,12 @@
 //! `kayo kore` KORE-in-K corpus maintenance verbs (`transform`, `census`, `corpus-boundary`,
 //! `coherence`, `rulings`, `expect`) delegating to `kayo-kore-corpus`.
 
-use std::path::{Path, PathBuf};
+#[cfg(feature = "legacy-kore-k")]
+use std::path::Path;
+use std::path::PathBuf;
 
 use clap::Args;
+#[cfg(feature = "legacy-kore-k")]
 use kayo_kore_corpus::commands::{
     BoundaryCommandOptions, CoherenceCommandOptions, ExpectCommandOptions, RulingsCommandOptions,
 };
@@ -188,14 +191,24 @@ pub struct ExpectArgs {
     pub create_missing: bool,
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn corpus_err(err: kayo_kore_corpus::CorpusCommandError) -> CliError {
     CliError::Corpus(Box::new(err))
+}
+
+#[cfg(not(feature = "legacy-kore-k"))]
+fn legacy_kore_k_required(verb: &str) -> CliError {
+    CliError::InvalidArgument(format!(
+        "`kayo kore {verb}` requires building kayo-cli with `--features legacy-kore-k`"
+    ))
 }
 
 /// Executes `kayo kore transform`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, parse, transform, or JSON serialization failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, parse, transform, or JSON
+/// serialization failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_transform(args: &TransformArgs, json_output: bool) -> Result<(bool, String), CliError> {
     kayo_kore_corpus::commands::run_kore_transform(
         &args.file,
@@ -207,15 +220,36 @@ pub fn run_transform(args: &TransformArgs, json_output: bool) -> Result<(bool, S
     .map_err(corpus_err)
 }
 
+/// Executes `kayo kore transform`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_transform(_args: &TransformArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("transform"))
+}
+
 /// Executes `kayo kore census`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, KORE parsing, or JSON serialization failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, KORE parsing, or JSON
+/// serialization failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_census(args: &CensusArgs, json_output: bool) -> Result<(bool, String), CliError> {
     census(&args.file, args.start.as_deref(), args.main_module.as_deref(), json_output)
         .map(|out| (true, out))
 }
 
+/// Executes `kayo kore census`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_census(_args: &CensusArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("census"))
+}
+
+#[cfg(feature = "legacy-kore-k")]
 fn census(
     file: &Path,
     start: Option<&Path>,
@@ -229,7 +263,9 @@ fn census(
 /// Executes `kayo kore corpus-boundary`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, TOML/JSON decoding, or boundary computation failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, TOML/JSON decoding, or
+/// boundary computation failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_corpus_boundary(
     args: &CorpusBoundaryArgs,
     json_output: bool,
@@ -247,10 +283,24 @@ pub fn run_corpus_boundary(
     kayo_kore_corpus::commands::run_boundary(&opts, json_output).map_err(corpus_err)
 }
 
+/// Executes `kayo kore corpus-boundary`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_corpus_boundary(
+    _args: &CorpusBoundaryArgs,
+    _json_output: bool,
+) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("corpus-boundary"))
+}
+
 /// Executes `kayo kore coherence`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, policy parsing, or coherence evaluation failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, policy parsing, or coherence
+/// evaluation failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_coherence(args: &CoherenceArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let opts = CoherenceCommandOptions {
         corpus_root: args.corpus_root.clone(),
@@ -272,10 +322,21 @@ pub fn run_coherence(args: &CoherenceArgs, json_output: bool) -> Result<(bool, S
     kayo_kore_corpus::commands::run_coherence(&opts, json_output).map_err(corpus_err)
 }
 
+/// Executes `kayo kore coherence`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_coherence(_args: &CoherenceArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("coherence"))
+}
+
 /// Executes `kayo kore rulings`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, JSON/TOML decode, or ruling index failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, JSON/TOML decode, or ruling
+/// index failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_rulings(args: &RulingsArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let opts = RulingsCommandOptions {
         corpus_root: args.corpus_root.clone(),
@@ -301,10 +362,21 @@ pub fn run_rulings(args: &RulingsArgs, json_output: bool) -> Result<(bool, Strin
     kayo_kore_corpus::commands::run_rulings(&opts, json_output).map_err(corpus_err)
 }
 
+/// Executes `kayo kore rulings`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_rulings(_args: &RulingsArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("rulings"))
+}
+
 /// Executes `kayo kore expect`.
 ///
 /// # Errors
-/// Returns [`CliError::Corpus`] on I/O, TOML, KORE derivation, or serialization failures.
+/// Returns [`CliError`] when `legacy-kore-k` is disabled or on I/O, TOML, KORE derivation, or
+/// serialization failures.
+#[cfg(feature = "legacy-kore-k")]
 pub fn run_expect(args: &ExpectArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let opts = ExpectCommandOptions {
         path: args.path.clone(),
@@ -314,7 +386,16 @@ pub fn run_expect(args: &ExpectArgs, json_output: bool) -> Result<(bool, String)
     kayo_kore_corpus::commands::run_expect(&opts, json_output).map_err(corpus_err)
 }
 
-#[cfg(test)]
+/// Executes `kayo kore expect`.
+///
+/// # Errors
+/// Always returns [`CliError::InvalidArgument`] when built without `--features legacy-kore-k`.
+#[cfg(not(feature = "legacy-kore-k"))]
+pub fn run_expect(_args: &ExpectArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(legacy_kore_k_required("expect"))
+}
+
+#[cfg(all(test, feature = "legacy-kore-k"))]
 mod tests {
     use std::fs;
     use std::path::Path;

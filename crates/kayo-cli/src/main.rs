@@ -44,15 +44,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kayo_k_frontend::FrontendError;
-use kayo_k_frontend::bundle::{BundleError, CompiledBundle};
-use kayo_telemetry::{CollectingTelemetrySink, NullTelemetrySink, StageTimer};
+#[cfg(feature = "legacy-kore-k")]
 use kayo_check::{
-    CasStore, CheckError, CompiledFlowSpec, DEFAULT_PER_WORKER_MIB,
-    DEFAULT_RESERVE_RAM_GIB, FlowConfig, FlowGateOptions, FlowGateReport, HintsFile, Lockfile,
-    MutationCatalog, MutationGateOptions, MutationGateReport, MutationParseReport,
-    MutationResolutionReport, MutationSpec, parse_check_flow_mutations, resolve_flow_mutations,
-    resolve_profile_case, resolve_worker_count, run_flow_gate, run_flow_mutations,
+    CasStore, CheckError, CompiledFlowSpec, DEFAULT_PER_WORKER_MIB, DEFAULT_RESERVE_RAM_GIB,
+    FlowConfig, FlowGateOptions, FlowGateReport, HintsFile, Lockfile, MutationCatalog,
+    MutationGateOptions, MutationGateReport, MutationParseReport, MutationResolutionReport,
+    MutationSpec, parse_check_flow_mutations, resolve_flow_mutations, resolve_profile_case,
+    resolve_worker_count, run_flow_gate, run_flow_mutations,
 };
 use kayo_dsl::lang::compare::{
     CanonicalOutcome, CompareLeg, compare_cases, compare_core_all_tests_with_hooks, load_kayo_cases,
@@ -60,7 +58,8 @@ use kayo_dsl::lang::compare::{
 use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::flow::{
     KayoFlowMutationInput, has_kayo_spec_entry, is_kayo_flow_manifest, load_manifest_toml,
-    resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
+    load_mutations_toml, resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow,
+    run_kayo_flow_mutations,
 };
 use kayo_dsl::lang::hillclimb::{
     DifferentialMutantReport, HillclimbReport, MutationKillReport, eval_outcome_to_canonical,
@@ -77,6 +76,10 @@ use kayo_dsl::lang::{
 use kayo_hooks::EntryIndex;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{GuestHookDispatch, GuestPoolConfig, WasmGuestDispatcher};
+#[cfg(feature = "legacy-kore-k")]
+use kayo_k_frontend::FrontendError;
+#[cfg(feature = "legacy-kore-k")]
+use kayo_k_frontend::bundle::{BundleError, CompiledBundle};
 use kayo_kore::{
     Attributes, KastBridgeError, KastTerm, KoreError, Pattern, SentenceKind, SentenceSelector,
     decode_kore_label, digest_definition, digest_pattern, digest_pattern_alpha_invariant,
@@ -84,15 +87,21 @@ use kayo_kore::{
     parse_definition_to_kast, parse_pattern, parse_pattern_to_kast, replace_kore_attributes,
     validate_definition, validate_pattern,
 };
+#[cfg(feature = "wasm-hooks")]
+use kayo_symbolic::ExternalHookRegistry;
+#[cfg(feature = "legacy-kore-k")]
+use kayo_symbolic::PollProfile;
+use kayo_symbolic::{
+    CoverageConfig, ExecutionBudget, NativeSymbolicEngine, RequestCacheKey, RunRequest,
+    RuntimeConfig, SearchMode, StopReason, SymbolicEngine, SymbolicError,
+};
+#[cfg(feature = "legacy-kore-k")]
+use kayo_telemetry::NullTelemetrySink;
+use kayo_telemetry::{CollectingTelemetrySink, StageTimer};
+#[cfg(feature = "legacy-kore-k")]
 use kayo_verify_kore::{
     end_shape_violation, end_shape_violation_kore, kompile_boundary, load_kore_flow_with_cache,
     stated_fact_axioms,
-};
-#[cfg(feature = "wasm-hooks")]
-use kayo_symbolic::ExternalHookRegistry;
-use kayo_symbolic::{
-    CoverageConfig, ExecutionBudget, NativeSymbolicEngine, PollProfile, RequestCacheKey,
-    RunRequest, RuntimeConfig, SearchMode, StopReason, SymbolicEngine, SymbolicError,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -107,9 +116,11 @@ pub enum CliError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
     /// Frontend compilation error.
+    #[cfg(feature = "legacy-kore-k")]
     #[error("frontend error: {0}")]
     Frontend(#[source] Box<FrontendError>),
     /// Compiled bundle error.
+    #[cfg(feature = "legacy-kore-k")]
     #[error("bundle error: {0}")]
     Bundle(#[source] Box<BundleError>),
     /// KORE parsing, printing, or validation error.
@@ -119,12 +130,14 @@ pub enum CliError {
     #[error("KAST bridge error: {0}")]
     KastBridge(#[source] Box<KastBridgeError>),
     /// Corpus checking, CAS, or lockfile error.
+    #[cfg(feature = "legacy-kore-k")]
     #[error("check error: {0}")]
     Check(#[source] Box<CheckError>),
     /// On-disk content-addressed store error.
     #[error("{0}")]
     Cas(#[source] Box<kayo_cas_core::store::StoreError>),
     /// KORE-in-K corpus maintenance command error.
+    #[cfg(feature = "legacy-kore-k")]
     #[error("{0}")]
     Corpus(#[source] Box<kayo_kore_corpus::CorpusCommandError>),
     /// Standalone Kayo specification language compilation error.
@@ -146,12 +159,16 @@ impl CliError {
         match self {
             Self::Io(_) => "io",
             Self::Json(_) => "json",
+            #[cfg(feature = "legacy-kore-k")]
             Self::Frontend(_) => "frontend",
+            #[cfg(feature = "legacy-kore-k")]
             Self::Bundle(_) => "bundle",
             Self::Kore(_) => "kore",
             Self::KastBridge(_) => "kast-bridge",
+            #[cfg(feature = "legacy-kore-k")]
             Self::Check(_) => "check",
             Self::Cas(_) => "cas",
+            #[cfg(feature = "legacy-kore-k")]
             Self::Corpus(_) => "corpus",
             Self::Lang(_) => "lang",
             Self::Symbolic(_) => "symbolic",
@@ -189,12 +206,14 @@ fn render_cli_error_json(err: &CliError) -> Result<String, serde_json::Error> {
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 impl From<FrontendError> for CliError {
     fn from(err: FrontendError) -> Self {
         Self::Frontend(Box::new(err))
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 impl From<BundleError> for CliError {
     fn from(err: BundleError) -> Self {
         Self::Bundle(Box::new(err))
@@ -213,6 +232,7 @@ impl From<KastBridgeError> for CliError {
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 impl From<CheckError> for CliError {
     fn from(err: CheckError) -> Self {
         Self::Check(Box::new(err))
@@ -879,6 +899,7 @@ pub struct CheckArgs {
 }
 
 impl CheckArgs {
+    #[cfg(feature = "legacy-kore-k")]
     fn effective_reserve_ram_gib(&self) -> u64 {
         self.reserve_ram_gib.unwrap_or(DEFAULT_RESERVE_RAM_GIB)
     }
@@ -1053,6 +1074,7 @@ pub enum CacheBypass {
     EphemeralToolchain,
 }
 
+#[cfg(feature = "legacy-kore-k")]
 impl CacheBypass {
     const fn as_str(self) -> &'static str {
         match self {
@@ -1074,15 +1096,17 @@ pub struct CheckCacheStatus {
 
 impl CheckCacheStatus {
     /// The explicit cache mode handed to every cache consumer; any bypass is
-    /// [`kayo_check::CacheMode::Disabled`].
-    fn mode(&self) -> kayo_check::CacheMode {
+    /// [`kayo_cas_core::fs::CacheMode::Disabled`].
+    #[cfg(any(test, feature = "legacy-kore-k"))]
+    fn mode(&self) -> kayo_cas_core::fs::CacheMode {
         match (&self.dir, &self.bypass) {
-            (Some(dir), None) => kayo_check::CacheMode::Dir(dir.clone()),
-            _ => kayo_check::CacheMode::Disabled,
+            (Some(dir), None) => kayo_cas_core::fs::CacheMode::Dir(dir.clone()),
+            _ => kayo_cas_core::fs::CacheMode::Disabled,
         }
     }
 }
 
+#[cfg(any(test, feature = "legacy-kore-k"))]
 fn resolve_check_cache(
     args: &CheckArgs,
     user_dir: Option<PathBuf>,
@@ -1107,6 +1131,7 @@ fn resolve_check_cache(
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 #[derive(Debug, Serialize)]
 struct FlowCheckCommandReport {
     manifest: PathBuf,
@@ -1383,6 +1408,31 @@ fn load_kore_target_from_file(
         definition_digest,
         sentence_count,
     })
+}
+
+#[cfg(feature = "legacy-kore-k")]
+fn load_compiled_bundle_target(
+    bundle_dir: &Path,
+    telemetry: &CollectingTelemetrySink,
+) -> Result<LoadedKoreTarget, CliError> {
+    let bundle = CompiledBundle::load_with_telemetry(bundle_dir, telemetry)?;
+    Ok(LoadedKoreTarget {
+        main_module: bundle.manifest.main_module,
+        definition: bundle.payload.definition,
+        definition_digest: bundle.manifest.definition_digest,
+        sentence_count: bundle.manifest.sentence_count,
+    })
+}
+
+#[cfg(not(feature = "legacy-kore-k"))]
+fn load_compiled_bundle_target(
+    bundle_dir: &Path,
+    _telemetry: &CollectingTelemetrySink,
+) -> Result<LoadedKoreTarget, CliError> {
+    Err(CliError::InvalidArgument(format!(
+        "loading compiled K bundle directory `{}` requires building kayo-cli with `--features legacy-kore-k` (pass a `.kore` or `.kayo` file directly)",
+        bundle_dir.display()
+    )))
 }
 
 fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2349,6 +2399,7 @@ fn run_kore_kast_diff(
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn run_kore_end_shape(
     input: &str,
     is_kast_json: bool,
@@ -2377,6 +2428,19 @@ fn run_kore_end_shape(
     }
 }
 
+#[cfg(not(feature = "legacy-kore-k"))]
+fn run_kore_end_shape(
+    _input: &str,
+    _is_kast_json: bool,
+    _json_output: bool,
+) -> Result<String, CliError> {
+    Err(CliError::InvalidArgument(
+        "`kayo kore end-shape` requires building kayo-cli with `--features legacy-kore-k`"
+            .to_owned(),
+    ))
+}
+
+#[cfg(feature = "legacy-kore-k")]
 fn run_kore_stated_facts(
     file: &Path,
     main_module: Option<&str>,
@@ -2398,6 +2462,19 @@ fn run_kore_stated_facts(
     Ok(out)
 }
 
+#[cfg(not(feature = "legacy-kore-k"))]
+fn run_kore_stated_facts(
+    _file: &Path,
+    _main_module: Option<&str>,
+    _json_output: bool,
+) -> Result<String, CliError> {
+    Err(CliError::InvalidArgument(
+        "`kayo kore stated-facts` requires building kayo-cli with `--features legacy-kore-k`"
+            .to_owned(),
+    ))
+}
+
+#[cfg(feature = "legacy-kore-k")]
 fn run_kore_boundary(
     file: &Path,
     main_module: Option<&str>,
@@ -2422,6 +2499,18 @@ fn run_kore_boundary(
         report.repairs.len()
     );
     Ok(out)
+}
+
+#[cfg(not(feature = "legacy-kore-k"))]
+fn run_kore_boundary(
+    _file: &Path,
+    _main_module: Option<&str>,
+    _json_output: bool,
+) -> Result<String, CliError> {
+    Err(CliError::InvalidArgument(
+        "`kayo kore boundary` requires building kayo-cli with `--features legacy-kore-k`"
+            .to_owned(),
+    ))
 }
 
 fn run_kore_parse(file: &Path, is_pattern: bool, json_output: bool) -> Result<String, CliError> {
@@ -2920,13 +3009,7 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), Cli
     let target = if args.bundle.is_file() && has_kore_extension(&args.bundle) {
         load_kore_target_from_file(&args.bundle, args.module.as_deref(), &telemetry)?
     } else {
-        let bundle = CompiledBundle::load_with_telemetry(&args.bundle, &telemetry)?;
-        LoadedKoreTarget {
-            main_module: bundle.manifest.main_module,
-            definition: bundle.payload.definition,
-            definition_digest: bundle.manifest.definition_digest,
-            sentence_count: bundle.manifest.sentence_count,
-        }
+        load_compiled_bundle_target(&args.bundle, &telemetry)?
     };
 
     let mut budget = ExecutionBudget::unbounded();
@@ -3054,6 +3137,64 @@ impl MutationSelectionStatus {
     }
 }
 
+fn select_kayo_mutations(
+    mut inputs: Vec<KayoFlowMutationInput>,
+    args: &CheckArgs,
+) -> Result<(Vec<KayoFlowMutationInput>, MutationSelectionStatus), CliError> {
+    let explicit_ids: Option<BTreeSet<String>> = args.mutation_ids.as_ref().map(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    });
+    if let Some(ids) = &explicit_ids {
+        let available: BTreeSet<&str> = inputs.iter().map(|m| m.id.as_str()).collect();
+        let missing: Vec<&str> = ids
+            .iter()
+            .filter(|id| !available.contains(id.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(CliError::InvalidArgument(format!(
+                "unknown --mutation-ids: {}",
+                missing.join(", ")
+            )));
+        }
+    }
+
+    let mut status = MutationSelectionStatus {
+        catalog_total: inputs.len(),
+        ..MutationSelectionStatus::default()
+    };
+    if let Some(needle) = args.mutation_filter.as_deref().map(str::to_ascii_lowercase) {
+        inputs.retain(|m| {
+            m.id.to_ascii_lowercase().contains(&needle)
+                || m.misunderstanding.to_ascii_lowercase().contains(&needle)
+        });
+        if inputs.len() < status.catalog_total {
+            status.narrowed_by.push("--mutation-filter");
+        }
+    }
+    if let Some(ids) = &explicit_ids {
+        let before = inputs.len();
+        inputs.retain(|m| ids.contains(&m.id));
+        if inputs.len() < before {
+            status.narrowed_by.push("--mutation-ids");
+        }
+    }
+    if let Some(limit) = args.mutation_limit {
+        let before = inputs.len();
+        inputs.truncate(limit);
+        if inputs.len() < before {
+            status.narrowed_by.push("--mutation-limit");
+        }
+    }
+    status.selected = inputs.len();
+    Ok((inputs, status))
+}
+
+#[cfg(feature = "legacy-kore-k")]
 fn select_check_mutations(
     catalog: &MutationCatalog,
     args: &CheckArgs,
@@ -3111,6 +3252,7 @@ fn select_check_mutations(
     Ok((filtered, selected_ids, status))
 }
 
+#[cfg(feature = "legacy-kore-k")]
 #[inline(never)]
 fn compile_flow_spec_boxed(flow: &FlowConfig) -> Result<Box<CompiledFlowSpec>, CliError> {
     Ok(Box::new(CompiledFlowSpec::compile(
@@ -3119,6 +3261,7 @@ fn compile_flow_spec_boxed(flow: &FlowConfig) -> Result<Box<CompiledFlowSpec>, C
     )?))
 }
 
+#[cfg(feature = "legacy-kore-k")]
 #[inline(never)]
 fn run_flow_check_resolve_only(
     args: &CheckArgs,
@@ -3163,6 +3306,7 @@ fn run_flow_check_resolve_only(
     Ok((ok, render_flow_check_report(&report, json_output)?))
 }
 
+#[cfg(feature = "legacy-kore-k")]
 #[inline(never)]
 fn run_flow_check_mutations(
     args: &CheckArgs,
@@ -3202,12 +3346,13 @@ fn run_flow_check_mutations(
     Ok((selection, resolution, mut_report, mut_ok))
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
     let total_started = Instant::now();
     let cache_status = resolve_check_cache(
         args,
         cache_adapter::default_user_cas_dir(),
-        kayo_check::current_exe_digest(),
+        kayo_cas_core::exe_fingerprint(),
     );
     let mut flow = Box::new(load_kore_flow_with_cache(
         &args.manifest,
@@ -3298,6 +3443,15 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     ))
 }
 
+#[cfg(not(feature = "legacy-kore-k"))]
+fn run_flow_check(args: &CheckArgs, _json_output: bool) -> Result<(bool, String), CliError> {
+    Err(CliError::InvalidArgument(format!(
+        "checking legacy K manifest `{}` requires building kayo-cli with `--features legacy-kore-k`",
+        args.manifest.display()
+    )))
+}
+
+#[cfg(feature = "legacy-kore-k")]
 #[expect(
     clippy::too_many_lines,
     reason = "human-readable renderer formats baseline, resolution, parse, and mutation sections"
@@ -3454,6 +3608,7 @@ fn render_flow_check_report(
     Ok(out)
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn render_poll_profile_tables(
     out: &mut String,
     case_id: &str,
@@ -3541,6 +3696,7 @@ fn render_poll_profile_tables(
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn write_flow_check_html_report(
     path: &Path,
     report: &FlowCheckCommandReport,
@@ -3652,34 +3808,10 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
 
     let mut mutation_selection = None;
     let mut_report = if let Some(mutations_path) = &args.mutations {
-        let full_catalog = MutationCatalog::load(mutations_path)?;
-        full_catalog.validate()?;
-        let (selected_catalog, _, selection) = select_check_mutations(&full_catalog, args)?;
-        mutation_selection = Some(selection);
         let spec_root = resolve_spec_root_dir(&args.manifest, &manifest);
-
-        let mut mut_inputs = Vec::with_capacity(selected_catalog.mutation.len());
-        for spec in &selected_catalog.mutation {
-            let mut overrides = BTreeMap::new();
-            for target_file in spec.target_files() {
-                let abs = spec_root.join(target_file);
-                let orig = fs::read_to_string(&abs)?;
-                let patched = spec.apply_to_source(target_file, &orig)?;
-                if let Ok(canon) = fs::canonicalize(&abs) {
-                    overrides.insert(canon, patched.clone());
-                }
-                overrides.insert(abs, patched);
-            }
-            mut_inputs.push(KayoFlowMutationInput {
-                id: spec.id.clone(),
-                misunderstanding: spec.misunderstanding.clone(),
-                expect_survive: matches!(
-                    spec.expect,
-                    Some(kayo_check::MutationExpectation::Survive)
-                ),
-                overrides,
-            });
-        }
+        let full_inputs = load_mutations_toml(mutations_path, &spec_root)?;
+        let (mut_inputs, selection) = select_kayo_mutations(full_inputs, args)?;
+        mutation_selection = Some(selection);
         Some(run_kayo_flow_mutations(
             &manifest,
             &loaded,
@@ -3731,16 +3863,26 @@ fn enforce_check_lockfile_policy(args: &CheckArgs) -> Result<(), CliError> {
         }
         return Ok(());
     };
-    let lock = Lockfile::load(lock_path)?;
-    let _digests = lock.referenced_digests()?;
-    if args.deny_assumed && lock.has_reachable_assumptions() {
-        let (assumed, underspec) = aggregate_lock_assumptions(&lock);
-        return Err(CliError::PolicyViolation(format!(
-            "--deny-assumed rejected lockfile `{}` ({assumed} assumed-total, {underspec} underspecified)",
-            lock_path.display()
-        )));
+    #[cfg(feature = "legacy-kore-k")]
+    {
+        let lock = Lockfile::load(lock_path)?;
+        let _digests = lock.referenced_digests()?;
+        if args.deny_assumed && lock.has_reachable_assumptions() {
+            let (assumed, underspec) = aggregate_lock_assumptions(&lock);
+            return Err(CliError::PolicyViolation(format!(
+                "--deny-assumed rejected lockfile `{}` ({assumed} assumed-total, {underspec} underspecified)",
+                lock_path.display()
+            )));
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(feature = "legacy-kore-k"))]
+    {
+        Err(CliError::InvalidArgument(format!(
+            "`--lockfile {}` requires building kayo-cli with `--features legacy-kore-k`",
+            lock_path.display()
+        )))
+    }
 }
 
 fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -3780,6 +3922,7 @@ fn classify_check_manifest(manifest_path: &Path) -> Result<CheckManifestKind, Cl
     }
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn filter_mutation_catalog(
     catalog: &MutationCatalog,
     filter: Option<&str>,
@@ -3807,6 +3950,7 @@ fn duration_micros_u64(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+#[cfg(feature = "legacy-kore-k")]
 fn aggregate_lock_assumptions(lock: &Lockfile) -> (u64, u64) {
     let mut assumed = lock
         .run_assumptions
@@ -3840,19 +3984,23 @@ mod tests {
     use std::time::Duration;
 
     use clap::Parser;
-    use kayo_k_frontend::bundle::{BundleWriteOptions, CompiledBundle};
+    #[cfg(feature = "legacy-kore-k")]
     use kayo_check::{CasStore, Lockfile, MutationCatalog, ReachableAssumptions};
     use kayo_hooks::EntryIndex;
+    #[cfg(feature = "legacy-kore-k")]
+    use kayo_k_frontend::bundle::{BundleWriteOptions, CompiledBundle};
     use kayo_kore::{parse_definition, parse_pattern};
     use kayo_symbolic::StopReason;
     use tempfile::tempdir;
 
+    #[cfg(feature = "legacy-kore-k")]
+    use super::select_check_mutations;
     use super::{
         CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command, DslAction, DslArgs,
         KoreAction, KoreArgs, RunArgs, SearchModeArg, classify_check_manifest, dispatch,
         dispatch_kore, enforce_check_lockfile_policy, native_run_is_clean, parse_human_duration,
         parse_wasm_hook_spec, reject_ignored_compare_flags, resolve_check_cache, run_check,
-        run_command, run_dsl, run_dsl_compare, run_symbolic, select_check_mutations,
+        run_command, run_dsl, run_dsl_compare, run_symbolic, select_kayo_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -4077,20 +4225,20 @@ mod tests {
         let no_cache = parse_check_args(&["--no-cache"]);
         assert_eq!(
             resolve_check_cache(&no_cache, user.clone(), Some(&hex)).mode(),
-            kayo_check::CacheMode::Disabled
+            kayo_cas_core::fs::CacheMode::Disabled
         );
         let default_args = parse_check_args(&[]);
         assert_eq!(
             resolve_check_cache(&default_args, None, Some(&hex)).mode(),
-            kayo_check::CacheMode::Disabled
+            kayo_cas_core::fs::CacheMode::Disabled
         );
         assert_eq!(
             resolve_check_cache(&default_args, user.clone(), None).mode(),
-            kayo_check::CacheMode::Disabled
+            kayo_cas_core::fs::CacheMode::Disabled
         );
         assert_eq!(
             resolve_check_cache(&default_args, user, Some(&hex)).mode(),
-            kayo_check::CacheMode::Dir(user_path)
+            kayo_cas_core::fs::CacheMode::Dir(user_path)
         );
     }
 
@@ -4182,6 +4330,7 @@ mod tests {
         assert!(kast_out.contains("kore'Definition"));
     }
 
+    #[cfg(feature = "legacy-kore-k")]
     #[test]
     fn end_to_end_check_deny_assumed_rejects_lockfile() {
         let dir = tempdir().expect("create tempdir");
@@ -4272,15 +4421,10 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_native_run_executes_compiled_kore_bundle() {
+    fn end_to_end_native_run_executes_kore_definition() {
         let dir = tempdir().expect("create tempdir");
-        let bundle_dir = dir.path().join("native-bundle");
-        let definition = parse_definition(EXECUTABLE_KORE).expect("parse executable KORE");
-        let bundle = CompiledBundle::build("MAIN", definition, Vec::new(), Vec::new(), Vec::new())
-            .expect("build compiled bundle");
-        let _ = bundle
-            .save(&bundle_dir, None, BundleWriteOptions::default())
-            .expect("save compiled bundle");
+        let kore_file = dir.path().join("native.kore");
+        fs::write(&kore_file, EXECUTABLE_KORE).expect("write native.kore");
 
         let expected_two = parse_pattern(r#"done{}(\dv{SortInt{}}("2"))"#)
             .expect("parse done(2)")
@@ -4292,8 +4436,8 @@ mod tests {
         // 1. Inline KORE pattern in single-path mode with coverage enabled (JSON output).
         let (clean, json_out) = run_symbolic(
             &RunArgs {
-                bundle: bundle_dir.clone(),
-                module: None,
+                bundle: kore_file.clone(),
+                module: Some("MAIN".to_owned()),
                 pattern: Some(r#"st{}(\dv{SortInt{}}("0"))"#.to_owned()),
                 search: Some(SearchModeArg::SinglePath),
                 max_steps: Some(10),
@@ -4325,8 +4469,8 @@ mod tests {
         fs::write(&pattern_file, r#"st{}(\dv{SortInt{}}("0"))"#).expect("write start.kore");
         let (clean, text_out) = run_symbolic(
             &RunArgs {
-                bundle: bundle_dir,
-                module: None,
+                bundle: kore_file,
+                module: Some("MAIN".to_owned()),
                 pattern: Some(pattern_file.display().to_string()),
                 search: Some(SearchModeArg::FinalStates),
                 max_steps: Some(10),
@@ -4347,21 +4491,52 @@ mod tests {
         assert!(text_out.contains(&expected_three));
     }
 
+    #[cfg(feature = "legacy-kore-k")]
     #[test]
-    fn native_run_exits_nonzero_unless_it_finishes_with_a_result() {
+    fn end_to_end_native_run_executes_compiled_kore_bundle() {
         let dir = tempdir().expect("create tempdir");
         let bundle_dir = dir.path().join("native-bundle");
         let definition = parse_definition(EXECUTABLE_KORE).expect("parse executable KORE");
-        let _ = CompiledBundle::build("MAIN", definition, Vec::new(), Vec::new(), Vec::new())
-            .expect("build compiled bundle")
+        let bundle = CompiledBundle::build("MAIN", definition, Vec::new(), Vec::new(), Vec::new())
+            .expect("build compiled bundle");
+        let _ = bundle
             .save(&bundle_dir, None, BundleWriteOptions::default())
             .expect("save compiled bundle");
+        let (clean, text_out) = run_symbolic(
+            &RunArgs {
+                bundle: bundle_dir,
+                module: None,
+                pattern: Some(r#"st{}(\dv{SortInt{}}("0"))"#.to_owned()),
+                search: Some(SearchModeArg::SinglePath),
+                max_steps: Some(10),
+                max_polls: Some(10_000),
+                timeout: None,
+                coverage: false,
+                wasm_hooks: Vec::new(),
+                record_tape: None,
+                replay_tape: None,
+                rerun_hook: Vec::new(),
+            },
+            false,
+        )
+        .expect("compiled bundle native run succeeds");
+        assert!(clean);
+        assert!(text_out.contains("stop_reason: Finished"));
+    }
+
+    #[test]
+    fn native_run_exits_nonzero_unless_it_finishes_with_a_result() {
+        let dir = tempdir().expect("create tempdir");
+        let kore_file = dir.path().join("native.kore");
+        fs::write(&kore_file, EXECUTABLE_KORE).expect("write native.kore");
 
         let cli = Cli::try_parse_from([
             "kayo",
             "--json",
             "run",
-            bundle_dir.to_str().expect("utf-8 tempdir"),
+            kore_file.to_str().expect("utf-8 tempdir"),
+            "--module",
+            "MAIN",
             "--pattern",
             r#"st{}(\dv{SortInt{}}("0"))"#,
             "--max-steps",
@@ -4378,8 +4553,8 @@ mod tests {
         assert!(!dispatch(&cli).expect("dispatch kayo run"), "dispatch maps it to failure");
 
         let load_only = RunArgs {
-            bundle: bundle_dir,
-            module: None,
+            bundle: kore_file,
+            module: Some("MAIN".to_owned()),
             pattern: None,
             search: None,
             max_steps: None,
@@ -4699,20 +4874,15 @@ module CLI-WASM-HOOK
   hooked-symbol wasmOracle{}(SortInt{}) : SortInt{} [function{}(), total{}(), hook{}("WASM.oracle")]
 endmodule []
 "#;
-        let def = parse_definition(kore).expect("KORE parses");
-        let bundle = CompiledBundle::build("CLI-WASM-HOOK", def, Vec::new(), Vec::new(), Vec::new())
-            .expect("bundle builds");
-        let bundle_dir = dir.path().join("bundle");
-        bundle
-            .save(&bundle_dir, None, BundleWriteOptions::default())
-            .expect("bundle saves");
+        let kore_file = dir.path().join("hook.kore");
+        fs::write(&kore_file, kore).expect("write hook.kore");
 
         let wasm_path = dir.path().join("oracle.wasm");
         fs::write(&wasm_path, build_cli_test_oracle_wasm()).expect("write oracle.wasm");
 
         let run_args = RunArgs {
-            bundle: bundle_dir,
-            module: None,
+            bundle: kore_file,
+            module: Some("CLI-WASM-HOOK".to_owned()),
             pattern: Some(r#"wasmOracle{}(\dv{SortInt{}}("1"))"#.to_owned()),
             search: Some(SearchModeArg::SinglePath),
             max_steps: Some(0),
@@ -5185,6 +5355,7 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
                 assert_eq!(args.mutation_limit, Some(50));
                 assert_eq!(args.workers, None);
                 assert_eq!(args.reserve_ram_gib, Some(24));
+                #[cfg(feature = "legacy-kore-k")]
                 assert_eq!(args.effective_reserve_ram_gib(), 24);
                 assert_eq!(args.max_polls, Some(1_500_000));
                 assert_eq!(args.work_factor, Some(7));
@@ -5207,6 +5378,7 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
         );
     }
 
+    #[cfg(feature = "legacy-kore-k")]
     #[test]
     fn narrowed_mutation_selection_is_recorded_and_never_green() {
         let catalog: MutationCatalog = toml::from_str(
@@ -5350,43 +5522,150 @@ misunderstanding = "alpha again"
         assert_eq!(diff_val["equal"], false);
         assert!(diff_val["difference"].is_object());
 
-        let end_json = run_kore(
-            &KoreArgs {
-                action: KoreAction::EndShape {
+        #[cfg(feature = "legacy-kore-k")]
+        {
+            let end_json = run_kore(
+                &KoreArgs {
+                    action: KoreAction::EndShape {
+                        input: r#"Lblrefused{}(\dv{SortString{}}("example:ill-sorted"))"#
+                            .to_owned(),
+                        kast_json: false,
+                    },
+                },
+                true,
+            )
+            .expect("end-shape");
+            let end_val: serde_json::Value = serde_json::from_str(&end_json).expect("end json");
+            assert_eq!(end_val["valid"], true);
+
+            let sf_json = run_kore(
+                &KoreArgs {
+                    action: KoreAction::StatedFacts {
+                        file: def_path.clone(),
+                        main_module: Some("M".to_owned()),
+                    },
+                },
+                true,
+            )
+            .expect("stated-facts");
+            assert!(serde_json::from_str::<serde_json::Value>(&sf_json).is_ok());
+
+            let boundary_json = run_kore(
+                &KoreArgs {
+                    action: KoreAction::Boundary {
+                        file: def_path,
+                        main_module: Some("M".to_owned()),
+                    },
+                },
+                true,
+            )
+            .expect("boundary");
+            let b_val: serde_json::Value =
+                serde_json::from_str(&boundary_json).expect("boundary json");
+            assert!(b_val["verdict"].is_string());
+        }
+        #[cfg(not(feature = "legacy-kore-k"))]
+        {
+            for action in [
+                KoreAction::EndShape {
                     input: r#"Lblrefused{}(\dv{SortString{}}("example:ill-sorted"))"#.to_owned(),
                     kast_json: false,
                 },
-            },
-            true,
-        )
-        .expect("end-shape");
-        let end_val: serde_json::Value = serde_json::from_str(&end_json).expect("end json");
-        assert_eq!(end_val["valid"], true);
-
-        let sf_json = run_kore(
-            &KoreArgs {
-                action: KoreAction::StatedFacts {
+                KoreAction::StatedFacts {
                     file: def_path.clone(),
                     main_module: Some("M".to_owned()),
                 },
-            },
-            true,
-        )
-        .expect("stated-facts");
-        assert!(serde_json::from_str::<serde_json::Value>(&sf_json).is_ok());
-
-        let boundary_json = run_kore(
-            &KoreArgs {
-                action: KoreAction::Boundary {
+                KoreAction::Boundary {
                     file: def_path,
                     main_module: Some("M".to_owned()),
                 },
+            ] {
+                let err = run_kore(&KoreArgs { action }, false)
+                    .expect_err("legacy-kore-k subcommand must fail cleanly when disabled");
+                assert!(err.to_string().contains("--features legacy-kore-k"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn narrowed_kayo_mutation_selection_is_recorded_and_never_green() {
+        let mk = |id: &str, mis: &str| kayo_dsl::lang::flow::KayoFlowMutationInput {
+            id: id.to_owned(),
+            misunderstanding: mis.to_owned(),
+            expect_survive: false,
+            overrides: std::collections::BTreeMap::new(),
+        };
+        let inputs = vec![
+            mk("m1", "alpha"),
+            mk("m2", "beta"),
+            mk("m3", "alpha again"),
+        ];
+        let select = |extra: &[&str]| {
+            let parsed = Cli::try_parse_from(
+                ["kayo", "check", "FLOW.toml"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+            .expect("parse kayo check");
+            let Command::Check(args) = parsed.command else {
+                panic!("expected Command::Check");
+            };
+            select_kayo_mutations(inputs.clone(), &args).expect("select").1
+        };
+
+        let full = select(&[]);
+        assert!(!full.is_narrowed());
+        assert!(full.render_line().is_none());
+        assert_eq!(select(&["--mutation-limit", "3"]), full);
+
+        let narrowed = select(&["--mutation-filter", "alpha", "--mutation-limit", "1"]);
+        assert_eq!((narrowed.catalog_total, narrowed.selected), (3, 1));
+        assert_eq!(narrowed.narrowed_by, ["--mutation-filter", "--mutation-limit"]);
+        assert!(narrowed.is_narrowed());
+        assert_eq!(select(&["--mutation-ids", "m2"]).narrowed_by, ["--mutation-ids"]);
+    }
+
+    #[cfg(not(feature = "legacy-kore-k"))]
+    #[test]
+    fn legacy_kore_k_commands_report_opt_in_feature_when_disabled() {
+        let dir = tempdir().expect("create tempdir");
+        let k_flow = dir.path().join("FLOW.toml");
+        fs::write(&k_flow, "[spec]\nentry = \"kore.k\"\nmain_module = \"M\"\n")
+            .expect("write legacy K flow");
+        let Command::Check(args) = Cli::try_parse_from([
+            "kayo",
+            "check",
+            k_flow.to_str().expect("utf-8"),
+        ])
+        .expect("parse check")
+        .command
+        else {
+            panic!("expected Command::Check");
+        };
+        let err = run_check(&args, false).expect_err("legacy K flow must require feature");
+        assert!(err.to_string().contains("--features legacy-kore-k"), "{err}");
+
+        let bundle_dir = dir.path().join("bundle");
+        fs::create_dir(&bundle_dir).expect("mkdir bundle");
+        let err = run_symbolic(
+            &RunArgs {
+                bundle: bundle_dir,
+                module: None,
+                pattern: None,
+                search: None,
+                max_steps: None,
+                max_polls: None,
+                timeout: None,
+                coverage: false,
+                wasm_hooks: Vec::new(),
+                record_tape: None,
+                replay_tape: None,
+                rerun_hook: Vec::new(),
             },
-            true,
+            false,
         )
-        .expect("boundary");
-        let b_val: serde_json::Value = serde_json::from_str(&boundary_json).expect("boundary json");
-        assert!(b_val["verdict"].is_string());
+        .expect_err("compiled bundle dir must require feature");
+        assert!(err.to_string().contains("--features legacy-kore-k"), "{err}");
     }
 
     #[test]
@@ -5396,18 +5675,11 @@ misunderstanding = "alpha again"
         let io_err: CliError = std::io::Error::other("disk").into();
         let json_err: CliError =
             serde_json::from_str::<serde_json::Value>("{").unwrap_err().into();
-        let frontend_err: CliError = kayo_k_frontend::FrontendError::Parse("bad".to_owned()).into();
-        let bundle_err: CliError =
-            kayo_k_frontend::bundle::BundleError::Io(std::io::Error::other("bundle")).into();
         let kore_err: CliError = parse_definition("not kore").unwrap_err().into();
         let kast_err: CliError =
             kayo_kore::KastBridgeError::InvalidKast("bad".to_owned()).into();
-        let check_err: CliError = kayo_check::CheckError::Serialization("bad".to_owned()).into();
         let cas_err: CliError =
             kayo_cas_core::store::StoreError::Io(std::io::Error::other("cas")).into();
-        let corpus_err = CliError::Corpus(Box::new(kayo_kore_corpus::CorpusCommandError::Io(
-            std::io::Error::other("corpus"),
-        )));
         let lang_err: CliError = kayo_dsl::lang::LangError::Io {
             context: "spec.kayo".to_owned(),
             detail: "missing".to_owned(),
@@ -5415,18 +5687,36 @@ misunderstanding = "alpha again"
         .into();
         let sym_err: CliError = kayo_symbolic::SymbolicError::Engine("boom".to_owned()).into();
 
-        let wrapped: [(&str, CliError); 11] = [
+        let wrapped: Vec<(&str, CliError)> = vec![
             ("Io", io_err),
             ("Json", json_err),
-            ("Frontend", frontend_err),
-            ("Bundle", bundle_err),
             ("Kore", kore_err),
             ("KastBridge", kast_err),
-            ("Check", check_err),
             ("Cas", cas_err),
-            ("Corpus", corpus_err),
             ("Lang", lang_err),
             ("Symbolic", sym_err),
+            #[cfg(feature = "legacy-kore-k")]
+            (
+                "Frontend",
+                kayo_k_frontend::FrontendError::Parse("bad".to_owned()).into(),
+            ),
+            #[cfg(feature = "legacy-kore-k")]
+            (
+                "Bundle",
+                kayo_k_frontend::bundle::BundleError::Io(std::io::Error::other("bundle")).into(),
+            ),
+            #[cfg(feature = "legacy-kore-k")]
+            (
+                "Check",
+                kayo_check::CheckError::Serialization("bad".to_owned()).into(),
+            ),
+            #[cfg(feature = "legacy-kore-k")]
+            (
+                "Corpus",
+                CliError::Corpus(Box::new(kayo_kore_corpus::CorpusCommandError::Io(
+                    std::io::Error::other("corpus"),
+                ))),
+            ),
         ];
         for (label, err) in wrapped {
             assert!(

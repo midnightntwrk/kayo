@@ -202,7 +202,7 @@ pub fn record_user_campaign_receipt(
     target: &std::path::Path,
     receipt: &kayo_dsl::lang::campaign::CampaignReceipt,
 ) {
-    if kayo_check::current_exe_digest().is_none() {
+    if kayo_cas_core::exe_fingerprint().is_none() {
         return;
     }
     let Some(dir) = default_user_cas_dir() else {
