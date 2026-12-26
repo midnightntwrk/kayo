@@ -20,6 +20,59 @@ theorem encN_big (b : UInt8) (q : Nat) (h : 128 ≤ b.toNat) (hq : 0 < q) :
   have hne : ¬ q = 0 := by omega
   simp only [hd, hr, hne, ite_false, UInt8.ofNat_toNat]
 
+private theorem decode_loop_guard {α : Type} {p : Prop} [Decidable p]
+    {r : KayoRes α} {a : α} {msg : String} :
+    (if p then r else .refused msg) = .ok a ↔ p ∧ r = .ok a := by
+  split <;> simp_all
+
+private theorem decode_loop_reject {α : Type} {p : Prop} [Decidable p]
+    {r : KayoRes (Except String α)} {a : α} {msg : String} :
+    (if p then KayoRes.ok (.error msg) else r) = .ok (.ok a) ↔ ¬p ∧ r = .ok (.ok a) := by
+  split <;> simp_all
+
+private theorem decode_loop_step {b : UInt8} {rest : List UInt8} {acc step mul v c : UInt64}
+    (hs : step.toNat ≤ 9) (hmul : mul.toNat = 128 ^ step.toNat)
+    (h : __kayo_fn_varint_decode_loop (b :: rest) acc step mul = .ok (.ok (v, c))) :
+    (b.toNat < 128 ∧ (0 < step.toNat → 0 < b.toNat) ∧
+      v.toNat = acc.toNat + b.toNat * 128 ^ step.toNat ∧ c.toNat = step.toNat + 1) ∨
+    (128 ≤ b.toNat ∧ step.toNat < 9 ∧
+      ∃ acc' step' : UInt64,
+        acc'.toNat = acc.toNat + (b.toNat - 128) * 128 ^ step.toNat ∧
+        step'.toNat = step.toNat + 1 ∧
+        ∃ mul' : UInt64, mul'.toNat = 128 ^ (step.toNat + 1) ∧
+          __kayo_fn_varint_decode_loop rest acc' step' mul' = .ok (.ok (v, c))) := by
+  rw [decode_loop_cons _ _ _ _ _ hs] at h
+  by_cases h9 : step.toNat = 9
+  · rw [ite_eq_left h9] at h
+    simp only [decode_loop_guard, decode_loop_reject, KayoRes.ok.injEq, Except.ok.injEq,
+      Prod.mk.injEq] at h
+    obtain ⟨hb0, hb1, ha, rfl, rfl⟩ := h
+    have hb : b.toNat = 1 := by omega
+    left
+    rw [hb, h9, pow9, Nat.one_mul, u64_toNat_ofNat ha]
+    exact ⟨by decide, fun _ => by decide, rfl, rfl⟩
+  · rw [ite_eq_right h9] at h
+    have hstep : (UInt64.ofNat (step.toNat + 1)).toNat = step.toNat + 1 :=
+      u64_toNat_ofNat (by omega)
+    by_cases hlt : b.toNat < 128
+    · rw [ite_eq_left hlt] at h
+      simp only [decode_loop_guard, decode_loop_reject, KayoRes.ok.injEq, Except.ok.injEq,
+        Prod.mk.injEq] at h
+      obtain ⟨hz, _, ha, rfl, rfl⟩ := h
+      exact .inl ⟨hlt, fun _ => by omega, by rw [u64_toNat_ofNat ha, hmul], hstep⟩
+    · rw [ite_eq_right hlt] at h
+      simp only [decode_loop_guard] at h
+      obtain ⟨_, ha, h⟩ := h
+      refine .inr ⟨Nat.le_of_not_lt hlt, by omega,
+        UInt64.ofNat (acc.toNat + (b.toNat - 128) * mul.toNat), _, ?_, hstep, ?_⟩
+      · rw [u64_toNat_ofNat ha, hmul]
+      · by_cases h8 : step.toNat = 8
+        · rw [ite_eq_left h8] at h
+          exact ⟨9223372036854775808, by rw [h8]; exact pow9.symm, h⟩
+        · rw [ite_eq_right h8] at h
+          obtain ⟨hmu, h⟩ := decode_loop_guard.mp h
+          exact ⟨_, by rw [u64_toNat_ofNat hmu, hmul, Nat.pow_succ], h⟩
+
 theorem decode_loop_canonical : ∀ (bs : List UInt8) (acc step mul v c : UInt64),
     step.toNat ≤ 9 → mul.toNat = 128 ^ step.toNat →
     __kayo_fn_varint_decode_loop bs acc step mul = .ok (.ok (v, c)) →
@@ -29,81 +82,20 @@ theorem decode_loop_canonical : ∀ (bs : List UInt8) (acc step mul v c : UInt64
     rw [decode_loop_nil] at h
     cases h
   | b :: rest, acc, step, mul, v, c, hs, hmul, h => by
-    rw [decode_loop_cons _ _ _ _ _ hs] at h
-    split at h
-    · rename_i h9
-      split at h
-      · cases h
-      · rename_i hb0
-        split at h
-        · cases h
-        · rename_i hb1
-          split at h
-          · rename_i ho
-            simp only [KayoRes.ok.injEq, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h
-            have hb : b.toNat = 1 := by omega
-            have e := encN_small b (by omega)
-            rw [hb] at e
-            refine ⟨1, rest, by rw [e]; rfl, ?_, ?_, fun _ => by decide⟩
-            · rw [u64_toNat_ofNat ho, h9, pow9]
-            · rw [e, h9]
-              rfl
-          · cases h
-    · rename_i h9
-      split at h
-      · rename_i hlt
-        split at h
-        · cases h
-        · rename_i hz
-          split at h
-          · rename_i hm
-            split at h
-            · rename_i ha
-              simp only [KayoRes.ok.injEq, Except.ok.injEq, Prod.mk.injEq] at h
-              obtain ⟨rfl, rfl⟩ := h
-              have e := encN_small b hlt
-              refine ⟨b.toNat, rest, by rw [e]; rfl, ?_, ?_, fun hp => by omega⟩
-              · rw [u64_toNat_ofNat ha, hmul]
-              · rw [u64_toNat_ofNat (by omega), e]
-                rfl
-            · cases h
-          · cases h
-      · rename_i hge
-        split at h
-        · rename_i hm
-          split at h
-          · rename_i ha
-            have hstep : (UInt64.ofNat (step.toNat + 1)).toNat = step.toNat + 1 :=
-              u64_toNat_ofNat (by omega)
-            have key : ∀ mul' : UInt64, mul'.toNat = 128 ^ (step.toNat + 1) →
-                __kayo_fn_varint_decode_loop rest
-                  (UInt64.ofNat (acc.toNat + (b.toNat - 128) * mul.toNat))
-                  (UInt64.ofNat (step.toNat + 1)) mul' = .ok (.ok (v, c)) →
-                ∃ n rest', b :: rest = encN n ++ rest' ∧
-                  v.toNat = acc.toNat + n * 128 ^ step.toNat ∧
-                  c.toNat = step.toNat + (encN n).length ∧ (0 < step.toNat → 0 < n) := by
-              intro mul' hmul' h'
-              obtain ⟨q, rest', hrest, hval, hc, hq⟩ :=
-                decode_loop_canonical rest _ _ mul' v c (by rw [hstep]; omega)
-                  (by rw [hstep]; exact hmul') h'
-              rw [hstep] at hval hc hq
-              rw [u64_toNat_ofNat ha, hmul, Nat.pow_succ, val_join] at hval
-              have hq0 : 0 < q := hq (by omega)
-              have e := encN_big b q (by omega) hq0
-              refine ⟨b.toNat - 128 + 128 * q, rest', by rw [e, hrest]; rfl, hval, ?_,
-                fun _ => by omega⟩
-              rw [hc, e, List.length_cons]
-              omega
-            split at h
-            · rename_i h8
-              exact key _ (by rw [h8]; exact pow9.symm) h
-            · split at h
-              · rename_i hmu
-                exact key _ (by rw [u64_toNat_ofNat hmu, hmul, Nat.pow_succ]) h
-              · cases h
-          · cases h
-        · cases h
+    rcases decode_loop_step hs hmul h with ⟨hlt, hp, hv, hc⟩ |
+      ⟨hge, hlt, acc', step', ha, hstep, mul', hm, h'⟩
+    · have e := encN_small b hlt
+      exact ⟨b.toNat, rest, by rw [e]; rfl, hv, by rw [e]; exact hc, hp⟩
+    · obtain ⟨q, rest', hrest, hval, hc, hq⟩ :=
+        decode_loop_canonical rest acc' step' mul' v c (by rw [hstep]; exact hlt)
+          (by rw [hstep]; exact hm) h'
+      rw [hstep] at hval hc hq
+      rw [ha, Nat.pow_succ, val_join] at hval
+      have hq0 := hq (Nat.succ_pos _)
+      have e := encN_big b q hge hq0
+      refine ⟨b.toNat - 128 + 128 * q, rest', by rw [e, hrest]; rfl, hval, ?_, fun _ => by omega⟩
+      rw [hc, e, List.length_cons]
+      omega
 
 theorem decode_prefix_canonical (bs : List UInt8) (v c : UInt64)
     (h : __kayo_fn_varint_decode_prefix bs = .ok (.ok (v, c))) :
@@ -122,36 +114,49 @@ theorem decode_loop_never_refuses : ∀ (bs : List UInt8) (acc step mul : UInt64
   | [], acc, step, mul, _, _, _ => ⟨_, decode_loop_nil acc step mul⟩
   | b :: rest, acc, step, mul, hs, hmul, hacc => by
     rw [decode_loop_cons _ _ _ _ _ hs]
-    have hb := b.toNat_lt
     by_cases h9 : step.toNat = 9
     · rw [h9, pow9] at hacc
-      simp only [h9, ite_true]
-      repeat' split
-      all_goals first
-        | exact ⟨_, rfl⟩
-        | omega
-    · have hP : 128 ^ step.toNat ≤ 128 ^ 8 := Nat.pow_le_pow_right (by decide) (by omega)
+      have ha : acc.toNat + 9223372036854775808 ≤ 18446744073709551615 := by omega
+      rw [ite_eq_left h9, ite_eq_left ha]
+      split
+      · exact ⟨_, rfl⟩
+      · split <;> exact ⟨_, rfl⟩
+    · rw [ite_eq_right h9]
+      have hP : 128 ^ step.toNat ≤ 128 ^ 8 := Nat.pow_le_pow_right (by decide) (by omega)
       have hP8 : 128 ^ 8 = 72057594037927936 := by decide
       have hsucc : 128 ^ (step.toNat + 1) = 128 ^ step.toNat * 128 := Nat.pow_succ _ _
-      have hstep : (UInt64.ofNat (step.toNat + 1)).toNat = step.toNat + 1 :=
-        u64_toNat_ofNat (by omega)
-      have hlo : b.toNat < 128 → b.toNat * mul.toNat ≤ 127 * mul.toNat := fun h =>
-        Nat.mul_le_mul_right _ (by omega)
-      have hhi : (b.toNat - 128) * mul.toNat ≤ 127 * mul.toNat :=
-        Nat.mul_le_mul_right _ (by omega)
-      simp only [h9, ite_false]
-      repeat' split
-      all_goals first
-        | exact ⟨_, rfl⟩
-        | (rename_i ha h8
-           exact decode_loop_never_refuses rest _ _ _ (by rw [hstep]; omega)
-             (by rw [hstep, h8]; exact pow9.symm)
-             (by rw [u64_toNat_ofNat ha, hstep, hsucc]; omega))
-        | (rename_i ha h8 hmu
-           exact decode_loop_never_refuses rest _ _ _ (by rw [hstep]; omega)
-             (by rw [u64_toNat_ofNat hmu, hstep, hsucc, hmul])
-             (by rw [u64_toNat_ofNat ha, hstep, hsucc]; omega))
-        | omega
+      have fits (d : Nat) (hd : d ≤ 127) :
+          d * mul.toNat ≤ 18446744073709551615 ∧
+          acc.toNat + d * mul.toNat ≤ 18446744073709551615 ∧
+          acc.toNat + d * mul.toNat < 128 ^ (step.toNat + 1) := by
+        have := Nat.mul_le_mul_right mul.toNat hd
+        omega
+      by_cases hlt : b.toNat < 128
+      · rw [ite_eq_left hlt]
+        obtain ⟨hm, ha, _⟩ := fits b.toNat (Nat.le_of_lt_succ hlt)
+        rw [ite_eq_left hm, ite_eq_left ha]
+        split <;> exact ⟨_, rfl⟩
+      · rw [ite_eq_right hlt]
+        have hb := b.toNat_lt
+        obtain ⟨hm, ha, hnext⟩ := fits (b.toNat - 128) (by omega)
+        have hmu : mul.toNat * 128 ≤ 18446744073709551615 := by omega
+        have hstep : (UInt64.ofNat (step.toNat + 1)).toNat = step.toNat + 1 :=
+          u64_toNat_ofNat (by omega)
+        rw [ite_eq_left hm, ite_eq_left ha, ite_eq_left hmu]
+        have ih := decode_loop_never_refuses rest
+          (UInt64.ofNat (acc.toNat + (b.toNat - 128) * mul.toNat))
+          (UInt64.ofNat (step.toNat + 1)) (UInt64.ofNat (mul.toNat * 128))
+          (by rw [hstep]; omega) (by rw [u64_toNat_ofNat hmu, hstep, hsucc, hmul])
+          (by rw [u64_toNat_ofNat ha, hstep]; exact hnext)
+        by_cases h8 : step.toNat = 8
+        · rw [ite_eq_left h8]
+          have he : UInt64.ofNat (mul.toNat * 128) = 9223372036854775808 := by
+            rw [hmul, h8]
+            rfl
+          rw [he] at ih
+          exact ih
+        · rw [ite_eq_right h8]
+          exact ih
 
 /--
 `__kayo_fn_varint_decode_prefix` returns `.ok` for every byte sequence.

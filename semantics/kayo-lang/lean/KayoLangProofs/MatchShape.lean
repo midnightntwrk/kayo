@@ -265,27 +265,33 @@ theorem not_some_safe {pl} :
       (pat (.CtorTuple "Option" "Some" pl) .NoneVal (.node "Option::None" [] [])) := by
   refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
   intro e
-  cases hp : __kayo_fn_pat_list_vec pl with
-  | nil => match_step
-  | cons p tail => cases tail <;> match_step
+  simp only [Returns, pat, match_pat_raw_succ, __kayo_body_match_pat]
+  generalize __kayo_fn_pat_list_vec pl = ps
+  cases ps with
+  | nil => rfl
+  | cons p tail => cases tail <;> rfl
 
 theorem not_ok_safe {pl} :
     Safe (k + 1) xs
       (pat (.CtorTuple "Result" "Ok" pl) (.ErrVal v) (.node "Result::Err" [] [t])) := by
   refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
   intro e
-  cases hp : __kayo_fn_pat_list_vec pl with
-  | nil => match_step
-  | cons p tail => cases tail <;> match_step
+  simp only [Returns, pat, match_pat_raw_succ, __kayo_body_match_pat]
+  generalize __kayo_fn_pat_list_vec pl = ps
+  cases ps with
+  | nil => rfl
+  | cons p tail => cases tail <;> rfl
 
 theorem not_err_safe {pl} :
     Safe (k + 1) xs
       (pat (.CtorTuple "Result" "Err" pl) (.OkVal v) (.node "Result::Ok" [] [t])) := by
   refine .miss (fun h => absurd (ctor_hit h).1 (by decide)) ?_
   intro e
-  cases hp : __kayo_fn_pat_list_vec pl with
-  | nil => match_step
-  | cons p tail => cases tail <;> match_step
+  simp only [Returns, pat, match_pat_raw_succ, __kayo_body_match_pat]
+  generalize __kayo_fn_pat_list_vec pl = ps
+  cases ps with
+  | nil => rfl
+  | cons p tail => cases tail <;> rfl
 
 end Constructors
 
