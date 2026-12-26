@@ -51,6 +51,19 @@ impl WasmHookRuntime {
         }
     }
 
+    /// Returns a lightweight clone sharing compiled WebAssembly artifacts and pool budgets with
+    /// `self`, but bound to `tape`.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        match self {
+            Self::Component(c) => Self::Component(Box::new(c.clone_with_hook_tape(tape))),
+            #[cfg(feature = "wasm-hooks")]
+            Self::CoreModule(m) => Self::CoreModule(Box::new(m.clone_with_hook_tape(tape))),
+            #[cfg(not(feature = "wasm-hooks"))]
+            Self::CoreModule(m) => Self::CoreModule(m.clone_with_hook_tape(tape)),
+        }
+    }
+
     /// Checks that a replay matched every recorded call (see [`SharedHookTape::finish_replay`]).
     ///
     /// # Errors

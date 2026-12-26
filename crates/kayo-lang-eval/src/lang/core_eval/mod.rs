@@ -1149,29 +1149,7 @@ fn world_of<'a>(
 
 /// Number of 64-bit magnitude limbs of `n` (`0` for zero).
 pub(super) fn kayo_int_limbs(n: &kayo_native_rt::KayoInt) -> usize {
-    match n {
-        kayo_native_rt::KayoInt::Small(0) => 0,
-        kayo_native_rt::KayoInt::Small(v) => {
-            if v.unsigned_abs() <= u128::from(u64::MAX) {
-                1
-            } else {
-                2
-            }
-        }
-        kayo_native_rt::KayoInt::Big(b) => {
-            use std::fmt::Write as _;
-            struct CommaCounter(usize);
-            impl std::fmt::Write for CommaCounter {
-                fn write_str(&mut self, s: &str) -> std::fmt::Result {
-                    self.0 += s.bytes().filter(|&byte| byte == b',').count();
-                    Ok(())
-                }
-            }
-            let mut counter = CommaCounter(0);
-            let _ = write!(&mut counter, "{b:?}");
-            counter.0
-        }
-    }
+    n.limb_count()
 }
 
 /// Evaluate a single [`TestDecl`] against a pinned `base_program` using

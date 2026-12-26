@@ -1250,6 +1250,48 @@ struct Site {
     barrier: usize,
 }
 
+trait SiteKey {
+    fn site_key(&self) -> (&str, Option<&str>, usize);
+}
+
+impl SiteKey for Site {
+    fn site_key(&self) -> (&str, Option<&str>, usize) {
+        (self.after.as_str(), self.before.as_deref(), self.barrier)
+    }
+}
+
+impl SiteKey for (&str, Option<&str>, usize) {
+    fn site_key(&self) -> (&str, Option<&str>, usize) {
+        *self
+    }
+}
+
+impl PartialEq for dyn SiteKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.site_key() == other.site_key()
+    }
+}
+
+impl Eq for dyn SiteKey + '_ {}
+
+impl PartialOrd for dyn SiteKey + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn SiteKey + '_ {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.site_key().cmp(&other.site_key())
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SiteKey + 'a> for Site {
+    fn borrow(&self) -> &(dyn SiteKey + 'a) {
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Repair {
     At(BTreeSet<Site>),
@@ -1262,12 +1304,15 @@ impl Repair {
         Self::At(BTreeSet::new())
     }
 
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::At(sites) if sites.is_empty())
+    }
+
     fn contains(&self, after: &str, before: Option<&str>, barrier: usize) -> bool {
         match self {
             Self::Everywhere => true,
-            Self::At(sites) => sites
-                .iter()
-                .any(|s| s.after == after && s.before.as_deref() == before && s.barrier == barrier),
+            Self::At(sites) if sites.is_empty() => false,
+            Self::At(sites) => sites.contains(&(after, before, barrier) as &dyn SiteKey),
         }
     }
 }
@@ -1343,7 +1388,7 @@ struct Schedule {
 }
 
 /// Initial states of both machines and the calls of the tests that start there.
-type Start = (Rc<Config>, Rc<SpecRun>, Vec<Vec<Call>>);
+type Start = (Rc<Config>, Rc<SpecRun>, UniqueVec<Vec<Call>>);
 
 struct Image {
     faults: Vec<(String, Val)>,
@@ -1654,17 +1699,21 @@ impl<'a> CrashRuntime<'a> {
             let next = self.step_auto(&epoch.config)?;
             if !flushed {
                 flushed = true;
-                let after = epoch.steps.last().map_or("", |s| &s.rule_name).to_owned();
-                let before = next.as_ref().map(|(name, _)| *name);
-                let mut inserted = false;
-                for i in 0..self.barriers.len() {
-                    if repair.contains(&after, before, i) {
-                        self.flush_index(epoch, i)?;
-                        inserted = true;
+                if !repair.is_empty() && !self.barriers.is_empty() {
+                    let after = epoch.steps.last().map_or("", |s| s.rule_name.as_str());
+                    let before = next.as_ref().map(|(name, _)| *name);
+                    let mut to_flush = Vec::new();
+                    for i in 0..self.barriers.len() {
+                        if repair.contains(after, before, i) {
+                            to_flush.push(i);
+                        }
                     }
-                }
-                if inserted {
-                    continue;
+                    if !to_flush.is_empty() {
+                        for i in to_flush {
+                            self.flush_index(epoch, i)?;
+                        }
+                        continue;
+                    }
                 }
             }
             let Some((rule, fired)) = next else {
@@ -1733,11 +1782,11 @@ impl<'a> CrashRuntime<'a> {
             .iter()
             .map(|p| self.imp.call(&self.eval, &epoch.config, p).map(|f| f.returned))
             .collect();
-        let trace = epoch.trace();
+        let mut imp_map_arg: Option<Val> = None;
         let mut agreeing = Vec::new();
         let mut reasons = Vec::new();
         for run in allowed {
-            match self.disagreement(&shown, &trace, &epoch.config, run) {
+            match self.disagreement(&shown, epoch, &mut imp_map_arg, run) {
                 Ok(None) => agreeing.push(run.clone()),
                 Ok(Some(reason)) => reasons.push(reason),
                 Err(reason) => return Observation::Undecided(reason),
@@ -1782,8 +1831,8 @@ impl<'a> CrashRuntime<'a> {
     fn disagreement(
         &self,
         shown: &[Result<Option<Val>, Halt>],
-        trace: &[Val],
-        config: &Config,
+        epoch: &Epoch,
+        imp_map_arg: &mut Option<Val>,
         run: &SpecRun,
     ) -> Result<Option<Reason>, String> {
         for (i, (probe, have)) in self.probes.iter().zip(shown).enumerate() {
@@ -1809,8 +1858,19 @@ impl<'a> CrashRuntime<'a> {
         let Some(map) = self.map else {
             return Ok(None);
         };
+        let imp_arg = imp_map_arg
+            .get_or_insert_with(|| {
+                let trace =
+                    matches!(map.params[0].ty, TypeExpr::Trace(_)).then(|| epoch.trace());
+                self.imp.map_argument(
+                    trace.as_deref().unwrap_or(&[]),
+                    &epoch.config,
+                    &map.params[0].ty,
+                )
+            })
+            .clone();
         let args = vec![
-            self.imp.map_argument(trace, config, &map.params[0].ty),
+            imp_arg,
             self.spec
                 .map_argument(&run.trace, &run.config, &map.params[1].ty),
         ];
@@ -1888,14 +1948,16 @@ impl<'a> CrashRuntime<'a> {
                 });
             }
         };
-        let mut after = Vec::new();
-        let mut wants = Vec::new();
+        let mut after = UniqueVec::new();
+        let mut wants = UniqueVec::new();
         for (run, returned) in accepted {
             match (&returned, &fired.returned) {
                 (Some(want), Some(have)) if !val_eq(want, have) => {
-                    push_new(&mut wants, show_val(want));
+                    wants.push(show_val(want));
                 }
-                _ => push_new(&mut after, run),
+                _ => {
+                    after.push(run);
+                }
             }
         }
         let mut next = epoch.clone();
@@ -1906,16 +1968,22 @@ impl<'a> CrashRuntime<'a> {
                     format!(
                         "{shown} -> {}, {spec} -> {}",
                         show_val(have),
-                        wants.join(" or ")
+                        wants.as_slice().join(" or ")
                     )
                 }
                 _ => format!("`{imp}` accepts {shown}, which `{spec}` rejects"),
             };
             return Err(mismatch(detail, next, TraceEnd::Ok));
         }
-        let post_after = Rc::new(after);
+        let post_after = Rc::new(after.into_vec());
         let mut in_flight = Vec::clone(allowed);
-        in_flight.extend(post_after.iter().filter(|r| !allowed.contains(r)).cloned());
+        let allowed_set: HashSet<&SpecRun> = allowed.iter().collect();
+        in_flight.extend(
+            post_after
+                .iter()
+                .filter(|r| !allowed_set.contains(r))
+                .cloned(),
+        );
         let pending = PendingCall {
             call: call.clone(),
             pre_allowed: Rc::clone(allowed),
@@ -2079,11 +2147,11 @@ impl<'a> CrashRuntime<'a> {
 
     /// Specification runs that may correspond to the quiescent implementation `epoch`.
     fn spec_candidates(&self, tested: &[SpecRun], types: &TypeGen<'_>, epoch: &Epoch) -> Vec<SpecRun> {
-        let mut out = tested.to_vec();
+        let mut out = UniqueVec::from_vec(tested.to_vec());
         for run in tested {
             for call in &self.calls {
                 if let Ok((next, _)) = self.call_spec(run, call) {
-                    push_new(&mut out, next);
+                    out.push(next);
                 }
             }
         }
@@ -2101,23 +2169,23 @@ impl<'a> CrashRuntime<'a> {
             .tapes
             .iter()
             .map(|t| {
-                let mut column = Vec::new();
+                let mut column = UniqueVec::new();
                 for (_, v) in shown.iter().filter(|(ty, _)| **ty == t.ty) {
-                    push_new(&mut column, v.clone());
+                    column.push(v.clone());
                 }
                 for v in types.samples(&t.ty, SAMPLE_DEPTH, SPEC_TAPE_SAMPLES) {
-                    push_new(&mut column, v);
+                    column.push(v);
                 }
-                column
+                column.into_vec()
             })
             .collect();
         for row in rows(&columns, MAX_SPEC_CANDIDATES) {
             let names = machine.tapes.iter().map(|t| t.name.clone());
             if let Ok(run) = self.spec_run(names.zip(row).collect()) {
-                push_new(&mut out, run);
+                out.push(run);
             }
         }
-        out
+        out.into_vec()
     }
 
     /// Collects the calls of the observed rules, the runs of the tests, and the probes.
@@ -2143,7 +2211,7 @@ impl<'a> CrashRuntime<'a> {
             }
             observed.push((name, params(s)));
         }
-        let mut used: Vec<(&TypeExpr, Val)> = Vec::new();
+        let mut used: UniqueVec<(&TypeExpr, Val)> = UniqueVec::new();
         for (_, script) in &mut runs {
             let types_of = |rule: &str| observed.iter().find(|(name, _)| *name == rule);
             let known = script.iter().take_while(|(rule, _)| types_of(rule).is_some()).count();
@@ -2157,7 +2225,7 @@ impl<'a> CrashRuntime<'a> {
             for (rule, args) in script {
                 let tys = types_of(rule).into_iter().flat_map(|(_, tys)| tys);
                 for (ty, v) in tys.zip(args) {
-                    push_new(&mut used, (*ty, v.clone()));
+                    used.push((*ty, v.clone()));
                 }
             }
         }
@@ -2168,38 +2236,42 @@ impl<'a> CrashRuntime<'a> {
         for reads in [false, true] {
             let mut found = Vec::new();
             for (name, tys) in observed.iter().filter(|(name, _)| is_read(name) == reads) {
-                let mut rows: Vec<Vec<Val>> = Vec::new();
+                let mut rows: UniqueVec<Vec<Val>> = UniqueVec::new();
                 for (_, args) in tested.iter().filter(|(rule, _)| rule == name) {
-                    push_new(&mut rows, args.clone());
+                    if rows.len() >= MAX_TESTED_CALLS_PER_RULE {
+                        break;
+                    }
+                    rows.push(args.clone());
                 }
-                rows.truncate(MAX_TESTED_CALLS_PER_RULE);
                 let generated = argument_rows(types, tys, MAX_CALLS_PER_RULE);
                 let extra = if reads {
-                    used_rows(types, tys, &used, name, tally)
+                    used_rows(types, tys, used.as_slice(), name, tally)
                 } else {
-                    let base = rows.first().or_else(|| generated.first());
+                    let base = rows.as_slice().first().or_else(|| generated.first());
                     base.map_or_else(Vec::new, |row| variations(types, tys, row))
                 };
                 for row in extra.iter().cloned().chain(generated) {
-                    push_new(&mut rows, row);
+                    if rows.len() >= MAX_CALLS_PER_RULE {
+                        break;
+                    }
+                    rows.push(row);
                 }
-                rows.truncate(MAX_CALLS_PER_RULE);
                 if rows.is_empty() {
                     tally.undecided.insert(format!("`{name}` has an input type without generated values"));
                 }
-                for row in &rows {
+                for row in rows.as_slice() {
                     found.extend(tys.iter().copied().zip(row.iter().cloned()));
                 }
-                calls.insert(name, rows.clone());
+                calls.insert(name, rows.as_slice().to_vec());
                 if reads {
                     for row in extra {
-                        push_new(&mut rows, row);
+                        rows.push(row);
                     }
                 }
-                probes.insert(name, rows);
+                probes.insert(name, rows.into_vec());
             }
             for item in found {
-                push_new(&mut used, item);
+                used.push(item);
             }
         }
         let returns = |name: &str| {
@@ -2498,21 +2570,24 @@ impl Engine<'_> {
                 return fail(epoch, end, text, false);
             }
         };
-        let earlier = Rc::new(earlier());
-        let segment = |epoch: Epoch, points: Vec<CrashPoint>| Segment {
-            earlier: Rc::clone(&earlier),
-            faults: image.faults.clone(),
-            epoch,
-            points,
+        let earlier_rc = (depth != self.config.max_depth).then(|| Rc::new(earlier()));
+        let mut out = if let Some(earlier) = &earlier_rc {
+            let points = (0..epoch.steps.len())
+                .map(|step| CrashPoint {
+                    step,
+                    allowed: Rc::clone(&point.allowed),
+                    next_call: point.next_call,
+                })
+                .collect();
+            vec![Segment {
+                earlier: Rc::clone(earlier),
+                faults: image.faults.clone(),
+                epoch: epoch.clone(),
+                points,
+            }]
+        } else {
+            Vec::new()
         };
-        let points = (0..epoch.steps.len())
-            .map(|step| CrashPoint {
-                step,
-                allowed: Rc::clone(&point.allowed),
-                next_call: point.next_call,
-            })
-            .collect();
-        let mut out = vec![segment(epoch.clone(), points)];
         let mut undecided = BTreeSet::new();
         for (call, next) in self.follow_ups(schedule, point.next_call, &agreeing, &point.allowed) {
             let mut epoch = epoch.clone();
@@ -2521,8 +2596,15 @@ impl Engine<'_> {
             match self.advance(&mut epoch, &mut allowed, &mut points, &call, next, repair) {
                 Ok(()) => {
                     self.note_compound(&epoch, tally);
-                    if self.config.check_multi_epoch {
-                        out.push(segment(epoch, points));
+                    if self.config.check_multi_epoch
+                        && let Some(earlier) = &earlier_rc
+                    {
+                        out.push(Segment {
+                            earlier: Rc::clone(earlier),
+                            faults: image.faults.clone(),
+                            epoch,
+                            points,
+                        });
                     }
                 }
                 Err(Rejected::BothRefused) => {}
@@ -2538,9 +2620,6 @@ impl Engine<'_> {
         if !undecided.is_empty() {
             tally.images_undecided += 1;
             tally.undecided.extend(undecided);
-        }
-        if depth == self.config.max_depth {
-            out.clear();
         }
         Ok(out)
     }
@@ -2563,7 +2642,7 @@ impl Engine<'_> {
 
     /// Places for a barrier in the epochs that ended in a crash, the last step first.
     fn sites(&self, epochs: &[CrashEpochTrace]) -> Vec<Site> {
-        let mut out: Vec<Site> = Vec::new();
+        let mut out: UniqueVec<Site> = UniqueVec::new();
         let crashed = epochs.len().saturating_sub(1);
         for epoch in epochs[..crashed].iter().rev() {
             let rules: Vec<&RuleDecl> = epoch
@@ -2574,18 +2653,15 @@ impl Engine<'_> {
             for (i, rule) in rules.iter().enumerate().rev() {
                 let before = rules.get(i + 1).filter(|r| r.is_autonomous());
                 for barrier in 0..self.rt.barriers.len() {
-                    let site = Site {
+                    out.push(Site {
                         after: rule.name.clone(),
                         before: before.map(|r| r.name.clone()),
                         barrier,
-                    };
-                    if !out.contains(&site) {
-                        out.push(site);
-                    }
+                    });
                 }
             }
         }
-        out
+        out.into_vec()
     }
 
     /// Thin-slice candidate pruning using static [`Mutations`] analysis and dynamic counterexample
@@ -3014,12 +3090,13 @@ where
                 let (minimal, verified) = ddmin_repair(places.clone(), images, memo, eval);
                 return Some((places, minimal, verified));
             }
-            Retest::Failed(mut more) => {
+            Retest::Failed(more) => {
                 let known = places.len();
+                let mut combined = UniqueVec::from_vec(more);
                 for site in places {
-                    push_new(&mut more, site);
+                    combined.push(site);
                 }
-                places = more;
+                places = combined.into_vec();
                 if places.len() == known {
                     break;
                 }
@@ -3349,9 +3426,46 @@ fn used_rows(
         .collect()
 }
 
-fn push_new<T: PartialEq>(out: &mut Vec<T>, item: T) {
-    if !out.contains(&item) {
-        out.push(item);
+/// Insertion-ordered deduplicating vector backed by a `HashSet` for `O(1)` membership checks.
+struct UniqueVec<T> {
+    items: Vec<T>,
+    seen: HashSet<T>,
+}
+
+impl<T: Eq + std::hash::Hash + Clone> UniqueVec<T> {
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            seen: HashSet::new(),
+        }
+    }
+
+    fn from_vec(items: Vec<T>) -> Self {
+        let seen = items.iter().cloned().collect();
+        Self { items, seen }
+    }
+
+    fn push(&mut self, item: T) {
+        if !self.seen.contains(&item) {
+            self.seen.insert(item.clone());
+            self.items.push(item);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn as_slice(&self) -> &[T] {
+        &self.items
+    }
+
+    fn into_vec(self) -> Vec<T> {
+        self.items
     }
 }
 
@@ -3496,10 +3610,10 @@ impl<'a> Engine<'a> {
                 .collect();
             runs.extend(generated.map(|first| (first, Vec::new())));
         }
-        let mut tested: Vec<SpecRun> = Vec::new();
+        let mut tested: UniqueVec<SpecRun> = UniqueVec::new();
         for (tapes, _) in harvest.runs(&self.rt.spec, max_steps) {
             if let Ok(run) = self.rt.spec_run(tapes) {
-                push_new(&mut tested, run);
+                tested.push(run);
             }
         }
         let mut inits: Vec<Start> = Vec::new();
@@ -3507,7 +3621,7 @@ impl<'a> Engine<'a> {
         for (tapes, script) in runs {
             let init = self.rt.flushed(self.rt.imp.initial(&self.rt.eval, tapes));
             if let Some((_, _, scripts)) = inits.iter_mut().find(|(known, ..)| **known == init) {
-                push_new(scripts, script);
+                scripts.push(script);
                 continue;
             }
             let mut epoch = Epoch::boot(&self.rt.imp, init.clone());
@@ -3517,14 +3631,16 @@ impl<'a> Engine<'a> {
             }
             let spec = self
                 .rt
-                .spec_candidates(&tested, types, &epoch)
+                .spec_candidates(tested.as_slice(), types, &epoch)
                 .into_iter()
                 .find(|run| {
                     let run = std::slice::from_ref(run);
                     matches!(self.rt.observe(&epoch, run), Observation::Agrees(_))
                 });
             match spec {
-                Some(spec) => inits.push((Rc::new(init), Rc::new(spec), vec![script])),
+                Some(spec) => {
+                    inits.push((Rc::new(init), Rc::new(spec), UniqueVec::from_vec(vec![script])));
+                }
                 None => {
                     unrelated.insert(canonicalize_val(&self.rt.imp.step(&init, Val::None)));
                 }
@@ -3543,9 +3659,9 @@ impl<'a> Engine<'a> {
         for phase in 0..3 {
             for (init, spec, scripts) in &inits {
                 let phase_calls = match phase {
-                    0 => &singles,
-                    1 => scripts,
-                    _ => &pairs,
+                    0 => singles.as_slice(),
+                    1 => scripts.as_slice(),
+                    _ => pairs.as_slice(),
                 };
                 out.extend(phase_calls.iter().filter(|c| !c.is_empty()).map(|calls| Schedule {
                     init: Rc::clone(init),
@@ -3777,13 +3893,13 @@ impl<'a> CrashSession<'a> {
             program: rt.eval.program,
             eval: &rt.eval,
         };
-        let mut tested: Vec<SpecRun> = Vec::new();
+        let mut tested: UniqueVec<SpecRun> = UniqueVec::new();
         for (tapes, _) in harvest.runs(&rt.spec, max_boot_steps) {
             if let Ok(run) = rt.spec_run(tapes) {
-                push_new(&mut tested, run);
+                tested.push(run);
             }
         }
-        rt.spec_candidates(&tested, type_gen, epoch)
+        rt.spec_candidates(tested.as_slice(), type_gen, epoch)
             .into_iter()
             .find(|run| {
                 matches!(
