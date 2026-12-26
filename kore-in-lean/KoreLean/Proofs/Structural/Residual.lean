@@ -114,8 +114,12 @@ theorem preimage_sound (support : Backend.runtime.Supports std) (valid : P1.Answ
     fun ξ => (Model.denote_closed KSort.var ξ ρ (P1.binderKinds_of_nodes ht.2) closed).trans
       (funext fun z => propext (unique z))
   refine ⟨y,hy,u,inside,?_⟩
-  have hit := (norm _ _ hp).meaning ρ hρ
-  rw [hit,same,← (norm _ _ (Refute.checkedAt_sound inst)).meaning ρ hρ,
+  let instancePat := q.subst KSort.var (Witness.assign v term)
+  have hit : w.M.denotes ρ p = w.M.denotes ρ ((context x).normalize p) :=
+    (norm s p hp).meaning ρ hρ
+  have instHit : w.M.denotes ρ instancePat = w.M.denotes ρ ((context x).normalize instancePat) :=
+    (norm s instancePat (Refute.checkedAt_sound inst)).meaning ρ hρ
+  rw [hit, same, ← instHit,
     (Witness.assigned (ρ := ρ) elem constant).denotes kind] at hy
   exact hy
 

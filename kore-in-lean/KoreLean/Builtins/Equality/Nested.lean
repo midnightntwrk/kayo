@@ -1,4 +1,4 @@
-import KoreLean.Proofs.Normalize.Basis
+import KoreLean.Builtins.ScalarProof.Call
 import KoreLean.Builtins.Equality.Deep
 import KoreLean.Builtins.Collections.Sequence
 import KoreLean.Builtins.Collections.More
@@ -83,7 +83,7 @@ theorem nestedAtom_sound {u : Runtime} {choice : Choice} {M : Model} {ρ : Valua
     simp only [ask,Option.any_some] at ok
     have sound := Collections.plugin_sound ih u.sig u.rs choice f.basis.selected M f.basis.sorted
       ⟨f.library,nestedSpec u.cache n ⟨f.basis.laws,f.library,f.casts⟩⟩ h ps c ask ρ f.basis.typed
-    obtain ⟨head,args⟩ := Exec.Normalize.call_source ask
+    obtain ⟨head,args⟩ := CheckedCall.call_head_args ask
     change CorrectResult M ρ c (Collections.host (nestedReader u.cache n) u.sig u.rs c) at sound
     split at ok <;> try contradiction
     next _ hit =>

@@ -95,18 +95,17 @@ mutual
   termination_by structural ps
 end
 
-private def consumeValue (cache : List SizeTree) (p : Pat) (n : Nat) : Option Nat :=
-  match cache.find? (·.term == p) with
+private def consumeValue (cache : SizeTree.Lookup) (p : Pat) (n : Nat) : Option Nat :=
+  match cache.val p with
   | some t => if t.nodes ≤ n then some (n - t.nodes) else none
   | none => p.consume n
 
-private theorem consumeValue_eq (cache : List SizeTree) (p : Pat) (n : Nat) :
+private theorem consumeValue_eq (cache : SizeTree.Lookup) (p : Pat) (n : Nat) :
     consumeValue cache p n = p.consume n := by
   unfold consumeValue
   split
   next t hit =>
-    have matched := List.find?_some hit
-    have eq : t.term = p := eq_of_beq matched
+    have eq := cache.property _ _ hit
     rw [t.exactSize, eq]
     split
     next le =>
@@ -122,7 +121,7 @@ private theorem consumeValue_eq (cache : List SizeTree) (p : Pat) (n : Nat) :
   · rfl
 
 mutual
-  def substCost (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : List SizeTree := []) : Option Nat :=
+  private def substCostWith (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : SizeTree.Lookup) : Option Nat :=
     match n with
     | 0 => none
     | k + 1 =>
@@ -130,49 +129,90 @@ mutual
       | .var x => match θ x with
         | some q => consumeValue cache q (k + 1)
         | none => some k
-      | .app _ ps => substArgsCost θ ps k cache
-      | .un _ _ q | .test _ _ _ q => substCost θ q k cache
-      | .bin _ _ q r | .cmp _ _ _ q r => (substCost θ q k cache).bind (fun left => substCost θ r left cache)
-      | .bind _ _ x q => substCost (fun y => if x == y then none else θ y) q k cache
+      | .app _ ps => substArgsCostWith θ ps k cache
+      | .un _ _ q | .test _ _ _ q => substCostWith θ q k cache
+      | .bin _ _ q r | .cmp _ _ _ q r => (substCostWith θ q k cache).bind (fun left => substCostWith θ r left cache)
+      | .bind _ _ x q => substCostWith (fun y => if x == y then none else θ y) q k cache
       | _ => some k
   termination_by structural p
 
-  def substArgsCost (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : List SizeTree := []) : Option Nat :=
+  private def substArgsCostWith (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : SizeTree.Lookup) : Option Nat :=
     match ps with
     | [] => some n
-    | p :: rest => (substCost θ p n cache).bind (fun left => substArgsCost θ rest left cache)
+    | p :: rest => (substCostWith θ p n cache).bind (fun left => substArgsCostWith θ rest left cache)
   termination_by structural ps
 end
 
 mutual
-  theorem substCost_eq (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : List SizeTree := []) :
-      substCost θ p n cache = (p.subst KSort.var θ).consume n := by
+  private theorem substCostWith_eq (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : SizeTree.Lookup) :
+      substCostWith θ p n cache = (p.subst KSort.var θ).consume n := by
     cases n with
-    | zero => rw [substCost, Pat.consume]
+    | zero => rw [substCostWith, Pat.consume]
     | succ n =>
-      cases p <;> simp only [substCost, Pat.subst, Pat.consume]
+      cases p <;> simp only [substCostWith, Pat.subst, Pat.consume]
       case var x =>
         cases θ x with
         | none => rfl
         | some q => exact consumeValue_eq cache q _
-      all_goals first | rfl | exact substArgsCost_eq _ _ _ cache | exact substCost_eq _ _ _ cache |
-        (rw [substCost_eq _ _ _ cache]; congr 1; funext k; exact substCost_eq _ _ _ cache)
+      all_goals first | rfl | exact substArgsCostWith_eq _ _ _ cache | exact substCostWith_eq _ _ _ cache |
+        (rw [substCostWith_eq _ _ _ cache]; congr 1; funext k; exact substCostWith_eq _ _ _ cache)
   termination_by structural p
 
-  theorem substArgsCost_eq (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : List SizeTree := []) :
-      substArgsCost θ ps n cache = Pat.consumeArgs (Pat.substList KSort.var θ ps) n := by
+  private theorem substArgsCostWith_eq (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : SizeTree.Lookup) :
+      substArgsCostWith θ ps n cache = Pat.consumeArgs (Pat.substList KSort.var θ ps) n := by
     cases ps with
     | nil => rfl
     | cons p ps =>
-      rw [substArgsCost, Pat.substList, Pat.consumeArgs, substCost_eq _ _ _ cache]
+      rw [substArgsCostWith, Pat.substList, Pat.consumeArgs, substCostWith_eq _ _ _ cache]
       congr 1
       funext k
-      exact substArgsCost_eq _ _ _ cache
+      exact substArgsCostWith_eq _ _ _ cache
   termination_by structural ps
 end
 
+def substCost (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : List SizeTree := []) : Option Nat :=
+  substCostWith θ p n (SizeTree.Lookup.linear cache)
+
+def substArgsCost (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : List SizeTree := []) :
+    Option Nat :=
+  substArgsCostWith θ ps n (SizeTree.Lookup.linear cache)
+
+theorem substCost_eq (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : List SizeTree := []) :
+    substCost θ p n cache = (p.subst KSort.var θ).consume n :=
+  substCostWith_eq θ p n (SizeTree.Lookup.linear cache)
+
+theorem substArgsCost_eq (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : List SizeTree := []) :
+    substArgsCost θ ps n cache = Pat.consumeArgs (Pat.substList KSort.var θ ps) n :=
+  substArgsCostWith_eq θ ps n (SizeTree.Lookup.linear cache)
+
+private def substCostIndexed (θ : Var → Option Pat) (p : Pat) (n : Nat) (cache : List SizeTree) :
+    Option Nat :=
+  substCostWith θ p n (SizeTree.Lookup.ofList cache)
+
+private def substArgsCostIndexed (θ : Var → Option Pat) (ps : List Pat) (n : Nat) (cache : List SizeTree) :
+    Option Nat :=
+  substArgsCostWith θ ps n (SizeTree.Lookup.ofList cache)
+
+@[csimp] private theorem substCost_eq_indexed : @substCost = @substCostIndexed := by
+  funext θ p n cache
+  rw [substCostIndexed, SizeTree.Lookup.ofList_eq]
+  rfl
+
+@[csimp] private theorem substArgsCost_eq_indexed : @substArgsCost = @substArgsCostIndexed := by
+  funext θ ps n cache
+  rw [substArgsCostIndexed, SizeTree.Lookup.ofList_eq]
+  rfl
+
 def fitsTemplate (cache : List SizeTree) (cap : Nat) (env : Bindings) (p : Pat) : Bool :=
   (substCost (fun x => env.lookup x) p cap cache).isSome
+
+def fitsTemplateCached (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) (p : Pat) : Bool :=
+  (substCostWith (fun x => env.lookup x) p cap cache).isSome
+
+theorem fitsTemplateCached_eq (cache : List SizeTree) (cap : Nat) (env : Bindings) (p : Pat) :
+    fitsTemplateCached (SizeTree.Lookup.ofList cache) cap env p = fitsTemplate cache cap env p := by
+  rw [fitsTemplateCached, SizeTree.Lookup.ofList_eq]
+  rfl
 
 def instantiateChecked (cap : Nat) (env : Bindings) (p : Pat) : GroundM Pat :=
   fun a =>
