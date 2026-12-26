@@ -28,7 +28,15 @@ use crate::inspect_cmd::{
 };
 use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
 
-const BUILTIN_IDE_EFFECTS: &[&str] = &["IdeCore", "IdeHoverProvider", "IdeFormatProvider"];
+const BUILTIN_IDE_EFFECTS: &[&str] = &[
+    "IdeCore",
+    "IdeHoverProvider",
+    "IdeFormatProvider",
+    "DebugView",
+    "DebugResugar",
+    "DebugMoldableView",
+    "DebugMultiverse",
+];
 const MAX_MCP_TOOL_NAME_LEN: usize = 64;
 
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &[
@@ -2616,6 +2624,73 @@ mod tests {
                     "suffix must be hex on `{name}`"
                 );
             }
+        });
+    }
+
+    #[test]
+    fn dap_builtin_effects_are_not_exposed_in_mcp_tools_list() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let proj = tmp.path().join("dap_filtered");
+        fs::create_dir_all(proj.join("src")).expect("mkdir src");
+        fs::create_dir_all(proj.join("tools")).expect("mkdir tools");
+        fs::write(
+            proj.join("kayo.toml"),
+            "[package]\nname = \"dap-filtered\"\nversion = \"0.1.0\"\nentry = \"src/main.kayo\"\n\n\
+             [tools]\ndap = \"tools/dap.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        fs::write(proj.join("src/main.kayo"), "pub fn ok() -> U8 { 1 }\n").expect("write main");
+        fs::write(
+            proj.join("tools/dap.kayo"),
+            "import kayo_dap::dap::{DebugView, DapFrame, DapLocal, DapStepInfo};\n\
+             pub effect DebugResugar { fn resugar(s: Str) -> Str; }\n\
+             pub effect DebugMoldableView { fn render(s: Str) -> Str; }\n\
+             pub effect DebugMultiverse { fn label(s: Str) -> Str; }\n\
+             pub effect CustomEcho { fn echo(s: Str) -> Str; }\n\
+             fn mk_frames(step: DapStepInfo) -> List<DapFrame> {\n\
+                 [new DapFrame {\n\
+                     name: step.rule,\n\
+                     uri: Option::None,\n\
+                     source_digest: Option::None,\n\
+                     span: Option::None,\n\
+                     locals: [new DapLocal { name: \"rule\", value: step.rule, ty: Option::Some(\"Str\"), presentation: Option::None }],\n\
+                     presentation: Option::None,\n\
+                 }]\n\
+             }\n\
+             fn id_str(s: Str) -> Str { s }\n\
+             pub machine DapHandler : DebugView { rule frames = mk_frames; }\n\
+             pub machine ResugarHandler : DebugResugar { rule resugar = id_str; }\n\
+             pub machine MoldableHandler : DebugMoldableView { rule render = id_str; }\n\
+             pub machine MultiverseHandler : DebugMultiverse { rule label = id_str; }\n\
+             pub machine EchoHandler : CustomEcho { rule echo = id_str; }\n",
+        )
+        .expect("write tools/dap.kayo");
+
+        let args = McpArgs {
+            spec: Some(proj.join("kayo.toml")),
+            sandbox: IdeSandbox::Core,
+            ..McpArgs::default()
+        };
+        run_live_session(&args, |sess| {
+            let init = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+                .expect("init");
+            assert!(init.get("error").is_none(), "{init}");
+            let list = sess
+                .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+                .expect("list");
+            let dyn_names: Vec<String> = list["result"]["tools"]
+                .as_array()
+                .expect("tools")
+                .iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .filter(|n| n.starts_with("tool__"))
+                .collect();
+            assert_eq!(
+                dyn_names,
+                vec!["tool__EchoHandler__echo".to_owned()],
+                "DAP effects must never leak into MCP tools/list: {dyn_names:?}"
+            );
         });
     }
 }

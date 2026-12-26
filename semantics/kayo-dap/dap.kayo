@@ -2,32 +2,46 @@ pub struct DapLocal {
     name: Str,
     value: Str,
     ty: Option<Str>,
+    presentation: Option<Str>,
 }
 
 pub struct DapFrame {
     name: Str,
     uri: Option<Str>,
+    source_digest: Option<Str>,
     span: Option<Span>,
     locals: List<DapLocal>,
+    presentation: Option<Str>,
 }
 
 pub struct DapStepInfo {
     index: U64,
     rule: Str,
     state_json: Str,
+    inputs_json: Str,
+    events_json: Option<Str>,
+    incarnation: Option<U64>,
+    universe_id: Option<Str>,
 }
 
 pub fn all_locals_named(xs: List<DapLocal>) -> Bool {
     List::fold(xs, true, |ok, local| ok && Str::len(local.name) > 0)
 }
 
-pub effect DebugView {
-    fn source_span(step: DapStepInfo) -> Option<Span>;
-    fn locals(step: DapStepInfo) -> List<DapLocal>;
-    law deterministic_locals: forall s: DapStepInfo. locals(s) == locals(s);
-    law locals_have_names: forall s: DapStepInfo. all_locals_named(locals(s));
-    law span_ordered: forall s: DapStepInfo. match source_span(s) {
+pub fn dap_frame_valid(frame: DapFrame) -> Bool {
+    let span_ok = match frame.span {
         Option::Some(sp) => sp.start <= sp.end,
         Option::None => true,
     };
+    Str::len(frame.name) > 0 && all_locals_named(frame.locals) && span_ok
+}
+
+pub fn all_frames_valid(xs: List<DapFrame>) -> Bool {
+    List::fold(xs, true, |ok, frame| ok && dap_frame_valid(frame))
+}
+
+pub effect DebugView {
+    fn frames(step: DapStepInfo) -> List<DapFrame>;
+    law deterministic_frames: forall s: DapStepInfo. frames(s) == frames(s);
+    law all_frames_valid: forall s: DapStepInfo. all_frames_valid(frames(s));
 }
