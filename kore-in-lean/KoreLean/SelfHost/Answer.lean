@@ -31,6 +31,73 @@ def setNode : Pat → List (Option (List Pat)) → Option (List Pat)
 
 def setItems : Pat → Option (List Pat) := Pat.fold setNode
 
+private def setItemsLoop (todo acc : List Pat) : Option (List Pat) :=
+  match todo with
+  | [] => some acc.reverse
+  | .app ⟨"Lbl'Stop'Set", []⟩ [] :: rest => setItemsLoop rest acc
+  | .app ⟨"LblSetItem", []⟩ [x] :: rest => setItemsLoop rest (x :: acc)
+  | .app ⟨"Lbl'Unds'Set'Unds'", []⟩ [a, b] :: rest => setItemsLoop (a :: b :: rest) acc
+  | _ => none
+termination_by sizeOf todo
+decreasing_by all_goals simp_wf; all_goals omega
+
+private theorem setItems_shape {p : Pat} {xs : List Pat} (h : setItems p = some xs) :
+    p = .app ⟨"Lbl'Stop'Set", []⟩ [] ∨ (∃ x, p = .app ⟨"LblSetItem", []⟩ [x]) ∨
+      ∃ a b, p = .app ⟨"Lbl'Unds'Set'Unds'", []⟩ [a, b] := by
+  cases p <;> try simp [setItems, Pat.fold, setNode] at h
+  case app head args =>
+    change setNode (.app head args) (Pat.foldList setNode args) = some xs at h
+    unfold setNode at h
+    split at h
+    · exact .inl (by assumption)
+    · exact .inr (.inl ⟨_, by assumption⟩)
+    · rename_i written left right appEq children
+      have len : ∀ ps, (Pat.foldList setNode ps).length = ps.length := by
+        intro ps
+        induction ps <;> simp_all [Pat.foldList]
+      have two : args.length = 2 := by rw [← len, children]; rfl
+      obtain ⟨a', b', rfl⟩ : ∃ a' b', args = [a', b'] := by
+        match args, two with
+        | [a', b'], _ => exact ⟨a', b', rfl⟩
+      exact .inr (.inr ⟨a', b', congrArg (Pat.app · [a', b']) (Pat.app.inj appEq).1⟩)
+    · contradiction
+
+private theorem setItemsLoop_spec (todo acc : List Pat) :
+    setItemsLoop todo acc = (todo.mapM setItems).map (fun xs => acc.reverse ++ xs.flatten) := by
+  fun_induction setItemsLoop
+  case case1 => simp
+  case case2 acc rest ih =>
+    rw [ih]
+    cases h : rest.mapM setItems <;>
+      simp [List.mapM_cons, show setItems (.app ⟨"Lbl'Stop'Set", []⟩ []) = some [] from rfl, h]
+  case case3 acc x rest ih =>
+    rw [ih]
+    cases h : rest.mapM setItems <;>
+      simp [List.mapM_cons, show setItems (.app ⟨"LblSetItem", []⟩ [x]) = some [x] from rfl, h]
+  case case4 acc a b rest ih =>
+    rw [ih]
+    cases ha : setItems a <;> cases hb : setItems b <;> cases h : rest.mapM setItems <;>
+      simp [List.mapM_cons, show setItems (.app ⟨"Lbl'Unds'Set'Unds'", []⟩ [a, b]) =
+        setNode (.app ⟨"Lbl'Unds'Set'Unds'", []⟩ [a, b]) [setItems a, setItems b] from rfl,
+        ha, hb, h, setNode, List.append_assoc]
+  case case5 todo acc nonempty notStop notItem notUnion =>
+    cases todo with
+    | nil => contradiction
+    | cons p rest =>
+      cases hp : setItems p with
+      | none => simp [hp]
+      | some _ =>
+        rcases setItems_shape hp with rfl | ⟨x, rfl⟩ | ⟨a, b, rfl⟩
+        · exact False.elim (notStop _ rfl)
+        · exact False.elim (notItem x _ rfl)
+        · exact False.elim (notUnion a b _ rfl)
+
+private def setItemsFast (p : Pat) : Option (List Pat) := setItemsLoop [p] []
+
+@[csimp] private theorem setItems_eq_fast : setItems = setItemsFast := by
+  funext p
+  cases h : setItems p <;> simp [setItemsFast, setItemsLoop_spec, h]
+
 def reasons (p : Pat) : Option Reasons := do
   let xs ← setItems p
   let first :: rest ← xs.mapM stringItem | none

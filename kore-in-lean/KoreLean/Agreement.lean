@@ -5,6 +5,30 @@ namespace KoreLean.Agreement
 def setEq {α : Type} [BEq α] (xs ys : List α) : Bool :=
   xs.all ys.contains && ys.all xs.contains
 
+private theorem contained_of_beq {α : Type} [BEq α] (xs ys : List α)
+    (equal : (xs == ys) = true) : xs.all ys.contains = true := by
+  induction xs generalizing ys with
+  | nil => rfl
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at equal
+    | cons y ys =>
+      simp only [List.cons_beq_cons, Bool.and_eq_true] at equal
+      rw [List.all_cons, Bool.and_eq_true]
+      exact ⟨by simp [List.contains_cons, equal.1], List.all_eq_true.mpr fun a mem => by
+        simp [List.contains_cons, List.all_eq_true.mp (ih ys equal.2) a mem]⟩
+
+private def setEqFast {α : Type} [BEq α] (xs ys : List α) : Bool :=
+  (xs == ys && ys == xs) || (xs.all ys.contains && ys.all xs.contains)
+
+@[csimp] private theorem setEq_eq_fast : @setEq = @setEqFast := by
+  funext α _ xs ys
+  by_cases h : (xs == ys && ys == xs) = true
+  · obtain ⟨xy, yx⟩ : (xs == ys) = true ∧ (ys == xs) = true := by
+      simpa only [Bool.and_eq_true] using h
+    simp [setEq, setEqFast, h, contained_of_beq xs ys xy, contained_of_beq ys xs yx]
+  · simp [setEq, setEqFast, Bool.eq_false_iff.mpr h]
+
 theorem setEq_iff {α : Type} [BEq α] [LawfulBEq α] {xs ys : List α} :
     setEq xs ys = true ↔ SameSet xs ys := by
   simp only [setEq, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
