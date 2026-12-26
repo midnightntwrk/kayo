@@ -17,7 +17,7 @@ use kayo_cas_core::store::{CasStore, parse_digest_hex};
 #[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest};
 use kayo_hooks::tape::HookCassette;
-use kayo_hooks::{SharedHookTape, WasmHookRuntime};
+use kayo_hooks::SharedHookTape;
 use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,7 @@ use super::itf_replay::ReplaySpecSnapshot;
 use super::itf_replay::{
     REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayCrashEpoch, ReplayError, ReplayItfMeta,
     build_replay_hooks, collect_def_digests, diff_def_digests, encode_replay_meta,
-    machine_exec_digest, prepare_core_for_init_state, resolve_machine,
+    machine_exec_digest, prepare_core_for_init_state,
 };
 use super::project::{HookReplayError, WasmHooks, check_hook_replay};
 use super::slicing::{LockstepEntry, SpecStateSnapshot};
@@ -3153,13 +3153,13 @@ pub fn save_session_with_hooks(session: &MachineSession<'_>, hooks: &WasmHooks) 
     session.save().with_hook_cursors(capture_hook_cursors(hooks))
 }
 
-/// Builds replaying [`WasmHookRuntime`] instances positioned at the saved per-hook `cursors`
-/// using [`SharedHookTape::replaying_at`].
+/// Builds replaying [`kayo_hooks::WasmHookRuntime`] instances positioned at the saved per-hook
+/// `cursors` using [`SharedHookTape::replaying_at`] and
+/// [`kayo_hooks::WasmHookRuntime::clone_with_hook_tape`] without recompiling WebAssembly bytes.
 ///
 /// # Errors
 ///
-/// Returns [`KayotrcError::Session`] if a hook named in `cassettes` is missing from `base_hooks`
-/// or fails to initialize.
+/// Returns [`KayotrcError::Session`] if a hook named in `cassettes` is missing from `base_hooks`.
 pub fn build_replaying_hooks_at(
     base_hooks: &WasmHooks,
     cassettes: &BTreeMap<String, HookCassette>,
@@ -3176,14 +3176,8 @@ pub fn build_replaying_hooks_at(
             ))
         })?;
         let cursor = cursors.get(hook).copied().unwrap_or(0);
-        let mut replay_rt =
-            WasmHookRuntime::from_wasm_bytes(base_rt.wasm_bytes(), *base_rt.pool_config())
-                .map_err(|e| {
-                    KayotrcError::Session(format!(
-                        "failed to instantiate replay hook runtime `{hook}`: {e}"
-                    ))
-                })?;
-        replay_rt.set_hook_tape(SharedHookTape::replaying_at(cassette.clone(), cursor));
+        let replay_rt =
+            base_rt.clone_with_hook_tape(SharedHookTape::replaying_at(cassette.clone(), cursor));
         out.insert(hook.clone(), Arc::new(replay_rt));
     }
     Ok(out)
@@ -3607,7 +3601,9 @@ pub fn load_header_hook_cassettes(
     Ok(out)
 }
 
-pub(crate) fn wire_end_to_json(end: &WireTraceEnd) -> Value {
+/// Formats a [`WireTraceEnd`] into the canonical ADR-015 `#meta.kayo.end` JSON shape.
+#[must_use]
+pub fn wire_end_to_json(end: &WireTraceEnd) -> Value {
     match end {
         WireTraceEnd::Ok => json!({ "kind": "ok" }),
         WireTraceEnd::Refused(reason) => json!({ "kind": "refused", "reason": reason }),
@@ -4013,9 +4009,11 @@ pub fn verify_ktrc_replay(
         });
     }
 
-    let machine = resolve_machine(core, &header.machine).map_err(|_| ReplayError::UnknownMachine {
-        machine: header.machine.clone(),
-    })?;
+    let machine = core
+        .resolve_machine(&header.machine)
+        .ok_or_else(|| ReplayError::UnknownMachine {
+            machine: header.machine.clone(),
+        })?;
     let current_digest = machine_exec_digest(core, &machine.name)?;
     if current_digest != header.spec_digest {
         let mut diff = if header.def_digests.is_empty() {
@@ -4338,6 +4336,8 @@ pub fn export_ktrc_to_itf_json(reader: &mut KayotrcReader) -> Result<Value, Kayo
 mod tests {
     use super::*;
     use crate::lang::core_eval::TraceAction;
+    #[cfg(feature = "wasm-hooks")]
+    use kayo_hooks::WasmHookRuntime;
     use crate::lang::elaborate_spec;
     use crate::lang::itf_replay::ReplaySpecSnapshot;
     use kayo_hooks::tape::{CallOutcome, HookOp, TapeCall};

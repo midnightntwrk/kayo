@@ -11,10 +11,13 @@ use std::time::UNIX_EPOCH;
 
 use clap::Args;
 use kayo_dsl::lang::core_eval::{HostBudgetLimits, NormativeLimits};
-use kayo_dsl::lang::core_ir::{CoreMachine, CoreProgram, IfaceKind, TypeExpr};
+use kayo_dsl::lang::core_ir::{CoreProgram, IfaceKind, TypeExpr};
 use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
-use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
+use kayo_dsl::lang::{
+    LoadMode, load_and_elaborate_with_mode_confined,
+    load_and_elaborate_with_sources_confined_and_mode,
+};
 use kayo_lang_verify::lang::kayotrc::KAYOTRC_MAGIC;
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
 use kayo_lang_verify::lang::slicing::{ThinSliceOptions, thin_slice, why_not_rule, why_value};
@@ -67,6 +70,12 @@ const SPEC_DRIFT_MESSAGE: &str = "spec digest mismatch or drift detected";
 const MAX_MCP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum cached `TraceEngine` instances per MCP server session.
 const MAX_TRACE_CACHE_ENTRIES: usize = 16;
+/// Maximum cached elaborated `CoreProgram` instances per MCP server session.
+const MAX_SPEC_CACHE_ENTRIES: usize = 8;
+/// Hard cap on dependency files hashed per `SpecCache` entry (entries exceeding this bypass caching).
+const MAX_SPEC_CACHE_DEP_FILES: usize = 256;
+/// Hard cap on total bytes hashed per `SpecCache` entry (16 MiB; entries exceeding this bypass caching).
+const MAX_SPEC_CACHE_TOTAL_HASH_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum estimated RAM bytes retained across cached `TraceEngine` instances (128 MiB).
 const MAX_TRACE_CACHE_RAM_BYTES: usize = 128 * 1024 * 1024;
 /// Head and tail sample window size for O(1) trace cache fingerprint hashing.
@@ -217,6 +226,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         custom_tool_files: WatchedToolFiles::default(),
         pending_notifications: Vec::new(),
         trace_cache: TraceEngineCache::default(),
+        spec_cache: SpecCache::default(),
     };
 
     loop {
@@ -497,6 +507,205 @@ impl TraceEngineCache {
     }
 }
 
+fn check_spec_path_confined(path: &Path, confined_root: Option<&Path>) -> Result<(), RpcError> {
+    if let Some(root) = confined_root {
+        let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let joined = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            canon_root.join(path)
+        };
+        let normalized = normalize_lexical(&joined);
+        if !normalized.starts_with(&canon_root) {
+            return Err(RpcError::invalid_params(format!(
+                "path `{}` escapes configured `--workspace-root`",
+                path.display()
+            )));
+        }
+    }
+    check_path_confined(path, confined_root).map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("escapes configured `--workspace-root`")
+            || msg.contains("escapes confined root")
+        {
+            RpcError::invalid_params(msg)
+        } else {
+            RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
+        }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct SpecCacheKey {
+    canonical_spec_path: PathBuf,
+    canonical_confined_root: Option<PathBuf>,
+}
+
+struct SpecCacheEntry {
+    core: Arc<CoreProgram>,
+    dep_files: Vec<PathBuf>,
+    fingerprint: [u8; 32],
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct SpecCache {
+    entries: BTreeMap<SpecCacheKey, SpecCacheEntry>,
+    access_clock: u64,
+}
+
+impl SpecCache {
+    /// Hashes the exact dependency file list after verifying confinement on every path before
+    /// any stat/read. Returns:
+    /// - `Ok(Some(digest))` when every dependency is confined, readable, and within hard caps.
+    /// - `Ok(None)` when caps are exceeded or a dependency is no longer readable (caller should
+    ///   bypass cache / reload).
+    /// - `Err(RpcError)` when any dependency escapes `confined_root` (`-32602`).
+    fn hash_dep_files(
+        dep_files: &[PathBuf],
+        confined_root: Option<&Path>,
+    ) -> Result<Option<[u8; 32]>, RpcError> {
+        if dep_files.is_empty() || dep_files.len() > MAX_SPEC_CACHE_DEP_FILES {
+            return Ok(None);
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kayo-mcp:spec-deps-fp:v2\0");
+        let mut total_bytes = 0_u64;
+        for dep in dep_files {
+            if let Err(err) = check_spec_path_confined(dep, confined_root) {
+                if err.code == JSONRPC_INVALID_PARAMS {
+                    return Err(err);
+                }
+                return Ok(None);
+            }
+            let Ok(canon) = fs::canonicalize(dep) else {
+                return Ok(None);
+            };
+            let Ok(meta) = fs::metadata(&canon) else {
+                return Ok(None);
+            };
+            if !meta.is_file() {
+                return Ok(None);
+            }
+            let file_len = meta.len();
+            total_bytes = total_bytes.saturating_add(file_len);
+            if total_bytes > MAX_SPEC_CACHE_TOTAL_HASH_BYTES {
+                return Ok(None);
+            }
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            let Ok(file) = File::open(&canon) else {
+                return Ok(None);
+            };
+            let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
+            let cap_plus_one = MAX_SPEC_CACHE_TOTAL_HASH_BYTES
+                .saturating_sub(total_bytes.saturating_sub(file_len))
+                .saturating_add(1);
+            if file.take(cap_plus_one).read_to_end(&mut bytes).is_err() {
+                return Ok(None);
+            }
+            if bytes.len() as u64 > file_len.max(MAX_SPEC_CACHE_TOTAL_HASH_BYTES)
+                || total_bytes
+                    .saturating_sub(file_len)
+                    .saturating_add(bytes.len() as u64)
+                    > MAX_SPEC_CACHE_TOTAL_HASH_BYTES
+            {
+                return Ok(None);
+            }
+            let path_bytes = canon.as_os_str().as_encoded_bytes();
+            hasher.update(&(path_bytes.len() as u64).to_le_bytes());
+            hasher.update(path_bytes);
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&mtime_nanos.to_le_bytes());
+            hasher.update(&bytes);
+        }
+        Ok(Some(*hasher.finalize().as_bytes()))
+    }
+
+    fn evict_lru_one(&mut self) -> bool {
+        let victim = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(k, _)| k.clone());
+        let Some(key) = victim else {
+            return false;
+        };
+        self.entries.remove(&key).is_some()
+    }
+
+    fn get_or_load(
+        &mut self,
+        spec_path: &Path,
+        confined_root: Option<&Path>,
+    ) -> Result<Arc<CoreProgram>, RpcError> {
+        // Confined-first check BEFORE any canonicalize/stat/read on `spec_path`.
+        check_spec_path_confined(spec_path, confined_root)?;
+
+        let canonical_spec_path = fs::canonicalize(spec_path).map_err(|e| {
+            RpcError::new(
+                JSONRPC_INTERNAL_ERROR,
+                format!("failed to stat spec `{}`: {e}", spec_path.display()),
+            )
+        })?;
+        let canonical_confined_root = confined_root
+            .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+        let key = SpecCacheKey {
+            canonical_spec_path,
+            canonical_confined_root,
+        };
+
+        self.access_clock = self.access_clock.wrapping_add(1);
+        let tick = self.access_clock;
+
+        if let Some((dep_files, recorded_fp)) = self
+            .entries
+            .get(&key)
+            .map(|e| (e.dep_files.clone(), e.fingerprint))
+        {
+            match Self::hash_dep_files(&dep_files, confined_root) {
+                Ok(Some(current_fp)) if current_fp == recorded_fp => {
+                    if let Some(entry) = self.entries.get_mut(&key) {
+                        entry.last_used = tick;
+                        return Ok(Arc::clone(&entry.core));
+                    }
+                }
+                Ok(_) => {
+                    self.entries.remove(&key);
+                }
+                Err(confinement_err) => {
+                    self.entries.remove(&key);
+                    return Err(confinement_err);
+                }
+            }
+        }
+
+        let (core, dep_files) = load_trace_spec_confined(spec_path, confined_root)?;
+        let core = Arc::new(core);
+
+        if let Some(fingerprint) = Self::hash_dep_files(&dep_files, confined_root)? {
+            while self.entries.len() >= MAX_SPEC_CACHE_ENTRIES {
+                if !self.evict_lru_one() {
+                    break;
+                }
+            }
+            self.entries.insert(
+                key,
+                SpecCacheEntry {
+                    core: Arc::clone(&core),
+                    dep_files,
+                    fingerprint,
+                    last_used: tick,
+                },
+            );
+        }
+        Ok(core)
+    }
+}
+
 struct McpSession<'a> {
     args: &'a McpArgs,
     workspace_root: Option<PathBuf>,
@@ -509,6 +718,7 @@ struct McpSession<'a> {
     custom_tool_files: WatchedToolFiles,
     pending_notifications: Vec<Value>,
     trace_cache: TraceEngineCache,
+    spec_cache: SpecCache,
 }
 
 impl McpSession<'_> {
@@ -1109,17 +1319,32 @@ impl McpSession<'_> {
     }
 
     fn load_trace_spec(
-        &self,
+        &mut self,
         spec_arg: Option<PathBuf>,
-    ) -> Result<Option<CoreProgram>, RpcError> {
-        let (raw_spec, confined_root) = if let Some(p) = spec_arg {
-            (self.confine_path(p)?, self.workspace_root.as_deref())
-        } else if let Some(pinned) = self.args.spec.as_deref() {
-            (pinned.to_path_buf(), self.pinned_spec_confined_root.as_deref())
-        } else {
-            return Ok(None);
-        };
-        load_trace_spec_confined(&raw_spec, confined_root).map(Some)
+    ) -> Result<Option<Arc<CoreProgram>>, RpcError> {
+        if let Some(raw) = spec_arg {
+            let confined = self.confine_path(raw)?;
+            if let (Some(pinned), Some(loaded)) =
+                (self.args.spec.as_deref(), self.loaded_spec.as_ref())
+                && paths_refer_to_same_spec(pinned, &confined)
+            {
+                return Ok(Some(Arc::clone(&loaded.core)));
+            }
+            return self
+                .spec_cache
+                .get_or_load(&confined, self.workspace_root.as_deref())
+                .map(Some);
+        }
+        if let Some(loaded) = self.loaded_spec.as_ref() {
+            return Ok(Some(Arc::clone(&loaded.core)));
+        }
+        if let Some(pinned) = self.args.spec.as_deref() {
+            return self
+                .spec_cache
+                .get_or_load(pinned, self.pinned_spec_confined_root.as_deref())
+                .map(Some);
+        }
+        Ok(None)
     }
 
     fn handle_trace_tool_call(
@@ -1212,7 +1437,7 @@ impl McpSession<'_> {
                 (None, None) => None,
             };
             let res = engine
-                .bisect_with_program(mode, &predicate, range, spec_core.as_ref())
+                .bisect_with_program(mode, &predicate, range, spec_core.as_deref())
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }))
@@ -1243,6 +1468,10 @@ impl McpSession<'_> {
         }))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles step inspection plus optional why_value, why_not, and thin_slice diagnostics"
+    )]
     fn call_trace_step(
         &mut self,
         trace_path: &Path,
@@ -1283,9 +1512,14 @@ impl McpSession<'_> {
 
             if let Some(obj) = payload.as_object_mut() {
                 if let Some(dim) = why_value_dim.as_deref() {
-                    if let Some(core) = spec_core.as_ref() {
-                        let m =
-                            resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    if let Some(core) = spec_core.as_deref() {
+                        let m = engine
+                            .resolve_target_machine_with_fallback(
+                                core,
+                                machine_override.as_deref(),
+                                true,
+                            )
+                            .map_err(|e| e.to_string())?;
                         let wv = why_value(engine, core, &m.name, step_usize, dim)
                             .map_err(|e| e.to_string())?;
                         obj.insert(
@@ -1311,10 +1545,16 @@ impl McpSession<'_> {
                 }
 
                 if let Some(rule_name) = why_not.as_deref() {
-                    let core = spec_core.as_ref().ok_or_else(|| {
+                    let core = spec_core.as_deref().ok_or_else(|| {
                         "`why_not_rule` requires `spec_path` (or server `--spec`)".to_owned()
                     })?;
-                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let m = engine
+                        .resolve_target_machine_with_fallback(
+                            core,
+                            machine_override.as_deref(),
+                            true,
+                        )
+                        .map_err(|e| e.to_string())?;
                     let wn = why_not_rule(engine, core, &m.name, step_usize, rule_name)
                         .map_err(|e| e.to_string())?;
                     obj.insert(
@@ -1324,10 +1564,16 @@ impl McpSession<'_> {
                 }
 
                 if let Some(dim) = slice_dim.as_deref() {
-                    let core = spec_core.as_ref().ok_or_else(|| {
+                    let core = spec_core.as_deref().ok_or_else(|| {
                         "`slice_dim` requires `spec_path` (or server `--spec`)".to_owned()
                     })?;
-                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let m = engine
+                        .resolve_target_machine_with_fallback(
+                            core,
+                            machine_override.as_deref(),
+                            true,
+                        )
+                        .map_err(|e| e.to_string())?;
                     let opts = ThinSliceOptions {
                         max_depth,
                         max_nodes,
@@ -1420,8 +1666,13 @@ impl McpSession<'_> {
             ..HostBudgetLimits::default()
         };
         Ok(self.trace_cache.with_engine(trace_path, |engine| {
-            let resolved_machine =
-                resolve_trace_machine(engine, &spec_core, machine_override.as_deref())?;
+            let resolved_machine = engine
+                .resolve_target_machine_with_fallback(
+                    &spec_core,
+                    machine_override.as_deref(),
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
             let opts = ReplayProbeOptions {
                 fork_at,
                 machine: Some(resolved_machine.name.clone()),
@@ -1455,7 +1706,7 @@ fn is_trace_mcp_tool(tool: &str) -> bool {
 fn load_trace_spec_confined(
     spec_path: &Path,
     confined_root: Option<&Path>,
-) -> Result<CoreProgram, RpcError> {
+) -> Result<(CoreProgram, Vec<PathBuf>), RpcError> {
     let map_err = |msg: String| {
         if msg.contains("escapes configured `--workspace-root`")
             || msg.contains("escapes confined root")
@@ -1465,6 +1716,7 @@ fn load_trace_spec_confined(
             RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
         }
     };
+    let mut dep_files: Vec<PathBuf> = Vec::new();
     let entry_path = if spec_path.is_dir()
         || spec_path
             .file_name()
@@ -1476,7 +1728,10 @@ fn load_trace_spec_confined(
         } else {
             spec_path.to_path_buf()
         };
-        check_path_confined(&manifest_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(&manifest_path, confined_root)?;
+        if let Ok(canon_manifest) = fs::canonicalize(&manifest_path) {
+            dep_files.push(canon_manifest);
+        }
         let manifest_bytes =
             read_bounded_bytes(&manifest_path).map_err(|e| map_err(e.to_string()))?;
         let manifest_str = String::from_utf8(manifest_bytes)
@@ -1488,37 +1743,64 @@ fn load_trace_spec_confined(
         let manifest = KayoManifest::parse(&manifest_str, root_dir)
             .map_err(|e| map_err(e.to_string()))?;
         let entry = manifest.entry_path();
-        check_path_confined(&entry, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(&entry, confined_root)?;
         entry
     } else {
-        check_path_confined(spec_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        check_spec_path_confined(spec_path, confined_root)?;
+        let mut cursor = spec_path.parent();
+        let canon_root =
+            confined_root.map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
+        while let Some(dir) = cursor {
+            if let Some(root) = canon_root.as_deref() {
+                let Ok(canon_dir) = fs::canonicalize(dir) else {
+                    break;
+                };
+                if !canon_dir.starts_with(root) {
+                    break;
+                }
+            }
+            let cand = dir.join("kayo.toml");
+            if cand.is_file() {
+                check_spec_path_confined(&cand, confined_root)?;
+                if let Ok(canon_cand) = fs::canonicalize(&cand) {
+                    dep_files.push(canon_cand);
+                }
+                break;
+            }
+            cursor = dir.parent();
+        }
         spec_path.to_path_buf()
     };
 
-    let (_, core) = load_and_elaborate_with_mode_confined(
+    let (_, loaded_sources, core) = load_and_elaborate_with_sources_confined_and_mode(
         &entry_path,
         &BTreeMap::new(),
         confined_root,
         LoadMode::World1,
     )
     .map_err(|e| map_err(e.to_string()))?;
-    Ok(core)
-}
 
-fn resolve_trace_machine<'a>(
-    engine: &TraceEngine,
-    core: &'a CoreProgram,
-    machine_override: Option<&str>,
-) -> Result<&'a CoreMachine, String> {
-    if let Ok(m) = engine.resolve_target_machine(core, machine_override) {
-        return Ok(m);
+    for src in &loaded_sources {
+        if src.file.as_os_str().is_empty() {
+            continue;
+        }
+        check_spec_path_confined(&src.file, confined_root)?;
+        if let Ok(canon) = fs::canonicalize(&src.file) {
+            if let Some(parent) = canon.parent() {
+                let maybe_manifest = parent.join("kayo.toml");
+                if maybe_manifest.is_file()
+                    && check_spec_path_confined(&maybe_manifest, confined_root).is_ok()
+                    && let Ok(canon_m) = fs::canonicalize(&maybe_manifest)
+                {
+                    dep_files.push(canon_m);
+                }
+            }
+            dep_files.push(canon);
+        }
     }
-    if machine_override.is_none() && core.machines.len() == 1 {
-        return Ok(&core.machines[0]);
-    }
-    engine
-        .resolve_target_machine(core, machine_override)
-        .map_err(|e| e.to_string())
+    dep_files.sort();
+    dep_files.dedup();
+    Ok((core, dep_files))
 }
 
 fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
@@ -2735,6 +3017,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
         assert!(session.handle_initialize(Some(&params)).is_err());
@@ -2759,6 +3042,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         steps(&mut session);
     }
@@ -3668,6 +3952,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         let _ = session.handle_message(&json!({
             "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
@@ -3856,6 +4141,319 @@ mod tests {
             encoded.len() <= 512,
             "fallback envelope len {} exceeded max_bytes 512: {encoded}",
             encoded.len()
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end spec cache reuse, edit invalidation, and pinned fast-path test"
+    )]
+    fn mcp_spec_cache_reuses_arc_across_trace_step_calls_and_invalidates_on_edit() {
+        use kayo_dsl::lang::core_eval::{MachineTraceRecorder, TraceAction};
+        use kayo_dsl::lang::core_ir::IntWidth;
+        use kayo_dsl::lang::elaborate_spec;
+        use kayo_dsl::lang::val::Val;
+        use kayo_lang_verify::lang::itf_replay::{
+            ReplayAction, ReplayItfMeta, export_replay_itf_string,
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(&ws).expect("mkdir ws");
+
+        let spec_v1 = "
+            machine Vault {
+                tapes { bal: U8, }
+                states { Open, Sealed, }
+                rule dep(k: U8): Open -> Open { bal: b => b + k, }
+                rule seal(): Open -> Sealed { bal: b, } where { requires b == 0; }
+            }
+        ";
+        let spec_path = ws.join("vault.kayo");
+        fs::write(&spec_path, spec_v1).expect("write v1");
+
+        let core_v1 = elaborate_spec(spec_v1).expect("elaborate v1");
+        let init_tapes = BTreeMap::from([("bal".to_owned(), Val::Int(IntWidth::U8, 5))]);
+        let actions = vec![ReplayAction::invoke("dep", vec![Val::Int(IntWidth::U8, 3)])];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let rec = MachineTraceRecorder::record(
+            &core_v1,
+            "Vault",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core_v1,
+            "Vault",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+        let trace_path = ws.join("vault.itf.json");
+        fs::write(
+            &trace_path,
+            export_replay_itf_string(&rec, &meta).expect("itf"),
+        )
+        .expect("write trace");
+
+        let trace_s = trace_path.to_str().expect("trace");
+        let spec_s = spec_path.to_str().expect("spec");
+
+        let args = McpArgs {
+            workspace_root: Some(ws.clone()),
+            ..McpArgs::default()
+        };
+        let mut session = McpSession {
+            args: &args,
+            workspace_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            pinned_spec_confined_root: None,
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: WatchedToolFiles::default(),
+            pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
+        };
+        let _ = session.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
+        }));
+
+        // First call populates SpecCache.
+        let r1 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 1");
+        assert_eq!(r1["result"]["isError"], json!(false), "{r1}");
+        assert_eq!(
+            r1["result"]["structuredContent"]["why_not"]["verdict"]["kind"],
+            json!("guard_false")
+        );
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_before = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+
+        // Second call with identical spec_path reuses the exact cached Arc<CoreProgram>.
+        let r2 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 2");
+        assert_eq!(r2["result"]["isError"], json!(false), "{r2}");
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_reused = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+        assert!(
+            Arc::ptr_eq(&arc_before, &arc_reused),
+            "repeated kayo_trace_step must reuse cached Arc<CoreProgram>"
+        );
+
+        // Edit .kayo file on disk (change guard `b == 0` -> `b == 8`, same byte length!) -> auto-invalidates!
+        let spec_v2 = spec_v1.replace("requires b == 0;", "requires b == 8;");
+        fs::write(&spec_path, spec_v2).expect("write v2");
+        let r3 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 3");
+        assert_eq!(r3["result"]["isError"], json!(false), "{r3}");
+        assert_eq!(
+            r3["result"]["structuredContent"]["why_not"]["verdict"]["kind"],
+            json!("rule_enabled"),
+            "edited spec must invalidate SpecCache and re-elaborate: {r3}"
+        );
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_after = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+        assert!(
+            !Arc::ptr_eq(&arc_before, &arc_after),
+            "edited spec must produce a freshly elaborated Arc<CoreProgram>"
+        );
+        assert_ne!(
+            arc_before.semantic_digest, arc_after.semantic_digest,
+            "edited spec must have a distinct semantic digest"
+        );
+
+        // Also verify fast-path reuse of Arc::clone(&loaded_spec.core) when spec_path matches server --spec!
+        let pinned_args = McpArgs {
+            spec: Some(spec_path.clone()),
+            workspace_root: Some(ws.clone()),
+            ..McpArgs::default()
+        };
+        let mut pinned_session = McpSession {
+            args: &pinned_args,
+            workspace_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            pinned_spec_confined_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: WatchedToolFiles::default(),
+            pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
+        };
+        let _ = pinned_session.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
+        }));
+        let pinned_ptr = Arc::as_ptr(&pinned_session.loaded_spec.as_ref().expect("loaded").core);
+        let resolved = pinned_session
+            .load_trace_spec(Some(spec_path))
+            .expect("load pinned")
+            .expect("some");
+        assert_eq!(
+            pinned_ptr,
+            Arc::as_ptr(&resolved),
+            "spec_path matching server --spec must fast-path Arc::clone(&loaded_spec.core)"
+        );
+        assert!(
+            pinned_session.spec_cache.entries.is_empty(),
+            "pinned fast-path must not populate SpecCache"
+        );
+    }
+
+    #[test]
+    fn mcp_spec_cache_tracks_imported_kayo_and_manifest_and_enforces_confinement_first() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        let proj = ws.join("proj");
+        fs::create_dir_all(&proj).expect("mkdir proj");
+
+        let helper_path = proj.join("helper.kayo");
+        let entry_a = proj.join("main_a.kayo");
+        let entry_b = proj.join("main_b.kayo");
+        let manifest_path = proj.join("kayo.toml");
+
+        fs::write(&helper_path, "pub fn thresh() -> U8 { 0 }\n").expect("write helper v1");
+        fs::write(
+            &entry_a,
+            "import helper::{thresh};\n\
+             machine Vault {\n\
+                 tapes { bal: U8, }\n\
+                 states { Open, Sealed, }\n\
+                 rule seal(): Open -> Sealed { bal: b, } where { requires b == thresh(); }\n\
+             }\n",
+        )
+        .expect("write main_a");
+        fs::write(
+            &entry_b,
+            "machine AltVault {\n\
+                 tapes { bal: U8, }\n\
+                 states { Open, Sealed, }\n\
+                 rule seal(): Open -> Sealed { bal: b, } where { requires b == 9; }\n\
+             }\n",
+        )
+        .expect("write main_b");
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"proj\"\nentry = \"main_a.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+
+        let canon_ws = fs::canonicalize(&ws).expect("canon ws");
+        let mut cache = SpecCache::default();
+
+        // (a) Editing a secondary imported `.kayo` file when `spec_path` is the entry `.kayo` file
+        // invalidates the cached CoreProgram!
+        let c1 = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("load entry_a v1");
+        let c1_hit = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("hit entry_a v1");
+        assert!(Arc::ptr_eq(&c1, &c1_hit), "unchanged entry + import must hit cache");
+
+        fs::write(&helper_path, "pub fn thresh() -> U8 { 8 }\n").expect("edit helper v2");
+        let c2 = cache
+            .get_or_load(&entry_a, Some(&canon_ws))
+            .expect("load entry_a v2 after helper edit");
+        assert!(
+            !Arc::ptr_eq(&c1, &c2),
+            "editing imported helper.kayo must invalidate SpecCache"
+        );
+        assert_ne!(c1.semantic_digest, c2.semantic_digest);
+
+        // (b) Editing `kayo.toml` (switching entry from main_a.kayo -> main_b.kayo) invalidates the cache!
+        let m1 = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("load manifest v1");
+        assert!(m1.machines.iter().any(|m| m.name == "Vault"));
+        let m1_hit = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("hit manifest v1");
+        assert!(Arc::ptr_eq(&m1, &m1_hit));
+
+        fs::write(
+            &manifest_path,
+            "[package]\nname = \"proj\"\nentry = \"main_b.kayo\"\n",
+        )
+        .expect("edit kayo.toml -> main_b");
+        let m2 = cache
+            .get_or_load(&proj, Some(&canon_ws))
+            .expect("load manifest v2");
+        assert!(
+            !Arc::ptr_eq(&m1, &m2),
+            "editing kayo.toml must invalidate SpecCache"
+        );
+        assert!(
+            m2.machines.iter().any(|m| m.name == "AltVault"),
+            "reloaded manifest must resolve main_b.kayo"
+        );
+
+        // (c) Unconfined `spec_path` (nonexistent or outside workspace root) fails with -32602
+        // BEFORE touching disk!
+        let outside_nonexistent = tmp.path().join("outside_missing.kayo");
+        let err_missing = cache
+            .get_or_load(&outside_nonexistent, Some(&canon_ws))
+            .expect_err("unconfined nonexistent path must fail");
+        assert_eq!(
+            err_missing.code, JSONRPC_INVALID_PARAMS,
+            "unconfined path must fail with -32602 before stat/read: {err_missing:?}"
+        );
+
+        let outside_existing = tmp.path().join("outside_real.kayo");
+        fs::write(&outside_existing, "fn x() -> Int { 1 }\n").expect("write outside");
+        let err_existing = cache
+            .get_or_load(&outside_existing, Some(&canon_ws))
+            .expect_err("unconfined existing path must fail");
+        assert_eq!(
+            err_existing.code, JSONRPC_INVALID_PARAMS,
+            "unconfined existing path must fail with -32602: {err_existing:?}"
         );
     }
 }

@@ -877,6 +877,16 @@ pub struct RunArgs {
     /// Run the one hook call of a repro file that `--record-tape` wrote.
     #[arg(long, num_args = 2, value_names = ["HOOK", "FILE"])]
     pub rerun_hook: Vec<String>,
+    /// Write a time-travel machine execution trace to `PATH` (`.ktrc` by default, or `.itf.json` when ending in `.itf.json`).
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = [
+            "module", "pattern", "search", "max_steps", "max_polls", "timeout", "coverage",
+            "wasm_hooks", "component", "hooks", "fuel"
+        ]
+    )]
+    pub trace_out: Option<PathBuf>,
 }
 
 impl RunArgs {
@@ -2194,9 +2204,276 @@ fn load_run_target(target: &Path) -> Result<(kayo_dsl::lang::core_ir::CoreProgra
     }
 }
 
+fn find_trace_expr_in_tests(
+    core: &kayo_dsl::lang::core_ir::CoreProgram,
+) -> Option<(String, kayo_dsl::lang::core_ir::Expr)> {
+    use kayo_dsl::lang::core_ir::{CoreTy, Expr, MachineRef, for_each_child};
+
+    fn is_closed(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..) => return false,
+            Expr::MachineInit { hook_binds, .. } if !hook_binds.is_empty() => return false,
+            Expr::MachineRun {
+                hook_binds,
+                handle_arms,
+                ..
+            } if !hook_binds.is_empty() || !handle_arms.is_empty() => return false,
+            _ => {}
+        }
+        let mut closed = true;
+        for_each_child(e, &mut |c| closed &= is_closed(c));
+        closed
+    }
+
+    fn collect(e: &Expr, ty: &CoreTy, out: &mut Vec<Expr>) {
+        if e.ty() == ty && is_closed(e) {
+            out.push(e.clone());
+        } else {
+            for_each_child(e, &mut |c| collect(c, ty, out));
+        }
+    }
+
+    for machine in &core.machines {
+        let trace_ty = CoreTy::Trace(MachineRef::plain(machine.name.clone()));
+        let mut found = Vec::new();
+        for t in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+            collect(&t.body, &trace_ty, &mut found);
+        }
+        if let Some(expr) = found.into_iter().next() {
+            return Some((machine.name.clone(), expr));
+        }
+    }
+    None
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "extracts machine trace from test expressions or evaluated Trace<M> values and emits .ktrc or .itf.json"
+)]
+fn write_dsl_run_trace_out(
+    core: &kayo_dsl::lang::core_ir::CoreProgram,
+    wasm_hooks: &WasmHooks,
+    out_path: &Path,
+) -> Result<(), CliError> {
+    use kayo_dsl::lang::core_eval::{
+        MachineTraceRecorder, NormativeLimits, PreparedProgram, StepTraceEntry, TraceAction,
+        TraceEnd,
+    };
+    use kayo_dsl::lang::core_ir::{CoreTy, Expr, MachineRef};
+    use kayo_dsl::lang::val::Val;
+    use kayo_hooks::tape::TapeMode;
+    use kayo_lang_verify::lang::itf_replay::{
+        ReplayAction, ReplayItfMeta, collect_def_digests, machine_exec_digest,
+    };
+    use kayo_lang_verify::lang::kayotrc::{
+        KayotrcReader, KayotrcWriteInput, export_ktrc_to_itf_json, write_kayotrc_bytes,
+    };
+
+    if core.machines.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "`--trace-out` requires a `.kayo` spec declaring at least one `machine`".to_owned(),
+        ));
+    }
+
+    let prepared = Box::new(PreparedProgram::new(core));
+    let taped_hooks: WasmHooks = wasm_hooks
+        .iter()
+        .map(|(k, rt)| {
+            let taped = rt.clone_with_hook_tape(kayo_hooks::SharedHookTape::new(
+                TapeMode::FullCassette,
+            ));
+            (k.clone(), Arc::new(taped))
+        })
+        .collect();
+
+    let mut write_input: Option<Box<KayotrcWriteInput>> = None;
+
+    if let Some((machine_name, expr)) = find_trace_expr_in_tests(core)
+        && let Some(machine) = core.resolve_machine(&machine_name)
+    {
+        let mut calls = Vec::new();
+        let mut cur = &expr;
+        while let Expr::MethodCall {
+            base, method, args, ..
+        } = cur
+        {
+            calls.push((method.as_str(), args.as_slice()));
+            cur = base;
+        }
+        let (is_run, fields) = match cur {
+            Expr::MachineInit { fields, .. } => (false, Some(fields)),
+            Expr::MachineRun { fields, .. } => (true, Some(fields)),
+            _ => (false, None),
+        };
+        if let Some(fields) = fields {
+            let trace_ty = CoreTy::Trace(MachineRef::plain(machine.name.clone()));
+            let init_expr = Expr::MachineInit {
+                generic_args: Vec::new(),
+                machine: machine.name.clone(),
+                fields: fields.clone(),
+                hook_binds: Vec::new(),
+                result_ty: trace_ty,
+            };
+            if let EvalOutcome::Finished(Val::List(steps)) =
+                prepared.eval_test_body(&init_expr, NormativeLimits::DEFAULT)
+                && let Some(Val::Step(step0)) = steps.first()
+            {
+                let init_tapes = step0.tapes.clone();
+                let mut actions: Vec<ReplayAction> = Vec::new();
+                if is_run {
+                    actions.push(ReplayAction::Resume);
+                }
+                let mut ok_actions = true;
+                for (method, raw_args) in calls.into_iter().rev() {
+                    if method == "resume" && raw_args.is_empty() {
+                        actions.push(ReplayAction::Resume);
+                        continue;
+                    }
+                    let known = machine
+                        .rules
+                        .iter()
+                        .any(|r| r.name == method && (r.has_input_parens || r.input.is_some()));
+                    if !known {
+                        ok_actions = false;
+                        break;
+                    }
+                    let mut vals = Vec::with_capacity(raw_args.len());
+                    for arg in raw_args {
+                        if let EvalOutcome::Finished(v) =
+                            prepared.eval_test_body(arg, NormativeLimits::DEFAULT)
+                        {
+                            vals.push(v);
+                        } else {
+                            ok_actions = false;
+                            break;
+                        }
+                    }
+                    if !ok_actions {
+                        break;
+                    }
+                    actions.push(ReplayAction::invoke(method, vals));
+                }
+                if ok_actions {
+                    let trace_actions: Vec<TraceAction<'_>> =
+                        actions.iter().map(ReplayAction::to_trace_action).collect();
+                    let recorded = MachineTraceRecorder::record(
+                        core,
+                        &machine.name,
+                        init_tapes.clone(),
+                        &trace_actions,
+                        &taped_hooks,
+                        NormativeLimits::DEFAULT,
+                    );
+                    let cassettes = ReplayItfMeta::extract_hook_cassettes(&taped_hooks);
+                    let meta = ReplayItfMeta::from_run(
+                        core,
+                        &machine.name,
+                        init_tapes,
+                        None,
+                        NormativeLimits::DEFAULT,
+                        actions,
+                        cassettes,
+                    )?
+                    .with_def_digests(collect_def_digests(core));
+                    write_input = Some(Box::new(KayotrcWriteInput::from_recorder_and_meta(
+                        &recorded, &meta,
+                    )));
+                }
+            }
+        }
+    }
+
+    if write_input.is_none() {
+        for test in core.tests.iter().filter(|t| t.hook_binds.is_empty()) {
+            if let EvalOutcome::Finished(Val::List(items)) =
+                prepared.eval_test_body(&test.body, NormativeLimits::DEFAULT)
+                && !items.is_empty()
+                && items.iter().all(|v| matches!(v, Val::Step(_)))
+                && let Val::Step(first) = &items[0]
+            {
+                let machine_name = first.machine.clone();
+                let init_tapes = first.tapes.clone();
+                let spec_digest = machine_exec_digest(core, &machine_name)
+                    .unwrap_or_else(|_| core.semantic_digest.clone());
+                let steps: Vec<StepTraceEntry> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, val)| {
+                        let events = match val {
+                            Val::Step(sv) => match &sv.event {
+                                Val::Some(ev) => vec![(**ev).clone()],
+                                _ => Vec::new(),
+                            },
+                            _ => Vec::new(),
+                        };
+                        StepTraceEntry {
+                            step_index: idx,
+                            rule_name: if idx == 0 {
+                                "kayo::init".to_owned()
+                            } else {
+                                "kayo::step".to_owned()
+                            },
+                            inputs: Vec::new(),
+                            emitted_events: events,
+                            state_after: val.clone(),
+                        }
+                    })
+                    .collect();
+                write_input = Some(Box::new(KayotrcWriteInput {
+                    machine: machine_name,
+                    spec_digest,
+                    schema: String::new(),
+                    source_digest: None,
+                    def_digests: collect_def_digests(core),
+                    spec_snapshot_digest: None,
+                    hook_tape_digests: BTreeMap::new(),
+                    inline_hook_cassettes: BTreeMap::new(),
+                    init_tapes,
+                    init_state: None,
+                    limits: NormativeLimits::DEFAULT,
+                    actions: Vec::new(),
+                    steps,
+                    step_incarnations: Vec::new(),
+                    incarnations: Vec::new(),
+                    end: TraceEnd::Ok,
+                    checkpoints: Vec::new(),
+                    extensions: None,
+                }));
+                break;
+            }
+        }
+    }
+
+    let Some(input) = write_input else {
+        return Err(CliError::InvalidArgument(
+            "`--trace-out` requires a `.kayo` spec with a machine test producing a `Trace<M>` (for example `test t { M::init({...}).rule(...) }` or `M::run({...})`)"
+                .to_owned(),
+        ));
+    };
+
+    let ktrc_bytes = write_kayotrc_bytes(&input)
+        .map_err(|e| CliError::InvalidArgument(format!("failed to encode trace: {e}")))?;
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    if out_path.to_string_lossy().ends_with(".itf.json") {
+        let mut reader = KayotrcReader::from_bytes(ktrc_bytes)
+            .map_err(|e| CliError::InvalidArgument(format!("failed to decode trace: {e}")))?;
+        let itf = export_ktrc_to_itf_json(&mut reader)
+            .map_err(|e| CliError::InvalidArgument(format!("failed to export ITF trace: {e}")))?;
+        let mut text = serde_json::to_string_pretty(&itf)?;
+        text.push('\n');
+        fs::write(out_path, text)?;
+    } else {
+        fs::write(out_path, ktrc_bytes)?;
+    }
+    Ok(())
+}
+
 fn run_dsl_run(
     target: &Path,
     legs_csv: &str,
+    trace_out: Option<&Path>,
     json_output: bool,
 ) -> Result<(bool, String), CliError> {
     let mut parsed_legs = Vec::new();
@@ -2208,6 +2485,9 @@ fn run_dsl_run(
     }
     let (core, wasm_hooks) = load_run_target(target)?;
     let results = compare_core_all_tests_with_hooks(&core, &parsed_legs, &wasm_hooks);
+    if let Some(out_path) = trace_out {
+        write_dsl_run_trace_out(&core, &wasm_hooks, out_path)?;
+    }
     let mut clean = !results.is_empty() && !parsed_legs.is_empty();
     for (_, outcomes) in &results {
         if outcomes.is_empty() {
@@ -2237,13 +2517,22 @@ fn run_dsl_run(
         }
     }
     if json_output {
-        let mut s = serde_json::to_string_pretty(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "schema": "kayo-run/1",
             "target": target,
             "hooks_loaded": wasm_hooks.keys().collect::<Vec<_>>(),
             "clean": clean,
             "tests": results,
-        }))?;
+        });
+        if let Some(out_path) = trace_out
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(
+                "trace_out".to_owned(),
+                serde_json::json!(out_path.display().to_string()),
+            );
+        }
+        let mut s = serde_json::to_string_pretty(&payload)?;
         s.push('\n');
         return Ok((clean, s));
     }
@@ -2255,6 +2544,9 @@ fn run_dsl_run(
         results.len(),
         wasm_hooks.len()
     );
+    if let Some(out_path) = trace_out {
+        let _ = writeln!(out, "  trace: {}", out_path.display());
+    }
     for (tname, outcomes) in &results {
         for (leg, outcome) in outcomes {
             let _ = writeln!(out, "  [{tname}] {:<9} -> {outcome:?}", leg.as_str());
@@ -3021,6 +3313,11 @@ fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliE
                 "`--legs` applies only to `.kayo` specs or `kayo.toml` projects".to_owned(),
             ));
         }
+        if args.trace_out.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--trace-out` applies only to `.kayo` specs or `kayo.toml` projects".to_owned(),
+            ));
+        }
         return run_symbolic(args, json_output);
     }
     let unsupported = args.kore_only_flags();
@@ -3036,7 +3333,7 @@ fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliE
         return run_hook_tapes(args, json_output);
     }
     let legs = args.legs.as_deref().unwrap_or("core-eval");
-    run_dsl_run(&args.bundle, legs, json_output)
+    run_dsl_run(&args.bundle, legs, args.trace_out.as_deref(), json_output)
 }
 
 /// Records, replays or reruns the hook calls of a project. A run is clean when every test finishes.
@@ -4784,6 +5081,81 @@ mod tests {
 
         let (clean, _) = run_command(&parse_run(&[]), false).expect("plain Kayo run succeeds");
         assert!(clean);
+    }
+
+    #[test]
+    fn kayo_run_trace_out_emits_replayable_ktrc_and_itf() {
+        use kayo_lang_verify::lang::itf_replay::replay_itf_trace;
+        use kayo_lang_verify::lang::kayotrc::{KayotrcReader, verify_ktrc_replay};
+        use kayo_lang_verify::lang::trace_engine::TraceEngine;
+
+        let dir = tempdir().expect("create tempdir");
+        let spec = dir.path().join("counter.kayo");
+        fs::write(
+            &spec,
+            "machine Counter {\n\
+                 tapes { x: U8, }\n\
+                 states { Idle, Busy, }\n\
+                 rule add(k: U8): Idle -> Busy { x: v => v + k, }\n\
+                 rule done: Busy -> Idle { x: v => v, }\n\
+             }\n\
+             test run_counter { Counter::init({ x: 1 }).add(4).resume() }\n",
+        )
+        .expect("write counter.kayo");
+
+        let ktrc_path = dir.path().join("out/counter.ktrc");
+        let itf_path = dir.path().join("out/counter.itf.json");
+
+        let cli_ktrc = Cli::try_parse_from([
+            "kayo",
+            "run",
+            spec.to_str().expect("spec"),
+            "--trace-out",
+            ktrc_path.to_str().expect("ktrc"),
+            "--json",
+        ])
+        .expect("parse kayo run --trace-out ktrc");
+        let Command::Run(run_ktrc) = cli_ktrc.command else {
+            panic!("expected Command::Run");
+        };
+        let (clean, rendered) = run_command(&run_ktrc, cli_ktrc.json).expect("run --trace-out ktrc");
+        assert!(clean, "{rendered}");
+        let v: serde_json::Value = serde_json::from_str(&rendered).expect("valid json");
+        assert_eq!(v["trace_out"], ktrc_path.display().to_string());
+
+        let mut engine = TraceEngine::open(&ktrc_path).expect("TraceEngine::open");
+        assert_eq!(engine.source_kind(), "ktrc");
+        assert_eq!(engine.recorded_machine().as_deref(), Some("Counter"));
+        assert_eq!(engine.total_steps(), 3);
+        let step2 = engine.read_step(2).expect("step 2");
+        assert_eq!(step2.rule, "done");
+        assert_eq!(step2.state_vars["x"], serde_json::json!({ "#bigint": "5" }));
+
+        let core = super::elaborate_project_or_path(&spec).expect("elaborate");
+        let mut reader = KayotrcReader::open(&ktrc_path).expect("open ktrc");
+        verify_ktrc_replay(&mut reader, &core, &super::BTreeMap::new(), None)
+            .expect("kayo run --trace-out .ktrc must replay cleanly");
+
+        let cli_itf = Cli::try_parse_from([
+            "kayo",
+            "run",
+            spec.to_str().expect("spec"),
+            "--trace-out",
+            itf_path.to_str().expect("itf"),
+            "--json",
+        ])
+        .expect("parse kayo run --trace-out itf");
+        let Command::Run(run_itf) = cli_itf.command else {
+            panic!("expected Command::Run");
+        };
+        let (clean_itf, _) = run_command(&run_itf, cli_itf.json).expect("run --trace-out itf");
+        assert!(clean_itf);
+        let parsed_itf: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&itf_path).expect("read itf"))
+                .expect("parse itf");
+        assert_eq!(parsed_itf["#meta"]["format"], "ITF");
+        assert_eq!(parsed_itf["states"].as_array().map(Vec::len), Some(3));
+        replay_itf_trace(&core, &parsed_itf, None).expect("kayo run --trace-out .itf.json must replay");
     }
 
     fn parse_tape_run(target: &Path, extra: &[&str]) -> Result<RunArgs, clap::Error> {

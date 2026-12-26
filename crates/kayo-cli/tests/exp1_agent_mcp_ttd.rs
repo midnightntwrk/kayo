@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 //! Experiment 1 end-to-end validation: real MCP JSON-RPC 2.0 agent debugging loops over
-//! `kayo mcp --stdio` diagnosing and verifying fixes for BOTH real storage crash counterexamples
-//! (`BuggyWalDepth2` and `UnsyncedReadLeak`) from `semantics/kayo-storage/spec/wal_examples.kayo`
-//! in `<= 4` turns and `< 4,000` response tokens.
+//! `kayo serve mcp --stdio` diagnosing and verifying fixes for BOTH real storage crash
+//! counterexamples (`BuggyWalDepth2` and `UnsyncedReadLeak`) from
+//! `semantics/kayo-storage/spec/wal_examples.kayo` on native `.ktrc` crash traces in `<= 4` turns
+//! and `< 4,000` response tokens, plus backwards-interop verification on `.itf.json`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -14,8 +15,9 @@ use kayo_dsl::lang::core_eval::{
     check_crash_refinement,
 };
 use kayo_dsl::lang::elaborate_project_or_path;
-use kayo_lang_verify::lang::itf_export::{
-    CrashIncarnationInput, CrashItfMeta, export_crash_trace_to_itf_json,
+use kayo_lang_verify::lang::itf_export::CrashIncarnationInput;
+use kayo_lang_verify::lang::kayotrc::{
+    KayotrcReader, KayotrcWriteInput, WireCrashMeta, export_ktrc_to_itf_json, write_kayotrc_file,
 };
 use kayo_process::{ProcessSpec, StderrMode, StreamingChild};
 use serde_json::{Value, json};
@@ -171,7 +173,7 @@ fn estimate_word_tokens(text: &str) -> usize {
         .count()
 }
 
-fn generate_crash_trace_itf(
+fn generate_crash_trace_ktrc(
     ws: &Path,
     wal_path: &Path,
     refinement: &str,
@@ -209,23 +211,23 @@ fn generate_crash_trace_itf(
             trace,
         })
         .collect();
-    let itf = export_crash_trace_to_itf_json(
+    let crash_meta = WireCrashMeta {
+        entry: "wal_examples.kayo".to_owned(),
+        spec_world1_digest: core.semantic_digest.clone(),
+        refinement: failure.refinement.clone(),
+        depth: failure.depth as u64,
+        diagnosis: crash_diagnosis_label(&failure.diagnosis).to_owned(),
+        observed_mismatch: failure.observed_mismatch.clone(),
+    };
+    let write_input = KayotrcWriteInput::from_crash_incarnations(
+        &report.impl_machine,
         &incarnations,
-        &CrashItfMeta {
-            entry: "wal_examples.kayo",
-            spec_world1_digest: &core.semantic_digest,
-            refinement: &failure.refinement,
-            depth: failure.depth,
-            diagnosis: crash_diagnosis_label(&failure.diagnosis),
-            observed_mismatch: &failure.observed_mismatch,
-        },
-    );
-    let out_path = ws.join(out_name);
-    fs::write(
-        &out_path,
-        serde_json::to_string_pretty(&itf).expect("serialize crash itf"),
+        crash_meta,
+        None,
     )
-    .expect("write crash itf");
+    .expect("build crash ktrc input");
+    let out_path = ws.join(out_name);
+    write_kayotrc_file(&out_path, &write_input).expect("write crash ktrc");
     out_path
 }
 
@@ -267,7 +269,8 @@ fn setup_wal_workspace(
     let wal_path = ws.join("wal_examples.kayo");
     fs::copy(spec_src_dir.join("wal_examples.kayo"), &wal_path).expect("copy wal_examples");
 
-    let trace_path = generate_crash_trace_itf(&ws, &wal_path, refinement, max_depth, trace_filename);
+    let trace_path =
+        generate_crash_trace_ktrc(&ws, &wal_path, refinement, max_depth, trace_filename);
     let orig_wal = fs::read_to_string(&wal_path).expect("read wal_examples.kayo");
     assert!(
         orig_wal.contains(patch_old),
@@ -327,7 +330,7 @@ fn exp1_buggy_wal_depth2_diagnosed_and_verified_via_mcp_in_four_turns() {
     let (_tmp, ws, wal_path, patched_wal_path, trace_path) = setup_wal_workspace(
         "BuggyWalDepth2RefinesKv",
         2,
-        "buggy_wal_depth2.itf.json",
+        "buggy_wal_depth2.ktrc",
         target_rule,
         patched_rule,
         "wal_examples_patched.kayo",
@@ -347,6 +350,7 @@ fn exp1_buggy_wal_depth2_diagnosed_and_verified_via_mcp_in_four_turns() {
             "mode": "overview",
         }),
     );
+    assert_eq!(summary["source_kind"], json!("ktrc"), "{summary}");
     assert_eq!(
         summary["crash_meta"]["refinement"],
         json!("BuggyWalDepth2RefinesKv")
@@ -481,7 +485,7 @@ fn exp1_unsynced_read_leak_diagnosed_and_verified_via_mcp_in_four_turns() {
     let (_tmp, ws, wal_path, patched_wal_path, trace_path) = setup_wal_workspace(
         "UnsyncedReadLeakRefinesKv",
         1,
-        "unsynced_read_leak.itf.json",
+        "unsynced_read_leak.ktrc",
         target_machine,
         patched_machine,
         "wal_examples_patched_leak.kayo",
@@ -501,6 +505,7 @@ fn exp1_unsynced_read_leak_diagnosed_and_verified_via_mcp_in_four_turns() {
             "mode": "overview",
         }),
     );
+    assert_eq!(summary["source_kind"], json!("ktrc"), "{summary}");
     assert_eq!(
         summary["crash_meta"]["refinement"],
         json!("UnsyncedReadLeakRefinesKv")
@@ -583,4 +588,43 @@ fn exp1_unsynced_read_leak_diagnosed_and_verified_via_mcp_in_four_turns() {
     );
 
     assert_exp1_budget("UnsyncedReadLeak", agent);
+
+    // Backwards-interop assertion: exporting the native `.ktrc` crash trace to ADR-015 `.itf.json`
+    // must produce identical MCP summary/watch results over `.itf.json`.
+    let mut reader = KayotrcReader::open(&trace_path).expect("open ktrc for itf export");
+    let itf_doc = export_ktrc_to_itf_json(&mut reader).expect("export ktrc to itf");
+    let itf_path = ws.join("unsynced_read_leak.itf.json");
+    fs::write(
+        &itf_path,
+        serde_json::to_string_pretty(&itf_doc).expect("serialize itf"),
+    )
+    .expect("write itf");
+    let itf_s = itf_path.to_str().expect("itf path");
+
+    let mut itf_agent = McpAgentClient::spawn(&ws);
+    let itf_summary = itf_agent.call_tool(
+        "kayo_trace_summary",
+        &json!({
+            "trace_path": itf_s,
+            "mode": "overview",
+        }),
+    );
+    assert_eq!(itf_summary["source_kind"], json!("itf"), "{itf_summary}");
+    assert_eq!(
+        itf_summary["crash_meta"]["refinement"],
+        json!("UnsyncedReadLeakRefinesKv")
+    );
+    let itf_watch = itf_agent.call_tool(
+        "kayo_trace_watch",
+        &json!({
+            "trace_path": itf_s,
+            "dim_path": "disk",
+            "from_step": crash1_start.saturating_sub(1),
+            "direction": "backward",
+        }),
+    );
+    assert_eq!(itf_watch["found"], json!(true), "{itf_watch}");
+    assert_eq!(itf_watch["match_step"], json!(put_step), "{itf_watch}");
+    assert_eq!(itf_watch["rule"], json!("put"), "{itf_watch}");
+    itf_agent.close();
 }
