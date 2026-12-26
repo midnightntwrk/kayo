@@ -83,7 +83,6 @@ pub(super) struct ExternalModule {
     pub name: String,
     /// The module has `Decls`, `Cmp` and `Canon` parts.
     pub types: bool,
-    pub equations: bool,
 }
 
 /// The generated library of an imported package.
@@ -112,6 +111,7 @@ pub(super) struct External {
 pub struct LeanLayout {
     root: SpecRoot,
     externals: BTreeMap<String, External>,
+    requests: BTreeMap<String, BTreeMap<String, Vec<names::Equation>>>,
 }
 
 fn dependency_packages(core: &CoreProgram) -> BTreeSet<&str> {
@@ -146,6 +146,7 @@ impl LeanLayout {
         Self {
             root,
             externals: BTreeMap::new(),
+            requests: BTreeMap::new(),
         }
     }
 
@@ -157,6 +158,12 @@ impl LeanLayout {
     /// copies of a package that this layout does not import from the same place.
     pub fn for_package(core: &CoreProgram, root: SpecRoot, dir: &Path) -> Result<Self, LangError> {
         let mut layout = Self::inline(root);
+        let requests = dir.join("equations.toml");
+        if requests.try_exists().map_err(|e| backend_error(&e))? {
+            let src = fs::read_to_string(&requests).map_err(|e| backend_error(&e))?;
+            layout.requests = toml::from_str(&src)
+                .map_err(|e| backend_error(&format!("{}: {e}", requests.display())))?;
+        }
         let used = dependency_packages(core);
         if used.is_empty() {
             return Ok(layout);
@@ -196,6 +203,35 @@ impl LeanLayout {
             }
         }
         Ok(layout)
+    }
+
+    pub(super) fn selected_equations(
+        &self,
+        core: &CoreProgram,
+        fuel: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, BTreeSet<names::Equation>>, LangError> {
+        let mut selected = BTreeMap::new();
+        if self.requests.is_empty() {
+            return Ok(selected);
+        }
+        let locals = names::package_names(core, QualKey::ROOT_PKG);
+        for (module, functions) in &self.requests {
+            for (name, kinds) in functions {
+                let key = (module.clone(), Ns::Value, name.clone());
+                let canonical = locals
+                    .get(&key)
+                    .filter(|n| fuel.contains_key(*n))
+                    .ok_or_else(|| {
+                        backend_error(&format!(
+                            "equations.toml: no fuel dispatcher for {module}::{name}"
+                        ))
+                    })?;
+                for kind in kinds {
+                    kind.include(selected.entry(canonical.clone()).or_default());
+                }
+            }
+        }
+        Ok(selected)
     }
 
     pub(super) const fn root(&self) -> &SpecRoot {
@@ -431,6 +467,46 @@ mod tests {
             }
             out
         }
+    }
+
+    #[test]
+    fn selected_equations_are_inline_closed_and_checked_for_freshness() {
+        let ws = Workspace::new(false);
+        ws.write(
+            "lib/main.kayo",
+            "pub partial fn count(n: Int) -> Int { if n <= 0 { 0 } else { count(n - 1) } }\n",
+        );
+        let dir = ws.0.path().join("lib/lean");
+        let path = dir.join("LibSpec/Main.lean");
+        let check =
+            || LeanBackend::check_library(&ws.core("lib"), SpecRoot::new("LibSpec").unwrap(), &dir);
+        ws.emit("lib", "LibSpec").unwrap();
+        check().unwrap();
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(!original.contains("theorem count_"));
+        ws.write(
+            "lib/lean/equations.toml",
+            "[main]\ncount = [\"request_run\"]\n",
+        );
+        check().expect_err("stale inventory");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        ws.emit("lib", "LibSpec").unwrap();
+        check().unwrap();
+        let body = fs::read_to_string(path).unwrap();
+        for suffix in [
+            "raw_succ",
+            "succ",
+            "dispatch",
+            "request_eval",
+            "request_run",
+        ] {
+            assert_eq!(body.matches(&format!("theorem count_{suffix} ")).count(), 1);
+        }
+        assert!(!body.contains("count_return_tag"));
+        assert!(!body.contains("count_zero"));
+        assert!(!dir.join("LibSpec/MainEqns.lean").exists());
+        ws.write("lib/lean/equations.toml", "[wrong]\ncount = [\"succ\"]\n");
+        ws.emit("lib", "LibSpec").expect_err("wrong owner");
     }
 
     #[test]

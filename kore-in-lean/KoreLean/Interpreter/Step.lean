@@ -1064,13 +1064,23 @@ def commonFinal (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Op
       ctx.converges rules noLoop goal 3 p
   else none
 
+/-- With a common domain and rank, an inhabited sibling settles blocking
+    for the group. Keep partial images as patterns, including empty ones. -/
+def peerCover (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
+  (selected ctx.readings Point.blocking).isNone && ctx.inhabited p &&
+    rules.any (fun j => ctx.inhabited j.row.rhs) && rules.all fun i =>
+      some i.rank == rules.head?.map (·.rank) && i.row.lhs == p && i.row.blocker == i.row.rhs &&
+      i.row.rhs.closed && ctx.atMostOne i.row.rhs && Schemas.determines i.rule
+
 /-- Bound the optional invariant check on large symbolic residuals.
     If no invariant is recognized, retain the ordinary sweep or require
     a common outcome for all unresolved priority choices. -/
 def expandCovered (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) :
     Except End Expansion :=
   if p.fits 256 && rules.length * rules.length ≤ 256 && ctx.trapped s rules p then .ok ⟨[], []⟩
-  else if Schedule.comparable ctx.readings rules then ctx.expandOrdinary s rules p
+  else if Schedule.comparable ctx.readings rules then
+    if ctx.peerCover rules p then .ok ⟨[], rules.map (·.row.rhs)⟩
+    else ctx.expandOrdinary s rules p
   else match ctx.commonFinal s rules p with
     | some q => .ok ⟨[q], []⟩
     | none => .error (.unsupported "unsupported:prio-pair")

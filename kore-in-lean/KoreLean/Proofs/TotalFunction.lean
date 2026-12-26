@@ -82,7 +82,7 @@ theorem recognized (host : Builtin.Host) :
     rfl
   have none : (Exec.Context.make (request full) host).info.functions = .ofList [] := by
     simp [Exec.Context.make, Exec.facts, Exec.factBodies_eq, noAxioms]
-  simp only [Exec.Context.functional, Exec.Context.paired, Exec.Context.marked, Exec.Context.uniqueOutput, found, none, Std.HashSet.contains_ofList]
+  simp only [Exec.Context.functional, Exec.Context.otherFunctional, Exec.Context.paired, Exec.Context.marked, Exec.Context.uniqueOutput, found, none, Std.HashSet.contains_ofList]
   cases full <;> rfl
 
 def model : Model where

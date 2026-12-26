@@ -603,3 +603,41 @@ fn strict_certification_rejects_missing_effect_composition() {
         log(&out)
     );
 }
+
+#[test]
+fn stationary_source_bound_p2() {
+    let core = elaborate_spec(
+        "machine Tiny { tapes { x: U64, } rule stop { x: 1 => 0, } }
+         test tiny { Tiny::run({ x: 1 }) }",
+    )
+    .expect("literal transition");
+    let p = Project::new("stationary-closed");
+    let bundle = certify(&core, "Tiny", None).expect("generate");
+    assert_eq!(bundle.grade, certify::EvidenceGrade::ExecutableAgreement);
+    assert!(bundle.stationary);
+    assert_eq!(bundle.steps, 1);
+    bundle.write(&p.0).expect("write");
+    success(
+        &kayo_process::run(&ProcessSpec::new("lake").current_dir(&p.0).arg("build"))
+            .expect("build closed case"),
+    );
+    let report = success(&p.audit());
+    assert!(
+        report.contains("ClosedKernelP2 for stationary/trace.kore"),
+        "{report}"
+    );
+    let axioms =
+        success(&p.lean("import Bridge.TinyCertificates\n#print axioms Bridge.Tiny.p2_closed"));
+    assert!(axioms.contains("Bridge.Tiny.p2_closed"), "{axioms}");
+    for file in ["stationary/trace.kore", "start.kore"] {
+        let original = p.read(file);
+        fs::write(p.0.join(file), format!("{original} ")).expect("alter source");
+        let audit = p.audit();
+        assert!(
+            !audit.success() && log(&audit).contains("stationary certificate source mismatch"),
+            "{}",
+            log(&audit)
+        );
+        fs::write(p.0.join(file), original).expect("restore source");
+    }
+}

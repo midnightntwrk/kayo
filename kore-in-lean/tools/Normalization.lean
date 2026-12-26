@@ -162,7 +162,29 @@ endmodule"#
   probe "empty winner skipped" empty "a{}()" ["rule-blocks-with-undefined-result=undefined-rhs-does-not-block"]
     fun e => e == .finals [.app ⟨"b",[]⟩ []]
 
+private def equationSelectionChecks : IO Unit := do
+  let s := KSort.app "S" []
+  let a := Pat.app ⟨"a",[]⟩ []
+  let b := Pat.app ⟨"b",[]⟩ []
+  let bot := Pat.bot s
+  let select := fun (rows : List (Int × Option Pat)) =>
+    Exec.Equation.uniqueMatch id (fun row => some row.1) rows Prod.snd
+  unless select [(1,some a),(1,some b),(1,some bot)] == .Unique bot &&
+      select [(1,some bot),(1,some a)] == .Unique bot &&
+      select [(1,some a),(2,some bot)] == .Unique a &&
+      select [(1,none),(2,some bot)] == .Unique bot &&
+      select [(1,some a),(1,none),(1,some b),(2,some bot)] == .Conflict do
+    throw (IO.userError "wrong winning rank or bottom selection")
+  for id in ["c9404-thin-literal-equation-members","c9405-thin-literal-equation-members-swapped"] do
+    let (text,_,start) ← readControl id
+    let row := (text.splitOn "\n").find? (·.contains "10.0e-1")
+    let some line := row | throw (IO.userError id)
+    let duplicate := text.replace line (line ++ "\n" ++ line)
+    check id duplicate "MAIN" start [] fun e =>
+      e matches .finals [.app ⟨"Lblk",_⟩ [.dv _ "1.0p1x8"]]
+
 def normalizationChecks : IO Unit := do
+  equationSelectionChecks
   let (text,root,start) ← readControl "c794-resid-dropped-by-ite"
   check "partial dropped operand" text root start [] fun e =>
     e matches .finals [.bin .conj _ (.app _ [.app ⟨"Lbla",_⟩ []])

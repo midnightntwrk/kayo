@@ -5,7 +5,6 @@ import KoreLean.Builtins.Collections.Spine
 import KoreLean.Builtins.Float
 import KoreLean.Builtins.MInt.Tokens
 import KoreLean.Builtins.Text.TokenSort
-import KoreLean.Interpreter.Certificate
 import KoreLean.Interpreter.Meter
 import KoreLean.Interpreter.SizeTree
 import KoreLean.Interpreter.Witness
@@ -1337,7 +1336,7 @@ private def expanding (ctx : Context) (check : Pat → Pat) (cap : Nat)
     (h : Head) (args : List Pat) (es : List Equation) (rhs : Pat) : Bool :=
   ctx.growingCall h args rhs fun ps =>
     ctx.sig.rules.isEmpty && Equation.rewritten ctx.sig h &&
-      match Equation.uniqueMatch id Equation.rank es (ctx.applyEquation? check cap h ps) with
+      match Equation.uniqueMatch ctx.respell Equation.rank es (ctx.applyEquation? check cap h ps) with
       | .Unique next => ctx.growingCall h ps next (fun _ => true)
       | .Conflict | .NoMatch => false
 
@@ -1354,11 +1353,11 @@ def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
         let rewritten := Equation.rewritten ctx.sig h
         let found :=
           if rewritten then
-            Equation.uniqueMatch id Equation.rank eqns (ctx.applyEquation? check cap h args)
+            Equation.uniqueMatch ctx.respell Equation.rank eqns (ctx.applyEquation? check cap h args)
           else Equation.heldChoice ctx.sig (eqns.filterMap fun e =>
             (ctx.applyEquation? check cap h args e).map (Equation.heldKey ctx.sig e, ·))
         match found with
-        | .Unique rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
+        | .Unique rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.respell (ctx.retain raw rhs)
         | .Conflict => raw
         | .NoMatch =>
           if rewritten && Equation.callable ctx.sig h then
@@ -2092,27 +2091,6 @@ def normalizePass (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pa
     let p := ctx.ownDefined (ctx.definedValue (ctx.emptyCall (ctx.constantImage p)))
     ctx.definedArgument (ctx.meetArgument p)
 
-/-- Interpret a `NormTag` witness tag locally inside one `Pat.bottomUp` pass with
-    node `cap` and guard checker `check`. -/
-def normalizePassTagged (ctx : Context) (check : Pat → Pat) (cap : Nat)
-    (tag : NormTag) : Pat → Pat :=
-  match tag with
-  | .values =>
-    Pat.bottomUp fun p =>
-      let p := ctx.boundedConstant (ctx.excludedValue (ctx.closedMember (ctx.hookValue p)))
-      ctx.twinEquality (ctx.fixedCall (ctx.sortValue p))
-  | .simplifyRoot =>
-    Pat.bottomUp fun p =>
-      ctx.projectGuard (ctx.fuse (ctx.simplifyRoot (ctx.emptyAll (ctx.logicRoot p))))
-  | .equationRoot =>
-    Pat.bottomUp fun p =>
-      ctx.equationRoot check cap (ctx.narrowScope (ctx.openWitness cap p))
-  | .definedAndMeet =>
-    Pat.bottomUp fun p =>
-      ctx.definedArgument (ctx.meetArgument p)
-  | .fullPass =>
-    ctx.normalizePass check cap
-
 /-- Premises can themselves call functions. Recursive descent is on a
     separate depth. At depth zero only builtin and logical rules fire. -/
 def checkGuard (ctx : Context) (limits : Limits) (cap : Nat) : Nat → Pat → Pat
@@ -2377,9 +2355,9 @@ def groundRoot (ctx : Context) (known : GroundFrame) (recur : GroundFrame → Pa
     if out != raw then out else
       match ctx.info.equations[h.name]? with
       | some eqns =>
-        match Equation.uniqueMatch Prod.snd Equation.rank eqns
+        match Equation.uniqueMatch (ctx.respell ∘ Prod.snd) Equation.rank eqns
             (ctx.groundCall known recur cap h args) with
-        | .Unique (done,rhs) => recur done rhs
+        | .Unique (done,rhs) => recur done (ctx.respell rhs)
         | _ => raw
       | none => raw
   | raw@(.cmp .mem a s p q) =>
@@ -2535,9 +2513,9 @@ def groundRootM (ctx : Context) (known : GroundFrame) (recur : GroundRecur) (cap
     match ctx.info.equations[h.name]? with
     | none => return raw
     | some eqns =>
-      match ← uniqueMatchM Prod.snd Equation.rank eqns
+      match ← uniqueMatchM (ctx.respell ∘ Prod.snd) Equation.rank eqns
           (ctx.groundCallM known recur cap h args) with
-      | .Unique (done, rhs) => recur done rhs
+      | .Unique (done, rhs) => recur done (ctx.respell rhs)
       | .NoMatch => return raw
       | .Conflict => throw .conflict
   | p => emitGround (ctx.groundRoot known (fun _ => id) cap p)

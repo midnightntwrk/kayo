@@ -117,21 +117,20 @@ pub(super) fn signature(
     restricted(core, m, sets, own, |t| t.rules[idx].types.clone())
 }
 
-/// The `abi` that `m`, whose arguments have the state sets `sets`, implements.
-pub(super) fn abi_type(
+/// The ABIs that `m`, whose arguments have the state sets `sets`, implements.
+pub(super) fn abi_types(
     core: &CoreProgram,
     m: &CoreMachine,
     sets: &AdmittedStates,
-) -> Result<Option<TypeExpr>, LeanUnsupported> {
+) -> Result<Vec<TypeExpr>, LeanUnsupported> {
     let own: Vec<&TypeExpr> = m.abi_ifaces(core).collect();
-    let types = restricted(core, m, sets, own, |t| {
+    restricted(core, m, sets, own, |t| {
         t.ifaces
             .iter()
             .filter(|ty| core.is_abi_iface(ty))
             .cloned()
             .collect()
-    })?;
-    Ok(types.into_iter().next())
+    })
 }
 
 impl<'a> Wf<'a> {

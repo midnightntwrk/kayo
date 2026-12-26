@@ -13,17 +13,24 @@ lake build
 Targets:
 - `KoreLean` (`KoreLean.Logic` for interpreter-independent model theory and `KoreLean.Bridge`; `KoreLean` for full library and soundness proofs)
 - `kore-lean`: CLI evaluator (`kore-lean DEFINITION MODULE START [--budget=N|ground] [--eval-mode=auto|cbv|step] [--verify] [--fixed-defaults] [parameter=reading ...]`)
-- `kore-lean-model`: P3 model existence checker
-- `kore-lean-corpus`: streaming batch differential evaluator using `KoreLean.Parser` and `KoreLean.Agreement.agrees`
+- `kore-lean model DEFINITION MODULE START` checks P3 under the source-preserving standard, including restored source assertions.
+- `kore-lean model DEFINITION MODULE START --deployed` checks P3 under `Structural.deployed` on the interpreted request from `Parser.RuleAliases.read`.
+  Positive decisions cover the Boolean, Integer and guarded Mixed profiles.
+  A disconnected conditional can yield a proved negative, and unsupported cases return unknown (exit 3).
+  `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
+- `kore-lean corpus` streams replayed answers and both comparison results.
 
 ## Stage-1 Freeze Differential Scorecard
 
 ```sh
-python3 tools/scorecard.py --suite flow --budget 200 --timeout 2.0
+python3 tools/scorecard.py --suite flow --mode default --contract normalized --workers 5 --budget 200 --timeout 10 --json-out .lake/default-flow.json
 python3 tools/scorecard.py --suite legacy --budget 200 --timeout 2.0
 ```
 
-`scorecard.py` reads TOML metadata only; all KORE parsing, evaluation, certificate replay, and `End.Agrees` comparison run inside `kore-lean-corpus` (respecting `C-04`).
+Lean parses KORE, evaluates and replays the request, and computes both structural agreement (`Agreement.agrees`) and request-relative agreement (`Comparison.agrees`).
+The scorecard reports both contracts and gates unwaived failures on `--contract` (default `raw`).
+The JSON records both statuses, the expected and actual kinds and open-point sets, the input and executable hashes, and the readings supplied for each case.
+Normalization rejection is a separate failure.
 
 ## Execution and replay
 

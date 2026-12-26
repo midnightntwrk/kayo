@@ -1,6 +1,6 @@
 //! Certify concrete traces against the emitted `definition.kore` / `trace.kore`
-//! via `kore-lean --verify --eval-mode=cbv`, `KoreLean.CLI.evaluate_sound`,
-//! `kayo-symbolic`, `CoreEval`, and Lean kernel replay.
+//! via executable replay. The full symbolic driver has a conditional P2 theorem.
+//! A separate fixed-input lowering supports a closed stationary theorem.
 
 use super::{
     CoreMachine, CoreProgram, LangError, LeanBackend, LeanEmitCtx, LeanMonad, TOOLCHAIN, TypeCtx,
@@ -39,20 +39,36 @@ fn error(e: impl Into<String>) -> LangError {
     }
 }
 
-/// Scope of the generated certification evidence.
+/// Emission only establishes executable agreement. Higher grades require Lean.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceGrade {
+    /// Symbolic and KORE results agree. CoreEval supplied the same number of rows.
+    ExecutableAgreement,
+    /// The generated trace and encoding theorems compiled.
+    CompiledTrace,
+    /// Bridge isolation, emission and trace dependencies passed audit.
+    AuditedTrace,
+    /// A source-bound P2 theorem passed the kernel and dependency checks.
+    ClosedKernelP2,
+}
+
+/// Scope of the generated certification evidence, independent of its grade.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CertificateEvidence {
-    /// Concrete trace verified against the emitted `definition.kore` / `trace.kore`
-    /// via `kore-lean --verify --eval-mode=cbv` and `KoreLean.CLI.evaluate_sound`.
+    /// Executable replay of the generated symbolic driver.
     KoreLeanVerified,
     /// Verified trace plus conditional compositional effect-handler simulations.
     EffectComposition,
 }
 
 /// A complete Lake project, including the emitted `definition.kore`, `trace.kore`,
-/// `start.kore`, Lean spec proofs, and `CLI.evaluate_sound` P2 certificate.
+/// `start.kore` and Lean proof sources.
 pub struct Certification {
-    /// Strength and scope of the generated certificate.
+    /// Grade attained before writing the Lake project.
+    pub grade: EvidenceGrade,
+    /// Whether the package includes a closed theorem candidate for stationary/trace.kore.
+    pub stationary: bool,
+    /// Scope of the generated certificate.
     pub evidence: CertificateEvidence,
     /// Number of certified transitions, including handled inputs.
     pub steps: usize,
@@ -782,11 +798,235 @@ impl Evidence {
     }
 }
 
-fn certificates(name: &str, evidence: &Evidence) -> String {
+/// Specialize one autonomous literal transition directly from Core IR.
+/// This lowering takes no evaluation result as input.
+fn stationary_driver(m: &CoreMachine, test: &TestDecl) -> Option<String> {
+    let [tape] = m.tapes.as_slice() else {
+        return None;
+    };
+    let [rule] = m.rules.as_slice() else {
+        return None;
+    };
+    let [diff] = rule.diffs.as_slice() else {
+        return None;
+    };
+    let Expr::MachineRun {
+        fields,
+        handle_arms,
+        hook_binds,
+        ..
+    } = &test.body
+    else {
+        return None;
+    };
+    let [(field, Expr::Int(initial, _))] = fields.as_slice() else {
+        return None;
+    };
+    let crate::lang::core_ir::Pat::Int(from) = &diff.pat else {
+        return None;
+    };
+    let Some(Expr::Int(to, _)) = &diff.after else {
+        return None;
+    };
+    let name = &m.name;
+    if !matches!(tape.ty, TypeExpr::U64)
+        || field != &tape.name
+        || diff.tape != tape.name
+        || !m.states.is_empty()
+        || m.emits.is_some()
+        || !rule.is_autonomous()
+        || !rule.where_clauses.is_empty()
+        || !handle_arms.is_empty()
+        || !hook_binds.is_empty()
+        || !test.hook_binds.is_empty()
+        || from == to
+        || !name.is_ascii()
+        || !field.is_ascii()
+    {
+        return None;
+    }
+    let row = |value: i128| {
+        format!(
+            r#"LblVStep{{}}(\dv{{SortString{{}}}}("{name}"),LblFCons{{}}(\dv{{SortString{{}}}}("{field}"),LblVInt{{}}(\dv{{SortInt{{}}}}("3"),\dv{{SortInt{{}}}}("{value}")),LblFNil{{}}()),LblVUnit{{}}(),LblVNone{{}}())"#
+        )
+    };
+    let first = row(*initial);
+    let suffix = if initial == from {
+        format!("LblLCons{{}}({},LblLNil{{}}())", row(*to))
+    } else {
+        "LblLNil{}()".to_owned()
+    };
+    Some(format!(
+        r#"[] module KAYO-SPEC
+sort SortVal{{}} []
+sort SortString{{}} []
+sort SortInt{{}} []
+symbol LblVList{{}}(SortVal{{}}) : SortVal{{}} []
+symbol LblLCons{{}}(SortVal{{}},SortVal{{}}) : SortVal{{}} []
+symbol LblLNil{{}}() : SortVal{{}} []
+symbol LblVStep{{}}(SortString{{}},SortVal{{}},SortVal{{}},SortVal{{}}) : SortVal{{}} []
+symbol LblVUnit{{}}() : SortVal{{}} []
+symbol LblVNone{{}}() : SortVal{{}} []
+symbol LblFCons{{}}(SortString{{}},SortVal{{}},SortVal{{}}) : SortVal{{}} []
+symbol LblFNil{{}}() : SortVal{{}} []
+symbol LblVInt{{}}(SortInt{{}},SortInt{{}}) : SortVal{{}} []
+alias LblInitial{{}}() : SortVal{{}} where LblInitial{{}}() := {first} []
+alias LblTestMain{{}}() : SortVal{{}} where LblTestMain{{}}() := LblVList{{}}(LblLCons{{}}(LblInitial{{}}(),{suffix})) []
+endmodule []
+"#
+    ))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "Lean source acceptance and stationary proof template"
+)]
+fn stationary_certificate(source: &str, result: &Pattern) -> Result<String, LangError> {
+    let [list] = app(result, "LblVList")? else {
+        return Err(error("expected trace list"));
+    };
+    let [head, tail] = app(list, "LblLCons")? else {
+        return Err(error("empty trace"));
+    };
+    let first = ground(head)?;
+    let suffix = ground(tail)?;
+    let spelling = lean_str_lit(source);
+    Ok(format!(
+        r#"
+open KoreLean.Parser KoreLean.Proofs.SourceProof
+namespace Stationary
+set_option maxRecDepth 32768
+
+def v := KSort.app "SortVal" []
+def i := KSort.app "SortInt" []
+def s := KSort.app "SortString" []
+def entry := ctor "LblTestMain" []
+def firstRow : Pat := {first}
+def suffixRows : Pat := {suffix}
+def mainRhs := valList (listCons (ctor "LblInitial" []) suffixRows)
+def ss : List Sentence := [
+  .sortDecl ⟨"SortVal", [], false, []⟩,
+  .sortDecl ⟨"SortString", [], false, []⟩,
+  .sortDecl ⟨"SortInt", [], false, []⟩,
+  .symbol ⟨"LblVList", [], [v], v, false, []⟩,
+  .symbol ⟨"LblLCons", [], [v, v], v, false, []⟩,
+  .symbol ⟨"LblLNil", [], [], v, false, []⟩,
+  .symbol ⟨"LblVStep", [], [s, v, v, v], v, false, []⟩,
+  .symbol ⟨"LblVUnit", [], [], v, false, []⟩,
+  .symbol ⟨"LblVNone", [], [], v, false, []⟩,
+  .symbol ⟨"LblFCons", [], [s, v, v], v, false, []⟩,
+  .symbol ⟨"LblFNil", [], [], v, false, []⟩,
+  .symbol ⟨"LblVInt", [], [i, i], v, false, []⟩,
+  .aliasDecl ⟨"LblInitial", [], [], v, false, []⟩ (ctor "LblInitial" []) firstRow,
+  .aliasDecl ⟨"LblTestMain", [], [], v, false, []⟩ entry mainRhs]
+def req : Request := ⟨⟨[], [⟨"KAYO-SPEC",ss,[]⟩]⟩,"KAYO-SPEC",entry,strictReadings,[],.auto⟩
+def body := include_str "../stationary/trace.kore"
+def initial := include_str "../start.kore"
+theorem readEntry : Surface.startViews initial = .ok ⟨entry, .ok entry⟩ := by
+  kore_views initial using "LblTestMain{{}}()\n"
+theorem readBody : Surface.definitionViews body = .ok ⟨req.definition, .ok req.definition⟩ := by
+  kore_views body using {spelling}
+
+theorem scopeEq : Signature.ofModule req.definition req.root = Signature.ofSentences ss := by
+  simp [req, Signature.ofModule, Definition.scope, KModule.imports, ss]
+theorem sigEq : req.signature = {{ Signature.ofSentences ss with writtenStart := some entry, writtenCensus := [], predicateRequires := none }} := by
+  rw [Request.signature, scopeEq]
+  rfl
+
+theorem valid : P1.Answerable req := by
+  apply (P1.refusal_none _).mp
+  rw [P1.refusal, P1.definitionChecks, P1.requestChecks, sigEq]
+  have unique : P1.uniqueNames req.definition = true := by
+    apply (P1.uniqueNames_iff _).mpr
+    exact ⟨by decide, by decide, by simp [req, ss, Sentence.params]⟩
+  rw [unique]
+  have sc := scopeEq
+  unfold req at sc
+  simp only [req, List.map_cons, List.map_nil, List.all_cons, List.all_nil, sc,
+    Signature.axioms, Signature.sentences_ofSentences]
+  simp only [ss, v, s, i, entry, mainRhs, valList, listCons, suffixRows, firstRow, ctor, List.all_cons, List.all_nil,
+    P1.declSorts, Sentence.params, P1.patterns, P1.namesOK, P1.patternOK, Pat.every,
+    Pat.fold, Pat.foldList, P1.nodeOK, Pat.localSorts, Signature.sortOK, KSort.fold,
+    KSort.foldList, Std.HashMap.contains_eq_isSome_getElem?, P1.argumentsOK, List.zip, List.zipWith,
+    P1.aliasOK, P1.aliasOKWith, Signature.result?, Signature.profile?,
+    Signature.lookup_symbol, Signature.lookup_sort]
+  rw [P1.firstFailure_none]
+  simp only [P1.Passes, List.forall_mem_append, List.forall_mem_cons, List.not_mem_nil,
+    false_implies, implies_true, and_true]
+  repeat' first | rfl | constructor
+theorem readOK : RuleAliases.read body "KAYO-SPEC" initial strictReadings =
+    .ok (.accepted req req) := by
+  have accept := accepted readBody readEntry valid (by rfl) (by rfl) (by rfl)
+  rw [RuleAliases.read, show surfaceRequest body "KAYO-SPEC" initial strictReadings = _ from accept]
+  have clear : P1.survivors (P1.aliasDependencies ss) (P1.aliasDependencies ss).length = [] := by
+    change P1.survivors (P1.aliasDependencies ss) 2 = _
+    simp only [P1.survivors, survivorLookup]
+    rfl
+  have acyclic : Alias.acyclic ss = true := by simp only [Alias.acyclic, clear]; rfl
+  have survive : RuleAliases.surviving req = true := by
+    simp only [RuleAliases.surviving, sigEq, Signature.sentences_ofSentences, acyclic]
+    rfl
+  have elabOK : RuleAliases.elaborate (RuleAliases.theoryInput body req) = .ok req := by
+    have active : RuleAliases.theoryInput body req = req := by
+      simp only [RuleAliases.theoryInput, Alias.active, req, clear]
+      rfl
+    rw [active]
+    have prot : Alias.protectedRules req = true := by
+      simp only [Alias.protectedRules, req, List.flatMap_cons, List.flatMap_nil, List.append_nil, acyclic]
+      rfl
+    rw [RuleAliases.elaborate, ite_eq_left prot, RuleAliases.elaborateModule,
+      show Alias.eliminate? req = some req from rfl]
+    simp only [show Alias.contained req = true from rfl, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte, show Alias.expandRules? req = some req from rfl, survive, (P1.refusal_none req).mpr valid]
+  simp only [elabOK]
+  rfl
+
+end Stationary
+
+open Stationary
+
+theorem p2_closed (priority : Choice → Formula → Option Nat) :
+    ∃ x y, SourceRequest body "KAYO-SPEC" initial strictReadings x ∧ P1.Answerable y ∧
+      (RuleAliases.written body x).meaning = some y ∧
+      Writable {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] ∧
+      P2 (Structural.deployed priority) {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] := by
+  rw [trace_encodes]
+  refine ⟨req, req, sourceStationary (s := v) priority readOK ?_ ?_ ?_ ?_⟩
+  · change req.signature.result? (.app ⟨"LblTestMain", []⟩ []) = _
+    rw [Signature.result?, Signature.profile?, sigEq, Signature.lookup_symbol]
+    rfl
+  · rw [Signature.rules, Signature.axioms, sigEq, Signature.sentences_ofSentences]
+    rfl
+  · apply (writable_iff _ _).mp
+    change writable req [expectedTracePat] = true
+    simp only [writable, List.all_cons, expectedTracePat, ctor, P1.patternOK, Pat.every,
+      Pat.fold, Pat.foldList, P1.nodeOK, Pat.localSorts, Signature.sortOK, P1.argumentsOK, List.zip, List.zipWith, Signature.result?, Signature.profile?,
+      sigEq, Signature.lookup_symbol, Signature.lookup_sort]
+    rfl
+  · have decls : ({{ req with evalMode := .cbv }} : Request).signature.sentences = ss := by
+      change req.signature.sentences = _
+      rw [sigEq, Signature.sentences_ofSentences]
+    have first := aliasEq (std := Structural.deployed priority)
+      (x := {{ req with evalMode := .cbv }}) (name := "LblInitial") (s := v) (rhs := firstRow)
+      (by rw [decls]; simp [ss])
+    exact (aliasEq (name := "LblTestMain") (s := v) (rhs := mainRhs)
+      (by rw [decls]; simp [ss, entry])).trans
+        ((first.arg ⟨"LblLCons", []⟩ [] [suffixRows]).unary ⟨"LblVList", []⟩)
+
+"#
+    ))
+}
+
+fn certificates(name: &str, evidence: &Evidence, stationary: &str) -> String {
+    let source_import = if stationary.is_empty() {
+        ""
+    } else {
+        "import KoreLean.Proofs.SourceProof\n"
+    };
     let module = evidence.module(name);
     format!(
         r"import KayoBridge.Certificates
-import {module}
+{source_import}import {module}
 
 set_option autoImplicit false
 set_option maxRecDepth 16384
@@ -794,9 +1034,8 @@ set_option maxHeartbeats 8000000
 open KayoBridge KayoBridge.Certificates KoreLean KoreLean.Bridge KoreLean.Rulings
 namespace Bridge.{name}
 
-/-- Conditional real `P2` over the actual parsed KORE text (`trace.kore` / `definition.kore`),
-    discharged via `KoreLean.CLI.evaluate_sound` from a replay-verified
-    `kore-lean --verify --eval-mode=cbv` run. -/
+/-- Conditional P2. Executable agreement alone does not discharge the
+    evaluation hypothesis for the full symbolic driver. -/
 theorem p2_from_kore_lean (priority : Choice → Formula → Option Nat) (rules : Judgments)
     {{koreText startText : String}} {{limit : Option Nat}}
     (ok : CLI.evaluate koreText {root} startText strictReadings limit true .cbv =
@@ -819,7 +1058,7 @@ theorem finals_unique {{koreText startText : String}} {{n m : Nat}} {{other : Pa
   rw [trace_encodes]
   exact (verified_finals_unique h₁ h₂).symm
 
-end Bridge.{name}
+{stationary}end Bridge.{name}
 ",
         root = lean_str_lit("KAYO-SPEC")
     )
@@ -829,8 +1068,43 @@ end Bridge.{name}
     clippy::too_many_lines,
     reason = "emits the self-contained AuditBridge.lean script in one template"
 )]
-fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
+fn audit(name: &str, evidence: &Evidence, kore_lean: &Path, stationary: bool) -> String {
+    let closed = if stationary {
+        format!(", `Bridge.{name}.p2_closed")
+    } else {
+        String::new()
+    };
+    let grade = if stationary {
+        "ClosedKernelP2 for stationary/trace.kore and start.kore"
+    } else {
+        "P2 for trace.kore remains conditional on CLI.evaluate"
+    };
     let core_module = evidence.module(name);
+    let (audit_module, check_source) = if stationary {
+        (
+            format!("Bridge.{name}Certificates"),
+            format!(
+                r#"open KayoBridge KayoBridge.Certificates KoreLean.Rulings Bridge.{name} in
+example (priority : Choice → Formula → Option Nat) :
+    ∃ x y, Parser.SourceRequest Stationary.body "KAYO-SPEC" Stationary.initial strictReadings x ∧
+      P1.Answerable y ∧ (Parser.RuleAliases.written Stationary.body x).meaning = some y ∧
+      Writable {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] ∧
+      P2 (Structural.deployed priority) {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] :=
+  p2_closed priority
+
+private def checkSource : IO Unit := do
+  unless (← IO.FS.readFile "stationary/trace.kore") == Bridge.{name}.Stationary.body &&
+      (← IO.FS.readFile "start.kore") == Bridge.{name}.Stationary.initial do
+    throw <| IO.userError "stationary certificate source mismatch"
+"#
+            ),
+        )
+    } else {
+        (
+            core_module.clone(),
+            "private def checkSource : IO Unit := pure ()".to_owned(),
+        )
+    };
     let extra = evidence.theorems(name);
     let kore_lean_lit = lean_str_lit(&kore_lean.to_string_lossy());
     let readings_args = KORE_LEAN_READINGS
@@ -848,7 +1122,7 @@ fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
     };
     let banner = match evidence {
         Evidence::KoreLeanVerified => {
-            "Three-leg trace agreement verified on emitted definition.kore via kore-lean --verify and CLI.evaluate_sound"
+            "Three-leg trace agreement checked against trace.kore via kore-lean --verify"
         }
         Evidence::Effect(_) => {
             "Three-leg trace agreement (kore-lean --verify) and effect-composition certificate passed"
@@ -857,11 +1131,12 @@ fn audit(name: &str, evidence: &Evidence, kore_lean: &Path) -> String {
     format!(
         r#"import Lean
 import Lean.Data.Json
-import {core_module}
+import {audit_module}
 import KoreLean.Parser
 
 open Lean KoreLean
 
+{check_source}
 private def signature (file : String) : IO Signature := do
   let .ok d := Parser.definition (← IO.FS.readFile file)
     | throw <| IO.userError s!"KORE parse failed for {{file}}"
@@ -938,13 +1213,18 @@ def checkProofs : CoreM Unit := do
     names := names ++ data.constNames
   for thm in [`Bridge.{name}.run_checked, `Bridge.{name}.steps, `Bridge.{name}.stopped,
       `Bridge.{name}.trace_encodes, `Bridge.{name}.p2_from_kore_lean,
-      `Bridge.{name}.finals_unique{extra}] do
+      `Bridge.{name}.finals_unique{extra}{closed}] do
     unless names.contains thm && (env.find? thm).any (·.isTheorem) do
       throwError "missing theorem {{thm}}"
+    for dep in ← collectAxioms thm do
+      unless [`propext, `Classical.choice, `Quot.sound].contains dep do
+        throwError "unexpected dependency {{dep}} in {{thm}}"
   IO.println s!"{{names.size}} declarations checked"
+  IO.println "ExecutableAgreement, CompiledTrace and AuditedTrace passed. {grade}. P3 unassessed."
   IO.println "{banner}"
 
 def main : IO Unit := do
+  checkSource
   checkEmission
   initSearchPath (← findSysroot)
   let logic ← importModules #[{{ module := `KoreLean.Logic }}] {{}}
@@ -969,7 +1249,23 @@ def main : IO Unit := do
     )
 }
 
-fn lakefile(name: &str, evidence: &Evidence, prelude: &Path, bridge: &Path) -> String {
+fn lakefile(
+    name: &str,
+    evidence: &Evidence,
+    prelude: &Path,
+    bridge: &Path,
+    stationary: bool,
+) -> String {
+    let (extra, needs) = if stationary {
+        (
+            r#"input_file stationaryKore where
+  path := "stationary/trace.kore"
+"#,
+            ", stationaryKore",
+        )
+    } else {
+        ("", "")
+    };
     let core_roots = match evidence {
         Evidence::KoreLeanVerified => format!("`Bridge.{name}"),
         Evidence::Effect(_) => format!("`Bridge.{name}, `{}", evidence.module(name)),
@@ -987,7 +1283,7 @@ require «kayo-spec» from "Spec"
 @[default_target] lean_lib SpecBridge where
   roots := #[{core_roots}]
 
-input_file definitionKore where
+{extra}input_file definitionKore where
   path := "definition.kore"
 input_file traceKore where
   path := "trace.kore"
@@ -995,7 +1291,7 @@ input_file startKore where
   path := "start.kore"
 
 @[default_target] lean_lib SpecCertificates where
-  needs := #[definitionKore, traceKore, startKore]
+  needs := #[definitionKore, traceKore, startKore{needs}]
   roots := #[`Bridge.{name}Certificates]
 "#,
         lean_str_lit(&prelude.to_string_lossy()),
@@ -1069,6 +1365,15 @@ pub fn certify(
             rows.len()
         )));
     }
+    let driver = stationary_driver(m, &program.tests[0]);
+    let stationary = if let Some(source) = &driver {
+        if execute_kore_lean(&kore_lean, source, start_kore)? != symbolic_result {
+            return Err(error("stationary driver disagrees with symbolic trace"));
+        }
+        stationary_certificate(source, &symbolic_result)?
+    } else {
+        String::new()
+    };
     let evidence = Evidence::select(core, m);
     let kind = match &evidence {
         Evidence::KoreLeanVerified => CertificateEvidence::KoreLeanVerified,
@@ -1081,10 +1386,11 @@ pub fn certify(
         });
     };
     add("lean-toolchain", format!("{TOOLCHAIN}\n"));
-    add(
-        "lakefile.lean",
-        lakefile(name, &evidence, &prelude, &bridge),
-    );
+    let lake = lakefile(name, &evidence, &prelude, &bridge, driver.is_some());
+    if let Some(source) = driver {
+        add("stationary/trace.kore", source);
+    }
+    add("lakefile.lean", lake);
     add("definition.kore", kore);
     add("trace.kore", driver_kore);
     add("start.kore", start_kore.to_owned());
@@ -1094,13 +1400,18 @@ pub fn certify(
     );
     add(
         &format!("Bridge/{name}Certificates.lean"),
-        certificates(name, &evidence),
+        certificates(name, &evidence, &stationary),
     );
-    add("tools/AuditBridge.lean", audit(name, &evidence, &kore_lean));
+    add(
+        "tools/AuditBridge.lean",
+        audit(name, &evidence, &kore_lean, !stationary.is_empty()),
+    );
     if let Evidence::Effect(proof) = evidence {
         add(&format!("Bridge/{name}EffectCert.lean"), proof);
     }
     Ok(Certification {
+        grade: EvidenceGrade::ExecutableAgreement,
+        stationary: !stationary.is_empty(),
         evidence: kind,
         steps: rows.len() - 1,
         constructors,
@@ -1128,6 +1439,7 @@ mod tests {
                 &evidence,
                 Path::new("/p/kayo-prelude"),
                 Path::new("/p/kayo-bridge"),
+                false,
             );
             assert!(
                 text.contains(

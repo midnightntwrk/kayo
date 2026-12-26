@@ -88,4 +88,44 @@ theorem emit_sound {choice : Choice} {rs : Readings} {w : Nat} {M : Model} {ρ :
   next ok => exact fun z => (eq z).trans ((spells ext ok).denotes r ρ z).symm
   next => exact True.intro
 
+def smallUnsignedFits (n w : Nat) : Bool :=
+  decide (0 < w ∧ n.log2 < w)
+
+theorem smallUnsignedFits_iff {n w : Nat} (pos : 0 < w) :
+    smallUnsignedFits n w = true ↔ n < 2^w := by
+  simp only [smallUnsignedFits, decide_eq_true_eq, pos, true_and]
+  by_cases h : n = 0
+  · subst n
+    simp [pos, Nat.two_pow_pos]
+  exact Nat.log2_lt h
+
+def emitSmallUnsigned (s : KSort) (w n : Nat) : Result :=
+  let text := toString n ++ "p" ++ toString w
+  if smallUnsignedFits n w && parts? text == some (Int.ofNat n,w) then .value (.dv s text)
+  else .unknown
+
+theorem emitSmallUnsigned_sound {choice : Choice} {rs : Readings} {w : Nat}
+    {M : Model} {ρ : Valuation M} {c : Call} (ext : ExtendsReadings choice rs)
+    (r : Representation (words w choice) M c.op.result) (n : Nat)
+    (eq : ∀ x : BitVec w, x.toNat = n →
+      ∀ z, M.denotes ρ (.app c.op.head c.args) z ↔ r.encode x = z) :
+    CorrectResult M ρ c (emitSmallUnsigned c.op.result w n) := by
+  unfold emitSmallUnsigned
+  dsimp only
+  split
+  next ok =>
+    obtain ⟨fits,parts⟩ := Bool.and_eq_true_iff.mp ok
+    have lt := (smallUnsignedFits_iff (of_decide_eq_true fits).1).mp fits
+    have range : Fits w (n : Int) := by
+      refine ⟨Int.le_trans (Int.neg_nonpos_of_nonneg (Int.pow_nonneg (by decide)))
+        (Int.natCast_nonneg n), ?_⟩
+      exact_mod_cast lt
+    have parsed : parse? rs w (toString n ++ "p" ++ toString w) = some (BitVec.ofNat w n) := by
+      rw [parse?, eq_of_beq parts]
+      simp [guard, Fits] at range ⊢
+      simp [range]
+    have bits : (BitVec.ofNat w n).toNat = n := by rw [BitVec.toNat_ofNat,Nat.mod_eq_of_lt lt]
+    exact fun z => (eq _ bits z).trans ((spells ext parsed).denotes r ρ z).symm
+  · exact True.intro
+
 end KoreLean.Builtin.MInt

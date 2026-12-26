@@ -662,7 +662,7 @@ fn instantiate(
 /// `{{KAYO_PLAUSIBLE}}`; [`instantiate`] substitutes the checkout paths at materialisation.
 fn build_package(
     core: &CoreProgram,
-    report: &ProveReport,
+    pending: &[&LawDecl],
 ) -> Result<(super::BackendOutput, std::path::PathBuf, std::path::PathBuf), LangError> {
     let root = kayo_process::find_repo_resource(Some("KAYO_LEAN_DIR"), "lean")
         .ok_or_else(|| backend_error(&"cannot locate lean/ directory (set KAYO_LEAN_DIR or KAYO_REPO_ROOT)"))?;
@@ -675,7 +675,6 @@ fn build_package(
         .canonicalize()
         .map_err(|e| backend_error(&e))?;
     let path = lean_str_lit(super::audit::PLAUSIBLE_SLOT);
-    let pending = pending_laws(core, report)?;
     // Proved and refuted laws may still be executable dependencies of pending checks.
     let world = core.with_tests(Vec::new())?;
     let mut package = LeanBackend::emit_modular(&world, &prelude)?;
@@ -698,7 +697,7 @@ require «kayo-plausible» from {path}
     }
     package.files.push(EmittedFile {
         path: "Obligations.lean".into(),
-        contents: statements(core, &pending)?,
+        contents: statements(core, pending)?,
     });
     package.files.push(EmittedFile {
         path: "CheckObligations.lean".into(),
@@ -707,18 +706,19 @@ require «kayo-plausible» from {path}
     Ok((package, prelude, plausible))
 }
 
-/// Write a pinned Lake project with a check-obligations executable.
+/// Write a pinned Lake project and return the number of emitted law checks.
 ///
 /// # Errors
 /// Returns generation or filesystem errors.
-pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<(), LangError> {
-    let (package, prelude, plausible) = build_package(core, report)?;
+pub fn write(core: &CoreProgram, report: &ProveReport, dir: &Path) -> Result<usize, LangError> {
+    let pending = pending_laws(core, report)?;
+    let (package, prelude, plausible) = build_package(core, &pending)?;
     LeanBackend::write_project(
         instantiate(package, &prelude, &plausible),
         &SpecRoot::default(),
         dir,
     )?;
-    Ok(())
+    Ok(pending.len())
 }
 
 #[doc(hidden)]
@@ -822,11 +822,12 @@ pub fn run_cached(
     report: &ProveReport,
     cache: Option<&dyn ArtifactCache>,
 ) -> Result<BTreeMap<String, Check>, LangError> {
-    let expected: Vec<&str> = pending_laws(core, report)?
-        .into_iter()
+    let pending = pending_laws(core, report)?;
+    let expected: Vec<&str> = pending
+        .iter()
         .map(|law| law.name.as_str())
         .collect();
-    let (package, prelude, plausible) = build_package(core, report)?;
+    let (package, prelude, plausible) = build_package(core, &pending)?;
     let key = obligations_cache_key(core, &expected, &package.files, &prelude, &plausible)?;
     let package = instantiate(package, &prelude, &plausible);
     cached_checks(cache, &key, &expected, || run_package(package, &key, &expected))
@@ -1063,6 +1064,8 @@ law second: forall a: U8. a + 0 == a;",
             ("first", LawProofStatus::Proved),
         ]);
         assert_eq!(names(pending_laws(&core, &report).expect("matched")), ["second"]);
+        let dir = tempfile::tempdir().expect("temporary project");
+        assert_eq!(write(&core, &report, dir.path()).expect("emit checks"), 1);
         let report = report_of(&[
             ("first", LawProofStatus::Unknown),
             ("second", LawProofStatus::Proved),

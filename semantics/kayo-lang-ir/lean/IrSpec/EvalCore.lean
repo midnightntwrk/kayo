@@ -910,4 +910,45 @@ end
 @[expose] def __kayo_fn_render_core_val (w : World) (v : CoreVal) : Outcome String :=
   ((KayoBody.lift (__kayo_fn_render (w).decls v)) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 
+theorem annotate_raw_succ (__k : Nat) (t : CoreTy) (v : CoreVal) :
+    runFuel kayo_annotate_step (__k + 1) (.call_annotate t v) =
+      tagOutcome kayo_annotateOut.ret_annotate (KayoProg.run (__kayo_body_annotate t v) (runFuel kayo_annotate_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_annotate t v) (runFuel kayo_annotate_step __k) kayo_annotateOut.ret_annotate
+
+theorem annotate_succ (__k : Nat) (t : CoreTy) (v : CoreVal) :
+    __kayo_fn_annotate_fuel (__k + 1) t v = KayoProg.run (__kayo_body_annotate t v) (runFuel kayo_annotate_step __k) := by
+  unfold __kayo_fn_annotate_fuel
+  rw [annotate_raw_succ]
+  cases KayoProg.run (__kayo_body_annotate t v) (runFuel kayo_annotate_step __k) <;> rfl
+
+theorem eval_zero (x : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_eval_fuel 0 x e w = .timeout := rfl
+
+theorem eval_raw_succ (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_arguments_step (__k + 1) (.call_eval x e w) =
+      tagOutcome kayo_argumentsOut.ret_eval (KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_arguments_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_eval x e w) (runFuel kayo_arguments_step __k) kayo_argumentsOut.ret_eval
+
+theorem eval_succ (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    __kayo_fn_eval_fuel (__k + 1) x e w = KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_arguments_step __k) := by
+  unfold __kayo_fn_eval_fuel
+  rw [eval_raw_succ]
+  cases KayoProg.run (__kayo_body_eval x e w) (runFuel kayo_arguments_step __k) <;> rfl
+
+theorem eval_dispatch (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    runFuel kayo_arguments_step __k (.call_eval x e w) = tagOutcome kayo_argumentsOut.ret_eval (__kayo_fn_eval_fuel __k x e w) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [eval_raw_succ, eval_succ]
+
+theorem eval_request_eval {ε : Type} (__k : Nat) (x : CoreExpr) (e : Env) (w : World) :
+    KayoProg.eval (__kayo_req_eval (ε := ε) x e w) (runFuel kayo_arguments_step __k) =
+      match __kayo_fn_eval_fuel __k x e w with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_eval KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, eval_dispatch]
+  cases __kayo_fn_eval_fuel __k x e w <;> rfl
+
 end KayoSpec.IrSpec

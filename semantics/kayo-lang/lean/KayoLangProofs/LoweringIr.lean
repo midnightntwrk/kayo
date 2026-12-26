@@ -1,4 +1,4 @@
-import IrSpec.EvalCoreEqns
+import IrSpec.EvalCore
 import CoreIrProofs.Fuel
 
 open KayoSpec

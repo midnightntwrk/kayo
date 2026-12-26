@@ -66,7 +66,27 @@ endmodule []"#
     throw (IO.userError "same-head equality changed orientation")
   IO.println "same-head equality retained"
 
+private def compactWordChecks : IO Unit := do
+  let rs ← readings []
+  for (id,n) in [("c7784-hostsize2-mint-integer","5"), ("c7785-hostsize2-list-size-mint","2")] do
+    let (text,_,start) ← readControl id
+    for w in [65536,65537,16777216] do
+      let replace := fun (t : String) => t.replace "16777216" (toString w)
+      let x ← IO.ofExcept (Parser.request (replace text) "HOSTSIZE2" (replace start) rs)
+      let s := KSort.app "SortM" [.app ("Sort" ++ toString w) []]
+      unless Builtin.MInt.semanticWidth? x.signature rs s == some w &&
+          (Builtin.MInt.executableWidth? x.signature rs s).isSome == (w == 65536) do
+        throw (IO.userError "incorrect MInt allocation bound")
+      check id (replace text) "HOSTSIZE2" (replace start) [] fun e =>
+        e == .finals [.dv s (n ++ "p" ++ toString w)]
+      if w > 65536 then
+        let u : Builtin.MInt.Runtime := ⟨x.signature,rs⟩
+        unless (u.fromInt s (-1) matches .unknown) do throw (IO.userError "huge negative residue")
+        let .value (.dv _ token) := u.fromInt s 0 | throw (IO.userError "missing zero")
+        unless token == "0p" ++ toString w do throw (IO.userError token)
+
 def widths : IO Unit := do
+  compactWordChecks
   orientation
   let bytes := OctetsModel.request
   let ctx := Exec.Context.make bytes (Backend.runtime.host bytes)

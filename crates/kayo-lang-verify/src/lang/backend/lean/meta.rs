@@ -36,7 +36,7 @@ pub enum MetaKind {
 /// Conclusion stated by the theorems of a generated module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetaVerdict {
-    /// The module states the requested property.
+    /// The generator supplied proof terms for the requested property. Compilation and audit are separate.
     Proof,
     /// The module states a witness that refutes the requested property.
     Counterexample,
@@ -1992,7 +1992,7 @@ fn refinement_module(core: &CoreProgram, name: &str) -> Result<MetaModule, LangE
         source: format!(
             "-- kayo:file {REFINEMENT_PACKAGE}/Challenge.lean\n{challenge}\n-- kayo:file {REFINEMENT_PACKAGE}/Proofs.lean\n{scaffold}"
         ),
-        verdict: MetaVerdict::Proof,
+        verdict: MetaVerdict::Inconclusive,
         reachability: None,
     })
 }

@@ -51,6 +51,28 @@ fn package_path(path: &str) -> PathBuf {
         .join(path)
 }
 
+const LIBRARIES: [(&str, &str); 4] = [
+    ("kayo-lang-ir/lean", "IrSpec"),
+    ("kayo-regex/lean", "RegexSpec"),
+    ("kayo-varint/lean", "Spec"),
+    ("kayo-lang/lean", "Spec"),
+];
+
+fn check_freshness(package: &Path, root: &str) {
+    use kayo_dsl::lang::backend::lean::{LeanBackend, SpecRoot};
+    let core = kayo_dsl::lang::elaborate_project_or_path(&package.join("../spec/main.kayo"))
+        .expect("elaborate checked-in specification");
+    LeanBackend::check_library(&core, SpecRoot::new(root).expect("library root"), package)
+        .expect("checked-in Lean must be current before regeneration");
+}
+
+#[test]
+fn checked_in_lean_is_fresh() {
+    for (path, root) in LIBRARIES {
+        check_freshness(&package_path(path), root);
+    }
+}
+
 #[test]
 fn dogfood_proofs() {
     let kayo = cli();
@@ -114,8 +136,19 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     );
     let version = checked(&ProcessSpec::new("lean").current_dir(package).arg("--version"));
     assert!(version.contains("version 4.37.0,"), "{version}");
-    generate();
-    for (library, root) in [("kayo-lang-ir/lean", "IrSpec"), ("kayo-regex/lean", "RegexSpec")] {
+    if let Some((_, root)) = LIBRARIES.iter().find(|(path, _)| package.ends_with(path)) {
+        check_freshness(package, root);
+    }
+    let first = generate();
+    assert_eq!(
+        first.matches("Wrote 0 changed files").count(),
+        specs,
+        "{first}"
+    );
+    for (library, root) in [
+        ("kayo-lang-ir/lean", "IrSpec"),
+        ("kayo-regex/lean", "RegexSpec"),
+    ] {
         if package.ends_with(library) {
             assert!(!package.join("Spec").exists());
             assert!(!package.join("Spec.lean").exists());

@@ -46,7 +46,7 @@ theorem weak_check {host : Builtin.Host}
         selected x.readings Point.functional = some "functional-axiom") ∨
       (Exec.Context.make x host).uniqueOutput h = true := by
   have ne : (some "at-least-one" : Option String) ≠ some "one-value" := by decide
-  simp only [Exec.Context.functional, Exec.Context.make, choice, Bool.or_eq_true,
-    Bool.and_eq_true, beq_iff_eq, Std.HashSet.contains_iff_mem, ne, false_and, or_false, or_assoc]
+  simp only [Exec.Context.functional, Exec.Context.otherFunctional, Exec.Context.make, choice, Bool.or_eq_true,
+    Bool.and_eq_true, beq_iff_eq, Std.HashSet.contains_iff_mem, ne, false_and, or_assoc, or_comm, or_left_comm, false_or]
 
 end KoreLean.Cardinality

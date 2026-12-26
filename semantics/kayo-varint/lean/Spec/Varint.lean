@@ -103,4 +103,37 @@ end
 @[expose] def __kayo_fn_varint_parse_u64 (s : String) : Outcome (Except String UInt64) :=
   ((let len := (UInt64.ofNat (s).utf8ByteSize); (if (len == (0 : UInt64)) then (pure (Except.error "invalid-number")) else (KayoBody.lift (__kayo_fn_varint_parse_u64_loop s (0 : UInt64) len (0 : UInt64))))) : KayoBody Unit Unit Empty (Except String UInt64)).run (fun _ => .timeout)
 
+theorem varint_encode_loop_raw_succ (__k : Nat) (v : UInt64) (acc : (List UInt8)) :
+    runFuel kayo_varint_encode_loop_step (__k + 1) (.call_varint_encode_loop v acc) =
+      tagOutcome kayo_varint_encode_loopOut.ret_varint_encode_loop (KayoProg.run (__kayo_body_varint_encode_loop v acc) (runFuel kayo_varint_encode_loop_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_varint_encode_loop v acc) (runFuel kayo_varint_encode_loop_step __k) kayo_varint_encode_loopOut.ret_varint_encode_loop
+
+theorem varint_encode_loop_succ (__k : Nat) (v : UInt64) (acc : (List UInt8)) :
+    __kayo_fn_varint_encode_loop_fuel (__k + 1) v acc = KayoProg.run (__kayo_body_varint_encode_loop v acc) (runFuel kayo_varint_encode_loop_step __k) := by
+  unfold __kayo_fn_varint_encode_loop_fuel
+  rw [varint_encode_loop_raw_succ]
+  cases KayoProg.run (__kayo_body_varint_encode_loop v acc) (runFuel kayo_varint_encode_loop_step __k) <;> rfl
+
+theorem varint_encode_loop_dispatch (__k : Nat) (v : UInt64) (acc : (List UInt8)) :
+    runFuel kayo_varint_encode_loop_step __k (.call_varint_encode_loop v acc) = tagOutcome kayo_varint_encode_loopOut.ret_varint_encode_loop (__kayo_fn_varint_encode_loop_fuel __k v acc) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [varint_encode_loop_raw_succ, varint_encode_loop_succ]
+
+theorem varint_encode_loop_request_eval {ε : Type} (__k : Nat) (v : UInt64) (acc : (List UInt8)) :
+    KayoProg.eval (__kayo_req_varint_encode_loop (ε := ε) v acc) (runFuel kayo_varint_encode_loop_step __k) =
+      match __kayo_fn_varint_encode_loop_fuel __k v acc with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_varint_encode_loop KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, varint_encode_loop_dispatch]
+  cases __kayo_fn_varint_encode_loop_fuel __k v acc <;> rfl
+
+theorem varint_encode_loop_request_run (__k : Nat) (v : UInt64) (acc : (List UInt8)) :
+    KayoProg.run (__kayo_req_varint_encode_loop (ε := Empty) v acc) (runFuel kayo_varint_encode_loop_step __k) = __kayo_fn_varint_encode_loop_fuel __k v acc := by
+  unfold KayoProg.run
+  rw [varint_encode_loop_request_eval]
+  cases __kayo_fn_varint_encode_loop_fuel __k v acc <;> rfl
+
 end KayoSpec

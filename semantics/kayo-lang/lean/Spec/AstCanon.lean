@@ -437,6 +437,7 @@ instance : Repr KRuleBody where reprPrec v _ := Std.Format.text (KayoCanon.kCano
 def __kayo_canon_KRuleDecl (x : KRuleDecl) : String :=
   match x with
   | .Rule a0 a1 a2 a3 a4 => "ctor(KRuleDecl::Rule(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3), (KayoCanon.kCanon a4)] ++ "))"
+  | .Pure a0 a1 a2 a3 => "ctor(KRuleDecl::Pure(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
 instance : KayoCanon KRuleDecl := ⟨__kayo_canon_KRuleDecl⟩
 instance : Repr KRuleDecl where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KTapeDecl (x : KTapeDecl) : String :=
@@ -696,7 +697,7 @@ def __kayo_canon_KTopItem (x : KTopItem) : String :=
   | .Fn a0 => "ctor(KTopItem::Fn(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .TapesGroup a0 a1 => "ctor(KTopItem::TapesGroup(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Machine a0 => "ctor(KTopItem::Machine(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Effect a0 a1 => "ctor(KTopItem::Effect(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Effect a0 a1 a2 => "ctor(KTopItem::Effect(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
   | .Law a0 => "ctor(KTopItem::Law(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Mapping a0 a1 a2 a3 => "ctor(KTopItem::Mapping(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
   | .TokensGroup a0 a1 => "ctor(KTopItem::TokensGroup(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"

@@ -6,27 +6,6 @@ import KoreLean.Builtins.MInt.Width
 
 namespace KoreLean.Exec
 
-def simpleVars? (ps : List Pat) : Option (List Var) := do
-  let xs ← ps.mapM fun
-    | .var x => if x.isSet then none else some x
-    | _ => none
-  guard (xs.eraseDups.length == xs.length)
-  return xs
-
-def writtenFunction? (p : Pat) : Option Head := do
-  let .bind .ex _ x (.cmp .eq _ _ (.var y) (.app h args)) := p | none
-  guard (x == y && !x.isSet && h.sorts.all KSort.ground)
-  let xs ← simpleVars? args
-  guard (!xs.contains x && xs.all fun v => v.ty.ground)
-  return h
-
-def writtenApart? (p : Pat) : Option (Head × Head) := do
-  let .un .neg _ (.bin .conj _ (.app h xs) (.app g ys)) := p | none
-  guard (h.sorts.all KSort.ground && g.sorts.all KSort.ground)
-  let vs ← simpleVars? (xs ++ ys)
-  guard (vs.all fun v => v.ty.ground)
-  return (h, g)
-
 def writtenInjection? (p : Pat) : Option Head := do
   let .bin .imp _ (.bin .conj _ (.app a xs) (.app b ys)) (.app c zs) := p | none
   guard (a == b && b == c && a.sorts.all KSort.ground)
@@ -221,6 +200,7 @@ structure Facts where
   uniqueCast : Bool
   overloads : List (String × String)
   rigid : Bool
+  uncontested : Bool
   clean : Bool
   plain : Std.HashMap String SymbolDecl
   equationTable : Thunk Equation.Index
@@ -292,6 +272,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
     uniqueCast := uniqueInjection sig
     overloads := familyIndex sig
+    uncontested := uncontested sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := equations
@@ -400,17 +381,21 @@ def uniqueOutput (ctx : Context) (h : Head) : Bool :=
   (ctx.info.plain[h.name]?).any fun d => bare d.attrs "injective" &&
     selected ctx.readings (injectivePoint d) == some "unique-output"
 
-def functional (ctx : Context) (h : Head) : Bool :=
-  ctx.info.functions.contains h || ctx.composite h || ctx.paired h ||
+def otherFunctional (ctx : Context) (h : Head) : Bool :=
+  ctx.info.functions.contains h || ctx.composite h ||
     (ctx.marked h "functional" && selected ctx.readings Point.functional == some "functional-axiom") ||
     ctx.uniqueOutput h ||
     (selected ctx.readings Point.cardinality == some "one-value" &&
       (ctx.info.plain[h.name]?).any constructorTerm)
 
-/-- t464 only supplies an existence test. A written or independent
+def functional (ctx : Context) (h : Head) : Bool :=
+  ctx.paired h || ctx.otherFunctional h
+
+/-- t465 establishes totality directly on a paired declaration.
+    t464 only supplies an existence test. A written or independent
     constructor law still applies if the total attribute states nothing. -/
 def total (ctx : Context) (h : Head) : Bool :=
-  ctx.functional h || (ctx.info.plain[h.name]?).any constructorTerm ||
+  (ctx.paired h || ctx.otherFunctional h) || (ctx.info.plain[h.name]?).any constructorTerm ||
     (ctx.info.rigid && ctx.constructorHead h) ||
     (selected ctx.readings Point.total == some "at-least-one" && ctx.marked h "total")
 
@@ -466,7 +451,7 @@ def injectiveMark (ctx : Context) (h : Head) : Bool :=
     (selected ctx.readings (injectivePoint d)).any (statesInjectivity ctx.sig ctx.info.clean d)
 
 def rigidMono (ctx : Context) (h : Head) :=
-  ctx.info.rigid && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
+  (ctx.info.rigid || ctx.info.uncontested) && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
 
 def identityMono (ctx : Context) (h : Head) :=
   ctx.marked h "anywhere" && selected ctx.readings Point.anywhereApart == some "congruence-apart" &&

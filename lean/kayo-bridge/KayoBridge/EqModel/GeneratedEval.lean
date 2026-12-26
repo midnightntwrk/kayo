@@ -1,5 +1,5 @@
 import KayoBridge.EqModel.Fragment
-import IrSpec.EvalCoreEqns
+import IrSpec.EvalCore
 
 namespace KayoBridge.EqModel.Production
 open KayoSpec

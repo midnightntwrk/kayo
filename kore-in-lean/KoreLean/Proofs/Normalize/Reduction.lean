@@ -178,46 +178,68 @@ theorem applied_meaning (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equatio
     rw [first] at hit
     exact constantCall_meaning b proof hit
 
-private theorem uniqueMatch_go_eq {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
-    {xs : List α} {f : α → Option β} {acc v : β} {r : Option Int}
-    (h : Equation.uniqueMatch.go key rankOf xs f (some (acc, r)) = .Unique v) : v = acc := by
-  induction xs with
-  | nil => cases h; rfl
-  | cons x xs ih =>
-    unfold Equation.uniqueMatch.go at h
-    dsimp only at h
-    split at h
-    · exact ih h
-    · cases fx : f x with
-      | none =>
-        rw [fx] at h
-        exact ih h
-      | some u =>
-        rw [fx] at h
-        dsimp only at h
-        split at h
-        · exact ih h
-        · cases h
-
 private theorem uniqueMatch_mem {α β : Type} {key : β → Pat} {rankOf : α → Option Int}
     {xs : List α} {f : α → Option β} {v : β}
     (h : Equation.uniqueMatch key rankOf xs f = .Unique v) :
     ∃ x ∈ xs, f x = some v := by
-  unfold Equation.uniqueMatch at h
-  induction xs with
-  | nil => cases h
-  | cons x xs ih =>
-    unfold Equation.uniqueMatch.go at h
-    cases fx : f x with
-    | none =>
-      rw [fx] at h
-      obtain ⟨y, mem, hy⟩ := ih h
-      exact ⟨y, .tail _ mem, hy⟩
-    | some u =>
-      rw [fx] at h
-      have hv : v = u := uniqueMatch_go_eq h
-      subst hv
-      exact ⟨x, .head _, fx⟩
+  suffices ∀ ys acc, Equation.uniqueMatch.go key rankOf f ys acc = .Unique v →
+      (∃ x ∈ ys, f x = some v) ∨ (∃ r c, acc = some (v,r,c)) by
+    exact (this xs none h).resolve_right (by simp)
+  intro ys
+  induction ys with
+  | nil =>
+    rintro (_ | ⟨u,r,c⟩) hit
+    · cases hit
+    cases c
+    · cases hit
+      exact .inr ⟨_, _, rfl⟩
+    · cases hit
+  | cons x ys ih =>
+    intro acc hit
+    rw [Equation.uniqueMatch.go.eq_def] at hit
+    dsimp only at hit
+    simp only [List.mem_cons, or_and_right, exists_or, exists_eq_left]
+    split at hit
+    · exact Or.imp_left Or.inr (ih _ hit)
+    split at hit
+    · exact Or.imp_left Or.inr (ih _ hit)
+    next u fx =>
+      split at hit
+      · cases hit
+        exact .inl (.inl fx)
+      rcases ih _ hit with rest | ⟨r,c,prev⟩
+      · exact .inl (.inr rest)
+      cases acc with
+      | none =>
+        cases prev
+        exact .inl (.inl fx)
+      | some a =>
+        obtain ⟨p,t,b⟩ := a
+        cases prev
+        exact .inr ⟨_, _, rfl⟩
+
+theorem respell (b : Basis ctx M) : Preserves ctx.sig M ctx.respell := by
+  intro s raw hp
+  unfold Context.respell
+  split
+  next u t =>
+    split
+    next a read =>
+      split
+      next back =>
+        apply retain hp
+        intro ρ _
+        have us : u = s := Option.some.inj hp.1
+        subst us
+        obtain ⟨x, y, left, right, same⟩ := b.tokens u (b.sort u _ hp) t a a a read (eq_of_beq back)
+        have xy : x = y := same.mpr rfl
+        funext z
+        apply propext
+        change M.token (u.subst KSort.var) t z ↔ M.token (u.subst KSort.var) a z
+        rw [KSort.subst_id, left z, right z, xy]
+      · exact .refl hp
+    · exact .refl hp
+  · exact .refl hp
 
 theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx M)
     (guarded : Preserves ctx.sig M check) :
@@ -239,8 +261,10 @@ theorem equationRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations 
       | some entries =>
         dsimp only
         have apply : ∀ eqn ∈ entries, ∀ q, ctx.applyEquation? check cap h args eqn = some q →
-            Replaces ctx.sig M s (.app h args) (ctx.retain (.app h args) q) :=
-          fun eqn mem q hit => retain hp (applied_meaning b sep eqs guarded found mem hp hit)
+            Replaces ctx.sig M s (.app h args) (ctx.respell (ctx.retain (.app h args) q)) := by
+          intro eqn mem q hit
+          have rep := retain hp (applied_meaning b sep eqs guarded found mem hp hit)
+          exact rep.trans (respell b _ _ rep.checked)
         split
         next q chosen =>
           split
@@ -438,29 +462,6 @@ theorem hookValue (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ctx
         intro ρ sorted
         exact (stepsTo_meaning b sep eqs step ρ sorted).symm.trans
           (((simplify b sep) t c hc).meaning ρ sorted)
-      · exact .refl hp
-    · exact .refl hp
-  · exact .refl hp
-
-theorem respell (b : Basis ctx M) : Preserves ctx.sig M ctx.respell := by
-  intro s raw hp
-  unfold Context.respell
-  split
-  next u t =>
-    split
-    next a read =>
-      split
-      next back =>
-        apply retain hp
-        intro ρ _
-        have us : u = s := Option.some.inj hp.1
-        subst us
-        obtain ⟨x, y, left, right, same⟩ := b.tokens u (b.sort u _ hp) t a a a read (eq_of_beq back)
-        have xy : x = y := same.mpr rfl
-        funext z
-        apply propext
-        change M.token (u.subst KSort.var) t z ↔ M.token (u.subst KSort.var) a z
-        rw [KSort.subst_id, left z, right z, xy]
       · exact .refl hp
     · exact .refl hp
   · exact .refl hp
@@ -1201,7 +1202,8 @@ theorem groundRoot (b : Basis ctx M) (sep : Separates ctx M) (eqs : Equations ct
       next ds q found =>
         obtain ⟨e,mem,hit⟩ := uniqueMatch_mem found
         obtain ⟨rd,rep⟩ := groundCall b prior safe hp (eqs.normal _ _ lookup e mem) hit
-        exact rep.trans (safe ds rd _ _ rep.checked)
+        have spelling := respell b _ _ rep.checked
+        exact rep.trans (spelling.trans (safe ds rd _ _ spelling.checked))
       · exact .refl hp
     · exact .refl hp
   | cmp op a t p q =>

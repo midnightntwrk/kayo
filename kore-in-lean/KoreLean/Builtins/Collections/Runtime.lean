@@ -158,13 +158,12 @@ theorem withRows_correct (b : Basis u choice M ρ c) {k : Kind} {s : KSort} {p :
       next => exact True.intro
 
 def sizeWord (u : Runtime) (c : Call) (s : KSort) (p : Pat) : Result :=
-  match MInt.width? u.sig u.rs c.op.result with
+  match MInt.semanticWidth? u.sig u.rs c.op.result with
   | none => .unknown
   | some w =>
     u.withRows .list s p fun xs =>
-      let x := BitVec.ofNat w xs.length
-      if x.toNat = xs.length then MInt.emit u.rs c.op.result x
-      else if 2^w ≤ xs.length ∧ absentWord u.rs = true then .undefined else .unknown
+      if MInt.smallUnsignedFits xs.length w then MInt.emitSmallUnsigned c.op.result w xs.length
+      else if absentWord u.rs then .undefined else .unknown
 
 theorem sizeWord_correct (b : Basis u choice M ρ c) {s : KSort} {p : Pat}
     (hk : c.key = "LIST.sizeMInt") (types : c.op.args = [s]) (args : c.args = [p]) :
@@ -176,25 +175,27 @@ theorem sizeWord_correct (b : Basis u choice M ρ c) {s : KSort} {p : Pat}
     apply withRows_correct b
     intro r sort g xs _ usable value
     subst s
+    have width := MInt.semanticWidth_sound b.selected resolved
     obtain ⟨rep, law⟩ := g.sizeWord rfl _ _ (named_for b.checked types rfl hk)
-      w (MInt.width_sound b.selected resolved)
-    dsimp only
+      w width
     split
-    next fits =>
-      apply MInt.emit_sound b.selected rep
-      intro z
+    next =>
+      apply MInt.emitSmallUnsigned_sound b.selected rep
+      intro x fits z
       rw [args]
       apply (value.unary _ z).trans
       exact law _ usable _ (by rw [liftRows_length]; exact fits) z
-    split
-    next off =>
-      have empty := g.sizeOverflow rfl _ _ (named_for b.checked types rfl hk)
-        w (MInt.width_sound b.selected resolved) (absentWord_sound b.selected off.2)
-        _ usable (by rw [liftRows_length]; exact off.1)
-      rintro ⟨z,hz⟩
-      rw [args] at hz
-      exact empty z ((value.unary _ z).mp hz)
-    · exact True.intro
+    next large =>
+      have overflow := Nat.not_lt.mp (mt (MInt.smallUnsignedFits_iff width.1).mpr large)
+      split
+      next off =>
+        have empty := g.sizeOverflow rfl _ _ (named_for b.checked types rfl hk)
+          w width (absentWord_sound b.selected off)
+          _ usable (by rw [liftRows_length]; exact overflow)
+        rintro ⟨z,hz⟩
+        rw [args] at hz
+        exact empty z ((value.unary _ z).mp hz)
+      · exact True.intro
 
 def size (u : Runtime) (k : Kind) (c : Call) (s : KSort) (p : Pat) : Result :=
   if domainName? u.sig c.op.result = some integers.hook then

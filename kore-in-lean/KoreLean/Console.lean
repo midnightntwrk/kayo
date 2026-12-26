@@ -46,7 +46,7 @@ def usage (name : String) : String :=
   let args := match name with
     | "kore-lean compare" | "kore-lean-compare" => "DEFINITION_FILE [--batch-ms N]\nRead TSV cases on stdin (id, definition file, module, start file, READINGS, assignments, budget). Emit JSON lines."
     | "kore-lean corpus" | "kore-lean-corpus" => "[BATCH_TSV]\nRead tab-separated cases from the file or stdin. Each row specifies its budget and is replayed."
-    | "kore-lean model" | "kore-lean-model" => "DEFINITION_FILE MODULE START_FILE [--json] [--fixed-defaults] [parameter=reading ...]"
+    | "kore-lean model" | "kore-lean-model" => "DEFINITION_FILE MODULE START_FILE [--deployed] [--json] [--fixed-defaults] [parameter=reading ...]"
     | _ => "DEFINITION_FILE MODULE START_FILE [--budget=N|ground] [--eval-mode=auto|cbv|step] [--verify] [--json] [--fixed-defaults] [parameter=reading ...]\nSubcommands: model, corpus, compare.\nDefault --budget=10000. Zero validates and indexes without search. Use --list-readings for allowed assignments."
   s!"usage: {name} {args}\nOptions: -h, --help, --version\nExit codes: 0 classified answer or successful command, 2 CLI/input/I/O error, 3 budget exhausted or P3 unknown, 4 replay failed."
 

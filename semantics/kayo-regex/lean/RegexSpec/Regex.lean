@@ -346,4 +346,40 @@ end
 @[expose] def __kayo_fn_re_parse_and_match (pat : String) (tok : String) : Outcome (Except String Bool) :=
   ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_re_compile pat)); (match __k_scrut_0 with | Option.none => (pure (Except.error "invalid-regex")) | (Option.some c) => (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_re_matches_compiled (Option.some c) tok)); pure (Except.ok __k_arg_1)))) : KayoBody Unit Unit Empty (Except String Bool)).run (fun _ => .timeout)
 
+theorem re_step_drive_zero (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    __kayo_fn_re_step_drive_fuel 0 has_wb s len st steps = .timeout := rfl
+
+theorem re_step_drive_raw_succ (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    runFuel kayo_re_step_drive_step (__k + 1) (.call_re_step_drive has_wb s len st steps) =
+      tagOutcome kayo_re_step_driveOut.ret_re_step_drive (KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) kayo_re_step_driveOut.ret_re_step_drive
+
+theorem re_step_drive_succ (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    __kayo_fn_re_step_drive_fuel (__k + 1) has_wb s len st steps = KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) := by
+  unfold __kayo_fn_re_step_drive_fuel
+  rw [re_step_drive_raw_succ]
+  cases KayoProg.run (__kayo_body_re_step_drive has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) <;> rfl
+
+theorem re_step_drive_dispatch (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    runFuel kayo_re_step_drive_step __k (.call_re_step_drive has_wb s len st steps) = tagOutcome kayo_re_step_driveOut.ret_re_step_drive (__kayo_fn_re_step_drive_fuel __k has_wb s len st steps) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [re_step_drive_raw_succ, re_step_drive_succ]
+
+theorem re_step_drive_request_eval {ε : Type} (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    KayoProg.eval (__kayo_req_re_step_drive (ε := ε) has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) =
+      match __kayo_fn_re_step_drive_fuel __k has_wb s len st steps with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_re_step_drive KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, re_step_drive_dispatch]
+  cases __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rfl
+
+theorem re_step_drive_request_run (__k : Nat) (has_wb : Bool) (s : String) (len : UInt64) (st : ReStepState) (steps : UInt64) :
+    KayoProg.run (__kayo_req_re_step_drive (ε := Empty) has_wb s len st steps) (runFuel kayo_re_step_drive_step __k) = __kayo_fn_re_step_drive_fuel __k has_wb s len st steps := by
+  unfold KayoProg.run
+  rw [re_step_drive_request_eval]
+  cases __kayo_fn_re_step_drive_fuel __k has_wb s len st steps <;> rfl
+
 end KayoSpec.RegexSpec

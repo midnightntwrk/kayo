@@ -18,7 +18,7 @@ namespace Runtime
 variable {u : Runtime} {choice : Choice} {M : Model} {c : Call} {ρ : Valuation M}
 
 def withWidth (u : Runtime) (s : KSort) (use : Nat → Result) : Result :=
-  match width? u.sig u.rs s with
+  match executableWidth? u.sig u.rs s with
   | some w => use w
   | none => .unknown
 
@@ -26,12 +26,43 @@ theorem withWidth_correct (b : Basis u choice M c) {s : KSort} {use : Nat → Re
     (step : ∀ w, Width u.sig choice s w → Operations u.sig choice M s w →
       CorrectResult M ρ c (use w)) : CorrectResult M ρ c (u.withWidth s use) := by
   unfold withWidth
-  cases resolution : width? u.sig u.rs s with
+  cases resolution : executableWidth? u.sig u.rs s with
   | none => exact True.intro
   | some w =>
     have width := width_sound b.selected resolution
     obtain ⟨g⟩ := b.laws.instances _ _ width
     exact step w width g
+
+def fromInt (u : Runtime) (s : KSort) (i : Int) : Result :=
+  match semanticWidth? u.sig u.rs s with
+  | none => .unknown
+  | some w =>
+    if w ≤ maxWidth then emit u.rs s (BitVec.ofInt w i)
+    else match i with
+      | .ofNat n => emitSmallUnsigned s w n
+      | .negSucc _ => .unknown
+
+theorem fromInt_correct (b : Basis u choice M c) (i : Int)
+    (step : ∀ w, ∀ g : Operations u.sig choice M c.op.result w,
+      ∀ z, M.denotes ρ (.app c.op.head c.args) z ↔ g.rep.encode (BitVec.ofInt w i) = z) :
+    CorrectResult M ρ c (u.fromInt c.op.result i) := by
+  unfold fromInt
+  split
+  · exact True.intro
+  next w hw =>
+    obtain ⟨g⟩ := b.laws.instances _ _ (semanticWidth_sound b.selected hw)
+    split
+    · exact emit_sound b.selected g.rep _ (step w g)
+    cases i with
+    | negSucc => exact True.intro
+    | ofNat n =>
+      apply emitSmallUnsigned_sound b.selected g.rep
+      intro x hx
+      have eq : BitVec.ofInt w (n : Int) = x := by
+        rw [BitVec.ofInt_natCast, ← BitVec.toNat_inj, BitVec.toNat_ofNat, ← hx,
+          Nat.mod_eq_of_lt x.isLt]
+      rw [← eq]
+      exact step w g
 
 def one (u : Runtime) (c : Call) (use : KSort → (w : Nat) → BitVec w → Result) : Result :=
   match c.args with

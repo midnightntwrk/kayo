@@ -52,16 +52,42 @@ def scopedStep (ctx : Context) (s : KSort) (rules : List Ranked) : Stepper := fu
       else .error (.unsupported "unsupported:invariant-off-sort")
   else .error (.unsupported "unsupported:invariant-off-sort")
 
+/-- A t307 conjunct cannot affect this run if both readings specialize
+    to bottom on the start and miss every possible successor. Restrict
+    this check to a single sort with closed images. The ordinary step
+    checker still has to verify the graph for the written request. -/
+def inactiveGuards (x : Request) : Bool := Id.run do
+  let sig := x.signature
+  let some s := sig.result? x.start | return false
+  let rules := sig.rules
+  unless x.start.closed && rules.all (fun r =>
+      r.params.isEmpty && r.ty == s && r.rhs.closed) do return false
+  let ctx := Context.make x Builtin.defaultHost
+  let misses := fun left =>
+    let p := ctx.normalize left
+    let (_, domain) := ctx.specialize s p (ctx.matchView p x.start)
+    isBot domain && rules.all (fun r => ctx.apart p r.rhs)
+  return rules.all fun r =>
+    match sig.guard r.writtenLeft with
+    | .absent => true
+    | .elsewhere => false
+    | .conjunct =>
+      -- Only discharge an isolated truth test. Other conjuncts could
+      -- mask a test whose own truth still depends on the reading.
+      let guards := (conjuncts r.writtenLeft).filter predicateCondition
+      guards.length == 1 && guards.all sig.atBool &&
+        misses r.writtenLeft && misses (meetTrue sig (sig.condition r.writtenLeft))
+
 /-- Rule conventions this evaluator cannot settle from the text.
-    An unselected t307 is open wherever a truth test occurs in a left
-    side. A selected reading has no stated meaning away from a requires
+    A selected reading has no stated meaning away from a requires
     conjunct. Under applied-blocks an ensures does not affect
     applicability, so its written arity matters under the other
     reading of t03 only. -/
 def gate (x : Request) : Option End :=
   let sig := x.signature
   let guards := sig.rules.map fun r => sig.guard r.writtenLeft
-  if sig.predicateRequires.isNone && guards.any (· != .absent) then
+  if sig.predicateRequires.isNone && guards.any (· != .absent) &&
+      !((selected x.readings Point.requires).isNone && inactiveGuards x) then
     if (selected x.readings Point.requires).isNone then
       some (.openPoints { first := Point.requires.entry })
     else some (.unsupported "unsupported:readings-inadmissible")

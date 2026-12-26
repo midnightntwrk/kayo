@@ -20,6 +20,5 @@ lean_lib KayoBridge where
 lean_lib KayoBridgeCertificates where
   globs := #[.one `KayoBridge.Certificates]
 
-@[default_target]
 lean_lib KayoBridgeExamples where
   globs := #[.submodules `examples, .one `KayoBridge.RuleOutcome]
