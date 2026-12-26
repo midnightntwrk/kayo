@@ -14,7 +14,7 @@ inductive Probe (ctx : Context) (src : Pat) (r : Schemas.Instance)
   | cardinality (g : Pat) :
       ctx.blocker r.sort (ctx.applyBindings env r.blocker) = .ok g →
       isBot (ctx.both r.sort src (ctx.both r.sort domain g)) ≠ true →
-      ctx.resultBound (ctx.applyBindings env r.rhs) ≠ true →
+      ctx.imageBound r.sort (ctx.applyBindings env r.rhs) ≠ true →
       ({ctx with readings := (Point.cardinality.key, "one-value") :: ctx.readings} : Context).atMostOne
         (ctx.applyBindings env r.rhs) = true →
       Probe ctx src r env domain Point.cardinality

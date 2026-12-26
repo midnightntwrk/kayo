@@ -234,29 +234,26 @@ def atMostOne (ctx : Context) := ctx.bounded false
     simplification and refutation use the ordinary cardinality check. -/
 def resultBound (ctx : Context) := ctx.bounded true
 
+def inUnion (p : Pat) : Pat → Bool
+  | .bin .disj _ a b => p == a || p == b
+  | q => p == q
+
 def foldInhabited (ctx : Context) : Pat → Bool := Pat.fold fun p xs =>
   match p with
   | .top _ => true
   | .var x => !x.isSet
   | .dv s t => ctx.knownToken s t
-  | .app h ps => xs.all id && (ctx.total h || ctx.hostSingleton h ps)
+  | .app h ps => (xs.all id && ctx.total h) || ctx.hostSingleton h ps
   | .bind .ex _ _ _ => xs.all id
   | .bin .disj .. => xs.any id
+  | .bin .conj _ a b => xs.all id && (predicate a || predicate b) ||
+      (xs.headD false && inUnion a b) || (xs.getD 1 false && inUnion b a)
+  | .cmp .eq _ _ a b => a == b
+  | .cmp .mem _ _ a b => xs.headD false && inUnion a b
+  | .test .ceil .. => xs.all id
   | _ => false
 
 def inhabited := foldInhabited
-
-/-- The strict fold would otherwise consult the host under a symbolic
-    conjunction even though its root can never certify inhabitation. -/
-private def quickInhabited (ctx : Context) : Pat → Bool
-  | .bin .conj .. => false
-  | p => foldInhabited ctx p
-
-@[csimp] private theorem inhabited_eq : @inhabited = @quickInhabited := by
-  funext ctx p
-  cases p with
-  | bin o _ _ _ => cases o <;> rfl
-  | _ => rfl
 
 def cycleBase (ctx : Context) : Pat → Bool
   | .var x => !x.isSet

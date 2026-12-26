@@ -263,6 +263,7 @@ def bridge (ctx : Context) : Pat → Bool
 def broken (ctx : Context) : Pat → Bool
   | .cmp .eq _ _ (.bin .disj _ a b) d => ctx.atMostOne d && ctx.inhabited a &&
     ctx.inhabited b && Conflict.disjoint ctx a b
+  | .cmp .eq _ _ a b => Conflict.incompatible ctx a b
   | .test .floor s _ p =>
     P1.patternOK ctx.sig [] p && ctx.sig.result? p == some s && voidPattern (ctx.normalize p)
   | _ => false
@@ -428,8 +429,18 @@ def castInstances (ctx : Context) (x : Request) : List Instance := Id.run do
     if demand pool body > 32 then return []
     return (assignments pool body.freeVars.eraseDups).map fun chosen => ⟨f,t,chosen,none⟩
 
+/-- An equality of disjoint images fails already at a sorted valuation.
+    No closed singleton spelling of its arguments is needed. -/
+def schematicClashes (ctx : Context) (x : Request) : List Instance := Id.run do
+  let some t := ctx.sig.result? x.start | return []
+  return ctx.sig.axioms.filterMap fun f => match f.body with
+    | .cmp .eq _ _ (.app a _) (.app b _) =>
+      if ctx.separated a b && factAxiom ctx.sig f then some ⟨f,t,[],none⟩ else none
+    | _ => none
+
 def lapses (ctx : Context) (x : Request) : List Instance :=
-  (candidates ctx x ++ reached ctx x ++ copies ctx x ++ diagonal ctx x ++ castInstances ctx x).filter fun i =>
+  (candidates ctx x ++ reached ctx x ++ copies ctx x ++ diagonal ctx x ++ castInstances ctx x ++
+    schematicClashes ctx x).filter fun i =>
     (x.signature.axioms.any fun f => decide (f = i.law)) && i.lapses ctx
 
 /-- Of any elements the quantifiers name, two are one or one is a term's. -/

@@ -241,6 +241,12 @@ def collapseForm : Pat → Bool
   | .app _ ps => (simpleVars? ps).isSome
   | _ => false
 
+def functionalFact? : Pat → Option Head
+  | .bin .disj _ a b => if a == b then writtenFunction? a else none
+  | .bin .conj _ a b => writtenFunction? a <|> writtenFunction? b
+  | .bin .imp _ (.top _) b => writtenFunction? b
+  | p => writtenFunction? p
+
 def facts (sig : Signature) (readings : Readings) : Facts :=
   let axioms := sig.axioms
   let groups := Thunk.mk fun _ => EquationOrder.families sig
@@ -250,7 +256,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
   let edges := (axioms.flatMap subPairs).eraseDups
   let equations := Thunk.mk fun _ => Equation.semanticIndex sig readings groups.get
   let covers := bodies.filterMap writtenCover?
-  { functions := .ofList (bodies.filterMap writtenFunction?)
+  { functions := .ofList (bodies.filterMap functionalFact?)
     injections := .ofList (bodies.filterMap writtenInjection?)
     apart := .ofList (bodies.filterMap writtenApart?)
     covers := covers

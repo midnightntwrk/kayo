@@ -341,6 +341,12 @@ theorem lapse_impossible {ctx : Context} {M : Model} {c : Choice} {u : Formula �
         rcases Bool.or_eq_true_iff.mp dis with ad | da
         · exact sep _ _ _ left right ρ sorted ad _ hl hk
         · exact sep _ _ _ right left ρ sorted da _ hk hl
+      next u q a d _ eq =>
+        rw [eq] at here final typed
+        have same : q = t := Option.some.inj final
+        subst t
+        obtain ⟨left,right⟩ := (Checked.of_patternOK final typed).comparison
+        exact distinct b sep left right broken ρ sorted here.2
       next u _ a eq =>
         rw [eq] at here
         simp only [Bool.and_eq_true,beq_iff_eq] at broken
