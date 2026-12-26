@@ -28,6 +28,7 @@ use std::{
 };
 
 mod effects;
+mod stationary;
 
 fn error(e: impl Into<String>) -> LangError {
     LangError::Backend {
@@ -262,7 +263,7 @@ fn ground(p: &Pattern) -> Result<String, LangError> {
     }
 }
 
-fn symbolic_rows(p: &Pattern, name: &str) -> Result<Vec<String>, LangError> {
+fn symbolic_rows<'a>(p: &'a Pattern, name: &str) -> Result<Vec<&'a Pattern>, LangError> {
     let [head] = app(p, "LblVList")? else {
         return Err(error("invalid symbolic trace"));
     };
@@ -276,7 +277,7 @@ fn symbolic_rows(p: &Pattern, name: &str) -> Result<Vec<String>, LangError> {
         {
             return Err(error("wrong symbolic machine"));
         }
-        rows.push(ground(step)?);
+        rows.push(step);
         chain = tail;
     }
     if !app(chain, "LblLNil")?.is_empty() {
@@ -551,39 +552,41 @@ instance : ToKore {name}StepRec where
     }
 }
 
+const VAL: &str = "SortVal";
+const INT: &str = "SortInt";
+const BOOL: &str = "SortBool";
+const STR: &str = "SortString";
+const CFG: &str = "SortMCfg";
+
+const CONSTRUCTORS: &[(&str, &[&str], &str)] = &[
+    ("LblVInt", &[INT, INT], VAL),
+    ("LblVF32", &[INT], VAL),
+    ("LblVF64", &[INT], VAL),
+    ("LblVU256", &[INT], VAL),
+    ("LblVBool", &[BOOL], VAL),
+    ("LblVStr", &[STR], VAL),
+    ("LblVUnit", &[], VAL),
+    ("LblVTuple", &[VAL, VAL], VAL),
+    ("LblVSome", &[VAL], VAL),
+    ("LblVNone", &[], VAL),
+    ("LblVOk", &[VAL], VAL),
+    ("LblVErr", &[VAL], VAL),
+    ("LblLNil", &[], VAL),
+    ("LblLCons", &[VAL, VAL], VAL),
+    ("LblVList", &[VAL], VAL),
+    ("LblFNil", &[], VAL),
+    ("LblFCons", &[STR, VAL, VAL], VAL),
+    ("LblVStruct", &[STR, VAL], VAL),
+    ("LblVCtor", &[STR, STR, VAL], VAL),
+    ("LblVCtorS", &[STR, STR, VAL], VAL),
+    ("LblVStep", &[STR, VAL, VAL, VAL], VAL),
+    ("LblHNil", &[], VAL),
+    ("LblMCfg", &[STR, VAL, VAL, VAL], CFG),
+];
+
 fn check_constructors(def: &Definition) -> Result<usize, LangError> {
-    let val = Sort::concrete("SortVal");
-    let int = Sort::concrete("SortInt");
-    let boolean = Sort::concrete("SortBool");
-    let string = Sort::concrete("SortString");
-    let cfg = Sort::concrete("SortMCfg");
-    let profiles: &[(&str, &[&Sort], &Sort)] = &[
-        ("LblVInt", &[&int, &int], &val),
-        ("LblVF32", &[&int], &val),
-        ("LblVF64", &[&int], &val),
-        ("LblVU256", &[&int], &val),
-        ("LblVBool", &[&boolean], &val),
-        ("LblVStr", &[&string], &val),
-        ("LblVUnit", &[], &val),
-        ("LblVTuple", &[&val, &val], &val),
-        ("LblVSome", &[&val], &val),
-        ("LblVNone", &[], &val),
-        ("LblVOk", &[&val], &val),
-        ("LblVErr", &[&val], &val),
-        ("LblLNil", &[], &val),
-        ("LblLCons", &[&val, &val], &val),
-        ("LblVList", &[&val], &val),
-        ("LblFNil", &[], &val),
-        ("LblFCons", &[&string, &val, &val], &val),
-        ("LblVStruct", &[&string, &val], &val),
-        ("LblVCtor", &[&string, &string, &val], &val),
-        ("LblVCtorS", &[&string, &string, &val], &val),
-        ("LblVStep", &[&string, &val, &val, &val], &val),
-        ("LblHNil", &[], &val),
-        ("LblMCfg", &[&string, &val, &val, &val], &cfg),
-    ];
-    for &(name, params, result) in profiles {
-        let allowed_modules: &[&str] = if result == &cfg {
+    for &(name, params, result) in CONSTRUCTORS {
+        let allowed_modules: &[&str] = if result == CFG {
             &["KAYO-MACHINE"]
         } else {
             &["KAYO-SPEC", "KAYO-PRELUDE"]
@@ -606,8 +609,9 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
                 };
                 symbol.as_str() == name
                     && sort_vars.is_empty()
-                    && arg_sorts.iter().eq(params.iter().copied())
-                    && result_sort == result
+                    && arg_sorts.len() == params.len()
+                    && arg_sorts.iter().zip(params).all(|(ty, s)| *ty == Sort::concrete(*s))
+                    && *result_sort == Sort::concrete(result)
                     && ["constructor", "functional", "injective"]
                         .iter()
                         .all(|a| attributes.find_by_symbol(a).is_some())
@@ -619,7 +623,7 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
             )));
         }
     }
-    Ok(profiles.len())
+    Ok(CONSTRUCTORS.len())
 }
 
 fn proofs(
@@ -786,225 +790,7 @@ impl Evidence {
     }
 }
 
-/// Specialize one autonomous literal transition directly from Core IR.
-/// This lowering takes no evaluation result as input.
-fn stationary_driver(m: &CoreMachine, test: &TestDecl) -> Option<String> {
-    let [tape] = m.tapes.as_slice() else {
-        return None;
-    };
-    let [rule] = m.rules.as_slice() else {
-        return None;
-    };
-    let [diff] = rule.diffs.as_slice() else {
-        return None;
-    };
-    let Expr::MachineRun {
-        fields,
-        handle_arms,
-        hook_binds,
-        ..
-    } = &test.body
-    else {
-        return None;
-    };
-    let [(field, Expr::Int(initial, _))] = fields.as_slice() else {
-        return None;
-    };
-    let crate::lang::core_ir::Pat::Int(from) = &diff.pat else {
-        return None;
-    };
-    let Some(Expr::Int(to, _)) = &diff.after else {
-        return None;
-    };
-    let name = &m.name;
-    if !matches!(tape.ty, TypeExpr::U64)
-        || field != &tape.name
-        || diff.tape != tape.name
-        || !m.states.is_empty()
-        || m.emits.is_some()
-        || !rule.is_autonomous()
-        || !rule.where_clauses.is_empty()
-        || !handle_arms.is_empty()
-        || !hook_binds.is_empty()
-        || !test.hook_binds.is_empty()
-        || from == to
-        || !name.is_ascii()
-        || !field.is_ascii()
-    {
-        return None;
-    }
-    let row = |value: i128| {
-        format!(
-            r#"LblVStep{{}}(\dv{{SortString{{}}}}("{name}"),LblFCons{{}}(\dv{{SortString{{}}}}("{field}"),LblVInt{{}}(\dv{{SortInt{{}}}}("3"),\dv{{SortInt{{}}}}("{value}")),LblFNil{{}}()),LblVUnit{{}}(),LblVNone{{}}())"#
-        )
-    };
-    let first = row(*initial);
-    let suffix = if initial == from {
-        format!("LblLCons{{}}({},LblLNil{{}}())", row(*to))
-    } else {
-        "LblLNil{}()".to_owned()
-    };
-    Some(format!(
-        r#"[] module KAYO-SPEC
-sort SortVal{{}} []
-sort SortString{{}} []
-sort SortInt{{}} []
-symbol LblVList{{}}(SortVal{{}}) : SortVal{{}} []
-symbol LblLCons{{}}(SortVal{{}},SortVal{{}}) : SortVal{{}} []
-symbol LblLNil{{}}() : SortVal{{}} []
-symbol LblVStep{{}}(SortString{{}},SortVal{{}},SortVal{{}},SortVal{{}}) : SortVal{{}} []
-symbol LblVUnit{{}}() : SortVal{{}} []
-symbol LblVNone{{}}() : SortVal{{}} []
-symbol LblFCons{{}}(SortString{{}},SortVal{{}},SortVal{{}}) : SortVal{{}} []
-symbol LblFNil{{}}() : SortVal{{}} []
-symbol LblVInt{{}}(SortInt{{}},SortInt{{}}) : SortVal{{}} []
-alias LblInitial{{}}() : SortVal{{}} where LblInitial{{}}() := {first} []
-alias LblTestMain{{}}() : SortVal{{}} where LblTestMain{{}}() := LblVList{{}}(LblLCons{{}}(LblInitial{{}}(),{suffix})) []
-endmodule []
-"#
-    ))
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "Lean source acceptance and stationary proof template"
-)]
-fn stationary_certificate(source: &str, result: &Pattern) -> Result<String, LangError> {
-    let [list] = app(result, "LblVList")? else {
-        return Err(error("expected trace list"));
-    };
-    let [head, tail] = app(list, "LblLCons")? else {
-        return Err(error("empty trace"));
-    };
-    let first = ground(head)?;
-    let suffix = ground(tail)?;
-    let spelling = lean_str_lit(source);
-    Ok(format!(
-        r#"
-open KoreLean.Parser KoreLean.Proofs.SourceProof
-namespace Stationary
-set_option maxRecDepth 32768
-
-def v := KSort.app "SortVal" []
-def i := KSort.app "SortInt" []
-def s := KSort.app "SortString" []
-def entry := ctor "LblTestMain" []
-def firstRow : Pat := {first}
-def suffixRows : Pat := {suffix}
-def mainRhs := valList (listCons (ctor "LblInitial" []) suffixRows)
-def ss : List Sentence := [
-  .sortDecl ⟨"SortVal", [], false, []⟩,
-  .sortDecl ⟨"SortString", [], false, []⟩,
-  .sortDecl ⟨"SortInt", [], false, []⟩,
-  .symbol ⟨"LblVList", [], [v], v, false, []⟩,
-  .symbol ⟨"LblLCons", [], [v, v], v, false, []⟩,
-  .symbol ⟨"LblLNil", [], [], v, false, []⟩,
-  .symbol ⟨"LblVStep", [], [s, v, v, v], v, false, []⟩,
-  .symbol ⟨"LblVUnit", [], [], v, false, []⟩,
-  .symbol ⟨"LblVNone", [], [], v, false, []⟩,
-  .symbol ⟨"LblFCons", [], [s, v, v], v, false, []⟩,
-  .symbol ⟨"LblFNil", [], [], v, false, []⟩,
-  .symbol ⟨"LblVInt", [], [i, i], v, false, []⟩,
-  .aliasDecl ⟨"LblInitial", [], [], v, false, []⟩ (ctor "LblInitial" []) firstRow,
-  .aliasDecl ⟨"LblTestMain", [], [], v, false, []⟩ entry mainRhs]
-def req : Request := ⟨⟨[], [⟨"KAYO-SPEC",ss,[]⟩]⟩,"KAYO-SPEC",entry,strictReadings,[],.auto⟩
-def body := include_str "../stationary/trace.kore"
-def initial := include_str "../start.kore"
-theorem readEntry : Surface.startViews initial = .ok ⟨entry, .ok entry⟩ := by
-  kore_views initial using "LblTestMain{{}}()\n"
-theorem readBody : Surface.definitionViews body = .ok ⟨req.definition, .ok req.definition⟩ := by
-  kore_views body using {spelling}
-
-theorem scopeEq : Signature.ofModule req.definition req.root = Signature.ofSentences ss := by
-  simp [req, Signature.ofModule, Definition.scope, KModule.imports, ss]
-theorem sigEq : req.signature = {{ Signature.ofSentences ss with writtenStart := some entry, writtenCensus := [], predicateRequires := none }} := by
-  rw [Request.signature, scopeEq]
-  rfl
-
-theorem valid : P1.Answerable req := by
-  apply (P1.refusal_none _).mp
-  rw [P1.refusal, P1.definitionChecks, P1.requestChecks, sigEq]
-  have unique : P1.uniqueNames req.definition = true := by
-    apply (P1.uniqueNames_iff _).mpr
-    exact ⟨by decide, by decide, by simp [req, ss, Sentence.params]⟩
-  rw [unique]
-  have sc := scopeEq
-  unfold req at sc
-  simp only [req, List.map_cons, List.map_nil, List.all_cons, List.all_nil, sc,
-    Signature.axioms, Signature.sentences_ofSentences]
-  simp only [ss, v, s, i, entry, mainRhs, valList, listCons, suffixRows, firstRow, ctor, List.all_cons, List.all_nil,
-    P1.declSorts, Sentence.params, P1.patterns, P1.namesOK, P1.patternOK, Pat.every,
-    Pat.fold, Pat.foldList, P1.nodeOK, Pat.localSorts, Signature.sortOK, KSort.fold,
-    KSort.foldList, Std.HashMap.contains_eq_isSome_getElem?, P1.argumentsOK, List.zip, List.zipWith,
-    P1.aliasOK, P1.aliasOKWith, Signature.result?, Signature.profile?,
-    Signature.lookup_symbol, Signature.lookup_sort]
-  rw [P1.firstFailure_none]
-  simp only [P1.Passes, List.forall_mem_append, List.forall_mem_cons, List.not_mem_nil,
-    false_implies, implies_true, and_true]
-  repeat' first | rfl | constructor
-theorem readOK : RuleAliases.read body "KAYO-SPEC" initial strictReadings =
-    .ok (.accepted req req) := by
-  have accept := accepted readBody readEntry valid (by rfl) (by rfl) (by rfl)
-  rw [RuleAliases.read, show surfaceRequest body "KAYO-SPEC" initial strictReadings = _ from accept]
-  have clear : P1.survivors (P1.aliasDependencies ss) (P1.aliasDependencies ss).length = [] := by
-    change P1.survivors (P1.aliasDependencies ss) 2 = _
-    simp only [P1.survivors, survivorLookup]
-    rfl
-  have acyclic : Alias.acyclic ss = true := by simp only [Alias.acyclic, clear]; rfl
-  have survive : RuleAliases.surviving req = true := by
-    simp only [RuleAliases.surviving, sigEq, Signature.sentences_ofSentences, acyclic]
-    rfl
-  have elabOK : RuleAliases.elaborate (RuleAliases.theoryInput body req) = .ok req := by
-    have active : RuleAliases.theoryInput body req = req := by
-      simp only [RuleAliases.theoryInput, Alias.active, req, clear]
-      rfl
-    rw [active]
-    have prot : Alias.protectedRules req = true := by
-      simp only [Alias.protectedRules, req, List.flatMap_cons, List.flatMap_nil, List.append_nil, acyclic]
-      rfl
-    rw [RuleAliases.elaborate, ite_eq_left prot, RuleAliases.elaborateModule,
-      show Alias.eliminate? req = some req from rfl]
-    simp only [show Alias.contained req = true from rfl, Bool.not_true, Bool.false_eq_true,
-      ↓reduceIte, show Alias.expandRules? req = some req from rfl, survive, (P1.refusal_none req).mpr valid]
-  simp only [elabOK]
-  rfl
-
-end Stationary
-
-open Stationary
-
-theorem p2_closed (priority : Choice → Formula → Option Nat) :
-    ∃ x y, SourceRequest body "KAYO-SPEC" initial strictReadings x ∧ P1.Answerable y ∧
-      (RuleAliases.written body x).meaning = some y ∧
-      Writable {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] ∧
-      P2 (Structural.deployed priority) {{ y with evalMode := .cbv }} [valList (encodeList toKore trace)] := by
-  rw [trace_encodes]
-  refine ⟨req, req, sourceStationary (s := v) priority readOK ?_ ?_ ?_ ?_⟩
-  · change req.signature.result? (.app ⟨"LblTestMain", []⟩ []) = _
-    rw [Signature.result?, Signature.profile?, sigEq, Signature.lookup_symbol]
-    rfl
-  · rw [Signature.rules, Signature.axioms, sigEq, Signature.sentences_ofSentences]
-    rfl
-  · apply (writable_iff _ _).mp
-    change writable req [expectedTracePat] = true
-    simp only [writable, List.all_cons, expectedTracePat, ctor, P1.patternOK, Pat.every,
-      Pat.fold, Pat.foldList, P1.nodeOK, Pat.localSorts, Signature.sortOK, P1.argumentsOK, List.zip, List.zipWith, Signature.result?, Signature.profile?,
-      sigEq, Signature.lookup_symbol, Signature.lookup_sort]
-    rfl
-  · have decls : ({{ req with evalMode := .cbv }} : Request).signature.sentences = ss := by
-      change req.signature.sentences = _
-      rw [sigEq, Signature.sentences_ofSentences]
-    have first := aliasEq (std := Structural.deployed priority)
-      (x := {{ req with evalMode := .cbv }}) (name := "LblInitial") (s := v) (rhs := firstRow)
-      (by rw [decls]; simp [ss])
-    exact (aliasEq (name := "LblTestMain") (s := v) (rhs := mainRhs)
-      (by rw [decls]; simp [ss, entry])).trans
-        ((first.arg ⟨"LblLCons", []⟩ [] [suffixRows]).unary ⟨"LblVList", []⟩)
-
-"#
-    ))
-}
-
+/// Keep the conditional symbolic theorem separate from the closed fixed-input proof.
 fn certificates(name: &str, evidence: &Evidence, stationary: &str) -> String {
     let source_import = if stationary.is_empty() {
         ""
@@ -1353,12 +1139,12 @@ pub fn certify(
             rows.len()
         )));
     }
-    let driver = stationary_driver(m, &program.tests[0]);
-    let stationary = if let Some(source) = &driver {
-        if execute_kore_lean(&kore_lean, source, start_kore)? != symbolic_result {
+    let driver = stationary::lower(m, &program.tests[0], &rows, &trace)?;
+    let stationary = if let Some(driver) = &driver {
+        if execute_kore_lean(&kore_lean, &driver.source, start_kore)? != symbolic_result {
             return Err(error("stationary driver disagrees with symbolic trace"));
         }
-        stationary_certificate(source, &symbolic_result)?
+        driver.certificate(name)
     } else {
         String::new()
     };
@@ -1375,8 +1161,8 @@ pub fn certify(
     };
     add("lean-toolchain", format!("{TOOLCHAIN}\n"));
     let lake = lakefile(name, &evidence, &prelude, &bridge, driver.is_some());
-    if let Some(source) = driver {
-        add("stationary/trace.kore", source);
+    if let Some(driver) = driver {
+        add("stationary/trace.kore", driver.source);
     }
     add("lakefile.lean", lake);
     add("definition.kore", kore);
@@ -1411,6 +1197,59 @@ pub fn certify(
 #[expect(clippy::unwrap_used, reason = "test fixtures assert expected success directly")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_stationary_arithmetic_boolean_and_enum_steps() {
+        let core = crate::lang::elaborate_spec(
+            "enum Phase { Begin, Active, End }
+             machine Demo {
+               tapes { flag: Bool, phase: Phase, x: U64, }
+               rule start {
+                 flag: false => true,
+                 phase: Phase::Begin => Phase::Active,
+                 x: n => n + 1,
+               }
+               rule finish {
+                 flag: true => false,
+                 phase: Phase::Active => Phase::End,
+                 x: n => n * 2,
+               }
+             }
+             test run_demo { Demo::run({ flag: false, phase: Phase::Begin, x: 2 }) }",
+        )
+        .expect("two autonomous steps");
+        let bundle = certify(&core, "Demo", None).expect("executable agreement");
+        assert!(bundle.stationary);
+        assert_eq!(bundle.steps, 2);
+        let dir = tempfile::tempdir().unwrap();
+        bundle.write(dir.path()).unwrap();
+
+        let lake = |args: &[&str]| {
+            let out = kayo_process::run(&ProcessSpec::new("lake").current_dir(dir.path()).args(args))
+                .expect("run Lake");
+            (out.success(), format!("{}{}", out.stdout_lossy(), out.stderr_lossy()))
+        };
+        let (ok, log) = lake(&["build"]);
+        assert!(ok, "{log}");
+        let audit = || lake(&["env", "lean", "--run", "tools/AuditBridge.lean"]);
+        let (ok, log) = audit();
+        assert!(ok && log.contains("ClosedKernelP2 for stationary/trace.kore"), "{log}");
+        fs::write(
+            dir.path().join("Check.lean"),
+            "import Bridge.DemoCertificates\n#print axioms Bridge.Demo.p2_closed\n",
+        )
+        .unwrap();
+        let (ok, log) = lake(&["env", "lean", "Check.lean"]);
+        assert!(ok && log.contains("[propext, Classical.choice, Quot.sound]"), "{log}");
+
+        let path = dir.path().join("stationary/trace.kore");
+        let mut source = fs::read(&path).unwrap();
+        let pos = source.windows(3).rposition(|w| w == b"\"6\"").unwrap();
+        source[pos + 1] = b'7';
+        fs::write(path, source).unwrap();
+        let (ok, log) = audit();
+        assert!(!ok && log.contains("stationary certificate source mismatch"), "{log}");
+    }
 
     #[test]
     fn lakefile_disables_auto_implicit_for_the_bridge_package() {
