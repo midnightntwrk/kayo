@@ -12,7 +12,7 @@ use std::sync::Arc;
 use clap::Args;
 use kayo_dsl::lang::core_eval::{
     CrashEpochTrace, CrashPhase, CrashRefinementCheck, CrashRefinementConfig, CrashSession,
-    INIT_RULE_NAME, NormativeLimits,
+    INIT_RULE_NAME, MachineTraceRecorder, NormativeLimits, TraceAction,
 };
 use kayo_dsl::lang::core_ir::CoreProgram;
 use kayo_dsl::lang::elaborate_project_or_path;
@@ -21,8 +21,11 @@ use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::project::{WasmHooks, load_project};
 use kayo_dsl::lang::val::Val;
 use kayo_lang_verify::lang::itf_export::itf_value;
-use kayo_lang_verify::lang::itf_replay::{ReplayError, decode_itf_value, replay_itf_trace};
-use kayo_lang_verify::lang::kayotrc::KAYOTRC_MAGIC;
+use kayo_lang_verify::lang::itf_replay::{
+    REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayError, decode_itf_value,
+    machine_exec_digest, replay_itf_trace,
+};
+use kayo_lang_verify::lang::kayotrc::{KAYOTRC_MAGIC, KayotrcReader, WireTraceEnd};
 use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
 use kayo_lang_verify::lang::tool_registry::{
     DiscoveredToolHandler, discover_project_tools, select_handler_for_effect,
@@ -62,6 +65,12 @@ const MAX_DATA_BREAKPOINTS: usize = 64;
 const MAX_EVAL_EXPR_BYTES: usize = 4 * 1024;
 const MAX_GOTO_TARGETS: usize = 256;
 const MAX_STEP_LINE_SCAN: usize = 4 * 1024;
+const MAX_BP_SCAN: usize = 4 * 1024;
+const MAX_CACHED_STEPS: usize = 512;
+const MAX_CACHED_FRAMES: usize = 512;
+const MAX_CACHED_STEP_KINDS: usize = 512;
+const MAX_FORK_PREFIX_STEPS: usize = 4 * 1024;
+const MAX_TIMELINE_WINDOW_STEPS: u64 = 256;
 const MAX_CRASH_LOG_OPS: usize = 512;
 
 const VAR_REF_SCOPE_BITS: u32 = 2;
@@ -364,6 +373,15 @@ enum CrashReplayOp {
     SettleRecovery,
 }
 
+fn insert_bounded_cache<V>(cache: &mut BTreeMap<usize, V>, key: usize, value: V, cap: usize) {
+    if !cache.contains_key(&key) {
+        while cache.len() >= cap {
+            let _ = cache.pop_first();
+        }
+    }
+    cache.insert(key, value);
+}
+
 #[derive(Debug)]
 struct DapUniverse {
     id: String,
@@ -376,10 +394,16 @@ struct DapUniverse {
     step_cache: BTreeMap<usize, TraceStep>,
     frame_cache: BTreeMap<usize, Vec<DapFrame>>,
     step_kind_cache: BTreeMap<usize, DapStepKind>,
+    crash_refinement: Option<String>,
+    crash_backed: bool,
     crash_log: Vec<CrashReplayOp>,
 }
 
 impl DapUniverse {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal universe constructor bundles metadata, trace engine, and per-universe crash state"
+    )]
     fn new(
         id: String,
         parent_id: Option<String>,
@@ -387,6 +411,8 @@ impl DapUniverse {
         label: Option<String>,
         engine: TraceEngine,
         initial_cursor: usize,
+        crash_refinement: Option<String>,
+        crash_backed: bool,
         crash_log: Vec<CrashReplayOp>,
     ) -> Result<Self, CliError> {
         let total_steps = usize::try_from(engine.total_steps()).map_err(|_| {
@@ -413,6 +439,8 @@ impl DapUniverse {
             step_cache: BTreeMap::new(),
             frame_cache: BTreeMap::new(),
             step_kind_cache: BTreeMap::new(),
+            crash_refinement,
+            crash_backed,
             crash_log,
         })
     }
@@ -430,11 +458,22 @@ impl DapUniverse {
                 .read_step(index as u64)
                 .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
             let step = normalized_to_trace_step(norm)?;
-            self.step_cache.insert(index, step);
+            insert_bounded_cache(&mut self.step_cache, index, step, MAX_CACHED_STEPS);
         }
         self.step_cache.get(&index).ok_or_else(|| {
             CliError::InvalidArgument(format!("step index {index} missing from cache"))
         })
+    }
+
+    fn peek_rule_name(&mut self, index: usize) -> Result<String, CliError> {
+        if let Some(step) = self.step_cache.get(&index) {
+            return Ok(step.rule.clone());
+        }
+        let norm = self
+            .engine
+            .read_step(index as u64)
+            .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+        Ok(norm.rule)
     }
 }
 
@@ -462,7 +501,6 @@ pub struct DapSession {
     replay_verified: Option<bool>,
     spec_core: Option<Arc<CoreProgram>>,
     wasm_hooks: WasmHooks,
-    crash_refinement: Option<String>,
     line_breakpoints: Vec<LineBreakpoint>,
     function_breakpoints: Vec<FunctionBreakpoint>,
     data_breakpoints: Vec<DataBreakpoint>,
@@ -474,7 +512,12 @@ fn resolve_spec_root(spec_path: &Path) -> Option<PathBuf> {
     let dir = if spec_path.is_dir() {
         spec_path
     } else {
-        spec_path.parent()?
+        let parent = spec_path.parent()?;
+        if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        }
     };
     std::fs::canonicalize(dir).ok()
 }
@@ -520,18 +563,12 @@ fn has_unsafe_path_components(path: &Path) -> bool {
 }
 
 fn resolve_confined_candidate(candidate: &Path, spec_root: Option<&Path>) -> Option<PathBuf> {
+    let root = spec_root?;
     if !candidate.is_file() {
         return None;
     }
-    let Some(root) = spec_root else {
-        return Some(candidate.to_path_buf());
-    };
     let canon = std::fs::canonicalize(candidate).ok()?;
-    if canon.starts_with(root) {
-        Some(canon)
-    } else {
-        None
-    }
+    canon.starts_with(root).then_some(canon)
 }
 
 fn resolve_frame_source_path(
@@ -734,6 +771,7 @@ impl DapSession {
             .or_else(|| engine.crash_meta().and_then(|m| m.refinement.clone()));
 
         let initial_cursor = args.at.unwrap_or(0);
+        let crash_backed = crash_refinement.is_some();
         let root_universe = DapUniverse::new(
             ROOT_UNIVERSE_ID.to_owned(),
             None,
@@ -741,6 +779,8 @@ impl DapSession {
             Some("root".to_owned()),
             engine,
             initial_cursor,
+            crash_refinement,
+            crash_backed,
             Vec::new(),
         )?;
 
@@ -786,7 +826,6 @@ impl DapSession {
             replay_verified: replay_init.replay_verified,
             spec_core: replay_init.spec_core,
             wasm_hooks: replay_init.wasm_hooks,
-            crash_refinement,
             line_breakpoints: Vec::new(),
             function_breakpoints: Vec::new(),
             data_breakpoints: Vec::new(),
@@ -827,10 +866,13 @@ impl DapSession {
         self.handler.qualified_name()
     }
 
-    /// Attaches a crash refinement name so `kayo/choices` and `kayo/fork` can drive a live
-    /// [`CrashSession`].
+    /// Attaches a crash refinement name to the active universe so `kayo/choices` and `kayo/fork`
+    /// can drive a live [`CrashSession`].
     pub fn attach_crash_refinement(&mut self, refinement: impl Into<String>) {
-        self.crash_refinement = Some(refinement.into());
+        let univ = self.current_universe_mut();
+        univ.crash_refinement = Some(refinement.into());
+        univ.crash_backed = true;
+        univ.crash_log.clear();
     }
 
     fn ensure_spec_core(&mut self) -> Result<Arc<CoreProgram>, CliError> {
@@ -896,9 +938,12 @@ impl DapSession {
         let Some(kind) = parse_step_kind_json(&outcome.result) else {
             return Ok(None);
         };
-        self.current_universe_mut()
-            .step_kind_cache
-            .insert(index, kind);
+        insert_bounded_cache(
+            &mut self.current_universe_mut().step_kind_cache,
+            index,
+            kind,
+            MAX_CACHED_STEP_KINDS,
+        );
         Ok(Some(kind))
     }
 
@@ -987,7 +1032,12 @@ impl DapSession {
                     "DebugView::frames returned invalid frame list for step {index}: {err}"
                 ))
             })?;
-            self.current_universe_mut().frame_cache.insert(index, frames);
+            insert_bounded_cache(
+                &mut self.current_universe_mut().frame_cache,
+                index,
+                frames,
+                MAX_CACHED_FRAMES,
+            );
         }
         Ok(self
             .current_universe()
@@ -1076,7 +1126,7 @@ impl DapSession {
         step_out: bool,
         granularity: &str,
     ) -> Result<bool, CliError> {
-        if granularity == "statement" || granularity == "instruction" {
+        if !step_out && (granularity == "statement" || granularity == "instruction") {
             return Ok(if forward {
                 self.step_next()
             } else {
@@ -1154,7 +1204,7 @@ impl DapSession {
         let mut reason: Option<&'static str> = None;
 
         if !self.function_breakpoints.is_empty() {
-            let rule = self.current_universe_mut().get_step(step_idx)?.rule.clone();
+            let rule = self.current_universe_mut().peek_rule_name(step_idx)?;
             for bp in &self.function_breakpoints {
                 if bp.rule_name == rule {
                     hit_ids.push(bp.id);
@@ -1507,6 +1557,167 @@ struct ReplayInitState {
     wasm_hooks: WasmHooks,
 }
 
+fn compare_ktrc_replayed_steps(
+    reader: &mut KayotrcReader,
+    replayed_steps: &[kayo_dsl::lang::core_eval::StepTraceEntry],
+) -> Result<(), ReplayError> {
+    for (idx, step) in replayed_steps.iter().enumerate() {
+        let recorded_entry = reader
+            .read_step(idx as u64)
+            .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc step {idx}: {e}")))?;
+        let mut rec_tapes = BTreeMap::new();
+        for (k, wv) in recorded_entry.tapes {
+            rec_tapes.insert(
+                k,
+                wv.into_val().map_err(|e| ReplayError::DecodeValue {
+                    context: format!("step[{idx}].tapes"),
+                    detail: e.to_string(),
+                })?,
+            );
+        }
+        let rec_state = recorded_entry
+            .state
+            .into_val()
+            .map_err(|e| ReplayError::DecodeValue {
+                context: format!("step[{idx}].state"),
+                detail: e.to_string(),
+            })?;
+        let Val::Step(sv) = &step.state_after else {
+            continue;
+        };
+        if rec_tapes != sv.tapes || rec_state != sv.state {
+            let recorded_json: Map<String, Value> = rec_tapes
+                .iter()
+                .map(|(k, v)| (k.clone(), itf_value(v)))
+                .collect();
+            let replayed_json: Map<String, Value> = sv
+                .tapes
+                .iter()
+                .map(|(k, v)| (k.clone(), itf_value(v)))
+                .collect();
+            return Err(ReplayError::StateMismatch {
+                step: idx,
+                recorded: Box::new(Value::Object(recorded_json)),
+                replayed: Box::new(Value::Object(replayed_json)),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verify_ktrc_replay(
+    trace_path: &Path,
+    core: &CoreProgram,
+    wasm_hooks: &WasmHooks,
+) -> Result<(), ReplayError> {
+    let mut reader = KayotrcReader::open(trace_path)
+        .map_err(|e| ReplayError::Malformed(format!("invalid .ktrc archive: {e}")))?;
+    let header = reader.header().clone();
+    if header.schema != REPLAY_SCHEMA_V1 && header.schema != REPLAY_SCHEMA_V2 {
+        return Err(ReplayError::UnsupportedSchema {
+            found: header.schema,
+        });
+    }
+
+    let machine = core
+        .machines
+        .iter()
+        .find(|m| m.name == header.machine)
+        .or_else(|| {
+            let mut instances = core
+                .machines
+                .iter()
+                .filter(|m| m.source_name() == header.machine);
+            match (instances.next(), instances.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| ReplayError::UnknownMachine {
+            machine: header.machine.clone(),
+        })?;
+
+    let current_digest = machine_exec_digest(core, &machine.name)
+        .map_err(|e| ReplayError::Lang(Box::new(e)))?;
+    if current_digest != header.spec_digest {
+        return Err(ReplayError::StaleDigest {
+            machine: machine.name.clone(),
+            recorded: header.spec_digest,
+            current: current_digest,
+            diff: None,
+        });
+    }
+
+    for hook in header.hook_tape_digests.keys() {
+        if !wasm_hooks.contains_key(hook) {
+            return Err(ReplayError::MissingHook { hook: hook.clone() });
+        }
+    }
+
+    if let Some(ref state_name) = header.init_state
+        && !machine.states.iter().any(|s| s.name == *state_name)
+    {
+        return Err(ReplayError::InvalidInitState {
+            machine: machine.name.clone(),
+            state: state_name.clone(),
+            detail: "state variant not declared on machine".to_owned(),
+        });
+    }
+
+    let mut init_tapes = BTreeMap::new();
+    for (k, wv) in header.init_tapes {
+        let val = wv.into_val().map_err(|e| ReplayError::DecodeValue {
+            context: format!("init_tapes.{k}"),
+            detail: e.to_string(),
+        })?;
+        init_tapes.insert(k, val);
+    }
+
+    let limits = NormativeLimits::try_from(header.limits)
+        .map_err(|e| ReplayError::Malformed(format!("invalid .ktrc limits: {e}")))?;
+    let actions = reader
+        .read_all_actions()
+        .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc actions: {e}")))?;
+
+    if actions.is_empty() && header.total_steps > 1 {
+        if header.incarnations.is_empty() {
+            return Err(ReplayError::Malformed(
+                "ktrc trace has multiple steps without recorded replay actions".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
+
+    let trace_actions: Vec<TraceAction<'_>> =
+        actions.iter().map(ReplayAction::to_trace_action).collect();
+    let replayed = MachineTraceRecorder::record(
+        core,
+        &machine.name,
+        init_tapes,
+        &trace_actions,
+        wasm_hooks,
+        limits,
+    );
+
+    let recorded_steps = usize::try_from(header.total_steps).unwrap_or(usize::MAX);
+    if replayed.steps().len() != recorded_steps {
+        return Err(ReplayError::StateCountMismatch {
+            recorded: recorded_steps,
+            replayed: replayed.steps().len(),
+        });
+    }
+
+    let replayed_end = WireTraceEnd::from(replayed.end());
+    if replayed_end != header.end {
+        return Err(ReplayError::EndMismatch {
+            recorded: Box::new(json!(format!("{:?}", header.end))),
+            replayed: Box::new(json!(format!("{replayed_end:?}"))),
+        });
+    }
+
+    compare_ktrc_replayed_steps(&mut reader, replayed.steps())
+}
+
 fn verify_replay_if_requested(
     args: &DapArgs,
     is_ktrc: bool,
@@ -1521,11 +1732,14 @@ fn verify_replay_if_requested(
     let (core, wasm_hooks) = load_spec_with_hooks(&args.spec)?;
     let core_arc = Arc::new(core);
     if is_ktrc {
-        return Ok(Ok(ReplayInitState {
-            replay_verified: Some(true),
-            spec_core: Some(core_arc),
-            wasm_hooks,
-        }));
+        return match verify_ktrc_replay(&args.trace, &core_arc, &wasm_hooks) {
+            Ok(()) => Ok(Ok(ReplayInitState {
+                replay_verified: Some(true),
+                spec_core: Some(core_arc),
+                wasm_hooks,
+            })),
+            Err(err) => Ok(Err(err)),
+        };
     }
     let text = read_bounded_utf8(&args.trace)?;
     let itf: Value = serde_json::from_str(&text)?;
@@ -2239,13 +2453,15 @@ fn handle_continue_request(
     let data_hit = session
         .nearest_data_breakpoint_hit(cur, WatchDirection::Forward)
         .map_err(|e| e.to_string())?;
-    let scan_end = data_hit.as_ref().map_or(last, |(step, _)| *step);
+    let target_end = data_hit.as_ref().map_or(last, |(step, _)| *step);
 
     let mut hit_step: Option<usize> = None;
     let mut hit_ids: Vec<i64> = Vec::new();
     let mut hit_reason: Option<&'static str> = None;
+    let mut scan_budget_hit: Option<usize> = None;
 
     if !session.line_breakpoints.is_empty() || !session.function_breakpoints.is_empty() {
+        let scan_end = target_end.min(cur.saturating_add(MAX_BP_SCAN));
         for s in (cur + 1)..=scan_end {
             let (ids, reason) = session
                 .matching_breakpoints_at(s)
@@ -2257,6 +2473,26 @@ fn handle_continue_request(
                 break;
             }
         }
+        if hit_step.is_none() && scan_end < target_end {
+            scan_budget_hit = Some(scan_end);
+        }
+    }
+
+    if let Some(budget_step) = scan_budget_hit {
+        let _ = session.goto(budget_step).map_err(|e| e.to_string())?;
+        let resp = json!({
+            "allThreadsContinued": true,
+            "index": session.cursor(),
+            "totalSteps": total,
+            "scanLimitReached": true,
+        });
+        let event_body = json!({
+            "reason": "pause",
+            "description": format!("breakpoint scan limit ({MAX_BP_SCAN} steps) reached"),
+            "threadId": 1,
+            "allThreadsStopped": true,
+        });
+        return Ok((resp, "stopped", Some(event_body)));
     }
 
     if let Some((data_step, data_ids)) = data_hit {
@@ -2321,13 +2557,15 @@ fn handle_reverse_continue_request(
     let data_hit = session
         .nearest_data_breakpoint_hit(cur - 1, WatchDirection::Backward)
         .map_err(|e| e.to_string())?;
-    let scan_low = data_hit.as_ref().map_or(0, |(step, _)| *step);
+    let target_low = data_hit.as_ref().map_or(0, |(step, _)| *step);
 
     let mut hit_step: Option<usize> = None;
     let mut hit_ids: Vec<i64> = Vec::new();
     let mut hit_reason: Option<&'static str> = None;
+    let mut scan_budget_hit: Option<usize> = None;
 
     if !session.line_breakpoints.is_empty() || !session.function_breakpoints.is_empty() {
+        let scan_low = target_low.max(cur.saturating_sub(MAX_BP_SCAN));
         for s in (scan_low..cur).rev() {
             let (ids, reason) = session
                 .matching_breakpoints_at(s)
@@ -2339,6 +2577,25 @@ fn handle_reverse_continue_request(
                 break;
             }
         }
+        if hit_step.is_none() && scan_low > target_low {
+            scan_budget_hit = Some(scan_low);
+        }
+    }
+
+    if let Some(budget_step) = scan_budget_hit {
+        let _ = session.goto(budget_step).map_err(|e| e.to_string())?;
+        let resp = json!({
+            "index": session.cursor(),
+            "totalSteps": total,
+            "scanLimitReached": true,
+        });
+        let event_body = json!({
+            "reason": "pause",
+            "description": format!("reverse breakpoint scan limit ({MAX_BP_SCAN} steps) reached"),
+            "threadId": 1,
+            "allThreadsStopped": true,
+        });
+        return Ok((resp, Some(event_body)));
     }
 
     if let Some((data_step, data_ids)) = data_hit {
@@ -2575,13 +2832,24 @@ fn eval_metadata_var(step: &TraceStep, expr: &str) -> Option<Value> {
     }
 }
 
+fn predicate_uses_kayo_query(pred: &TracePredicate) -> bool {
+    match pred {
+        TracePredicate::KayoQuery { .. } => true,
+        TracePredicate::And { preds } | TracePredicate::Or { preds } => {
+            preds.iter().any(predicate_uses_kayo_query)
+        }
+        TracePredicate::Not { pred } => predicate_uses_kayo_query(pred),
+        _ => false,
+    }
+}
+
 fn eval_predicate_json_at(
     session: &mut DapSession,
     step_idx: usize,
     pred: &TracePredicate,
 ) -> Result<Value, String> {
     pred.validate().map_err(|e| e.to_string())?;
-    let core_opt = if matches!(pred, TracePredicate::KayoQuery { .. }) {
+    let core_opt = if predicate_uses_kayo_query(pred) {
         Some(session.ensure_spec_core().map_err(|e| e.to_string())?)
     } else {
         session.spec_core.clone()
@@ -2709,10 +2977,12 @@ fn handle_kayo_timeline(
                 .and_then(|a| a.get("start"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
+            let max_end = start.saturating_add(MAX_TIMELINE_WINDOW_STEPS.saturating_sub(1));
             let end = arguments
                 .and_then(|a| a.get("end"))
                 .and_then(Value::as_u64)
-                .unwrap_or_else(|| session.total_steps().saturating_sub(1) as u64);
+                .unwrap_or_else(|| session.total_steps().saturating_sub(1) as u64)
+                .min(max_end);
             SummaryMode::Window { start, end }
         }
         _ => SummaryMode::Overview,
@@ -2760,13 +3030,20 @@ fn handle_kayo_timeline(
 }
 
 fn append_crash_session_choices(session: &mut DapSession, choices: &mut Vec<Value>) {
-    let Some(refinement) = session.crash_refinement.clone() else {
+    let univ = session.current_universe();
+    if !univ.crash_backed {
+        return;
+    }
+    if !univ.crash_log.is_empty() && univ.cursor + 1 != univ.total_steps {
+        return;
+    }
+    let Some(refinement) = univ.crash_refinement.clone() else {
         return;
     };
+    let crash_log = univ.crash_log.clone();
     let Ok(core) = session.ensure_spec_core() else {
         return;
     };
-    let crash_log = session.current_universe().crash_log.clone();
     let Ok(crash_session) = DapSession::build_crash_session(&core, &refinement, &crash_log) else {
         return;
     };
@@ -2960,6 +3237,50 @@ fn parse_crash_action(val: &Value) -> Result<CrashReplayOp, String> {
     }
 }
 
+fn validate_crash_fork_target(
+    session: &DapSession,
+    arguments: Option<&Value>,
+) -> Result<(String, usize, Vec<CrashReplayOp>), String> {
+    let requested_refinement = arguments
+        .and_then(|a| a.get("refinement"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let u = session.current_universe();
+    if !u.crash_backed {
+        return Err(
+            "kayo/fork with `crashAction` is only supported on a crash-backed universe".to_owned(),
+        );
+    }
+    if !u.crash_log.is_empty() && u.cursor + 1 != u.total_steps {
+        return Err(format!(
+            "crashAction requires cursor at universe tip (step {} of {}); current cursor is {}",
+            u.total_steps.saturating_sub(1),
+            u.total_steps,
+            u.cursor
+        ));
+    }
+    let refinement = match (requested_refinement, u.crash_refinement.clone()) {
+        (Some(req), Some(existing)) if !u.crash_log.is_empty() && req != existing => {
+            return Err(format!(
+                "crashAction refinement `{req}` does not match active universe refinement `{existing}`"
+            ));
+        }
+        (Some(req), _) => req,
+        (None, Some(existing)) => existing,
+        (None, None) => {
+            return Err(
+                "kayo/fork with `crashAction` requires an attached crash refinement".to_owned(),
+            );
+        }
+    };
+    if u.crash_log.len() >= MAX_CRASH_LOG_OPS {
+        return Err(format!(
+            "crash session action log limit ({MAX_CRASH_LOG_OPS}) exceeded"
+        ));
+    }
+    Ok((refinement, u.cursor, u.crash_log.clone()))
+}
+
 fn handle_kayo_fork_crash_action(
     session: &mut DapSession,
     arguments: Option<&Value>,
@@ -2967,21 +3288,8 @@ fn handle_kayo_fork_crash_action(
     parent_id: &str,
     label: Option<String>,
 ) -> Result<Value, String> {
-    let refinement = arguments
-        .and_then(|a| a.get("refinement"))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| session.crash_refinement.clone())
-        .ok_or_else(|| {
-            "kayo/fork with `crashAction` requires an attached crash refinement".to_owned()
-        })?;
+    let (refinement, fork_at, mut next_log) = validate_crash_fork_target(session, arguments)?;
     let op = parse_crash_action(crash_action_val)?;
-    let mut next_log = session.current_universe().crash_log.clone();
-    if next_log.len() >= MAX_CRASH_LOG_OPS {
-        return Err(format!(
-            "crash session action log limit ({MAX_CRASH_LOG_OPS}) exceeded"
-        ));
-    }
 
     let core = session.ensure_spec_core().map_err(|e| e.to_string())?;
     let base_session =
@@ -3020,7 +3328,6 @@ fn handle_kayo_fork_crash_action(
     let engine = TraceEngine::from_itf_json(itf).map_err(|e| e.to_string())?;
     let total = usize::try_from(engine.total_steps()).unwrap_or(1);
     let new_cursor = total.saturating_sub(1);
-    let fork_at = session.cursor();
 
     let universe_id = format!("u{}", session.next_universe_seq);
     session.next_universe_seq += 1;
@@ -3031,12 +3338,14 @@ fn handle_kayo_fork_crash_action(
         label.or_else(|| Some(format!("crash@{fork_at}"))),
         engine,
         new_cursor,
+        Some(refinement),
+        true,
         next_log,
     )
     .map_err(|e| e.to_string())?;
-    session.crash_refinement = Some(refinement);
     session.universes.push(univ);
     session.active_universe = session.universes.len() - 1;
+    session.goto_targets.clear();
 
     let forked_steps: Vec<Value> = (0..total)
         .filter_map(|i| {
@@ -3081,13 +3390,18 @@ fn handle_kayo_fork_replay_probe(
             session.total_steps()
         ));
     }
+    if fork_at > MAX_FORK_PREFIX_STEPS {
+        return Err(format!(
+            "fork step {fork_at} exceeds MAX_FORK_PREFIX_STEPS ({MAX_FORK_PREFIX_STEPS})"
+        ));
+    }
 
     let actions: Vec<ProbeAction> = match arguments.and_then(|a| a.get("actions")) {
         Some(v) => serde_json::from_value(v.clone())
             .map_err(|e| format!("invalid `actions` in kayo/fork: {e}"))?,
         None => Vec::new(),
     };
-    let mut opts = Box::new(ReplayProbeOptions {
+    let opts = Box::new(ReplayProbeOptions {
         fork_at: fork_at as u64,
         machine: arguments
             .and_then(|a| a.get("machine"))
@@ -3116,7 +3430,6 @@ fn handle_kayo_fork_replay_probe(
             .min(MAX_QUERY_FUEL),
         ..ReplayProbeOptions::default()
     });
-    opts.fork_at = fork_at as u64;
 
     let core = session.ensure_spec_core().map_err(|e| e.to_string())?;
     let hooks_ref = (!session.wasm_hooks.is_empty()).then_some(&session.wasm_hooks);
@@ -3149,12 +3462,15 @@ fn handle_kayo_fork_replay_probe(
         label.or_else(|| Some(format!("fork@{fork_at}"))),
         engine,
         new_cursor,
-        session.current_universe().crash_log.clone(),
+        None,
+        false,
+        Vec::new(),
     )
     .map_err(|e| e.to_string())?;
 
     session.universes.push(univ);
     session.active_universe = session.universes.len() - 1;
+    session.goto_targets.clear();
 
     Ok(json!({
         "universeId": universe_id,
@@ -3182,6 +3498,7 @@ fn handle_kayo_fork(session: &mut DapSession, arguments: Option<&Value>) -> Resu
             .position(|u| u.id == target_id)
             .ok_or_else(|| format!("unknown universe `{target_id}`"))?;
         session.active_universe = idx;
+        session.goto_targets.clear();
         return Ok(json!({
             "universeId": session.active_universe_id(),
             "switched": true,
@@ -4465,6 +4782,8 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             Some("big".to_owned()),
             big_engine,
             1100,
+            None,
+            false,
             Vec::new(),
         )
         .expect("big universe");
@@ -5238,6 +5557,8 @@ pub machine CountingDap : DebugView {
             None,
             TraceEngine::from_itf_json(same_line_itf).expect("same_line"),
             0,
+            None,
+            false,
             Vec::new(),
         )
         .expect("universe");
@@ -5246,5 +5567,306 @@ pub machine CountingDap : DebugView {
             &[json!({ "seq": 101, "type": "request", "command": "next", "arguments": { "threadId": 1, "granularity": "line" } })],
         );
         assert_eq!(find_resp(&gran_msgs, 101)["body"]["index"], json!(2));
+    }
+
+    #[test]
+    fn review_b1_ktrc_replay_verification_fails_closed_on_stale_digest() {
+        let (_dir, proj, _itf_path, ktrc_path) = write_toy_vm_fixture_both();
+
+        // Valid .ktrc passes --replay.
+        let mut ok_args = base_dap_args(proj.clone(), ktrc_path.clone());
+        ok_args.replay = true;
+        let opened = DapSession::open(&ok_args)
+            .expect("open valid ktrc")
+            .expect("valid ktrc replay must succeed");
+        assert_eq!(opened.replay_verified, Some(true));
+
+        // Mutating the spec causes .ktrc --replay to fail closed with StaleDigest!
+        let mutated = TOY_VM_SRC.replace("acc: a => a + k", "acc: a => a + k + 99");
+        std::fs::write(proj.join("src/main.kayo"), mutated).expect("mutate ToyVm");
+        let stale = DapSession::open(&ok_args).expect("open returns ReplayError cleanly");
+        let err = stale.expect_err("stale .ktrc must fail closed under --replay");
+        assert_eq!(err.kind(), "stale-digest", "got: {err}");
+    }
+
+    #[test]
+    fn review_h3_path_confinement_fails_closed_for_bare_relative_and_missing_root() {
+        // Bare relative filename resolves spec_root to canonical cwd (not None).
+        let bare_root = resolve_spec_root(Path::new("spec.kayo"));
+        assert!(
+            bare_root.is_some(),
+            "bare relative spec path must resolve spec_root to current directory"
+        );
+
+        // Even with a valid spec_root, /etc/passwd must be rejected.
+        let etc_with_root =
+            resolve_frame_source_path(Some("file:///etc/passwd"), None, bare_root.as_deref());
+        assert!(
+            etc_with_root.is_none(),
+            "file:///etc/passwd must be rejected with spec_root: {etc_with_root:?}"
+        );
+
+        // Even when spec_root is None, confinement must fail closed (never allow /etc/passwd).
+        let etc_no_root = resolve_frame_source_path(Some("file:///etc/passwd"), None, None);
+        assert!(
+            etc_no_root.is_none(),
+            "file:///etc/passwd must be rejected when spec_root is None: {etc_no_root:?}"
+        );
+    }
+
+    #[test]
+    fn review_h4_bounded_caches_and_bp_scan_limit() {
+        let (_dir, proj, itf_path) = write_toy_vm_fixture();
+        let args = base_dap_args(proj, itf_path);
+        let mut session = DapSession::open(&args)
+            .expect("open session")
+            .expect("opened");
+
+        let total = MAX_BP_SCAN + 200;
+        let states: Vec<Value> = (0..total)
+            .map(|i| {
+                json!({
+                    "#meta": { "index": i },
+                    "kayo::rule": "noop",
+                    "kayo::inputs": [],
+                    "x": i,
+                })
+            })
+            .collect();
+        let big_itf = json!({
+            "#meta": { "format": "ITF" },
+            "vars": ["x", "kayo::rule", "kayo::inputs"],
+            "states": states,
+        });
+        session.universes[0] = DapUniverse::new(
+            ROOT_UNIVERSE_ID.to_owned(),
+            None,
+            None,
+            None,
+            TraceEngine::from_itf_json(big_itf).expect("big engine"),
+            0,
+            None,
+            false,
+            Vec::new(),
+        )
+        .expect("big universe");
+
+        // Function breakpoint that never matches must stop at MAX_BP_SCAN with scanLimitReached.
+        let msgs = run_requests(
+            &mut session,
+            &[
+                json!({
+                    "seq": 1,
+                    "type": "request",
+                    "command": "setFunctionBreakpoints",
+                    "arguments": { "breakpoints": [{ "name": "never_fires" }] }
+                }),
+                json!({ "seq": 2, "type": "request", "command": "continue", "arguments": { "threadId": 1 } }),
+            ],
+        );
+        assert_eq!(find_resp(&msgs, 2)["body"]["index"], json!(MAX_BP_SCAN));
+        assert_eq!(
+            find_resp(&msgs, 2)["body"]["scanLimitReached"],
+            json!(true)
+        );
+        assert!(
+            session.current_universe().step_cache.len() <= MAX_CACHED_STEPS,
+            "step_cache must remain bounded"
+        );
+
+        // Accessing > MAX_CACHED_STEPS distinct steps evicts oldest entries cleanly.
+        for i in 0..(MAX_CACHED_STEPS + 50) {
+            let _ = session.current_universe_mut().get_step(i).expect("step");
+        }
+        assert!(
+            session.current_universe().step_cache.len() <= MAX_CACHED_STEPS,
+            "step_cache exceeded MAX_CACHED_STEPS"
+        );
+    }
+
+    #[test]
+    fn review_h5_m1_m2_m3_per_universe_crash_prefix_cap_nested_query_stepout_window() {
+        let (_dir, proj, _itf_path, ktrc_path) = write_toy_vm_fixture_both();
+        let args = base_dap_args(proj, ktrc_path);
+        let mut session = DapSession::open(&args)
+            .expect("open session")
+            .expect("opened");
+
+        // [M1] Nested KayoQuery inside `And` / `Not` loads spec_core automatically.
+        let nested_pred = json!({
+            "op": "and",
+            "preds": [
+                { "op": "ge", "path": "acc", "value": 10 },
+                { "op": "kayo_query", "expr": "acc == 12 && pc == 2" }
+            ]
+        })
+        .to_string();
+        let m1_msgs = run_requests(
+            &mut session,
+            &[
+                json!({ "seq": 1, "type": "request", "command": "goto", "arguments": { "threadId": 1, "step": 2 } }),
+                json!({ "seq": 2, "type": "request", "command": "evaluate", "arguments": { "expression": nested_pred } }),
+            ],
+        );
+        assert_eq!(find_resp(&m1_msgs, 2)["body"]["result"], json!("true"));
+
+        // [M2] stepOut with default granularity uses DebugResugar (exits "arith" group -> lands on step 4 `halt`).
+        let m2_msgs = run_requests(
+            &mut session,
+            &[
+                json!({ "seq": 3, "type": "request", "command": "goto", "arguments": { "threadId": 1, "step": 1 } }),
+                json!({ "seq": 4, "type": "request", "command": "stepOut", "arguments": { "threadId": 1 } }),
+            ],
+        );
+        assert_eq!(
+            find_resp(&m2_msgs, 4)["body"]["index"],
+            json!(4),
+            "stepOut must advance to Exit/group-change step 4 even with default granularity"
+        );
+
+        // [H5] Replay-probe forked universe is NOT crash-backed and rejects crashAction; also clears goto_targets [M3].
+        let h5_msgs = run_requests(
+            &mut session,
+            &[
+                json!({ "seq": 5, "type": "request", "command": "gotoTargets", "arguments": { "step": 2 } }),
+                json!({
+                    "seq": 6,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": {
+                        "step": 2,
+                        "actions": [{ "kind": "invoke", "rule": "add", "args": [{ "#bigint": "5" }] }]
+                    }
+                }),
+                json!({
+                    "seq": 7,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": {
+                        "crashAction": { "kind": "power_loss", "faultIndex": 0 },
+                        "refinement": "FixedWalRefinesKv"
+                    }
+                }),
+                // [M3] Timeline window width is clamped to MAX_TIMELINE_WINDOW_STEPS.
+                json!({
+                    "seq": 8,
+                    "type": "request",
+                    "command": "kayo/timeline",
+                    "arguments": { "mode": "window", "start": 0, "end": 999999 }
+                }),
+            ],
+        );
+        assert_eq!(find_resp(&h5_msgs, 6)["success"], json!(true));
+        assert!(session.goto_targets.is_empty(), "fork must clear stale goto_targets");
+        assert_eq!(
+            find_resp(&h5_msgs, 7)["success"],
+            json!(false),
+            "crashAction must be rejected on replay_probe universe"
+        );
+        assert_eq!(find_resp(&h5_msgs, 8)["success"], json!(true));
+    }
+
+    #[test]
+    fn review_h5_crash_non_tip_and_prefix_cap_and_h6_non_string_kv_keys() {
+        let storage_spec = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../semantics/kayo-storage");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trace_path = dir.path().join("kv_non_string.itf.json");
+
+        // [H6] Non-string keys ({"#bigint": "42"}) in durable.#map and pending must produce valid JSON!
+        let itf = json!({
+            "#meta": {
+                "format": "ITF",
+                "kayo": { "end": { "kind": "ok" }, "replay": { "machine": "KvDisk" } }
+            },
+            "vars": ["durable", "pending", "next_id", "kayo::rule", "kayo::inputs"],
+            "states": [
+                {
+                    "#meta": { "index": 0 },
+                    "kayo::rule": "put",
+                    "kayo::inputs": [],
+                    "durable": { "#map": [[{ "#bigint": "42" }, [7]]] },
+                    "pending": [
+                        { "id": { "#bigint": "1" }, "key": { "#bigint": "42" }, "op": { "tag": "Some", "value": [8] } }
+                    ],
+                    "next_id": { "#bigint": "2" }
+                }
+            ]
+        });
+        std::fs::write(&trace_path, serde_json::to_string_pretty(&itf).expect("json"))
+            .expect("write kv itf");
+
+        let args = DapArgs {
+            spec: storage_spec.clone(),
+            trace: trace_path,
+            tool: Some("dap".to_owned()),
+            handler: Some("StorageDebugView".to_owned()),
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: Some(0),
+            steps: None,
+            stdio: true,
+            refinement: None,
+        };
+        let mut session = DapSession::open(&args)
+            .expect("open storage dap")
+            .expect("opened");
+
+        let view_msgs = run_requests(
+            &mut session,
+            &[json!({ "seq": 1, "type": "request", "command": "kayo/views", "arguments": {} })],
+        );
+        let views = find_resp(&view_msgs, 1)["body"]["views"]
+            .as_array()
+            .expect("views");
+        let kv_view = views
+            .iter()
+            .find(|v| v["id"] == json!("kv_disk_table"))
+            .expect("kv_disk_table");
+        assert!(
+            !kv_view["payload"].is_null(),
+            "non-string keys must still yield valid parseable JSON payload: {}",
+            kv_view["payloadJson"]
+        );
+        assert_eq!(kv_view["payload"]["durable_count"], json!(1));
+        assert_eq!(kv_view["payload"]["pending_count"], json!(1));
+        assert_eq!(kv_view["payload"]["rows"][0]["key"], json!({ "#bigint": "42" }));
+        assert_eq!(kv_view["payload"]["rows"][0]["status"], json!("dirty"));
+
+        // [H5] CrashSession non-tip cursor & refinement mismatch must be rejected.
+        let wal_spec = storage_spec.join("spec/wal_examples.kayo");
+        let wal_core = elaborate_project_or_path(&wal_spec).expect("elaborate wal_examples");
+        session.spec_core = Some(Arc::new(wal_core));
+        session.attach_crash_refinement("FixedWalRefinesKv");
+
+        let crash_msgs = run_requests(
+            &mut session,
+            &[
+                json!({
+                    "seq": 2,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": {
+                        "crashAction": { "kind": "power_loss", "faultIndex": 0, "autoRecover": true }
+                    }
+                }),
+                // Move cursor back off the tip (step 0 of multi-step crash trace).
+                json!({ "seq": 3, "type": "request", "command": "goto", "arguments": { "threadId": 1, "step": 0 } }),
+                json!({
+                    "seq": 4,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": {
+                        "crashAction": { "kind": "power_loss", "faultIndex": 0, "autoRecover": true }
+                    }
+                }),
+            ],
+        );
+        assert_eq!(find_resp(&crash_msgs, 2)["success"], json!(true));
+        assert_eq!(
+            find_resp(&crash_msgs, 4)["success"],
+            json!(false),
+            "crashAction must fail when cursor is not at tip of crash-backed universe"
+        );
     }
 }

@@ -308,15 +308,16 @@ fn extract_durable_entries(durable_opt: Option<JsonVal>) -> List<(Str, Str)> {
                     JsonVal::Arr(pairs) => List::fold(pairs, [], |acc, pair| {
                         match pair {
                             JsonVal::Arr(elems) => match List::get(elems, 0) {
-                                Option::Some(k_val) => match k_val {
-                                    JsonVal::Str(k) => {
-                                        let v_str = match List::get(elems, 1) {
-                                            Option::Some(val) => render_json_bounded(val, 4),
-                                            Option::None => "null",
-                                        };
-                                        List::push(acc, (k, v_str))
-                                    },
-                                    _ => acc,
+                                Option::Some(k_val) => {
+                                    let k = match k_val {
+                                        JsonVal::Str(s) => s,
+                                        other => render_json_bounded(other, 2),
+                                    };
+                                    let v_str = match List::get(elems, 1) {
+                                        Option::Some(val) => render_json_bounded(val, 4),
+                                        Option::None => "null",
+                                    };
+                                    List::push(acc, (k, v_str))
                                 },
                                 Option::None => acc,
                             },
@@ -344,7 +345,7 @@ fn extract_pending_entries(pending_opt: Option<JsonVal>) -> List<(Str, Str)> {
                         let key_json = match json_obj_get(fields, "\"key\"") {
                             Option::Some(kv) => match kv {
                                 JsonVal::Str(s) => s,
-                                other => "\"" ++ render_json_bounded(other, 2) ++ "\"",
+                                other => render_json_bounded(other, 2),
                             },
                             Option::None => "\"<unknown>\"",
                         };
