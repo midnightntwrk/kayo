@@ -335,6 +335,7 @@ fn interface_rows(core: &CoreProgram, plan: &Plan<'_>) -> Result<Vec<Row>, LangE
 struct Observations {
     answers: BTreeSet<String>,
     events: BTreeMap<String, usize>,
+    all_events: bool,
 }
 
 fn observations(
@@ -345,6 +346,10 @@ fn observations(
 ) -> Result<Observations, LangError> {
     let mut all = Observations::default();
     all.answers.extend(rows.iter().map(|row| row.name.clone()));
+    let crate::lang::core_ir::ObservationSelection::Explicit(names) = &r.observes else {
+        all.all_events = true;
+        return Ok(all);
+    };
     if let Some(TypeExpr::Named(name, _)) = event
         && let Some(e) = core.enums.iter().find(|e| e.name == *name)
     {
@@ -357,18 +362,16 @@ fn observations(
             all.events.insert(v.name.clone(), arity);
         }
     }
-    if let crate::lang::core_ir::ObservationSelection::Explicit(names) = &r.observes {
-        for name in names {
-            if all.answers.contains(name) == all.events.contains_key(name) {
-                return Err(error(format!(
-                    "refinement `{}` has unknown or ambiguous observation `{name}`",
-                    r.name
-                )));
-            }
+    for name in names {
+        if all.answers.contains(name) == all.events.contains_key(name) {
+            return Err(error(format!(
+                "refinement `{}` has unknown or ambiguous observation `{name}`",
+                r.name
+            )));
         }
-        all.answers.retain(|n| names.contains(n));
-        all.events.retain(|n, _| names.contains(n));
     }
+    all.answers.retain(|n| names.contains(n));
+    all.events.retain(|n, _| names.contains(n));
     Ok(all)
 }
 
@@ -690,6 +693,9 @@ fn interface_source(core: &CoreProgram, shape: &Shape<'_>, codes: &Codes) -> Str
             "def {ns}.project : Option ({}) → List {ns}.Ev",
             lean_type(core, e)
         );
+        if observed.all_events {
+            out.push_str("  | some event => [.emit event]\n");
+        }
         for (name, arity) in &observed.events {
             let _ = writeln!(
                 out,

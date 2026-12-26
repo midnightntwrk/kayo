@@ -3402,8 +3402,8 @@ pub machine N : B, A emits Event {
             BTreeMap::from([("P.Challenge.E".to_owned(), vec![])])
         );
         let spec = spec_of(&src).expect("projection");
-        assert_eq!(spec.matches("event@(.Paid _)").count(), 1);
-        assert_eq!(spec.matches("event@(.Idle)").count(), 1);
+        assert_eq!(spec.matches("some event => [.emit event]").count(), 1);
+        assert!(spec.contains("def E.project : Option (Event) → List E.Ev\n  | _ => []"));
         assert!(spec.contains("R.Ev := .answer row v"));
         assert!(spec.contains(".flush, _ => .done (.flush)"));
     }
