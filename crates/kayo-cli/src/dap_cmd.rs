@@ -689,22 +689,29 @@ fn index_spec_rule_locations(
     let Some(entry) = source_path else {
         return (by_machine_rule, by_name);
     };
-    let Ok((program, sources)) =
-        load_program_and_sources_confined_with_mode(entry, &BTreeMap::new(), None, LoadMode::World1)
-    else {
+    let Some(root) = spec_root else {
+        return (by_machine_rule, by_name);
+    };
+    let Ok((program, sources)) = load_program_and_sources_confined_with_mode(
+        entry,
+        &BTreeMap::new(),
+        Some(root),
+        LoadMode::World1,
+    ) else {
         return (by_machine_rule, by_name);
     };
     let mut mod_uris: BTreeMap<String, String> = BTreeMap::new();
     for src in sources {
-        let uri = if let Some(root) = spec_root {
-            let canon = std::fs::canonicalize(&src.file).unwrap_or_else(|_| src.file.clone());
-            canon
-                .strip_prefix(root)
-                .map_or_else(|_| src.file.display().to_string(), |rel| rel.display().to_string())
-        } else {
-            src.file.display().to_string()
+        let Ok(canon) = std::fs::canonicalize(&src.file) else {
+            continue;
         };
-        mod_uris.insert(src.module, uri);
+        let Ok(rel) = canon.strip_prefix(root) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() || has_unsafe_path_components(rel) {
+            continue;
+        }
+        mod_uris.insert(src.module, rel.display().to_string());
     }
     for mod_info in &program.modules {
         let Some(uri) = mod_uris.get(&mod_info.id) else {
@@ -6238,5 +6245,63 @@ machine Counter {
         assert_eq!(span.line, expected_put_line);
         assert!(span.start < span.end, "real AST span must be non-empty: {span:?}");
         assert!(span.col >= 1);
+    }
+
+    #[test]
+    fn review_h1_rule_uri_indexing_confines_to_spec_root_and_blocks_symlink_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside_dir = dir.path().join("outside");
+        let proj_dir = dir.path().join("proj");
+        std::fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        std::fs::create_dir_all(proj_dir.join("src")).expect("mkdir proj/src");
+
+        let secret_src = outside_dir.join("secret.kayo");
+        std::fs::write(
+            &secret_src,
+            "pub machine Escaped {\n    tapes { x: U64, }\n    rule leak(k: U64) { x: v => v + k, }\n}\n",
+        )
+        .expect("write secret.kayo");
+
+        let main_kayo = proj_dir.join("src/main.kayo");
+        std::fs::write(&main_kayo, TOY_VM_SRC).expect("write main.kayo");
+        let canon_root = std::fs::canonicalize(&proj_dir).expect("canonical proj_dir");
+
+        // 1. Missing spec_root must fail closed and emit zero URIs (never leak host paths).
+        let (no_root_mr, no_root_by_name) = index_spec_rule_locations(Some(&main_kayo), None);
+        assert!(no_root_mr.is_empty() && no_root_by_name.is_empty());
+
+        // 2. Out-of-root entry file must never index or leak host path.
+        let (out_mr, out_by_name) =
+            index_spec_rule_locations(Some(&secret_src), Some(&canon_root));
+        assert!(out_mr.is_empty() && out_by_name.is_empty());
+
+        // 3. Symlinked module escaping spec_root must never leak into rule_uri.
+        #[cfg(unix)]
+        {
+            let link_path = proj_dir.join("src/escaped.kayo");
+            std::os::unix::fs::symlink(&secret_src, &link_path).expect("symlink secret.kayo");
+            let importing_entry = proj_dir.join("src/import_escape.kayo");
+            std::fs::write(
+                &importing_entry,
+                "import escaped::{Escaped};\npub fn ok() -> U64 { 1 }\n",
+            )
+            .expect("write import_escape.kayo");
+            let (sym_mr, sym_by_name) =
+                index_spec_rule_locations(Some(&importing_entry), Some(&canon_root));
+            assert!(
+                sym_mr.is_empty() && sym_by_name.is_empty(),
+                "symlinked module escaping spec_root must not leak rule locations: {sym_mr:?}"
+            );
+        }
+
+        // 4. Confined in-root spec indexes strictly relative URIs.
+        let (ok_mr, ok_by_name) =
+            index_spec_rule_locations(Some(&main_kayo), Some(&canon_root));
+        let add_loc = ok_mr
+            .get(&("ToyVm".to_owned(), "add".to_owned()))
+            .or_else(|| ok_by_name.get("add"))
+            .expect("confined rule must be indexed");
+        assert_eq!(add_loc.uri, "src/main.kayo");
+        assert!(!Path::new(&add_loc.uri).is_absolute());
     }
 }
