@@ -239,4 +239,156 @@ def lexSlice (text : String) := lexWith (decode []) text
   funext text
   exact (lexWith_eq (decode []) text).symm
 
+/-- Raw string matching could mistake the contents of a literal or
+    comment for sugar. Test the token names after lexical analysis. -/
+def Surface.isAssoc : Token → Bool
+  | .word s => s == "\\left-assoc" || s == "\\right-assoc"
+  | _ => false
+
+inductive FastToken where
+  | lbrace | rbrace | lparen | rparen | lbracket | rbracket | comma | colon | equal
+  | word (s : String)
+  | literal (s : String)
+  deriving Inhabited
+
+def FastToken.erase : FastToken → Token
+  | .lbrace => .word "{" | .rbrace => .word "}"
+  | .lparen => .word "(" | .rparen => .word ")"
+  | .lbracket => .word "[" | .rbracket => .word "]"
+  | .comma => .word "," | .colon => .word ":" | .equal => .word "="
+  | .word s => .word s | .literal s => .literal s
+
+private def punct : Char → FastToken
+  | '{' => .lbrace | '}' => .rbrace | '(' => .lparen | ')' => .rparen
+  | '[' => .lbracket | ']' => .rbracket | ',' => .comma | ':' => .colon | '=' => .equal
+  | c => .word (String.singleton c)
+
+private theorem erase_punct (c : Char) : (punct c).erase = .word (String.singleton c) := by
+  unfold punct
+  split <;> rfl
+
+structure TokenBuffer where
+  items : Array FastToken
+  hasAssoc : Bool
+  exactAssoc : hasAssoc = (items.toList.map FastToken.erase).any Surface.isAssoc
+
+namespace TokenBuffer
+
+def tokens (b : TokenBuffer) := b.items.toList.map FastToken.erase
+
+@[inline] def push (b : TokenBuffer) (t : FastToken) : TokenBuffer :=
+  ⟨b.items.push t, b.hasAssoc || (match t with
+    | .word s => Surface.isAssoc (.word s)
+    | _ => false), by
+      simp only [Array.toList_push, List.map_append, List.any_append, List.map_singleton,
+        List.any_cons, List.any_nil, Bool.or_false, b.exactAssoc]
+      cases t <;> rfl⟩
+
+private theorem tokens_push (b : TokenBuffer) (t : FastToken) :
+    (b.push t).tokens.reverse = t.erase :: b.tokens.reverse := by
+  simp [tokens, push]
+
+private def wrap : Token → FastToken
+  | .word s => .word s
+  | .literal s => .literal s
+
+private theorem roundtrip (ts : List Token) :
+    ((ts.map wrap).toArray.toList.map FastToken.erase) = ts := by
+  have he (t : Token) : (wrap t).erase = t := by cases t <;> rfl
+  simp [Function.comp_def, he]
+
+private def ofList (ts : List Token) : TokenBuffer :=
+  ⟨(ts.map wrap).toArray, ts.any Surface.isAssoc, by rw [roundtrip]⟩
+
+end TokenBuffer
+
+@[inline] private def flushBuffer {s : String} (first pos : s.Pos) (ordered : first ≤ pos)
+    (acc : TokenBuffer) : TokenBuffer :=
+  if first == pos then acc else acc.push (.word (s.slice first pos ordered).copy)
+
+private theorem flushBuffer_eq {s : String} (first pos : s.Pos) (ordered : first ≤ pos)
+    (acc : TokenBuffer) :
+    (flushBuffer first pos ordered acc).tokens.reverse =
+    flushRange first pos ordered acc.tokens.reverse := by
+  unfold flushBuffer flushRange
+  split
+  · rfl
+  · exact TokenBuffer.tokens_push ..
+
+private def scanBuffer (emit : List Char → Except String String) {s : String}
+    (first pos : s.Pos) (ordered : first ≤ pos) (acc : TokenBuffer) (mode : Mode) :
+    Nat → Except String (TokenBuffer)
+  | 0 => (scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.tokens.reverse mode
+      (s.sliceFrom pos).copy.toList).map TokenBuffer.ofList
+  | n+1 =>
+    if h : pos = s.endPos then
+      match mode with
+      | .normal | .line => .ok (flushBuffer first pos ordered acc)
+      | .block => .error "unclosed block comment"
+      | .quoted | .escaped => .error "unclosed string literal"
+    else
+      let c := pos.get h
+      let next := pos.next h
+      match mode with
+      | .line => scanBuffer emit next next (Std.le_refl _) acc (if c == '\n' then .normal else .line) n
+      | .block =>
+        if c == '*' && peek next == '/' then
+          let after := next.nextn 1
+          scanBuffer emit after after (Std.le_refl _) acc .normal n
+        else scanBuffer emit next next (Std.le_refl _) acc .block n
+      | .escaped => scanBuffer emit first next (Std.le_trans ordered String.Pos.le_next) acc .quoted n
+      | .quoted =>
+        if c == '"' then do
+          let value ← emit (s.slice first pos ordered).copy.toList
+          scanBuffer emit next next (Std.le_refl _) (acc.push (.literal value)) .normal n
+        else
+          scanBuffer emit first next (Std.le_trans ordered String.Pos.le_next) acc
+            (if c == '\\' then .escaped else .quoted) n
+      | .normal =>
+        if c == '/' && peek next == '/' then
+          let after := next.nextn 1
+          scanBuffer emit after after (Std.le_refl _) (flushBuffer first pos ordered acc) .line n
+        else if c == '/' && peek next == '*' then
+          let after := next.nextn 1
+          scanBuffer emit after after (Std.le_refl _) (flushBuffer first pos ordered acc) .block n
+        else if c == '"' then
+          scanBuffer emit next next (Std.le_refl _) (flushBuffer first pos ordered acc) .quoted n
+        else if layoutChar c then
+          scanBuffer emit next next (Std.le_refl _) (flushBuffer first pos ordered acc) .normal n
+        else if punctuationFast c then
+          scanBuffer emit next next (Std.le_refl _) ((flushBuffer first pos ordered acc).push (punct c)) .normal n
+        else scanBuffer emit first next (Std.le_trans ordered String.Pos.le_next) acc .normal n
+
+private theorem scanBuffer_eq (emit : List Char → Except String String) {s : String}
+    (first pos : s.Pos) (ordered : first ≤ pos) (acc : TokenBuffer) (mode : Mode) (n : Nat) :
+    (scanBuffer emit first pos ordered acc mode n).map TokenBuffer.tokens =
+      scanPos emit first pos ordered acc.tokens.reverse mode n := by
+  induction n generalizing first pos acc mode with
+  | zero =>
+    rw [scanBuffer, scanPos]
+    cases scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.tokens.reverse mode
+        (s.sliceFrom pos).copy.toList with
+    | error => rfl
+    | ok ts => exact congrArg Except.ok (TokenBuffer.roundtrip ts)
+  | succ n ih =>
+    rw [scanBuffer.eq_def, scanPos.eq_def]
+    dsimp only
+    split
+    · cases mode <;> try rfl
+      all_goals rw [← flushBuffer_eq, List.reverse_reverse]; rfl
+    · cases mode <;> dsimp only
+      case quoted =>
+        split
+        · cases emit (s.slice first pos ordered).copy.toList <;> simp only [bind, Except.bind] <;> first | rfl | rw [ih, TokenBuffer.tokens_push]; rfl
+        · exact ih ..
+      all_goals repeat' first | apply ih | (rw [ih]; simp only [TokenBuffer.tokens_push, erase_punct, flushBuffer_eq]) | split
+
+def tokenize (emit : List Char → Except String String) (text : String) :=
+  scanBuffer emit text.startPos text.startPos (Std.le_refl _) ⟨#[],false,rfl⟩
+    .normal (text.utf8ByteSize + 1)
+
+theorem tokenize_erase (emit : List Char → Except String String) (text : String) :
+    (tokenize emit text).map TokenBuffer.tokens = scanWith emit [] [] .normal text.toList := by
+  simp [tokenize, scanBuffer_eq, scanPos_eq, TokenBuffer.tokens]
+
 end KoreLean.Parser

@@ -16,12 +16,6 @@ namespace Surface
 def readDefinition (text : String) := definitionWith (readPatWith retain) text
 def readStart (text : String) := parseAll (readPatWith retain) text
 
-/-- Raw string matching could mistake the contents of a literal or
-    comment for sugar. Test the token names after lexical analysis. -/
-def isAssoc : Token → Bool
-  | .word s => s == "\\left-assoc" || s == "\\right-assoc"
-  | _ => false
-
 structure Views (α : Type) where
   written : α
   normalized : Except String α
@@ -38,18 +32,6 @@ def views {α : Type} (normal retained : Nat → P α) (text : String) : Except 
 
 def definitionViews := views (definitionBody readPat) (definitionBody (readPatWith retain))
 def startViews := views readPat (readPatWith retain)
-
-structure Chain where
-  head : Head
-  operands : List Pat
-
-def chain? : Pat → Option Chain
-  | .app ⟨"\\left-assoc", []⟩ [.app h ps]
-  | .app ⟨"\\right-assoc", []⟩ [.app h ps] => some ⟨h, ps⟩
-  | _ => none
-
-def chains : Pat → List Chain :=
-  Pat.fold fun p children => (chain? p).toList ++ children.flatten
 
 /-- A binary symbol or alias. Lookup precedes the operand check, since
     t691(1f) only declares an empty chain invalid at such a head. -/
@@ -141,6 +123,73 @@ def checkDefinition (d : Definition) : Option Stop :=
     | some entry => some (.refused entry)
     | none => some silent
 
+theorem checkDefinition_plain {d : Definition} (safe : Fast.SafeDefinition true d) :
+    checkDefinition d = none := by
+  have empty : uses d = [] := by
+    unfold uses
+    apply List.flatMap_eq_nil_iff.mpr
+    intro m hm
+    have clear : (m.sentences.flatMap fun s =>
+        (P1.patterns s).flatMap fun p =>
+          (chains p).map fun c => (s.params, c)) = [] := by
+      apply List.flatMap_eq_nil_iff.mpr
+      intro s hs
+      have plain := safe m hm s hs
+      cases s <;> simp [P1.patterns, Fast.SafeSentence, Fast.Safe] at plain ⊢ <;> assumption
+    rw [clear]
+    rfl
+  rw [checkDefinition, empty]
+  rfl
+
+/-- The optional tree records a separate written parse. A normalization
+    failure must return to the reader that retains it as diagnostic data. -/
+def tryViews (text : String) : Option (Definition × Option Definition) := do
+  let b ← (tokenize (decode []) text).toOption
+  if b.hasAssoc then
+    let written ← Fast.tryBody b retain
+    return (← Fast.tryBody b application, some written)
+  return (← Fast.tryBody b Fast.normal, none)
+
+theorem tryViews_ok {text : String} {d : Definition} {written : Option Definition}
+    (ok : tryViews text = some (d, written)) :
+    definitionViews text = .ok ⟨written.getD d, .ok d⟩ ∧
+      (written = none → checkDefinition d = none) := by
+  unfold tryViews at ok
+  cases lexed : tokenize (decode []) text with
+  | error => rw [lexed] at ok; contradiction
+  | ok b =>
+    have ht : lex text = .ok b.tokens := by
+      unfold lex scan
+      rw [← tokenize_erase, lexed]
+      rfl
+    have flag : b.tokens.any isAssoc = b.hasAssoc := b.exactAssoc.symm
+    unfold definitionViews views readPat
+    rw [ht]
+    cases sugar : b.hasAssoc
+    · simp only [lexed, Except.toOption, Option.bind_eq_bind, Option.bind_some, sugar,
+        Bool.false_eq_true, ↓reduceIte] at ok
+      obtain ⟨_,read,eq⟩ := Option.bind_eq_some_iff.mp ok
+      cases eq
+      obtain ⟨parsed, safe⟩ := Fast.tryBody_ok Fast.normal_ok read
+      refine ⟨?_, fun _ => checkDefinition_plain safe⟩
+      simp only [bind, Except.bind, flag, sugar, Bool.false_eq_true, ↓reduceIte, parsed]
+      rfl
+    · simp only [lexed, Except.toOption, Option.bind_eq_bind, Option.bind_some, sugar,
+        ↓reduceIte] at ok
+      obtain ⟨_,first,rest⟩ := Option.bind_eq_some_iff.mp ok
+      obtain ⟨_,second,eq⟩ := Option.bind_eq_some_iff.mp rest
+      cases eq
+      have r := (Fast.tryBody_ok (Fast.builds_of_constant Fast.constant_retain) first).1
+      have n := (Fast.tryBody_ok (Fast.builds_of_constant Fast.constant_app) second).1
+      refine ⟨?_, by simp⟩
+      simp only [bind, Except.bind, flag, sugar, ↓reduceIte, r, n]
+      rfl
+
+def definitionViewsFast (text : String) :=
+  match tryViews text with
+  | some (d,w) => Except.ok (Views.mk (w.getD d) (.ok d))
+  | none => definitionViews text
+
 def checkStart (sig : Signature) (p : Pat) : Option Stop :=
   let written := chains p
   if written.all (fun c => hasFold sig c && instanceOK sig [] c) then
@@ -192,6 +241,42 @@ def surfaceCore (text root start : String) (r : Readings := []) :
     return stop.result
   let p ← starts.normalized
   return Surface.finish ⟨d, root, p, r, [], .auto⟩
+
+@[csimp] theorem Surface.definitionViews_eq_fast :
+    @Surface.definitionViews = @Surface.definitionViewsFast := by
+  funext text
+  unfold Surface.definitionViewsFast
+  split
+  next d w h => exact (Surface.tryViews_ok h).1
+  · rfl
+
+def surfaceCoreFast (text root start : String) (r : Readings) :
+    Except String SurfaceResult :=
+  match Surface.tryViews text with
+  | some (d,w) => do
+    if let some stop := w.bind Surface.checkDefinition then return stop.result
+    if let some entry := Surface.beforeStart (w.getD d) d root then return .refused entry
+    let starts ← Surface.startViews start
+    if let some stop := Surface.checkStart (Signature.ofModule d root) starts.written then
+      return stop.result
+    let p ← starts.normalized
+    return Surface.finish ⟨d, root, p, r, [], .auto⟩
+  | none => surfaceCore text root start r
+
+@[csimp] theorem surfaceCore_eq_fast : @surfaceCore = @surfaceCoreFast := by
+  funext text root start r
+  unfold surfaceCoreFast
+  split
+  next d w h =>
+    obtain ⟨views, clear⟩ := Surface.tryViews_ok h
+    have check : Surface.checkDefinition (w.getD d) = w.bind Surface.checkDefinition := by
+      cases w
+      · exact clear rfl
+      · rfl
+    unfold surfaceCore
+    rw [views]
+    simp only [bind, Except.bind, check]
+  · rfl
 
 /-- Only lexical failures can be reclassified. A failed parse never
     becomes a successful request or enters the interpreter. -/
