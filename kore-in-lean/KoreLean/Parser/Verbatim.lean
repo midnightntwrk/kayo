@@ -53,4 +53,27 @@ theorem literal_preserves {body : List Char} {s : String} (ok : literal body = .
     change (Except.ok (String.ofList ('"' :: (body ++ ['"']))) : Except String _) = .ok s at ok
     rw [← Except.ok.inj ok, String.toList_ofList]
 
+private theorem build_ok : Fast.Builds build build false := by
+  intro w ss args p tail _ ok
+  have hc : Fast.Constant (build w ss args) := by
+    unfold build
+    split <;> first | exact Fast.constant_pure _ | exact Fast.constant_retain _ _ _
+  exact ⟨hc p tail ok, by simp [Fast.Safe]⟩
+
+def definitionFast (text : String) :=
+  match Fast.tryDefinition literal build text with
+  | some d => Except.ok d
+  | none => definition text
+
+@[csimp] theorem definition_eq_fast : @definition = @definitionFast := by
+  funext text
+  unfold definitionFast
+  split
+  next d h =>
+    obtain ⟨ts,lexed,parsed⟩ := Fast.tryDefinition_ok build_ok h
+    unfold definition tokens
+    rw [lexed]
+    exact parsed
+  · rfl
+
 end KoreLean.Parser.Verbatim

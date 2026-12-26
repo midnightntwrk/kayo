@@ -201,15 +201,6 @@ theorem printed_application (name : String) (ss : List KSort) (args : List Pat) 
       (.word "(" :: (pTokens ++ tail))
     rw [readPat_application ok n parsedS (shape pTokens emitP tail) parsedP, made] <;> rfl
 
-theorem application_symbol {name : String} (ordinary : logicalNames.contains name = false)
-    (ss : List KSort) (args : List Pat) :
-    application name ss args = pure (.app ⟨name, ss⟩ args) := by
-  unfold application
-  split
-  all_goals first
-    | simp only [ordinary, Bool.false_eq_true, ite_false] <;> rfl
-    | subst_vars; exfalso; revert ordinary; decide
-
 end KoreLean.Parser
 
 namespace KoreLean.Parser

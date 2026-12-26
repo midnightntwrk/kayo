@@ -234,6 +234,216 @@ theorem solveWithin_exact (f : Shape) :
           rw [f.solve_join fuel rows joined]
           exact gather_exact (joinStep_exact hl hr) _ _ _ _ h
 
+private abbrev Split := Rows Pat × Rows Pat
+
+private def keep (one : Bool) (pair : Split) : Bool :=
+  match pair.1 with
+  | [] => !one
+  | [_] => one
+  | _ => false
+
+private def singles : Rows Pat → List Split
+  | [] => []
+  | x :: xs => (singles xs).map (fun p => (p.1, x :: p.2)) ++ [([x], xs)]
+
+private def selected (k : Kind) (rows : Rows Pat) (one : Bool) : List Split :=
+  if !one then [([], rows)] else
+  if k = .list then
+    match rows with
+    | [] => []
+    | x :: xs => [([x], xs)]
+  else singles rows
+
+private theorem parts_last (rows : Rows Pat) :
+    ∃ pre : List Split, parts rows = pre ++ [([], rows)] ∧ ∀ p ∈ pre, p.1 ≠ [] := by
+  induction rows with
+  | nil => exact ⟨[], rfl, by simp⟩
+  | cons x xs ih =>
+    obtain ⟨pre, hp, ne⟩ := ih
+    rw [parts, hp, List.flatMap_append, List.flatMap_singleton]
+    refine ⟨_ ++ [([x], xs)], by rw [List.append_assoc]; rfl, ?_⟩
+    intro p mem
+    rcases List.mem_append.mp mem with h | h
+    · obtain ⟨q,hq,hit⟩ := List.mem_flatMap.mp h
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hit
+      rcases hit with rfl | rfl
+      · simp
+      · exact ne q hq
+    · rw [List.mem_singleton.mp h]
+      simp
+
+private theorem filter_parts (rows : Rows Pat) :
+    (parts rows).filter (keep true) = singles rows := by
+  induction rows with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨pre, hp, ne⟩ := parts_last xs
+    let add := fun p : Split => (p.1, x :: p.2)
+    let both := fun p : Split => [(x :: p.1, p.2), add p]
+    have aux : ∀ ps : List Split, (∀ p ∈ ps, p.1 ≠ []) →
+        (ps.flatMap both).filter (keep true) = (ps.filter (keep true)).map add := by
+      intro ps
+      induction ps with
+      | nil => intro; rfl
+      | cons p ps ih =>
+        intro nonempty
+        have np := nonempty p (.head _)
+        rw [List.flatMap_cons, List.filter_append, ih (fun q h => nonempty q (.tail _ h))]
+        obtain ⟨(_|⟨a,(_|⟨b,bs⟩)⟩),r⟩ := p
+        · contradiction
+        · simp [both, add, keep, List.filter_cons]
+        · simp [both, add, keep]
+    change ((parts xs).flatMap both).filter (keep true) = (singles xs).map add ++ _
+    rw [← ih, hp, List.flatMap_append, List.filter_append, aux pre ne, List.filter_append]
+    simp [both, add, keep, List.filter_cons]
+
+private theorem filter_cuts (rows : Rows Pat) (one : Bool) :
+    (cuts rows).filter (keep one) = selected .list rows one := by
+  cases rows with
+  | nil => cases one <;> rfl
+  | cons x xs =>
+    rw [cuts, List.length_cons, List.range_succ_eq_map, List.range_succ_eq_map (n := xs.length)]
+    simp only [List.map_cons, List.map_map, Function.comp_def]
+    have empty : ((List.range xs.length).map fun i =>
+        ((x :: xs).take (i+2), (x :: xs).drop (i+2))).filter (keep one) = [] := by
+      apply List.filter_eq_nil_iff.mpr
+      intro pair h
+      obtain ⟨i,hi,rfl⟩ := List.mem_map.mp h
+      cases xs with
+      | nil => simp at hi
+      | cons y ys => exact Bool.false_ne_true
+    rw [List.filter_cons, List.filter_cons, empty]
+    cases one <;> cases xs <;> rfl
+
+private theorem filter_splits (k : Kind) (rows : Rows Pat) (one : Bool) :
+    (splits k rows).filter (keep one) = selected k rows one := by
+  unfold splits
+  split
+  · subst k; exact filter_cuts rows one
+  next hk =>
+    cases one
+    · obtain ⟨pre, hp, ne⟩ := parts_last rows
+      have no : pre.filter (keep false) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro p h
+        have := ne p h
+        obtain ⟨(_|⟨_,(_|_)⟩),_⟩ := p <;> first | contradiction | exact Bool.false_ne_true
+      rw [hp, List.filter_append, no]
+      rfl
+    · simp [selected, hk, filter_parts]
+
+private theorem count_splits (k : Kind) (rows : Rows Pat) :
+    (splits k rows).length = splitCount k rows.length := by
+  unfold splits splitCount
+  split
+  · simp [cuts]
+  · induction rows with
+    | nil => rfl
+    | cons x xs ih =>
+      have twice (ps : List Split) :
+          (ps.flatMap fun p => [(x :: p.1, p.2), (p.1, x :: p.2)]).length = ps.length * 2 := by
+        induction ps <;> simp_all [List.flatMap_cons, Nat.add_mul]
+      rw [parts, twice, ih, List.length_cons, Nat.pow_succ]
+
+private def paidResults (total : Nat) (hits : List Split) (out : Split → Solution)
+    (allowance : Nat) : Option (List Solution × Nat) :=
+  let cost := total + 2 * hits.length
+  if cost ≤ allowance then some (hits.map out, allowance - cost) else none
+
+private theorem gather_paid (one : Bool) (out : Split → Solution)
+    (step : Split → Nat → Option (List Solution × Nat))
+    (eq : ∀ pair a, step pair a = paidResults 1 ([pair].filter (keep one)) out a)
+    (ps : List Split) (a : Nat) :
+    gather step ps a = paidResults ps.length (ps.filter (keep one)) out a := by
+  induction ps generalizing a with
+  | nil => simp [gather, paidResults]
+  | cons p ps ih =>
+    rw [gather, eq]
+    cases h : keep one p <;>
+      simp only [List.filter_cons, h, Bool.false_eq_true, ↓reduceIte, List.filter_nil,
+        ih, paidResults, List.length_cons, List.length_nil, List.map_cons, List.map_nil]
+    all_goals grind
+
+private def frameJoin (f : Shape) (b : Pat) (left : Rows Pat → Solution)
+    (pair : Split) : Solution :=
+  left pair.1 ++ [(f.roles.sort, b, write f.kind f.roles pair.2)]
+
+private theorem join_paid (f : Shape) (n : Nat) (a b : Pat) (one : Bool)
+    (left : Rows Pat → Solution) (ha : f.join? a = none) (hb : f.join? b = none)
+    (lhs : ∀ xs, f.solve (n+1) a xs = if keep one (xs, []) then [left xs] else [])
+    (rhs : ∀ xs, f.solve (n+1) b xs = f.leaf b xs) (rows : Rows Pat) (allowance : Nat) :
+    gather (joinStep (f.solveWithin (n+1) a) (f.solveWithin (n+1) b)) (splits f.kind rows) allowance =
+      paidResults (splitCount f.kind rows.length) (selected f.kind rows one)
+        (f.frameJoin b left) allowance := by
+  rw [← count_splits, ← filter_splits]
+  apply gather_paid
+  intro pair k
+  have same : keep one (pair.1, []) = keep one pair := rfl
+  simp only [joinStep, solveWithin, ha, hb, lhs, rhs, same, List.filter_cons, List.filter_nil]
+  cases keep one pair <;> match k with
+    | 0 | 1 | 2 => rfl
+    | m+3 =>
+      simp [spend, paidResults, frameJoin, leaf]
+
+private def element (f : Shape) (x : Pat) (y : Option Pat) : Rows Pat → Solution
+  | [(g,v)] => (f.key, x, g) :: (y.map (fun p => (f.val, p, v))).toList
+  | _ => []
+
+private def direct (f : Shape) : Pat → Option (Bool × (Rows Pat → Solution))
+  | .app h [] => if h = f.roles.unit then some (false, fun _ => []) else none
+  | .app h [x] =>
+    if h = f.roles.elem ∧ f.kind ≠ .map then some (true, f.element x none) else none
+  | .app h [x,y] =>
+    if h ≠ f.roles.concat ∧ h = f.roles.elem ∧ f.kind = .map then
+      some (true, f.element x (some y)) else none
+  | _ => none
+
+private theorem direct_spec (f : Shape) (n : Nat) {a : Pat} {one : Bool} {left : Rows Pat → Solution}
+    (hit : f.direct a = some (one, left)) :
+    f.join? a = none ∧ ∀ xs, f.solve (n+1) a xs = if keep one (xs, []) then [left xs] else [] := by
+  unfold direct at hit
+  split at hit
+  all_goals try contradiction
+  all_goals
+    split at hit <;> try contradiction
+    rename_i ok
+    cases hit
+    constructor
+    · simp_all [join?] <;> grind
+    · try have separate : f.roles.elem ≠ f.roles.concat := ok.2.1 ▸ ok.1
+      rintro (_|⟨⟨g,v⟩, (_|⟨b,bs⟩)⟩) <;> simp_all [solve, keep, element]
+
+def solveFast (f : Shape) (fuel : Nat) (p : Pat) (rows : Rows Pat) (allowance : Nat) :=
+  match fuel, f.join? p with
+  | n+2, some (a,b) =>
+    match f.direct a, b with
+    | some (one, left), .var _ => do
+      let paid ← spend 1 allowance
+      let ready ← admit f.kind rows.length paid
+      paidResults (splitCount f.kind rows.length) (selected f.kind rows one) (f.frameJoin b left) ready
+    | _, _ => f.solveWithin (n+2) p rows allowance
+  | _, _ => f.solveWithin fuel p rows allowance
+
+@[csimp] theorem solveWithin_eq_fast : @solveWithin = @solveFast := by
+  funext f fuel p rows allowance
+  unfold solveFast
+  split
+  next n a b joined =>
+    split
+    next one left x hit =>
+      obtain ⟨ha, lhs⟩ := f.direct_spec n hit
+      rw [solveWithin, joined]
+      cases spend 1 allowance with
+      | none => rfl
+      | some paid =>
+        cases ready : admit f.kind rows.length paid with
+        | none => simp [ready]
+        | some k =>
+          simp only [ready, Option.bind_eq_bind, Option.bind_some]
+          exact f.join_paid n _ _ one left ha rfl lhs (fun _ => rfl) rows k
+    · rfl
+  · rfl
+
 /-- The whole disjunction, or no answer where the allowance ends first. -/
 def solveBounded (f : Shape) (allowance : Nat) (p : Pat) (rows : Rows Pat) :
     Option (List Solution) :=
