@@ -5,7 +5,7 @@ namespace KoreLean.GeneratedModel
 open TermModel (Term)
 
 /-! A finite sufficient check for the seed obligation. It starts with
-    no known sorts and uses only monomorphic declarations. Each pass
+    no known sorts and closes under monomorphic declarations. Each pass
     constructs one additional layer, without materializing any term. -/
 
 def produces (known : List KSort) (d : SymbolDecl) : Bool :=
@@ -20,12 +20,19 @@ def derive (sig : Signature) : Nat → List KSort
   | 0 => []
   | n + 1 => round sig (derive sig n)
 
+/-- A single nullary declaration seeds every ground instance of a sort family. -/
+def uniform (d : SortDecl) (a : SymbolDecl) : Bool :=
+  decide (bare a.attrs "constructor" = true ∧ a.args = [] ∧
+    a.params.length = d.params.length ∧ a.params.Nodup ∧
+    a.result = .app d.name (a.params.map KSort.var))
+
 /-- The cap is a search budget. A failed check alone says nothing about
     P3. Polymorphic clients can instead supply Seeded directly. -/
 def seeds (sig : Signature) : Bool :=
   let known := derive sig sig.declarations.length
   sig.sentences.all fun
-    | .sortDecl d => d.params.isEmpty && known.contains (.app d.name [])
+    | .sortDecl d => (d.params.isEmpty && known.contains (.app d.name [])) ||
+        sig.declarations.any (uniform d)
     | _ => true
 
 variable {sig : Signature} {V : P1.Spec.Context} {s : KSort}
@@ -70,22 +77,53 @@ theorem derive_sound (n : Nat) : ∀ t ∈ derive sig n, ∃ z, Built sig t z :=
         simp only [params, List.length_nil]
       exact build (f := d.operation []) ⟨d, decl, ctor⟩ (fun u hu => ih u (args u hu))
 
+private theorem instantiate {ns : List String} {ts : List KSort}
+    (distinct : ns.Nodup) (arity : ns.length = ts.length) :
+    KSort.substList (KSort.inst ns ts) (ns.map KSort.var) = ts := by
+  rw [KSort.substList_map, List.map_map]
+  induction ns generalizing ts with
+  | nil => exact (List.length_eq_zero_iff.mp arity.symm).symm
+  | cons n ns ih =>
+    cases ts with
+    | nil => contradiction
+    | cons t ts =>
+      obtain ⟨fresh, rest⟩ := List.nodup_cons.mp distinct
+      rw [List.map_cons]
+      congr 1
+      · simp [KSort.subst, KSort.inst]
+      · refine Eq.trans ?_ (ih rest (Nat.succ.inj arity))
+        apply List.map_congr_left
+        intro x mem
+        have ne : x ≠ n := fun eq => fresh (eq ▸ mem)
+        simp [KSort.subst, KSort.inst, List.lookup_cons, beq_eq_false_iff_ne.mpr ne]
+
 theorem seeds_sound (pr : sig.Presents V) (ok : seeds sig = true) : Seeded sig := by
   intro t valid
   have typed := (P1.Spec.sortOK_iff pr [] t).mp valid
   unfold P1.Spec.WellSorted at typed
   cases typed with
   | var bad => exact False.elim (List.not_mem_nil bad)
-  | @app n ts found _ =>
+  | @app n ts found children =>
     obtain ⟨d, hd, name, arity⟩ := found
     unfold seeds at ok
     have entry := List.all_eq_true.mp ok _ ((pr.text _).mpr hd)
-    change (d.params.isEmpty &&
-      (derive sig sig.declarations.length).contains (.app d.name [])) = true at entry
-    obtain ⟨empty, seen⟩ := Bool.and_eq_true_iff.mp entry
-    have noArgs : ts = [] := List.length_eq_zero_iff.mp
-      (arity.symm.trans (List.length_eq_zero_iff.mpr (List.isEmpty_iff.mp empty)))
-    rw [← name, noArgs]
-    exact derive_sound (sig := sig) sig.declarations.length _ (List.contains_iff_mem.mp seen)
+    change ((d.params.isEmpty &&
+      (derive sig sig.declarations.length).contains (.app d.name [])) ||
+      sig.declarations.any (uniform d)) = true at entry
+    rw [← name]
+    rcases Bool.or_eq_true_iff.mp entry with mono | poly
+    · obtain ⟨empty, seen⟩ := Bool.and_eq_true_iff.mp mono
+      have noArgs : ts = [] := List.length_eq_zero_iff.mp
+        (arity.symm.trans (List.length_eq_zero_iff.mpr (List.isEmpty_iff.mp empty)))
+      rw [noArgs]
+      exact derive_sound (sig := sig) sig.declarations.length _ (List.contains_iff_mem.mp seen)
+    · obtain ⟨a, mem, check⟩ := List.any_eq_true.mp poly
+      obtain ⟨ctor, args, len, distinct, out⟩ := of_decide_eq_true check
+      have size := len.trans arity
+      have ground := List.all_eq_true.mpr (fun t h => (P1.Spec.sortOK_iff pr [] t).mpr (children t h))
+      have decl : Declared sig a (a.operation ts) := ⟨mem, size.symm, ground, rfl⟩
+      have result := seed_of_constant (f := a.operation ts) ⟨a, decl, ctor⟩
+        (by simp [SymbolDecl.operation, args])
+      simpa only [SymbolDecl.operation, out, KSort.subst, instantiate distinct size] using result
 
 end KoreLean.GeneratedModel

@@ -372,11 +372,16 @@ theorem blockedRegion (hw : w.Realizes std x) (b : Basis (Context.make x host) w
   rw [eq] at matched
   apply final i.rule
   refine ⟨_, ν, matched, ?_⟩
-  rcases test.1 with applied | total
+  rcases test.1 with (applied | total) | normalized
   · exact .inl (hw.2.2.1.of_selected (p := Point.blocking) applied)
   · right
     rw [obs.blocker]
     exact b.inhabited μ hμ _ pre.2 total
+  · right
+    rw [obs.blocker]
+    have same := norm s _ pre
+    rw [same.meaning μ hμ]
+    exact b.inhabited μ hμ _ same.checked.2 normalized
 
 theorem fits {r : Schemas.Instance} (el : Schedule.Eligible w.sig s r)
     (fixed : (Schemas.determines r.source = true ∨ Schemas.sole w.sig s = true) ∨

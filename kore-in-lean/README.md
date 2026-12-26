@@ -16,6 +16,10 @@ Targets:
 - `kore-lean model DEFINITION MODULE START` checks P3 under the source-preserving standard, including restored source assertions.
 - `kore-lean model DEFINITION MODULE START --deployed` checks P3 under `Structural.deployed` on the interpreted request from `Parser.RuleAliases.read`.
   Positive decisions cover the Boolean, Integer and guarded Mixed profiles.
+  Static, unopposed definitions also admit finite constructor terms, singleton carriers under the one-step reading, and hookless tokens when no constructor coverage is required.
+  The finite term check accepts uniform nullary seeds for parametric sorts.
+  Packet models allow monomorphic, unhooked constructor heads over INT, BOOL and STRING leaves.
+  Stationary definitions with plain symbols, no domains or axioms, and aliases built from applications and literals admit a singleton model.
   A disconnected conditional can yield a proved negative, and unsupported cases return unknown (exit 3).
   `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
 - `kore-lean corpus` streams replayed answers and both comparison results.
@@ -37,6 +41,21 @@ The JSON records both statuses, the expected and actual kinds and open-point set
 Normalization rejection is a separate failure.
 
 ## Execution and replay
+
+Use `KoreLean.CLI.evaluate` for deployed execution from Lean.
+It takes the definition text, module, start text, expanded readings, budget, replay flag and evaluation mode.
+Pass `true` for replay to obtain the premise of `CLI.evaluate_sound`.
+The interactive evaluator, corpus runner and direct half of self-host comparison use this same API.
+
+| Lower-level interface | Scope |
+| --- | --- |
+| `Exec.runSourceWith` and `Exec.verifySourceWith` | Surface checks with an explicit host compiler, before rule-alias elaboration |
+| `Backend.evaluate` | Host-specific evaluator on a parsed request for the backend obligations |
+| `Exec.concludeValid` | Single search and detector settlement on a validated request within the deployed pipeline |
+| `App.Compare.lifted` | Outer KORE-NATIVE graph replay and decoding for self-host comparison |
+
+For ground proofs, use `Exec.Ground.source_sound` and `Exec.Ground.source_complete` with a surface acceptance proof.
+Supply `Backend.runtimeCompiler` for the deployed host or `b.host` for a particular backend.
 
 `--fixed-defaults` fills unassigned fixed readings and activates the ten
 per-use policies in the frozen registry. Explicit readings take precedence.
@@ -89,7 +108,7 @@ Every axiom or start that reaches a rewrite through an alias outside this fragme
 No rule is omitted silently.
 The elaborated request passes P1 a second time, and its refusal is returned as the answer.
 Execution and replay use the elaborated request.
-The raw parser and `Exec.runSource` retain the written applications.
+The raw parser and `Exec.runSourceWith` retain the written applications.
 
 The parser supplies the written syntax and singleton associative uses to
 `Alias.Written` in the isolated logic. `Parser.RuleAliases.transfer` proves
@@ -202,6 +221,7 @@ The default search budget is 10000.
 A zero budget checks the source, elaborates aliases and prepares the index, then returns exit 3 without attempting structural deductions or refutation.
 Early reader refusals and tickets remain classified.
 Run `python3 tools/check.py` after building, then `lake build tools && lake env lean --run tools/Run.lean` for the regression probes.
+The Lean runner includes `tools/CLIFixtures.lean`, which exercises the built CLI with KORE inputs and checks exact results. Run `python3 tools/cli_test.py` for option handling and report validation.
 
 ## Written self-host comparison
 

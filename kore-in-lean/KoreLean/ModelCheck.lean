@@ -1,3 +1,5 @@
+import KoreLean.Proofs.Generated.AliasData
+import KoreLean.Proofs.Generated.Deployed
 import KoreLean.Rulings.ConditionalProof
 import KoreLean.Proofs.Alternatives
 import KoreLean.Proofs.Boolean
@@ -116,6 +118,10 @@ theorem deployed_sound (p : Choice → Formula → Option Nat) {x : Request} {ye
     cases Option.some.inj found
     exact iff_of_false Bool.false_ne_true (Exec.inconsistent_sound empty)
   split at found
+  next ok =>
+    cases Option.some.inj found
+    exact iff_of_true rfl (alias_deployed p ok)
+  split at found
   · contradiction
   next seen =>
     cases Option.some.inj found
@@ -131,7 +137,14 @@ theorem deployed_sound (p : Choice → Formula → Option Nat) {x : Request} {ye
       split at found
       next ok =>
         cases Option.some.inj found
-        exact iff_of_true rfl (liftP3 p (primitive_deployable ok (result.2.mp rfl)))
+        have baseModel := result.2.mp rfl
+        apply iff_of_true rfl
+        simp only [deploymentSupported, Bool.or_eq_true, Bool.and_eq_true] at ok
+        rcases ok with ((primitive | ⟨guarded,fragment⟩) | packet) | token
+        · exact liftP3 p (primitive_deployable primitive baseModel)
+        · exact constructor_deployed guarded fragment baseModel
+        · exact packet_deployed packet baseModel
+        · exact token_deployed token baseModel
       · contradiction
 
 def assessDeployed (p : Choice → Formula → Option Nat) (x : Request) :

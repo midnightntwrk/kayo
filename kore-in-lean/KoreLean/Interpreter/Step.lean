@@ -330,6 +330,20 @@ def settle (ctx : Context) (s : KSort) (source domain guardPat result : Pat)
     let c := ctx.resolve s source domain guardPat result base
     if ctx.inside s source domain guardPat then ⟨source, c.target⟩ else c
 
+/-- A written equality transfers an upper bound in either direction.
+    The witness need not denote a value. -/
+def equatedBound (ctx : Context) (s : KSort) (p : Pat) : Bool :=
+  ctx.sig.axioms.any fun f =>
+    match f.body with
+    | .cmp .eq _ _ a b =>
+      let q := (if a == p then b else a).instantiate (fun _ => s)
+      ctx.resultBound q && ctx.lawTyped s q &&
+        (ctx.statedAt s (.cmp .eq s s p q) || ctx.statedAt s (.cmp .eq s s q p))
+    | _ => false
+
+def imageBound (ctx : Context) (s : KSort) (p : Pat) : Bool :=
+  ctx.resultBound p || ctx.singleton p || ctx.oneSort collapseFuel s || ctx.equatedBound s p
+
 def cardinalityGap (ctx : Context) (rhs : Pat) : End :=
   let single := { ctx with readings := (Point.cardinality.key, "one-value") :: ctx.readings }
   if (selected ctx.readings Point.cardinality).isNone && single.atMostOne rhs then
@@ -357,7 +371,7 @@ def emit (ctx : Context) (s : KSort) (source domain guardPat : Pat) (rhs raw : U
   -- the right side may still denote several possible witnesses.
   else
     let result := rhs ()
-    if ctx.resultBound result || ctx.resultBound (raw ()) then
+    if ctx.imageBound s result || ctx.imageBound s (raw ()) then
       .ok (ctx.settle s source domain guardPat result
         ⟨close s applicable, ctx.image s source applicable result⟩)
     else .error (ctx.cardinalityGap result)
@@ -956,7 +970,8 @@ def disjointRegions (ctx : Context) (lhs p : Pat) : Bool :=
 def alwaysBlocked (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
   rules.any fun i =>
     let r := i.row
-    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker) &&
+    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker ||
+      ctx.inhabited (ctx.normalize r.blocker)) &&
       (r.lhs == p || ctx.openInstance r.lhs p ||
         (let lhs := ctx.normalize r.lhs
          let view := ctx.matchView lhs (ctx.normalize p)
@@ -1013,13 +1028,21 @@ def commonFinal (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) : Op
       ctx.converges rules noLoop goal 3 p
   else none
 
-/-- With a common domain and rank, an inhabited sibling settles blocking
-    for the group. Keep partial images as patterns, including empty ones. -/
+def peerRank (rules : List Ranked) (p : Pat) : Int :=
+  ((rules.find? fun i => i.row.lhs == p).map (·.rank)).getD 0
+
+def peers (rules : List Ranked) (p : Pat) : List Ranked :=
+  rules.filter fun i => i.rank == peerRank rules p && i.row.lhs == p
+
+/-- A live peer covers this rank. Earlier or competing domains must
+    miss the source. Strictly later ranks cannot contribute. -/
 def peerCover (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
-  (selected ctx.readings Point.blocking).isNone && ctx.inhabited p &&
-    rules.any (fun j => ctx.inhabited j.row.rhs) && rules.all fun i =>
-      some i.rank == rules.head?.map (·.rank) && i.row.lhs == p && i.row.blocker == i.row.rhs &&
-      i.row.rhs.closed && ctx.atMostOne i.row.rhs && Schemas.determines i.rule
+  (selected ctx.readings Point.blocking).isNone && p.closed && ctx.inhabited p &&
+    (peers rules p).any (fun j => ctx.inhabited j.row.rhs) &&
+    (peers rules p).all (fun i => i.row.blocker == i.row.rhs && i.row.rhs.closed &&
+      ctx.imageBound i.row.sort i.row.rhs && Schemas.determines i.rule) &&
+    rules.all fun i => peerRank rules p < i.rank || (i.rank == peerRank rules p && i.row.lhs == p) ||
+      (Schemas.determines i.rule && ctx.apart i.row.lhs p)
 
 /-- Bound the optional invariant check on large symbolic residuals.
     If no invariant is recognized, retain the ordinary sweep or require
@@ -1028,7 +1051,7 @@ def expandCovered (ctx : Context) (s : KSort) (rules : List Ranked) (p : Pat) :
     Except End Expansion :=
   if p.fits 256 && rules.length * rules.length ≤ 256 && ctx.trapped s rules p then .ok ⟨[], []⟩
   else if Schedule.comparable ctx.readings rules then
-    if ctx.peerCover rules p then .ok ⟨[], rules.map (·.row.rhs)⟩
+    if ctx.peerCover rules p then .ok ⟨[], (peers rules p).map (·.row.rhs)⟩
     else ctx.expandOrdinary s rules p
   else match ctx.commonFinal s rules p with
     | some q => .ok ⟨[q], []⟩

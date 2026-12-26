@@ -123,7 +123,7 @@ theorem seeds_of_no_missing (pr : sig.Presents V) (cover : covered sig = true)
         refine List.any_eq_true.mpr ⟨a, ha, ?_⟩
         exact decide_eq_true_iff.mpr ⟨params, mark, eq.symm ▸ checked, yes⟩
     rw [eq] at present
-    exact Bool.and_eq_true_iff.mpr ⟨empty, List.contains_iff_mem.mpr present⟩
+    exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr ⟨empty, List.contains_iff_mem.mpr present⟩))
   | _ => rfl
 
 /-- The negative branch can also recognize requests outside the complete
@@ -262,8 +262,8 @@ structure GroundRun (b : Backend) (std : Standard) (text root start : String) (r
   valid : P1.Spec.Admissible x
   compiled : ∃ w : Frame, w.Realizes std x ∧ (b.compile x).spec x.signature w.choice w.M
   bound : Ground.budget? x = some (Ground.budget x)
-  ran : b.runSource text root start rs (Ground.budget x) = .ok (some (Ground.report rows))
-  replay : b.verifySource text root start rs (Ground.report rows) = true
+  ran : Exec.runSourceWith b.host text root start rs (Ground.budget x) = .ok (some (Ground.report rows))
+  replay : Exec.verifySourceWith b.host text root start rs (Ground.report rows) = true
   certified : Ground.Certified std b.host x rows
   decides : Ground.DecidesReach std x s rows
 
@@ -287,16 +287,10 @@ theorem PreservesPlain.source_complete (plain : b.PreservesPlain) (sound : b.Sou
   have h := Ground.ready ok
   have model : P3 std x :=
     (plain.p3_iff (x := x) priority guarded (h.supports_generated valid ctors seed)).mp sat
-  obtain ⟨rows, runs, cert⟩ := Ground.run_complete std b.host valid ok
-  refine ⟨Registry.accepts_iff.mp accept, rows, grammar, written,
+  obtain ⟨_, _, bound, rows, ran, replay, cert⟩ := Ground.source_complete (host := b.host) std read ok
+  exact ⟨Registry.accepts_iff.mp accept, rows, grammar, written,
     (P1.Spec.answerable_iff x).mp valid, sound.compiled_model laws valid model,
-    Ground.budget_eq ok, ?_, ?_, cert, h.decidesReach cert.checked model⟩
-  · have hit := runs _ (Nat.le_refl _)
-    rw [run, (P1.refusal_none _).mpr valid] at hit
-    rw [Backend.runSource, runSourceWith, read]
-    exact congrArg Except.ok hit
-  · rw [Backend.verifySource, verifySourceWith, read]
-    exact cert.replay
+    bound, ran, replay, cert, h.decidesReach cert.checked model⟩
 
 end KoreLean.Backend
 

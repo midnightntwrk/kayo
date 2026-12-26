@@ -11,17 +11,14 @@ theorem written_unchanged (sig : Signature) (rs rs' : Readings) :
     (Exec.facts sig rs).functions = (Exec.facts sig rs').functions := rfl
 
 theorem written_mem {sig : Signature} {rs : Readings} {h : Head} :
-    h ∈ (Exec.facts sig rs).functions ↔ ∃ ax ∈ sig.axioms, asserted ax = true ∧
-      Exec.writtenFunction? ax.body = some h := by
+    h ∈ (Exec.facts sig rs).functions ↔ ∃ ax ∈ sig.axioms, factAxiom sig ax = true ∧
+      Exec.functionalFact? ax.body = some h := by
   simp only [Exec.facts, Exec.factBodies_eq, Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_filterMap, List.mem_map, List.mem_filter]
   constructor
   · rintro ⟨_, ⟨ax, ⟨mem, active⟩, rfl⟩, found⟩
-    exact ⟨ax, mem, (Bool.and_eq_true_iff.mp active).1, found⟩
+    exact ⟨ax, mem, active, found⟩
   · rintro ⟨ax, mem, active, found⟩
-    have retained : (CellErratum.retained sig ax && (EquationOrder.lhs? ax.body).isNone) = true := by
-      obtain ⟨ps, body, attrs⟩ := ax
-      cases body <;> first | rfl | contradiction
-    exact ⟨ax.body, ⟨ax, ⟨mem, Bool.and_eq_true_iff.mpr ⟨active, retained⟩⟩, rfl⟩, found⟩
+    exact ⟨_, ⟨ax, ⟨mem, active⟩, rfl⟩, found⟩
 
 /-- The variable assignments and freshness checks that justify the
     executable recognition of a written sentence are discharged by
@@ -30,8 +27,15 @@ theorem written (valid : P1.Answerable x) (hw : w.Realizes std x)
     (typed : Written.Profiled x.signature f) {ax : Formula}
     (mem : ax ∈ x.signature.axioms) (active : asserted ax = true)
     (found : Exec.writtenFunction? ax.body = some f.head) : OneValue w.M f :=
-  oneValue_iff.mpr (((Written.Indexed.of_frame valid hw).functional
-    (written_mem.mpr ⟨ax, mem, active, found⟩)).apply typed)
+  by
+    have fact : factAxiom x.signature ax = true := by
+      obtain ⟨ps, body, attrs⟩ := ax
+      cases body <;> first | exact Bool.and_eq_true_iff.mpr ⟨active, rfl⟩ | contradiction
+    have hit : Exec.functionalFact? ax.body = some f.head := by
+      obtain ⟨ps, body, attrs⟩ := ax
+      cases body <;> first | contradiction | exact found
+    exact oneValue_iff.mpr (((Written.Indexed.of_frame valid hw).functional
+      (written_mem.mpr ⟨ax, mem, fact, hit⟩)).apply typed)
 
 /-- At the weaker reading, a positive functionality check requires
     evidence independent of t400. The composite case requires a path of

@@ -8,26 +8,36 @@ variable {text root start : String} {rs : Readings} {x : Request} {id : String}
   {budget : Nat} {host : Exec.HostCompiler}
 
 theorem runSource_accepted (ok : Parser.surfaceRequest text root start rs = .ok (.accepted x)) :
-    runSource text root start rs budget host = .ok (run host x budget) := by
+    runSourceWith host text root start rs budget = .ok (run host x budget) := by
   have valid := (Parser.surfaceRequest_accepted ok).2.1
-  rw [runSource, runSourceWith, ok, run, (P1.refusal_none x).mpr valid]
+  rw [runSourceWith, ok, run, (P1.refusal_none x).mpr valid]
 
 theorem verifySource_accepted (ok : Parser.surfaceRequest text root start rs = .ok (.accepted x))
-    (r : Report) : verifySource text root start rs r host = verify host x r := by
-  rw [verifySource, verifySourceWith, ok]
+    (r : Report) : verifySourceWith host text root start rs r = verify host x r := by
+  rw [verifySourceWith, ok]
 
 theorem runSource_refused (ok : Parser.surfaceRequest text root start rs = .ok (.refused id)) :
-    runSource text root start rs budget host = .ok (some ⟨.refused id, .diagnostic⟩) ∧
-    verifySource text root start rs ⟨.refused id, .diagnostic⟩ host = true := by
-  simp [runSource, runSourceWith, verifySource, verifySourceWith, ok]
+    runSourceWith host text root start rs budget = .ok (some ⟨.refused id, .diagnostic⟩) ∧
+    verifySourceWith host text root start rs ⟨.refused id, .diagnostic⟩ = true := by
+  simp [runSourceWith, verifySourceWith, ok]
+
+theorem Ground.source_sound (std : Standard) {s : KSort} {report : Report} {fs : List Pat}
+    (accepted : Parser.surfaceRequest text root start rs = .ok (.accepted x))
+    (ok : Ground.supports x s = true)
+    (ran : runSourceWith host text root start rs budget = .ok (some report))
+    (answer : report.answer = .finals fs) :
+    P1.Answerable x ∧ Writable x fs ∧ P2 std x fs := by
+  rw [runSource_accepted accepted] at ran
+  exact ⟨(Parser.surfaceRequest_accepted accepted).2.1, Ground.answer_sound std (host := host) ok
+    ⟨budget, Option.map_eq_some_iff.mpr ⟨report, Except.ok.inj ran, answer⟩⟩⟩
 
 theorem Ground.source_complete (std : Standard) {s : KSort}
     (accepted : Parser.surfaceRequest text root start rs = .ok (.accepted x))
     (ok : Ground.supports x s = true) :
     Parser.RequestSyntax text root start rs x ∧ Parser.Surface.Checked text start x ∧
     Ground.budget? x = some (Ground.budget x) ∧ ∃ rows,
-      runSource text root start rs (Ground.budget x) host = .ok (some (Ground.report rows)) ∧
-      verifySource text root start rs (Ground.report rows) host = true ∧
+      runSourceWith host text root start rs (Ground.budget x) = .ok (some (Ground.report rows)) ∧
+      verifySourceWith host text root start rs (Ground.report rows) = true ∧
       Ground.Certified std host x rows := by
   obtain ⟨syntaxOK, valid, written⟩ := Parser.surfaceRequest_syntax accepted
   obtain ⟨rows, runs, cert⟩ := Ground.run_complete std host valid ok

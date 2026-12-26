@@ -21,7 +21,7 @@ structure Laws (ctx : Context) (w : Frame) (s : KSort) (η : Valuation w.M) : Pr
   common : ∀ rules p q, Schedule.Indexed w s rules → Checked w.sig [] s p →
     ctx.commonFinal s rules p = some q → SoundRow w s η ⟨p, ⟨[q], []⟩⟩
   peers : ∀ rules p, Schedule.Correct w s rules → Checked w.sig [] s p →
-    ctx.peerCover rules p = true → SoundRow w s η ⟨p, ⟨[], rules.map (·.row.rhs)⟩⟩
+    ctx.peerCover rules p = true → SoundRow w s η ⟨p, ⟨[], (Context.peers rules p).map (·.row.rhs)⟩⟩
   splits : Splits ctx w s η
 
 def ValidFor (std : Standard) (x : Request) (host : Builtin.Host) : Prop :=

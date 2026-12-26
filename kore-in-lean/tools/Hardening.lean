@@ -24,7 +24,7 @@ private def eqn (name : String) (rhs : Pat) (rank : Option Int := none)
   ⟨head name, [], rhs, premise, rank⟩
 
 private def context (es : List Equation) (mode : EvalMode := .cbv) : Context :=
-  let ctx := contextFor defaultCompiler request
+  let ctx := Context.make request Builtin.defaultHost
   { ctx with info := { ctx.info with
       evalMode := mode
       equationTable := .mk fun _ => es.foldr (Equation.insertEquation {}) {} } }

@@ -53,11 +53,5 @@ def host (b : Backend) (x : Request) : Host := (b.compile x).host
 
 def evaluate (b : Backend) : Evaluator := Exec.evaluator b.host
 
-/-- The CLI and Lean clients share the same run and replay operations.
-    Surface syntax is checked before any host indexes are constructed. -/
-def runSource (b : Backend) := Exec.runSourceWith b.host
-
-def verifySource (b : Backend) := Exec.verifySourceWith b.host
-
 end Backend
 end KoreLean

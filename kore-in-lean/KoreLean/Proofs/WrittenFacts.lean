@@ -173,8 +173,48 @@ private theorem recover (basis : Indexed x M) {α : Type} (inspect : Pat → Opt
 theorem functional (basis : Indexed x M)
     (mem : h ∈ (Exec.facts x.signature x.readings).functions) :
     AtHead x.signature h M.Functional := by
-  obtain ⟨_, _, _, inst, nodes, ax, found⟩ := basis.recover Exec.writtenFunction? (List.contains_iff_mem.mp (Std.HashSet.mem_ofList.mp mem))
-  exact inst.functional basis.sorted nodes ax found
+  obtain ⟨_, _, _, inst, nodes, ax, found⟩ := basis.recover Exec.functionalFact? (List.contains_iff_mem.mp (Std.HashSet.mem_ofList.mp mem))
+  unfold Exec.functionalFact? at found
+  split at found
+  next s a b =>
+    split at found
+    next same =>
+      have eq := eq_of_beq same
+      subst b
+      cases nodes with
+      | node rule children =>
+        apply inst.functional basis.sorted (children _ (.head _)) _ found
+        intro t out
+        have eq := Option.some.inj (out.symm.trans ((result_iff inst.presents _ _).mpr rule.2.1))
+        subst t
+        exact fun η hη z hz => (ax s rfl η hη z hz).elim id id
+    · contradiction
+  next s a b =>
+    cases nodes with
+    | node rule children =>
+      simp at found
+      rcases found with left | ⟨_, right⟩
+      · apply inst.functional basis.sorted (children _ (.head _)) _ left
+        intro t out
+        have eq := Option.some.inj (out.symm.trans ((result_iff inst.presents _ _).mpr rule.2.1))
+        subst t
+        exact fun η hη z hz => (ax s rfl η hη z hz).1
+      · apply inst.functional basis.sorted (children _ (.tail _ (.head _))) _ right
+        intro t out
+        have eq := Option.some.inj (out.symm.trans ((result_iff inst.presents _ _).mpr rule.2.2))
+        subst t
+        exact fun η hη z hz => (ax s rfl η hη z hz).2
+  next s t b =>
+    cases nodes with
+    | node rule children =>
+      have same : t = s := Option.some.inj rule.2.1
+      subst t
+      apply inst.functional basis.sorted (children _ (.tail _ (.head _))) _ found
+      intro u out
+      have eq := Option.some.inj (out.symm.trans ((result_iff inst.presents _ _).mpr rule.2.2))
+      subst u
+      exact fun η hη z hz => (ax s rfl η hη z hz).2 hz
+  next => exact inst.functional basis.sorted nodes ax found
 
 theorem disjoint (basis : Indexed x M)
     (mem : (h, k) ∈ (Exec.facts x.signature x.readings).apart) :

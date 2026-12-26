@@ -111,22 +111,45 @@ theorem Setup.piece (d : Setup ctx w η p src r) (g : Guarded ctx w η src r env
     rw [g.bindings.meaning d.norm d.right hμ fit.assigned] at single
     exact fun y z hy hz => single y z (obs.rhs y hy) (obs.rhs z hz)
 
-/-- The successor has at most one value where its normal form does, or
-    where the substituted right side does before normalization. -/
+theorem imageBound {M : Model} {μ : Valuation M} {s : KSort}
+    (b : Basis ctx M) (sorted : μ.Sorted ctx.sig KSort.var)
+    (hp : Checked ctx.sig [] s p) (hit : ctx.imageBound s p = true) :
+    AtMostOne (M.denotes μ p) := by
+  simp only [Context.imageBound, Bool.or_eq_true] at hit
+  rcases hit with ((bound | single) | small) | written
+  · exact (b.one μ sorted).one (residual := true) _ hp.2 bound
+  · obtain ⟨z,hz⟩ := b.single μ sorted _ hp.2 single
+    exact fun u v hu hv => ((hz u).mp hu).trans ((hz v).mp hv).symm
+  · exact fun u v hu hv => Normalize.oneSort b sorted _ _ small u v
+      (b.model.of_every _ _ hp.2 hp.1 μ sorted u hu)
+      (b.model.of_every _ _ hp.2 hp.1 μ sorted v hv)
+  obtain ⟨_,_,test⟩ := List.any_eq_true.mp written
+  split at test
+  next =>
+    obtain ⟨pair,law⟩ := Bool.and_eq_true_iff.mp test
+    obtain ⟨one,typed⟩ := Bool.and_eq_true_iff.mp pair
+    have hq := Checked.of_patternOK (lawTyped typed).1 (lawTyped typed).2
+    have unique := (b.one μ sorted).one (residual := true) _ hq.2 one
+    obtain ⟨z,hz⟩ := b.model.nonempty s (b.sort _ _ hp)
+    intro u v hu hv
+    rcases Bool.or_eq_true_iff.mp law with left | right
+    · have same := (b.stated _ _ left μ sorted z hz).2
+      exact unique u v ((same u).mp hu) ((same v).mp hv)
+    · have same := (b.stated _ _ right μ sorted z hz).2
+      exact unique u v ((same u).mpr hu) ((same v).mpr hv)
+  · contradiction
+
 theorem Setup.single (d : Setup ctx w η p src r) (g : Guarded ctx w η src r env a)
-    (one : (ctx.resultBound (ctx.applyBindings env r.rhs) ||
-      ctx.resultBound (r.rhs.subst KSort.var (fun x => env.lookup x))) = true) :
+    (one : (ctx.imageBound r.sort (ctx.applyBindings env r.rhs) ||
+      ctx.imageBound r.sort (r.rhs.subst KSort.var (fun x => env.lookup x))) = true) :
     ∀ μ : Valuation w.M, μ.Sorted ctx.sig KSort.var →
       AtMostOne (w.M.denotes μ (ctx.applyBindings env r.rhs)) := by
   intro μ hμ
   rcases Bool.or_eq_true_iff.mp one with normal | written
-  · exact (d.basis.one μ hμ).one (residual := true) _
-      (g.bindings.part d.norm d.right).checked.2 normal
+  · exact imageBound d.basis hμ (g.bindings.part d.norm d.right).checked normal
   · have raw := TypedTerms.substitute g.bindings.typed d.right
-    have rep := d.norm r.sort _ raw
-    have single : AtMostOne (w.M.denotes μ (r.rhs.subst KSort.var (fun x => env.lookup x))) :=
-      (d.basis.one μ hμ).one (residual := true) _ raw.2 written
-    rw [rep.meaning μ hμ] at single
+    have single := imageBound d.basis hμ raw written
+    rw [(d.norm r.sort _ raw).meaning μ hμ] at single
     exact single
 
 end KoreLean.Exec.Contribution
