@@ -21,12 +21,13 @@ use std::time::Duration;
 
 use kayo_dsl::lang::backend::lean::audit::{
     ChainGateExports, KAYO_LEAN_NO_SANDBOX_ENV, PARANOID_CHECKERS, PERMITTED_AXIOMS, PremiseStatus,
-    compute_six_tuple, export_chain_gate_digests, lake_tree_digests, sandbox_required,
-    verify_refine_challenge,
+    RefineVerdict, compute_six_tuple, export_chain_gate_digests, lake_tree_digests,
+    sandbox_required, verify_refine_challenge,
 };
 use kayo_dsl::lang::backend::lean::v2::V2Manifest;
 use kayo_dsl::lang::backend::lean::{ExportIndex, compute_export_digests};
 use kayo_dsl::lang::cache::FrozenSixTuple;
+use kayo_lang_verify::lang::funnel_v2::PackageSnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -240,6 +241,12 @@ pub struct ComparatorRun {
     /// Sidecar premise statuses reported by the trusted harness (v2 package gates).
     #[serde(skip)]
     pub harness_premises: BTreeMap<String, PremiseStatus>,
+    /// Verified harness verdict retained for single-pass `Q7` checks.
+    #[serde(skip)]
+    pub harness_verdict: Option<RefineVerdict>,
+    /// Package snapshot captured before/verified unchanged after `verify_refine_challenge`.
+    #[serde(skip)]
+    pub harness_snapshot: Option<PackageSnapshot>,
     /// Gate directory.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -421,6 +428,8 @@ fn empty_run(
         six: None,
         manifest: None,
         harness_premises: BTreeMap::new(),
+        harness_verdict: None,
+        harness_snapshot: None,
         dir: dir.to_path_buf(),
     })
 }
@@ -453,19 +462,51 @@ fn run_v2_gate(
     run.solution_module.clone_from(&manifest.solution_module);
     run.theorem_names.clone_from(&manifest.theorems);
     run.permitted_axioms = PERMITTED_AXIOMS.iter().map(|s| (*s).to_owned()).collect();
+    let before = PackageSnapshot::capture(dir).ok();
     match verify_refine_challenge(dir, paranoid, None) {
         Ok(v) => {
-            run.judgement.clone_from(&v.summary.judgement);
-            run.sandboxed = v.summary.sandboxed;
-            for k in &v.summary.kernels {
-                run.kernels.insert(k.clone(), "success".to_owned());
+            let unchanged = before.as_ref().and_then(|snap| {
+                let after = PackageSnapshot::capture(dir).ok()?;
+                if let Some(changed) = snap.changed_files(&after).first() {
+                    Some(Err(changed.path.clone()))
+                } else {
+                    Some(Ok(after))
+                }
+            });
+            match unchanged {
+                Some(Err(path)) => run.problems.push(format!(
+                    "trusted harness: `{path}` changed while the trusted harness judged the package"
+                )),
+                Some(Ok(after)) => {
+                    run.judgement.clone_from(&v.summary.judgement);
+                    run.sandboxed = v.summary.sandboxed;
+                    for k in &v.summary.kernels {
+                        run.kernels.insert(k.clone(), "success".to_owned());
+                    }
+                    for phase in MANDATORY_PHASES {
+                        run.phases.insert(phase.to_owned(), "success".to_owned());
+                    }
+                    run.six_tuple = Some(SixView::from(&v.six));
+                    run.six = Some(v.six);
+                    run.harness_premises.clone_from(&v.premises);
+                    run.harness_verdict = Some(v);
+                    run.harness_snapshot = Some(after);
+                }
+                None => {
+                    run.judgement.clone_from(&v.summary.judgement);
+                    run.sandboxed = v.summary.sandboxed;
+                    for k in &v.summary.kernels {
+                        run.kernels.insert(k.clone(), "success".to_owned());
+                    }
+                    for phase in MANDATORY_PHASES {
+                        run.phases.insert(phase.to_owned(), "success".to_owned());
+                    }
+                    run.six_tuple = Some(SixView::from(&v.six));
+                    run.six = Some(v.six);
+                    run.harness_premises.clone_from(&v.premises);
+                    run.harness_verdict = Some(v);
+                }
             }
-            for phase in MANDATORY_PHASES {
-                run.phases.insert(phase.to_owned(), "success".to_owned());
-            }
-            run.six_tuple = Some(SixView::from(&v.six));
-            run.six = Some(v.six);
-            run.harness_premises = v.premises;
         }
         Err(e) => run
             .problems

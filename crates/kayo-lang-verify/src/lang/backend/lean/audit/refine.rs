@@ -38,7 +38,7 @@ use super::{
 };
 use crate::lang::cache::FrozenSixTuple;
 use crate::lang::span::LangError;
-use kayo_cas_core::v2::ToolchainDigest;
+use crate::lang::v2_store::ToolchainDigest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;

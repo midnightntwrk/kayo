@@ -1,17 +1,21 @@
 //! `kayo cache` maintenance over the locked on-disk [`CasStore`] and per-user CAS directory
 //! resolution.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use kayo_cas_core::ContentDigest;
 use kayo_cas_core::store::{
-    CasStats, CasStore, GcOptions, GcReport, GcRootEntry, RefPrunePolicy, RefPruneReport,
-    VerifyReport, parse_digest_hex,
+    ActiveKeySource, CasStats, CasStore, GcOptions, GcReport, GcRootEntry, RefPrunePolicy,
+    RefPruneReport, VerifyReport, parse_digest_hex,
 };
+use kayo_lang_verify::lang::v2_store::TransparencyLog;
 use serde::Serialize;
 
 use crate::CliError;
+use crate::tlog_cmd::{LOG_FILE, log_err, resolve_log_file};
 
 /// Arguments for `kayo cache`.
 #[derive(Debug, clap::Args)]
@@ -41,6 +45,10 @@ pub enum CacheAction {
         /// Sweep even when no ref or root remains, emptying the store.
         #[arg(long = "all")]
         allow_empty_roots: bool,
+        /// Transparency log file(s) whose non-revoked certificates, sign-offs, and revocation
+        /// records are pinned as GC roots.
+        #[arg(long = "log", value_name = "PATH")]
+        logs: Vec<PathBuf>,
     },
     /// Re-hash every blob and ref, moving corrupt entries to `corrupt/`.
     Verify {
@@ -96,6 +104,8 @@ struct CacheCommandReport {
     unpin: Option<CacheUnpinReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pins: Option<Vec<GcRootEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tlog_roots: Option<usize>,
 }
 
 /// Runs `kayo cache`, returning `(clean, rendered)`.
@@ -124,7 +134,7 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
     }
     let store = CasStore::open(&dir)?;
     let mut report = CacheCommandReport {
-        dir,
+        dir: dir.clone(),
         prune: None,
         gc: None,
         verify: None,
@@ -132,6 +142,7 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
         pin: None,
         unpin: None,
         pins: None,
+        tlog_roots: None,
     };
     let clean = match &args.action {
         CacheAction::Gc {
@@ -139,6 +150,7 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
             max_age_days,
             prune_stale_toolchains,
             allow_empty_roots,
+            logs,
         } => {
             if max_age_days.is_some() || *prune_stale_toolchains {
                 report.prune = Some(store.prune_refs(RefPrunePolicy {
@@ -147,8 +159,15 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
                     dry_run: *dry_run,
                 })?);
             }
+            let extra_roots = collect_tlog_gc_roots(&dir, logs)?;
+            let active_sources: Vec<ActiveKeySource> = if extra_roots.is_empty() {
+                Vec::new()
+            } else {
+                report.tlog_roots = Some(extra_roots.len());
+                vec![ActiveKeySource::Digests(extra_roots)]
+            };
             report.gc = Some(store.gc_with_config(
-                &[],
+                &active_sources,
                 GcOptions {
                     dry_run: *dry_run,
                     allow_empty_roots: *allow_empty_roots,
@@ -301,13 +320,45 @@ pub fn record_user_campaign_receipt(
     }
 }
 
+/// Collects CAS GC roots from every explicitly supplied `--log` plus any adjacent
+/// `<cache_dir>/transparency-log.ndjson`.
+fn collect_tlog_gc_roots(
+    cache_dir: &Path,
+    explicit_logs: &[PathBuf],
+) -> Result<BTreeSet<ContentDigest>, CliError> {
+    let mut paths: Vec<PathBuf> = explicit_logs.iter().map(|p| resolve_log_file(p)).collect();
+    let default_log = cache_dir.join(LOG_FILE);
+    if default_log.is_file() && !paths.contains(&default_log) {
+        paths.push(default_log);
+    }
+    let mut roots = BTreeSet::new();
+    for path in paths {
+        let log = TransparencyLog::open(&path).map_err(|e| log_err(&e))?;
+        roots.extend(log.gc_roots().map_err(|e| log_err(&e))?);
+    }
+    Ok(roots)
+}
+
+/// Normalizes a campaign target path to match `kayo hillclimb`'s `canonical_project_id`:
+/// strips a trailing `kayo.toml` file name to its parent directory before resolving any
+/// sibling `hillclimb.toml` / `FLOW.toml`.
+#[must_use]
+pub(crate) fn canonical_campaign_target(target: &Path) -> PathBuf {
+    let base = if target.file_name().is_some_and(|n| n == "kayo.toml") && target.is_file() {
+        target.parent().unwrap_or(target)
+    } else {
+        target
+    };
+    kayo_dsl::lang::flow::resolve_hillclimb_manifest(base)
+}
+
 fn persist_campaign_receipt(
     dir: &std::path::Path,
     target: &std::path::Path,
     receipt: &kayo_dsl::lang::campaign::CampaignReceipt,
 ) -> Result<(), String> {
     let store = CasStore::open(dir).map_err(|e| format!("open the store: {e}"))?;
-    let resolved = kayo_dsl::lang::flow::resolve_hillclimb_manifest(target);
+    let resolved = canonical_campaign_target(target);
     let project_id = kayo_dsl::lang::campaign::canonical_project_id(&resolved);
     let toolchain = kayo_dsl::lang::cache::detect_external_tools();
     kayo_dsl::lang::campaign::record_campaign_receipt(&store, toolchain, &project_id, receipt)
@@ -642,5 +693,69 @@ test positive { entry(5) }
 
         let bad = run(&["pin", "bad-root", "not-a-hex-digest"], true);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn cache_gc_respects_transparency_log_gc_roots() {
+        use clap::Parser as _;
+        use kayo_lang_verify::lang::v2_store::{LogEvent, TransparencyLog};
+
+        let dir = tempdir().expect("tempdir");
+        let cas = dir.path().join("cas");
+        let store = CasStore::open(&cas).expect("open cas");
+        let pinned = store
+            .put_blob(CacheArtifactKind::EdgeCert, b"pinned-cert")
+            .expect("put pinned");
+        let orphan = store
+            .put_blob(CacheArtifactKind::LalrTable, b"orphan-blob")
+            .expect("put orphan");
+
+        let log_path = dir.path().join("transparency-log.ndjson");
+        let log = TransparencyLog::open(&log_path).expect("open log");
+        log.append(LogEvent::Inclusion {
+            cert_digest: pinned,
+            verdict_digest: ContentDigest::from_bytes([0x42; 32]),
+        })
+        .expect("append inclusion");
+
+        let cas_arg = cas.to_str().expect("utf-8").to_owned();
+        let log_arg = log_path.to_str().expect("utf-8").to_owned();
+        let cli = crate::Cli::parse_from([
+            "kayo",
+            "cache",
+            "--cache-dir",
+            cas_arg.as_str(),
+            "gc",
+            "--log",
+            log_arg.as_str(),
+        ]);
+        let crate::Command::Cache(args) = cli.command else {
+            panic!("expected Command::Cache");
+        };
+        let (clean, rendered) = super::run_cache(&args, true).expect("gc");
+        assert!(clean, "{rendered}");
+        assert!(rendered.contains("\"tlog_roots\": 1"), "{rendered}");
+        assert!(store.get_blob(&pinned).expect("get pinned").is_some());
+        assert!(store.get_blob(&orphan).expect("get orphan").is_none());
+    }
+
+    #[test]
+    fn campaign_target_strips_kayo_toml_to_match_hillclimb_project_id() {
+        let dir = tempdir().expect("tempdir");
+        let manifest = dir.path().join("kayo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"app\"\nentry = \"main.kayo\"\n")
+            .expect("write");
+        assert_eq!(
+            super::canonical_campaign_target(&manifest),
+            dir.path(),
+            "without hillclimb.toml, kayo.toml normalizes to its parent directory"
+        );
+        let hillclimb = dir.path().join("hillclimb.toml");
+        std::fs::write(&hillclimb, "").expect("write hillclimb.toml");
+        assert_eq!(
+            super::canonical_campaign_target(&manifest),
+            hillclimb,
+            "with hillclimb.toml beside kayo.toml, both resolve to hillclimb.toml"
+        );
     }
 }

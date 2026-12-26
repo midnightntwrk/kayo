@@ -1242,9 +1242,8 @@ impl CasStore {
     /// Removes named refs selected by `policy` (age and/or stale entries under `refs/toolchains/`).
     /// Blobs they pointed at become unreachable for the next GC.
     ///
-    /// Judge-index namespaces (`v2-judge`, `v2-cert`) are owned by [`crate::v2::JudgeIndex`] under
-    /// `v2-judge.lock` and are never modified here. `non_current_toolchain` only prunes
-    /// `refs/toolchains/*`, preserving `campaign-latest` and all other non-toolchain refs.
+    /// `non_current_toolchain` only prunes `refs/toolchains/*`, preserving `campaign-latest` and
+    /// all other non-toolchain refs.
     ///
     /// # Errors
     /// Returns an error on locking or I/O failure.
@@ -1262,9 +1261,6 @@ impl CasStore {
                 ..RefPruneReport::default()
             };
             for ns in self.ref_namespaces_unlocked()? {
-                if ns == crate::v2::JUDGE_INDEX_NAMESPACE || ns == crate::v2::CERT_INDEX_NAMESPACE {
-                    continue;
-                }
                 let toolchain_ns = ns == TOOLCHAINS_NAMESPACE;
                 if age_cutoff.is_none() && !toolchain_ns {
                     continue;
@@ -2228,8 +2224,6 @@ mod tests {
         };
 
         let tc_key = write_stale_ref(TOOLCHAINS_NAMESPACE, b"stale-tc");
-        let judge_key = write_stale_ref(crate::v2::JUDGE_INDEX_NAMESPACE, b"v2-judge");
-        let cert_key = write_stale_ref(crate::v2::CERT_INDEX_NAMESPACE, b"v2-cert");
         let campaign_key = write_stale_ref("campaign-latest", b"campaign-latest");
         let other_key = write_stale_ref("flow-gate", b"flow-gate");
 
@@ -2246,18 +2240,6 @@ mod tests {
         assert_eq!(
             store.get_ref(TOOLCHAINS_NAMESPACE, &tc_key).expect("tc"),
             None
-        );
-        assert_eq!(
-            store
-                .get_ref(crate::v2::JUDGE_INDEX_NAMESPACE, &judge_key)
-                .expect("v2-judge"),
-            Some(blob)
-        );
-        assert_eq!(
-            store
-                .get_ref(crate::v2::CERT_INDEX_NAMESPACE, &cert_key)
-                .expect("v2-cert"),
-            Some(blob)
         );
         assert_eq!(
             store
@@ -2278,18 +2260,6 @@ mod tests {
             })
             .expect("age prune");
         assert_eq!(age_report.pruned, 2, "{age_report:?}");
-        assert_eq!(
-            store
-                .get_ref(crate::v2::JUDGE_INDEX_NAMESPACE, &judge_key)
-                .expect("v2-judge survives age prune"),
-            Some(blob)
-        );
-        assert_eq!(
-            store
-                .get_ref(crate::v2::CERT_INDEX_NAMESPACE, &cert_key)
-                .expect("v2-cert survives age prune"),
-            Some(blob)
-        );
     }
 
     #[test]
@@ -2389,7 +2359,7 @@ mod tests {
 
         let lease = store.acquire_lease("active-writer").expect("acquire lease");
         let leased_blob = store
-            .put_blob(ArtifactKind::TransformResult, b"in-flight-write")
+            .put_blob(ArtifactKind::OutcomeRecord, b"in-flight-write")
             .expect("put in-flight blob");
         let report_with_lease = store
             .gc(&[])

@@ -127,6 +127,9 @@ pub struct AuditCmdParams<'a> {
     pub port: u16,
     /// Check the one `law` of this file against the specification and its mutants, and stop.
     pub check_law: Option<&'a Path>,
+    /// Optional transparency log file (or directory) to check for revoked certificates or
+    /// verdicts; also auto-discovers `<target-dir>/transparency-log.ndjson` when present.
+    pub log: Option<&'a Path>,
     /// Emit structured JSON output.
     pub json_output: bool,
 }
@@ -229,6 +232,27 @@ pub fn run_hillclimb(p: &AuditCmdParams<'_>) -> Result<(bool, String), CliError>
     };
     let mut report = run_audit_with_objects(audit_target, &opts, &objects)
         .map_err(|e| CliError::Lang(Box::new(e)))?;
+
+    let target_display = report.target.clone();
+    if let Some(log_path) = p
+        .log
+        .map(crate::tlog_cmd::resolve_log_file)
+        .or_else(|| crate::tlog_cmd::discover_log(audit_target))
+    {
+        if let Err(err) = crate::tlog_cmd::open_log_for_check(Some(&log_path), audit_target) {
+            let msg = format!("Transparency log anchor/integrity failure: {err}");
+            report.soundness_ok = false;
+            report.soundness_failures.push(msg.clone());
+            report.gate_ok = false;
+            report.gate_failures.push(msg);
+        } else {
+            kayo_dsl::lang::audit::connected::attach_trust_revocations(
+                &log_path,
+                &target_display,
+                &mut report,
+            );
+        }
+    }
 
     let tool_backends = if p.fast {
         vec![ToolVerifyBackend::Core]
@@ -1059,6 +1083,7 @@ mod tests {
             serve: false,
             port: 0,
             check_law: None,
+            log: None,
             json_output: true,
         }
     }

@@ -1693,7 +1693,7 @@ pub struct FrozenSixTuple {
     pub dep_manifest_digest: ContentDigest,
     /// Package-root-normalized claim digest of the statement and both Subject-bound digests
     /// ([`crate::lang::backend::lean::claim_digest`]). It is carried into
-    /// [`kayo_cas_core::v2::EdgeCert::claim_digest`] and is not one of the six tuple fields.
+    /// [`crate::lang::v2_store::EdgeCert::claim_digest`] and is not one of the six tuple fields.
     pub claim_digest: ContentDigest,
 }
 
@@ -1826,12 +1826,12 @@ impl FrozenSixTuple {
     #[must_use]
     pub fn to_edge_cert(
         &self,
-        obligation: kayo_cas_core::v2::ObligationKey,
-        import_pins: Vec<kayo_cas_core::v2::ImportPin>,
+        obligation: crate::lang::v2_store::ObligationKey,
+        import_pins: Vec<crate::lang::v2_store::ImportPin>,
         kernels_passed: Vec<String>,
         premises: Vec<String>,
-    ) -> kayo_cas_core::v2::EdgeCert {
-        kayo_cas_core::v2::EdgeCert {
+    ) -> crate::lang::v2_store::EdgeCert {
+        crate::lang::v2_store::EdgeCert {
             stmt_digest: self.stmt_digest,
             subject_bound_impl: self.subject_bound_impl,
             subject_bound_spec: self.subject_bound_spec,
@@ -1849,7 +1849,7 @@ impl FrozenSixTuple {
 
     /// Tuple recorded by `cert`.
     #[must_use]
-    pub const fn from_edge_cert(cert: &kayo_cas_core::v2::EdgeCert) -> Self {
+    pub const fn from_edge_cert(cert: &crate::lang::v2_store::EdgeCert) -> Self {
         Self {
             stmt_digest: cert.stmt_digest,
             subject_bound_impl: cert.subject_bound_impl,
@@ -1863,29 +1863,29 @@ impl FrozenSixTuple {
 
     /// Typed toolchain identity of the tuple.
     #[must_use]
-    pub const fn toolchain(&self) -> kayo_cas_core::v2::ToolchainDigest {
-        kayo_cas_core::v2::ToolchainDigest::from_lean_toolchain(self.toolchain_id)
+    pub const fn toolchain(&self) -> crate::lang::v2_store::ToolchainDigest {
+        crate::lang::v2_store::ToolchainDigest::from_lean_toolchain(self.toolchain_id)
     }
 
     /// Judge memoization key. It never includes `dep_manifest_digest`.
     #[must_use]
     pub fn judge_key(
         &self,
-        obligation: kayo_cas_core::v2::ObligationKey,
-        import_pins: Vec<kayo_cas_core::v2::ImportPin>,
-    ) -> kayo_cas_core::v2::JudgeKey {
+        obligation: crate::lang::v2_store::ObligationKey,
+        import_pins: Vec<crate::lang::v2_store::ImportPin>,
+    ) -> crate::lang::v2_store::JudgeKey {
         self.to_edge_cert(obligation, import_pins, Vec::new(), Vec::new())
             .judge_key()
     }
 }
 
 /// Cached `lake comparator` verdict of a refinement challenge, keyed by its
-/// [`kayo_cas_core::v2::JudgeKey`] (statement, both Subject-bound digests, obligation, pins,
+/// [`crate::lang::v2_store::JudgeKey`] (statement, both Subject-bound digests, obligation, pins,
 /// toolchain and comparator configuration) and the discharged sidecar premises.
 #[derive(Clone, Copy)]
 pub struct LeanRefineVerdictKey<'a> {
     /// Judge key of the verdict.
-    pub judge_key: &'a kayo_cas_core::v2::JudgeKey,
+    pub judge_key: &'a crate::lang::v2_store::JudgeKey,
     /// Discharged sidecar premises, sorted.
     pub discharged: &'a [String],
 }

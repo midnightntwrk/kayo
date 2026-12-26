@@ -14,7 +14,7 @@ use kayo_cas_core::ContentDigest;
 use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::{AdmittedStates, ConstNatExpr};
+use crate::lang::ast::{AdmittedStates, ConstNatExpr, ObservationSelection};
 use crate::lang::core_ir::{
     BinaryMode, BitField, BuiltinOp, CalleeTarget, CoreAbiRuleSig, CoreConst, CoreCrashClause,
     CoreCrashRuleRef, CoreGenericArg, CoreGenericParam, CoreGrammar, CoreGrammarRule,
@@ -3150,7 +3150,13 @@ fn encode_refinement_interface(sink: &mut CanonSink, r: &CoreRefinement) {
     encode_generic_params(sink, generic_params, &ty_params);
     encode_type_expr(sink, impl_ty, &ty_params);
     encode_type_expr(sink, spec_ty, &ty_params);
-    encode_name_set(sink, observes, true);
+    match observes {
+        ObservationSelection::Default => sink.write_tag(0),
+        ObservationSelection::Explicit(names) => {
+            sink.write_tag(1);
+            encode_name_set(sink, names, true);
+        }
+    }
     encode_name_set(sink, allow_undef, false);
     if let Some(crash) = crash {
         encode_crash_clause(sink, crash);

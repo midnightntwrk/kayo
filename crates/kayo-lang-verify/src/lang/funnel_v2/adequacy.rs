@@ -84,7 +84,7 @@ pub fn q0_observation_collapse(
     samples: &[ObservationSample],
 ) -> GateResult {
     let r = refinement(core, GateId::Q0, refinement_name)?;
-    if r.observes.is_empty() {
+    if matches!(&r.observes, crate::lang::core_ir::ObservationSelection::Explicit(names) if names.is_empty()) {
         return Err(GateFailure::new(
             GateId::Q0,
             BlameTarget::SpecContract,
@@ -114,6 +114,10 @@ pub fn q0_observation_collapse(
             .or_default()
             .insert(s.spec_outcome.as_str());
     }
+    let obs_label = match &r.observes {
+        crate::lang::core_ir::ObservationSelection::Default => "default (all rules)".to_owned(),
+        crate::lang::core_ir::ObservationSelection::Explicit(names) => format!("{names:?}"),
+    };
     if by_obs.len() == 1 {
         let (obs, merged) = by_obs.iter().next().map_or(("", 0), |(o, m)| (*o, m.len()));
         let cases: Vec<&str> = samples.iter().take(2).map(|s| s.case.as_str()).collect();
@@ -121,17 +125,16 @@ pub fn q0_observation_collapse(
             GateId::Q0,
             BlameTarget::SpecContract,
             format!(
-                "observation projection of `{}` (observes {:?}) is constant `{obs}` over {merged} distinct specification outcomes",
-                r.name, r.observes
+                "observation projection of `{}` (observes {obs_label}) is constant `{obs}` over {merged} distinct specification outcomes",
+                r.name
             ),
         )
         .with_witness(cases.join(" vs ")));
     }
     passed(format!(
-        "{} distinct specification outcome(s) map to {} distinct observation(s) via {:?}",
+        "{} distinct specification outcome(s) map to {} distinct observation(s) via {obs_label}",
         outcomes.len(),
-        by_obs.len(),
-        r.observes
+        by_obs.len()
     ))
 }
 
@@ -231,38 +234,83 @@ pub fn collect_q0_observations(
         ));
     }
     let mut observed: Vec<(usize, String, Vec<Vec<Expr>>)> = Vec::new();
-    for o in &r.observes {
-        let Some(ri) = core.machines[mi]
-            .rules
-            .iter()
-            .position(|rule| &rule.name == o)
-        else {
+    match &r.observes {
+        crate::lang::core_ir::ObservationSelection::Explicit(names) if names.is_empty() => {
             return Err(fail(
                 BlameTarget::SpecContract,
-                format!("observed member `{o}` is not a rule of `{machine}`"),
-            ));
-        };
-        let rule = &core.machines[mi].rules[ri];
-        let arity = usize::from(rule.input.is_some()) + rule.extra_inputs.len();
-        let arg_lists = if arity == 0 {
-            vec![Vec::new()]
-        } else {
-            let mut seen = BTreeSet::new();
-            let mut lists = Vec::new();
-            for w in &witnesses {
-                collect_closed_rule_args(&w.body, &trace_ty, o, arity, &mut seen, &mut lists);
+                format!(
+                    "refinement `{}` declares `observes = {{}}`: every specification outcome is observationally equal",
+                    r.name
+                ),
+            )
+            .with_witness("observes = {}"));
+        }
+        crate::lang::core_ir::ObservationSelection::Explicit(names) => {
+            for o in names {
+                let Some(ri) = core.machines[mi]
+                    .rules
+                    .iter()
+                    .position(|rule| &rule.name == o)
+                else {
+                    return Err(fail(
+                        BlameTarget::SpecContract,
+                        format!("observed member `{o}` is not a rule of `{machine}`"),
+                    ));
+                };
+                let rule = &core.machines[mi].rules[ri];
+                let arity = usize::from(rule.input.is_some()) + rule.extra_inputs.len();
+                let arg_lists = if arity == 0 {
+                    vec![Vec::new()]
+                } else {
+                    let mut seen = BTreeSet::new();
+                    let mut lists = Vec::new();
+                    for w in &witnesses {
+                        collect_closed_rule_args(&w.body, &trace_ty, o, arity, &mut seen, &mut lists);
+                    }
+                    if lists.is_empty() {
+                        return Err(fail(
+                            BlameTarget::SpecContract,
+                            format!(
+                                "observed rule `{machine}::{o}` takes inputs, and no `Trace<{machine}>` witness calls `{o}` with closed arguments for Q0 projection"
+                            ),
+                        ));
+                    }
+                    lists
+                };
+                observed.push((ri, o.clone(), arg_lists));
             }
-            if lists.is_empty() {
-                return Err(fail(
-                    BlameTarget::SpecContract,
-                    format!(
-                        "observed rule `{machine}::{o}` takes inputs, and no `Trace<{machine}>` witness calls `{o}` with closed arguments for Q0 projection"
-                    ),
-                ));
+        }
+        crate::lang::core_ir::ObservationSelection::Default => {
+            let mut seen_names = BTreeSet::new();
+            for (ri, rule) in core.machines[mi].rules.iter().enumerate() {
+                let is_input = rule.has_input_parens || rule.input.is_some();
+                if !is_input || !seen_names.insert(rule.name.as_str()) {
+                    continue;
+                }
+                let arity = usize::from(rule.input.is_some()) + rule.extra_inputs.len();
+                let arg_lists = if arity == 0 {
+                    vec![Vec::new()]
+                } else {
+                    let mut seen = BTreeSet::new();
+                    let mut lists = Vec::new();
+                    for w in &witnesses {
+                        collect_closed_rule_args(
+                            &w.body,
+                            &trace_ty,
+                            &rule.name,
+                            arity,
+                            &mut seen,
+                            &mut lists,
+                        );
+                    }
+                    if lists.is_empty() {
+                        continue;
+                    }
+                    lists
+                };
+                observed.push((ri, rule.name.clone(), arg_lists));
             }
-            lists
-        };
-        observed.push((ri, o.clone(), arg_lists));
+        }
     }
     let step = |base: Expr| Expr::Field {
         base: Box::new(base),
@@ -348,23 +396,30 @@ pub fn collect_q0_observations(
             continue;
         }
         let spec_outcome = render(&outcome_name, false)?;
-        let mut parts = Vec::new();
-        for (_, o, arg_lists) in &observed {
-            for (ai, call_args) in arg_lists.iter().enumerate() {
-                if call_args.is_empty() {
-                    parts.push(format!("{o}={}", render(&format!("{}#{o}", w.name), true)?));
-                } else {
-                    parts.push(format!(
-                        "{o}#{ai}={}",
-                        render(&format!("{}#{o}#{ai}", w.name), true)?
-                    ));
+        let observed_str = if observed.is_empty() {
+            // Default observation on a machine with no probeable input rules observes the step
+            // event directly.
+            render(&outcome_name, true)?
+        } else {
+            let mut parts = Vec::new();
+            for (_, o, arg_lists) in &observed {
+                for (ai, call_args) in arg_lists.iter().enumerate() {
+                    if call_args.is_empty() {
+                        parts.push(format!("{o}={}", render(&format!("{}#{o}", w.name), true)?));
+                    } else {
+                        parts.push(format!(
+                            "{o}#{ai}={}",
+                            render(&format!("{}#{o}#{ai}", w.name), true)?
+                        ));
+                    }
                 }
             }
-        }
+            parts.join("; ")
+        };
         samples.push(ObservationSample {
             case: w.name.clone(),
             spec_outcome,
-            observed: parts.join("; "),
+            observed: observed_str,
         });
     }
     Ok(samples)
@@ -1769,6 +1824,70 @@ fn generated_paths(pkg: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// Rebuilds a [`ProofLaneSubmission`] from an already-executed paranoid
+/// [`super::super::backend::lean::audit::RefineVerdict`] and the [`PackageSnapshot`] captured
+/// immediately before and verified unchanged after that run, avoiding a duplicate 6-kernel
+/// execution while preserving full TOCTOU and 6-tuple discipline checks.
+///
+/// # Errors
+///
+/// Returns the harness failure if the package changed on disk, `kayo-v2.toml` or
+/// `Challenge.lean` cannot be read, or `dir` diverged from `judged_snapshot`.
+pub fn harness_submission_from_verdict(
+    dir: &Path,
+    baseline: &PackageSnapshot,
+    claim: &ProofLaneSubmission,
+    judged_snapshot: &PackageSnapshot,
+    verdict: &super::super::backend::lean::audit::RefineVerdict,
+) -> Result<HarnessSubmission, GateFailure> {
+    let after = PackageSnapshot::capture(dir)
+        .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
+    if let Some(f) = judged_snapshot.changed_files(&after).first() {
+        return Err(harness_failure(format!(
+            "`{}` changed while the trusted harness judged the package",
+            f.path
+        ))
+        .with_witness(f.path.clone()));
+    }
+    let manifest: V2Manifest = fs::read_to_string(dir.join("kayo-v2.toml"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| toml::from_str(&t).map_err(|e| e.to_string()))
+        .map_err(|e| harness_failure(format!("cannot read kayo-v2.toml: {e}")))?;
+    let pkg = manifest.package.clone();
+    let challenge_source = fs::read_to_string(dir.join(&pkg).join("Challenge.lean"))
+        .map_err(|e| harness_failure(format!("cannot read {pkg}/Challenge.lean: {e}")))?;
+    let mut proof_only = manifest.proof_only.clone();
+    for r in &claim.proof_only {
+        if !proof_only.contains(r) {
+            proof_only.push(r.clone());
+        }
+    }
+    let accepted_theorems = claim
+        .sidecars
+        .iter()
+        .filter(|s| verdict.premises.get(&s.premise) == Some(&PremiseStatus::Proved))
+        .map(|s| s.theorem.clone())
+        .collect();
+    let generated = generated_paths(&pkg)
+        .filter_map(|rel| judged_snapshot.files.get(&rel).map(|b| (rel, b.clone())))
+        .collect();
+    Ok(HarnessSubmission {
+        submission: ProofLaneSubmission {
+            package: pkg,
+            lane: claim.lane,
+            expected: claim.expected,
+            recomputed: verdict.six,
+            changed_files: baseline.changed_files(judged_snapshot),
+            challenge_source,
+            stmt_cone: claim.stmt_cone.clone(),
+            proof_only,
+            sidecars: claim.sidecars.clone(),
+            accepted_theorems,
+        },
+        generated,
+    })
+}
+
 /// Rebuilds a [`ProofLaneSubmission`] from what the trusted harness observes in `dir`: the
 /// changed files are diffed against `baseline`, the 6-tuple and premise statuses come from
 /// [`verify_refine_challenge`] (sandboxed `lake comparator --paranoid`), and the package,
@@ -1786,7 +1905,7 @@ pub fn harness_submission(
 ) -> Result<HarnessSubmission, GateFailure> {
     let now = PackageSnapshot::capture(dir)
         .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
-    let manifest: V2Manifest = fs::read_to_string(dir.join("kayo-v2.toml"))
+    let _manifest: V2Manifest = fs::read_to_string(dir.join("kayo-v2.toml"))
         .map_err(|e| e.to_string())
         .and_then(|t| toml::from_str(&t).map_err(|e| e.to_string()))
         .map_err(|e| harness_failure(format!("cannot read kayo-v2.toml: {e}")))?;
@@ -1797,48 +1916,7 @@ pub fn harness_submission(
             format!("trusted harness rejected the package: {e}"),
         )
     })?;
-    let after = PackageSnapshot::capture(dir)
-        .map_err(|e| harness_failure(format!("cannot snapshot the package: {e}")))?;
-    if let Some(f) = now.changed_files(&after).first() {
-        return Err(harness_failure(format!(
-            "`{}` changed while the trusted harness judged the package",
-            f.path
-        ))
-        .with_witness(f.path.clone()));
-    }
-    let pkg = manifest.package.clone();
-    let challenge_source = fs::read_to_string(dir.join(&pkg).join("Challenge.lean"))
-        .map_err(|e| harness_failure(format!("cannot read {pkg}/Challenge.lean: {e}")))?;
-    let mut proof_only = manifest.proof_only.clone();
-    for r in &claim.proof_only {
-        if !proof_only.contains(r) {
-            proof_only.push(r.clone());
-        }
-    }
-    let accepted_theorems = claim
-        .sidecars
-        .iter()
-        .filter(|s| verdict.premises.get(&s.premise) == Some(&PremiseStatus::Proved))
-        .map(|s| s.theorem.clone())
-        .collect();
-    let generated = generated_paths(&pkg)
-        .filter_map(|rel| now.files.get(&rel).map(|b| (rel, b.clone())))
-        .collect();
-    Ok(HarnessSubmission {
-        submission: ProofLaneSubmission {
-            package: pkg,
-            lane: claim.lane,
-            expected: claim.expected,
-            recomputed: verdict.six,
-            changed_files: baseline.changed_files(&now),
-            challenge_source,
-            stmt_cone: claim.stmt_cone.clone(),
-            proof_only,
-            sidecars: claim.sidecars.clone(),
-            accepted_theorems,
-        },
-        generated,
-    })
+    harness_submission_from_verdict(dir, baseline, claim, &now, &verdict)
 }
 
 // ---------------------------------------------------------------------------------------------

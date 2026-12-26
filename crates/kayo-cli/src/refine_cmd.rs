@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use clap::Args;
-use kayo_cas_core::v2::ObligationKey;
 use kayo_dsl::lang::backend::lean::audit::{
     PARANOID_CHECKERS, build_v2_modules, verify_refine_challenge,
 };
+use kayo_lang_verify::lang::adequacy::resolve_as_of_date;
+use kayo_lang_verify::lang::v2_store::ObligationKey;
 pub use kayo_dsl::lang::backend::lean::v2::{
     RESERVED_LEAN_ROOTS, check_lean_root, lean_package_name,
 };
@@ -152,6 +153,13 @@ pub struct RefineArgs {
     /// thin-slice blame on diverging impl dims, and `why_not_rule` hints) for `D0` divergences.
     #[arg(long)]
     pub debug_divergence: bool,
+    /// Transparency log file (or directory) to check for revoked certificates or verdicts; also
+    /// auto-discovers `<package-dir>/transparency-log.ndjson` when present.
+    #[arg(long, value_name = "PATH")]
+    pub log: Option<PathBuf>,
+    /// Reference date (`YYYY-MM-DD`, UTC) for `Q4` waiver checks; defaults to today UTC.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub as_of: Option<String>,
 }
 
 /// Evaluated subject.
@@ -432,12 +440,13 @@ fn obligation_of(pkg: &LoadedPackage, roots: &[DeclKey]) -> ObligationKey {
 
 /// How [`evaluate_with`] evaluates a subject.
 #[derive(Clone, Copy, Debug)]
-pub struct EvaluateOptions {
+pub struct EvaluateOptions<'a> {
     /// Applies when `--paranoid` is absent.
     pub default_paranoid: bool,
-    /// Recompute `Q7` with a second paranoid trusted-harness run of an accepted package gate
-    /// (`kayo sign-off --crdt-dir`).
+    /// Check `Q7` via the trusted harness (`kayo sign-off --log`).
     pub harness_q7: bool,
+    /// Optional explicit UTC date (`YYYY-MM-DD`) for `Q4` waiver evaluation.
+    pub as_of: Option<&'a str>,
 }
 
 /// Evaluates the subject; `default_paranoid` applies when `--paranoid` is absent. `Q7` is not
@@ -451,6 +460,7 @@ pub fn evaluate(args: &SubjectArgs, default_paranoid: bool) -> Result<Subject, C
         EvaluateOptions {
             default_paranoid,
             harness_q7: false,
+            as_of: None,
         },
     )
 }
@@ -507,13 +517,13 @@ fn gate_subject(
 /// # Errors
 /// Returns [`CliError`] for elaboration failures, malformed `--discharge` values, an unreadable
 /// gate, or a gate that is not the package's own `kayo2lean v2` emission.
-pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions) -> Result<Subject, CliError> {
+pub fn evaluate_with(args: &SubjectArgs, opts: EvaluateOptions<'_>) -> Result<Subject, CliError> {
     evaluate_with_spec_steps(args, opts, DEFAULT_MAX_SPEC_STEPS)
 }
 
 fn evaluate_with_spec_steps(
     args: &SubjectArgs,
-    opts: EvaluateOptions,
+    opts: EvaluateOptions<'_>,
     max_spec_steps: usize,
 ) -> Result<Subject, CliError> {
     let default_paranoid = opts.default_paranoid;
@@ -574,7 +584,7 @@ fn evaluate_with_spec_steps(
         (None, Some(_)) => Q7Source::Deferred,
         (None, None) => Q7Source::NoGate,
     };
-    let mut adequacy = run_adequacy(&package, &roots, &refinements, &ct, &source);
+    let mut adequacy = run_adequacy(&package, &roots, &refinements, &ct, &source, opts.as_of);
     let mut divergences = Vec::new();
     let config = FrontierConfig {
         max_impl_stutter: args.max_stutter,
@@ -3551,6 +3561,13 @@ pub struct RefineReport {
     /// `D0` stutter check and live `Q0`–`Q7` adequacy of every root refinement.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adequacy: Vec<AdequacyView>,
+    /// Z3 law `Q1` of the certified slice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub law_q1: Option<LawQ1View>,
+    /// Revocation reason when the judged certificate or verdict is revoked in the transparency
+    /// log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<String>,
     /// ADR-015 ITF+Replay traces emitted for `D0` refinement divergences.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub divergence_itf: Vec<serde_json::Value>,
@@ -3951,18 +3968,24 @@ fn verdict_of(
     subject: &Subject,
     lean: Option<&LeanVerifyView>,
     plausible: Option<&PlausibleView>,
+    revoked: Option<&str>,
 ) -> &'static str {
     let gate = subject.comparator.as_deref();
     let adequacy = &subject.adequacy;
-    if gate.is_some_and(|r| r.status == RECEIPT_STATUS) {
+    let law_q1 = subject.law_q1.as_ref();
+    if revoked.is_some() {
+        "rejected"
+    } else if gate.is_some_and(|r| r.status == RECEIPT_STATUS) {
         RECEIPT_STATUS
     } else if gate.is_some_and(|r| !r.accepted)
         || lean.is_some_and(|v| !v.accepted)
         || adequacy.iter().any(|a| a.contract_violation)
+        || law_q1.is_some_and(|q| !q.complete && q.has_definitive_failure())
     {
         "rejected"
     } else if plausible.is_some_and(|p| p.status != "passed")
         || adequacy.iter().any(|a| a.undecided().next().is_some())
+        || law_q1.is_some_and(|q| !q.complete)
     {
         "inconclusive"
     } else if gate.is_some() || lean.is_some() {
@@ -3987,10 +4010,7 @@ fn build_with(
     record: impl FnOnce(&kayo_dsl::lang::campaign::CampaignReceipt),
 ) -> Result<RefineReport, CliError> {
     let report = evaluate_report(args)?;
-    if args.subject.refinement.is_none()
-        && args.subject.law.is_none()
-        && let Some(package) = &report.package
-    {
+    if let Some(package) = &report.package {
         record(&refine_receipt(args, &package.world1_digest, &report));
     }
     Ok(report)
@@ -4319,6 +4339,7 @@ fn render_why_not_hint(wn: &WhyNotRuleResult, out: &mut String) {
 
 #[expect(clippy::too_many_lines, reason = "top-level refine report assembly across plausible, D0, and Lean stages")]
 fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
+    let as_of = resolve_as_of_date(args.as_of.as_deref()).map_err(CliError::InvalidArgument)?;
     if args.verify_lean && args.emit_lean.is_none() {
         return Err(CliError::InvalidArgument(
             "--verify-lean requires --emit-lean <dir>".to_owned(),
@@ -4346,6 +4367,8 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
             comparator: None,
             premises: Vec::new(),
             adequacy: Vec::new(),
+            law_q1: None,
+            revoked: None,
             divergence_itf: Vec::new(),
             divergence_debug: Vec::new(),
         });
@@ -4355,6 +4378,7 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         EvaluateOptions {
             default_paranoid: false,
             harness_q7: false,
+            as_of: Some(&as_of),
         },
         args.max_spec_steps,
     )?;
@@ -4396,11 +4420,44 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         _ => None,
     };
     let premises = premise_views(&subject)?;
+    let mut revoked = None;
+    if let Some(log) = crate::tlog_cmd::open_log_for_check(args.log.as_deref(), &args.subject.path)?
+    {
+        let ledger = build_ledger(&LedgerInputs {
+            package: subject.package.as_deref(),
+            roots: &subject.roots,
+            comparator: subject.comparator.as_deref(),
+            discharges: &subject.discharges,
+            tie: subject.tie.as_ref(),
+            anchors: &[],
+        })?;
+        if let Some(cert) = crate::signoff_cmd::edge_cert(&subject, &ledger)
+            && log.is_cert_revoked(&cert)
+        {
+            revoked = Some(format!(
+                "certificate blake3:{} (verdict blake3:{}) is permanently revoked in {}",
+                cert.digest(),
+                cert.verdict_digest(),
+                log.path().display()
+            ));
+        } else if subject.comparator.is_none()
+            && let Ok(active) = log.active_revocations()
+            && let Some(first) = active.first()
+        {
+            revoked = Some(format!(
+                "transparency log {} has active revocation for {:?} ({})",
+                log.path().display(),
+                first.scope,
+                first.reason
+            ));
+        }
+    }
     let lean_verify = lean.as_ref().and_then(|l| l.verify.as_ref());
     let verdict = verdict_of(
         &subject,
         lean_verify,
         plausible.as_ref().map(|(_, view)| view),
+        revoked.as_deref(),
     );
     let mode = match (&subject.package, &subject.comparator) {
         (Some(_), Some(_)) => "package+gate",
@@ -4417,6 +4474,8 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         comparator: subject.comparator,
         premises,
         adequacy: subject.adequacy,
+        law_q1: subject.law_q1,
+        revoked,
         divergence_itf,
         divergence_debug,
     })
@@ -4465,27 +4524,50 @@ fn refine_receipt(
                 .map(move |g| format!("{} {}: {}", a.refinement, g.gate, g.detail))
         })
         .collect();
-    let mut undecided: VecDeque<String> = report
+    let law_q1_failures: VecDeque<String> = report
+        .law_q1
+        .iter()
+        .filter(|q| !q.complete)
+        .flat_map(|q| q.failures.iter().map(|f| format!("law Q1: {f}")))
+        .collect();
+    let revocation: VecDeque<String> = report
+        .revoked
+        .iter()
+        .map(|r| format!("revoked: {r}"))
+        .collect();
+    let undecided: VecDeque<String> = report
         .plausible
         .iter()
         .filter(|p| p.status == "inconclusive")
         .map(|p| format!("kayo_plausible: {}", p.detail))
         .collect();
-    if report.verdict == "elaborated" {
-        undecided.push_back(
-            "no Lean check ran; pass --comparator, or --emit-lean <dir> --verify-lean".to_owned(),
-        );
-    }
     let failed_gates = adequacy.len();
-    let findings = plausible.len() + comparator.len() + lean.len() + failed_gates;
+    let findings = plausible.len()
+        + comparator.len()
+        + lean.len()
+        + failed_gates
+        + law_q1_failures.len()
+        + revocation.len();
     let status = match report.verdict {
         "accepted" => kayo_dsl::lang::campaign::CampaignStatus::Clean,
-        "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
+        "elaborated" if findings == 0 => kayo_dsl::lang::campaign::CampaignStatus::Clean,
+        "elaborated" | "rejected" => kayo_dsl::lang::campaign::CampaignStatus::Findings {
             count: findings.max(1),
         },
         _ => kayo_dsl::lang::campaign::CampaignStatus::Inconclusive,
     };
-    let findings_preview = take_turns(vec![plausible, comparator, lean, adequacy, undecided], 5);
+    let findings_preview = take_turns(
+        vec![
+            revocation,
+            plausible,
+            comparator,
+            lean,
+            adequacy,
+            law_q1_failures,
+            undecided,
+        ],
+        5,
+    );
     kayo_dsl::lang::campaign::CampaignReceipt {
         schema: kayo_dsl::lang::campaign::CAMPAIGN_RECEIPT_SCHEMA.to_owned(),
         kind: kayo_dsl::lang::campaign::CampaignKind::Refine,
@@ -4595,6 +4677,22 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
                 let _ = writeln!(out, "    witness: {w}");
             }
         }
+    }
+    if let Some(q1) = &report.law_q1 {
+        let _ = writeln!(
+            out,
+            "  law Q1: {} ({} laws){}",
+            if q1.complete { "passed" } else { "failed" },
+            q1.laws,
+            if q1.failures.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", q1.failures.join("; "))
+            }
+        );
+    }
+    if let Some(rev) = &report.revoked {
+        let _ = writeln!(out, "  revoked: {rev}");
     }
     for p in &report.premises {
         let _ = writeln!(
@@ -4858,7 +4956,7 @@ refinement R : Impl => Spec {
     }
 
     #[test]
-    fn refine_law_flag_slices_single_law_and_skips_campaign_receipt() {
+    fn refine_law_flag_slices_single_law_and_records_campaign_receipt() {
         let src = r#"
 pub enum Tok { Word(Str) }
 tokens Lex {
@@ -4893,7 +4991,7 @@ refinement SelfRef : M => M { observes = { nop }; }
             &["--law", "inc_eq", "--emit-lean", out.to_str().expect("utf8")],
         );
         let report = build_with(&args, |_| recorded = true).expect("law slice emits cleanly");
-        assert!(!recorded, "single-law slice must not record a whole-package receipt");
+        assert!(recorded, "filtered --law slice must record a campaign receipt");
         assert!(report.lean.is_some(), "expected Lean emission for grammar-free law slice");
         assert!(
             report
@@ -5082,27 +5180,28 @@ test t { id(3) }
     }
 
     #[test]
-    fn refine_receipt_needs_the_whole_package() {
+    fn refine_receipt_is_recorded_with_and_without_filter() {
         let (_, receipts, digest) = refine_receipts(&negated(""), &[]);
         assert_eq!(receipts.len(), 1);
         assert_eq!(
             normalize_world1_digest(&receipts[0].spec_world1_digest),
             normalize_world1_digest(&digest)
         );
-        let (_, receipts, _) =
+        let (_, filtered, _) =
             refine_receipts(&negated(""), &["--refinement", "NegRefinesBase"]);
-        assert!(receipts.is_empty(), "{receipts:?}");
+        assert_eq!(filtered.len(), 1, "{filtered:?}");
+        assert_eq!(
+            normalize_world1_digest(&filtered[0].spec_world1_digest),
+            normalize_world1_digest(&digest)
+        );
     }
 
     #[test]
-    fn refine_receipt_is_clean_only_after_a_lean_verdict() {
+    fn refine_receipt_maps_clean_elaborated_and_accepted_passes() {
         let (mut report, receipts, digest) = refine_receipts(&negated(""), &[]);
         assert_eq!(report.verdict, "elaborated");
-        assert_eq!(receipts[0].status, CampaignStatus::Inconclusive);
-        assert!(
-            receipts[0].findings_preview[0].contains("--verify-lean"),
-            "{receipts:?}"
-        );
+        assert_eq!(receipts[0].status, CampaignStatus::Clean);
+        assert!(receipts[0].findings_preview.is_empty(), "{receipts:?}");
 
         report.verdict = "accepted";
         let args = refine_args(Path::new("pkg.kayo"), &[]);
