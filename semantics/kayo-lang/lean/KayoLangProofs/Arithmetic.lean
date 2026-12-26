@@ -1,4 +1,4 @@
-import Spec.EvalBaseEqns
+import Spec.EvalBase
 import Spec.Eval
 import Spec.Main
 

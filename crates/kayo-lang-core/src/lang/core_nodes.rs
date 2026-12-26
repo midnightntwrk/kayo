@@ -1,7 +1,7 @@
 //! Typed executable nodes. Binder identities are local to a declaration.
 pub use super::ast::{
-    Assoc, BinOp, ByteReadKind, ConstNatExpr, DeclKey, DeclModules, DeclNamespace, GrammarRepeat, GrammarRhs,
-    IfaceKind, Linearity, TypeExpr, UnOp,
+    Assoc, BinOp, ByteReadKind, ConstNatExpr, DeclKey, DeclModules, DeclNamespace, GrammarRepeat,
+    GrammarRhs, IfaceKind, Linearity, ObservationSelection, TypeExpr, UnOp,
 };
 pub use super::builtin::BuiltinOp;
 use super::core_ir::{FloatWidth, IntWidth};
@@ -858,7 +858,7 @@ pub struct CoreRefinement {
     /// Optional `map = expr;` state abstraction.
     pub map_expr: Option<Expr>,
     /// Observed interface members.
-    pub observes: Vec<String>,
+    pub observes: ObservationSelection,
     /// Permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
     /// Crash-recovery specification.

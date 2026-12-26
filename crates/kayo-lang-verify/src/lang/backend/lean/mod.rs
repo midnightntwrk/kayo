@@ -20,7 +20,6 @@ pub use trace_val::{
     TraceValidationReport, assert_false_law_unprovable_in_lean, emit_trace_validation_module,
     validate_core_eval_trace_in_lean,
 };
-mod cdc;
 mod data;
 mod direct;
 mod expr;
@@ -264,7 +263,7 @@ fn emit_world(
         emit_grammar_sections(project.source(Ns::Grammar, &g.name), &grammar);
         project.record(&names::declared(&grammar), Ns::Grammar, &g.name, names::GRAMMAR);
     }
-    emit_lean_fns_topo(project, core, types, &deferred_consts);
+    emit_lean_fns_topo(project, core, types, &deferred_consts)?;
     for m in &core.mappings {
         let out = project.source(Ns::Mapping, &m.name);
         let start = out.len();
@@ -2579,6 +2578,19 @@ test t { 0 }
         )
         .unwrap();
         let mut src = emit_lean_spec(&core).unwrap();
+        let t = TypeCtx::from_core(&core);
+        let mut selected = BTreeSet::new();
+        names::Equation::Zero.include(&mut selected);
+        names::Equation::RequestRun.include(&mut selected);
+        src.push_str("\nnamespace KayoSpec\n");
+        functions::emit_dispatch_equations(
+            &mut src,
+            &t,
+            &t.fuel["countdown"],
+            &core.fns[0],
+            &selected,
+        );
+        src.push_str("\nend KayoSpec\n");
         src.push_str(
             r"
 open KayoSpec

@@ -25,7 +25,7 @@ structure FnSig where
   ret : KType
   is_fn : Bool
 structure HostSig where
-  abi : (Option KType)
+  ifaces : (List KType)
   effects : (List String)
 structure RuleSig where
   params : (List KType)

@@ -1,6 +1,6 @@
-import Spec.CheckEqns
+import Spec.Check
 import KayoLangProofs.MatchShape
-import Spec.EvalEqns
+import Spec.Eval
 
 open KayoSpec
 namespace KayoLangProofs

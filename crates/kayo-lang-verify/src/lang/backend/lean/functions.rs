@@ -1091,15 +1091,8 @@ fn emit_fn_group(
         let fs = group.iter().map(|n| by_name[n]).collect::<Vec<_>>();
         emit_group(out, core, t, tag, &fs);
         let text = names::declared(&out[start..]);
-        let eqns = project.equation_group(name);
-        let start = eqns.len();
-        for f in &fs {
-            emit_dispatch_equations(eqns, t, tag, f);
-        }
-        let equations = names::declared(&eqns[start..]);
         for name in group {
             project.record_function(core, &text, name, names::DISPATCHED);
-            project.record_function(core, &equations, name, names::DISPATCH_EQUATIONS);
         }
         return;
     }
@@ -1120,7 +1113,7 @@ pub(super) fn emit_lean_fns_topo(
     core: &CoreProgram,
     t: &TypeCtx,
     deferred_consts: &BTreeSet<&str>,
-) {
+) -> Result<(), crate::lang::span::LangError> {
     let by_name = core
         .fns
         .iter()
@@ -1152,6 +1145,7 @@ pub(super) fn emit_lean_fns_topo(
         }
     }
     if project.is_modular() {
+        use names::Equation::{RequestEval, RequestRun, Succ, Zero};
         let language = core
             .decl_modules
             .get(Ns::Type, "KProgram")
@@ -1159,22 +1153,64 @@ pub(super) fn emit_lean_fns_topo(
                 let (pkg, modu) = QualKey::split_module_id(m);
                 (pkg.is_empty() || pkg == "kayo_lang_spec") && modu == "ast"
             });
-        for (name, equations) in [
-            ("match_pat", PATTERN_EQNS),
-            ("eval_expr_eff", EVAL_EQNS),
-        ] {
-            if language && t.fuel.contains_key(name) {
-                project.dependent_equations(name).push_str(equations);
-                project.record_fixed(equations);
+        let mut specialized = Vec::new();
+        let mut select = |owner: &'static str,
+                          source: &'static str,
+                          dependencies: &[(&str, names::Equation)]| {
+            if !t.fuel.contains_key(owner) || project.imported_owner(Ns::Value, owner).is_some() {
+                return;
             }
+            for &(name, kind) in dependencies {
+                kind.include(project.equations.entry(name.to_owned()).or_default());
+            }
+            specialized.push((owner, source));
+        };
+        if language {
+            select(
+                "match_pat",
+                PATTERN_EQNS,
+                &[
+                    ("vals_eq", Succ),
+                    ("match_pat", RequestEval),
+                    ("match_tuple_pat", RequestEval),
+                ],
+            );
+            select(
+                "eval_expr_eff",
+                EVAL_EQNS,
+                &[
+                    ("eval_expr", Succ),
+                    ("eval_expr_eff", RequestRun),
+                    ("eval_block_eff", RequestRun),
+                    ("eval_match_arms_eff", RequestRun),
+                ],
+            );
         }
         if t.ir_machine {
-            project
-                .dependent_equations("run_machine_loop")
-                .push_str(MACHINE_EQNS);
-            project.record_fixed(MACHINE_EQNS);
+            select(
+                "run_machine_loop",
+                MACHINE_EQNS,
+                &[("run_machine_loop", Zero), ("run_machine_loop", RequestRun)],
+            );
+        }
+        for (name, selected) in std::mem::take(&mut project.equations) {
+            let Some(tag) = t.fuel.get(&name) else {
+                return Err(super::project::backend_error(&format!(
+                    "missing dispatcher for equation dependency `{name}`"
+                )));
+            };
+            let out = project.source(Ns::Value, &name);
+            let start = out.len();
+            emit_dispatch_equations(out, t, tag, by_name[&name], &selected);
+            let equations = names::declared(&out[start..]);
+            project.record_function(core, &equations, &name, names::DISPATCH_EQUATIONS);
+        }
+        for (name, source) in specialized {
+            project.source(Ns::Value, name).push_str(source);
+            project.record_fixed(source);
         }
     }
+    Ok(())
 }
 
 fn all_self_calls_fix_all_params(f: &FnDecl) -> bool {
@@ -1490,7 +1526,14 @@ theorem eval_request_bind (s : σ) (k : τ → KayoProg σ τ ε α) (f : σ →
 end KayoProg
 ";
 
-fn emit_dispatch_equations(out: &mut String, t: &TypeCtx, tag: &str, f: &FnDecl) {
+pub(super) fn emit_dispatch_equations(
+    out: &mut String,
+    t: &TypeCtx,
+    tag: &str,
+    f: &FnDecl,
+    selected: &BTreeSet<names::Equation>,
+) {
+    use names::Equation;
     let n = &f.name;
     let ty = lean_type(&fn_type_scope(t, f), &f.ret_ty);
     let (ps, vs) = signature(f, t);
@@ -1501,36 +1544,53 @@ fn emit_dispatch_equations(out: &mut String, t: &TypeCtx, tag: &str, f: &FnDecl)
     let call = format!("(.call_{n}{args})");
     let body = format!("(__kayo_body_{n}{args})");
     let ret = format!("{tag}Out.ret_{n}");
-    let _ = writeln!(
-        out,
-        r"
+    for kind in selected {
+        let _ = match kind {
+            Equation::Zero => writeln!(
+                out,
+                r"
 theorem {n}_zero{params} :
-    {worker} 0{args} = .timeout := rfl
-
+    {worker} 0{args} = .timeout := rfl"
+            ),
+            Equation::RawSucc => writeln!(
+                out,
+                r"
 theorem {n}_raw_succ (__k : Nat){params} :
     {raw} (__k + 1) {call} =
       tagOutcome {ret} (KayoProg.run {body} ({raw} __k)) :=
-  KayoProg.run_map_ret {body} ({raw} __k) {ret}
-
+  KayoProg.run_map_ret {body} ({raw} __k) {ret}"
+            ),
+            Equation::Succ => writeln!(
+                out,
+                r"
 theorem {n}_succ (__k : Nat){params} :
     {worker} (__k + 1){args} = KayoProg.run {body} ({raw} __k) := by
   unfold {worker}
   rw [{n}_raw_succ]
-  cases KayoProg.run {body} ({raw} __k) <;> rfl
-
+  cases KayoProg.run {body} ({raw} __k) <;> rfl"
+            ),
+            Equation::Dispatch => writeln!(
+                out,
+                r"
 theorem {n}_dispatch (__k : Nat){params} :
     {raw} __k {call} = tagOutcome {ret} ({worker} __k{args}) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [{n}_raw_succ, {n}_succ]
-
+  | succ k => rw [{n}_raw_succ, {n}_succ]"
+            ),
+            Equation::ReturnTag => writeln!(
+                out,
+                r"
 theorem {n}_return_tag (__k : Nat){params} (__out : {tag}Out)
     (__h : {raw} __k {call} = .ok __out) :
     ∃ __v : {ty}, __out = .ret_{n} __v ∧ {worker} __k{args} = .ok __v := by
   rw [{n}_dispatch] at __h
   cases __r : {worker} __k{args} <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
+  exact ⟨_, rfl, rfl⟩"
+            ),
+            Equation::RequestEval => writeln!(
+                out,
+                r"
 theorem {n}_request_eval {{ε : Type}} (__k : Nat){params} :
     KayoProg.eval (__kayo_req_{n} (ε := ε){args}) ({raw} __k) =
       match {worker} __k{args} with
@@ -1539,15 +1599,19 @@ theorem {n}_request_eval {{ε : Type}} (__k : Nat){params} :
       | .timeout => .timeout := by
   unfold __kayo_req_{n} KayoBody.bind KayoBody.request
   rw [KayoProg.eval_request_bind, {n}_dispatch]
-  cases {worker} __k{args} <;> rfl
-
+  cases {worker} __k{args} <;> rfl"
+            ),
+            Equation::RequestRun => writeln!(
+                out,
+                r"
 theorem {n}_request_run (__k : Nat){params} :
     KayoProg.run (__kayo_req_{n} (ε := Empty){args}) ({raw} __k) = {worker} __k{args} := by
   unfold KayoProg.run
   rw [{n}_request_eval]
-  cases {worker} __k{args} <;> rfl
-"
-    );
+  cases {worker} __k{args} <;> rfl"
+            ),
+        };
+    }
 }
 
 const PATTERN_EQNS: &str = r"
@@ -1860,7 +1924,7 @@ pub fn run_core_machine(m: CoreMachine, n: Int) -> Int { run_machine_loop(m, n) 
         std::fs::write(lang.join("ast.kayo"), "pub struct KProgram { x: Int }\n").expect("ast");
         std::fs::write(
             lang.join("eval.kayo"),
-            "import ast::{KProgram};\npub partial fn match_pat(p: KProgram, n: Int) -> Int { if n <= 0 { p.x } else { match_pat(p, n - 1) } }\n",
+            "import ast::{KProgram};\npub partial fn vals_eq(n: Int) -> Int { vals_eq(n) }\npub partial fn match_tuple_pat(n: Int) -> Int { match_tuple_pat(n) }\npub partial fn match_pat(p: KProgram, n: Int) -> Int { if n <= 0 { p.x } else { match_pat(p, n - 1) } }\n",
         )
         .expect("eval");
         std::fs::write(

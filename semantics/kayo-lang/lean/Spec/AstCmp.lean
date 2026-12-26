@@ -713,9 +713,13 @@ def __kayo_cmp_KRuleBody (x y : KRuleBody) : Ordering :=
 instance : KayoCmp KRuleBody := ⟨__kayo_cmp_KRuleBody⟩
 instance : BEq KRuleBody := ⟨fun x y => __kayo_cmp_KRuleBody x y == .eq⟩
 instance : KayoKeyOrd KRuleBody := ⟨fun x y => __kayo_cmp_KRuleBody x y == .lt⟩
+def __kayo_tag_KRuleDecl : KRuleDecl → Nat
+  | .Rule _ _ _ _ _ => 0
+  | .Pure _ _ _ _ => 1
 def __kayo_cmp_KRuleDecl (x y : KRuleDecl) : Ordering :=
   match x with
-  | .Rule a0 a1 a2 a3 a4 => match y with | .Rule b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o)
+  | .Rule a0 a1 a2 a3 a4 => match y with | .Rule b0 b1 b2 b3 b4 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (KayoCmp.kCmp a4 b4) | o => o) | o => o) | o => o) | o => o) | _ => compare 0 (__kayo_tag_KRuleDecl y)
+  | .Pure a0 a1 a2 a3 => match y with | .Pure b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o) | _ => compare 1 (__kayo_tag_KRuleDecl y)
 instance : KayoCmp KRuleDecl := ⟨__kayo_cmp_KRuleDecl⟩
 instance : BEq KRuleDecl := ⟨fun x y => __kayo_cmp_KRuleDecl x y == .eq⟩
 instance : KayoKeyOrd KRuleDecl := ⟨fun x y => __kayo_cmp_KRuleDecl x y == .lt⟩
@@ -1127,7 +1131,7 @@ def __kayo_tag_KTopItem : KTopItem → Nat
   | .Fn _ => 6
   | .TapesGroup _ _ => 7
   | .Machine _ => 8
-  | .Effect _ _ => 9
+  | .Effect _ _ _ => 9
   | .Law _ => 10
   | .Mapping _ _ _ _ => 11
   | .TokensGroup _ _ => 12
@@ -1152,7 +1156,7 @@ def __kayo_cmp_KTopItem (x y : KTopItem) : Ordering :=
   | .Fn a0 => match y with | .Fn b0 => (KayoCmp.kCmp a0 b0) | _ => compare 6 (__kayo_tag_KTopItem y)
   | .TapesGroup a0 a1 => match y with | .TapesGroup b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 7 (__kayo_tag_KTopItem y)
   | .Machine a0 => match y with | .Machine b0 => (KayoCmp.kCmp a0 b0) | _ => compare 8 (__kayo_tag_KTopItem y)
-  | .Effect a0 a1 => match y with | .Effect b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 9 (__kayo_tag_KTopItem y)
+  | .Effect a0 a1 a2 => match y with | .Effect b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 9 (__kayo_tag_KTopItem y)
   | .Law a0 => match y with | .Law b0 => (KayoCmp.kCmp a0 b0) | _ => compare 10 (__kayo_tag_KTopItem y)
   | .Mapping a0 a1 a2 a3 => match y with | .Mapping b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o) | _ => compare 11 (__kayo_tag_KTopItem y)
   | .TokensGroup a0 a1 => match y with | .TokensGroup b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 12 (__kayo_tag_KTopItem y)

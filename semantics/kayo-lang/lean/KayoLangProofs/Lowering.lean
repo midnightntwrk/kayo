@@ -1,7 +1,7 @@
-import Spec.LowerToCoreEqns
-import Spec.EvalEqns
-import Spec.EvalBaseEqns
-import Spec.HelpersEqns
+import Spec.LowerToCore
+import Spec.Eval
+import Spec.EvalBase
+import Spec.Helpers
 import KayoLangProofs.LoweringIr
 import KayoLangProofs.MatchExhaustiveness
 

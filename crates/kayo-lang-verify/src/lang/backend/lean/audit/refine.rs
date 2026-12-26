@@ -699,6 +699,7 @@ const PACKAGE_OWNED_PROBE: &str = r#"
   let lib ← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build" / "lib" / "lean")
   let libPrefix := lib.toString ++ System.FilePath.pathSeparator.toString
   let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
+  kayoCheckOrigins env
   let mut rootOwned := false
   let mut constants : Array Json := #[]
   for i in [0:env.header.moduleNames.size] do
@@ -741,7 +742,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let lean = toolchain_bin()?.join("lean");
     let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
     let out = spec
-        .stdin_bytes([NAME_PARTS_HEADER, PACKAGE_OWNED_PROBE].concat())
+        .stdin_bytes([NAME_PARTS_HEADER, super::PROVENANCE, PACKAGE_OWNED_PROBE].concat())
         .timeout(std::time::Duration::from_secs(600))
         .run()
         .map_err(proc_err)?;
