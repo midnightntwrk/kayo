@@ -1,0 +1,61 @@
+#run COV-S4-TEXT-OPS #default () {
+  Lblc{}(
+    Lbls2b{}(\dv{SortT{}}("-ff"), \dv{SortN{}}("16")),
+    Lbls2b{}(\dv{SortT{}}("+1A"), \dv{SortN{}}("16")),
+    Lblord{}(\dv{SortT{}}("a")),
+    Lblfind{}(\dv{SortT{}}("abc"), \dv{SortT{}}(""), \dv{SortN{}}("1")),
+    Lblfind{}(\dv{SortT{}}("abc"), \dv{SortT{}}("z"), \dv{SortN{}}("0")),
+    Lblrfind{}(\dv{SortT{}}("abc"), \dv{SortT{}}("z"), \dv{SortN{}}("2")),
+    Lblrfind{}(\dv{SortT{}}("abc"), \dv{SortT{}}(""), \dv{SortN{}}("1")),
+    Lblrep{}(\dv{SortT{}}("aaa"), \dv{SortT{}}("a"), \dv{SortT{}}("b"), \dv{SortN{}}("0")),
+    Lblrep{}(\dv{SortT{}}("aaa"), \dv{SortT{}}(""), \dv{SortT{}}("b"), \dv{SortN{}}("2")),
+    Lblrep1{}(\dv{SortT{}}("aaa"), \dv{SortT{}}(""), \dv{SortT{}}("b")),
+    Lblrep1{}(\dv{SortT{}}("aaa"), \dv{SortT{}}("z"), \dv{SortT{}}("b")),
+    Lblcnt{}(\dv{SortT{}}("aaa"), \dv{SortT{}}("")),
+    Lblfc{}(\dv{SortT{}}("abc"), \dv{SortT{}}("z"), \dv{SortN{}}("0")),
+    Lblrfc{}(\dv{SortT{}}("abc"), \dv{SortT{}}("z"), \dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3")),
+    Lblchk{}(\dv{SortN{}}("4")),
+    Lblchk{}(\dv{SortN{}}("5")),
+    Lblchk{}(\dv{SortN{}}("6")),
+    Lblchk{}(\dv{SortN{}}("7")),
+    Lblchk{}(\dv{SortN{}}("8")),
+    Lblchk{}(\dv{SortN{}}("9")),
+    Lblchk{}(\dv{SortN{}}("10")),
+    Lblchk{}(\dv{SortN{}}("11")),
+    Lblchk{}(\dv{SortN{}}("12"))
+  )
+}
+[]
+module COV-S4-TEXT-OPS
+  sort SortS{} []
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lblc{}(SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortT{}, SortT{}, SortT{}, SortT{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol Lbls2b{}(SortT{}, SortN{}) : SortN{} [function{}(), hook{}("STRING.string2base")]
+  hooked-symbol Lbls2i{}(SortT{}) : SortN{} [function{}(), hook{}("STRING.string2int")]
+  hooked-symbol Lblord{}(SortT{}) : SortN{} [function{}(), hook{}("STRING.ord")]
+  hooked-symbol Lblfind{}(SortT{}, SortT{}, SortN{}) : SortN{} [function{}(), hook{}("STRING.find")]
+  hooked-symbol Lblrfind{}(SortT{}, SortT{}, SortN{}) : SortN{} [function{}(), hook{}("STRING.rfind")]
+  hooked-symbol Lblfc{}(SortT{}, SortT{}, SortN{}) : SortN{} [function{}(), hook{}("STRING.findChar")]
+  hooked-symbol Lblrfc{}(SortT{}, SortT{}, SortN{}) : SortN{} [function{}(), hook{}("STRING.rfindChar")]
+  hooked-symbol Lblsub{}(SortT{}, SortN{}, SortN{}) : SortT{} [function{}(), hook{}("STRING.substr")]
+  hooked-symbol Lblrep{}(SortT{}, SortT{}, SortT{}, SortN{}) : SortT{} [function{}(), hook{}("STRING.replace")]
+  hooked-symbol Lblrep1{}(SortT{}, SortT{}, SortT{}) : SortT{} [function{}(), hook{}("STRING.replaceFirst")]
+  hooked-symbol Lblcnt{}(SortT{}, SortT{}) : SortN{} [function{}(), hook{}("STRING.countAllOccurrences")]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lbls2b{}(\dv{SortT{}}(""), \dv{SortN{}}("10")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lbls2b{}(\dv{SortT{}}("1"), \dv{SortN{}}("1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lbls2b{}(\dv{SortT{}}("zz"), \dv{SortN{}}("16")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lbls2b{}(\dv{SortT{}}("-"), \dv{SortN{}}("10")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lbls2i{}(\dv{SortT{}}("abc")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblord{}(\dv{SortT{}}("ab")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblfind{}(\dv{SortT{}}("ab"), \dv{SortT{}}("a"), \dv{SortN{}}("-1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("7")), \dv{SortN{}}("7"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblfind{}(\dv{SortT{}}("ab"), \dv{SortT{}}("a"), \dv{SortN{}}("5")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("8")), \dv{SortN{}}("8"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblrfind{}(\dv{SortT{}}("ab"), \dv{SortT{}}("a"), \dv{SortN{}}("-1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("9")), \dv{SortN{}}("9"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lblsub{}(\dv{SortT{}}("ab"), \dv{SortN{}}("-1"), \dv{SortN{}}("1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("10")), \dv{SortN{}}("10"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lblsub{}(\dv{SortT{}}("ab"), \dv{SortN{}}("2"), \dv{SortN{}}("1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("11")), \dv{SortN{}}("11"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lblsub{}(\dv{SortT{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("5")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("12")), \dv{SortN{}}("12"))) []
+endmodule []

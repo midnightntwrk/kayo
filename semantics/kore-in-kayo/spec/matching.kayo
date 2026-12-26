@@ -132,10 +132,10 @@ pub fn settled(m: Matches) -> Matches {
 
 partial fn hooked_call(th: Theory, p: KorePattern) -> Bool {
     match p {
-        KorePattern::App(KoreApp::App(f, _, ps)) => match Map::get(th.hooks, f) {
-            Option::Some(h) => (!is_coll_ctor(h) && h != "SET.choice" && h != "MAP.choice") || Str::starts_with(h, "RANGEMAP."),
-            Option::None => false,
-        } || List::fold(ps, false, |acc, x| acc || hooked_call(th, x)),
+        KorePattern::App(KoreApp::App(f, _, ps)) => {
+            let h = Map::get_or(th.hooks, f, "");
+            (h != "" && ((!is_coll_ctor(h) && h != "SET.choice" && h != "MAP.choice") || Str::starts_with(h, "RANGEMAP."))) || List::fold(ps, false, |acc, x| acc || hooked_call(th, x))
+        },
         _ => false,
     }
 }
@@ -464,7 +464,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                         },
                     }
                 } else if touches(th.ovl, f) || touches(th.ovl, g) {
-                    match_overload(th, env, p, t)
+                    match_overload(th, env, p, t, f, ss, ps, g, ts, qs)
                 } else {
                     unmet(th, env, p, t)
                 },
@@ -731,22 +731,30 @@ partial fn match_preimage(th: Theory, env: Env, f: Str, ps: List<KorePattern>, t
     }
 }
 
-partial fn match_overload(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
-    match (p, t) {
-        (KorePattern::App(KoreApp::App(f, fs, ps)), KorePattern::App(KoreApp::App(g, gs, qs))) => if Set::contains(th.apart, head_key(f, fs) ++ "|" ++ head_key(g, gs)) {
-            none_matched()
-        } else if Set::contains(th.ovl.members, f) && Set::contains(th.ovl.members, g) {
-            match_members(th, env, p, f, g, qs)
-        } else if Set::contains(th.ovl.fn_heads, f) {
-            match_preimage(th, env, f, ps, t)
-        } else if Set::contains(th.ovl.fn_heads, g) {
-            doubted(env)
-        } else if Set::contains(th.ovl.members, f) {
-            beside_member(th, env, f, g, gs, t)
-        } else {
-            beside_member(th, env, g, f, fs, p)
-        },
-        _ => Matches::Unsure,
+partial fn match_overload(
+    th: Theory,
+    env: Env,
+    p: KorePattern,
+    t: KorePattern,
+    f: Str,
+    fs: List<KoreSort>,
+    ps: List<KorePattern>,
+    g: Str,
+    gs: List<KoreSort>,
+    qs: List<KorePattern>,
+) -> Matches {
+    if Set::contains(th.apart, head_key(f, fs) ++ "|" ++ head_key(g, gs)) {
+        none_matched()
+    } else if Set::contains(th.ovl.members, f) && Set::contains(th.ovl.members, g) {
+        match_members(th, env, p, f, g, qs)
+    } else if Set::contains(th.ovl.fn_heads, f) {
+        match_preimage(th, env, f, ps, t)
+    } else if Set::contains(th.ovl.fn_heads, g) {
+        doubted(env)
+    } else if Set::contains(th.ovl.members, f) {
+        beside_member(th, env, f, g, gs, t)
+    } else {
+        beside_member(th, env, g, f, fs, p)
     }
 }
 

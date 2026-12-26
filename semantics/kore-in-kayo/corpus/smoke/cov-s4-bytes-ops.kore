@@ -1,0 +1,58 @@
+#run COV-S4-BYTES-OPS #default () {
+  Lblc{}(
+    Lblb2i{}(\dv{SortB{}}(""), LblbigEndianBytes{}(), LblunsignedBytes{}()),
+    Lblb2i{}(\dv{SortB{}}("\xff"), LblbigEndianBytes{}(), LblsignedBytes{}()),
+    Lblb2i{}(\dv{SortB{}}("\x01\x02"), LbllittleEndianBytes{}(), LblunsignedBytes{}()),
+    Lblms{}(\dv{SortB{}}("abcd"), \dv{SortN{}}("1"), \dv{SortN{}}("2"), \dv{SortN{}}("-1")),
+    Lblms{}(\dv{SortB{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("0"), \dv{SortN{}}("65")),
+    Lblpl{}(\dv{SortB{}}("abc"), \dv{SortN{}}("2"), \dv{SortN{}}("65")),
+    Lblpr{}(\dv{SortB{}}("abc"), \dv{SortN{}}("2"), \dv{SortN{}}("65")),
+    Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("258"), LblbigEndianBytes{}()),
+    Lbli2b{}(\dv{SortN{}}("2"), \dv{SortN{}}("258"), LbllittleEndianBytes{}()),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3")),
+    Lblchk{}(\dv{SortN{}}("4")),
+    Lblchk{}(\dv{SortN{}}("5")),
+    Lblchk{}(\dv{SortN{}}("6")),
+    Lblchk{}(\dv{SortN{}}("7")),
+    Lblchk{}(\dv{SortN{}}("8")),
+    Lblchk{}(\dv{SortN{}}("9")),
+    Lblchk{}(\dv{SortN{}}("10")),
+    Lblchk{}(\dv{SortN{}}("11"))
+  )
+}
+[]
+module COV-S4-BYTES-OPS
+  sort SortS{} []
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  sort SortE{} []
+  sort SortG{} []
+  symbol Lblc{}(SortN{}, SortN{}, SortN{}, SortB{}, SortB{}, SortB{}, SortB{}, SortB{}, SortB{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol LblbigEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("bigEndianBytes")]
+  symbol LbllittleEndianBytes{}() : SortE{} [constructor{}(), symbol'Kywd'{}("littleEndianBytes")]
+  symbol LblsignedBytes{}() : SortG{} [constructor{}(), symbol'Kywd'{}("signedBytes")]
+  symbol LblunsignedBytes{}() : SortG{} [constructor{}(), symbol'Kywd'{}("unsignedBytes")]
+  hooked-symbol Lblb2i{}(SortB{}, SortE{}, SortG{}) : SortN{} [function{}(), total{}(), hook{}("BYTES.bytes2int")]
+  hooked-symbol Lbli2b{}(SortN{}, SortN{}, SortE{}) : SortB{} [function{}(), hook{}("BYTES.int2bytes")]
+  hooked-symbol Lblms{}(SortB{}, SortN{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.memset")]
+  hooked-symbol Lblpl{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padLeft")]
+  hooked-symbol Lblpr{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.padRight")]
+  hooked-symbol Lblget{}(SortB{}, SortN{}) : SortN{} [function{}(), hook{}("BYTES.get")]
+  hooked-symbol Lblupd{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.update")]
+  hooked-symbol Lblsub{}(SortB{}, SortN{}, SortN{}) : SortB{} [function{}(), hook{}("BYTES.substr")]
+  hooked-symbol Lblrep{}(SortB{}, SortN{}, SortB{}) : SortB{} [function{}(), hook{}("BYTES.replaceAt")]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblms{}(\dv{SortB{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("-1"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblms{}(\dv{SortB{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("1"), \dv{SortN{}}("300")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblms{}(\dv{SortB{}}("abcd"), \dv{SortN{}}("-1"), \dv{SortN{}}("2"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblms{}(\dv{SortB{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("5"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblms{}(\dv{SortB{}}("ab"), \dv{SortN{}}("0"), \dv{SortN{}}("0"), \dv{SortN{}}("300")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblpl{}(\dv{SortB{}}("ab"), \dv{SortN{}}("-1"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblget{}(\dv{SortB{}}("ab"), \dv{SortN{}}("5")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("7")), \dv{SortN{}}("7"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblupd{}(\dv{SortB{}}("ab"), \dv{SortN{}}("5"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("8")), \dv{SortN{}}("8"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblsub{}(\dv{SortB{}}("ab"), \dv{SortN{}}("-1"), \dv{SortN{}}("1")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("9")), \dv{SortN{}}("9"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortB{}, R}(Lblrep{}(\dv{SortB{}}("ab"), \dv{SortN{}}("5"), \dv{SortB{}}("x")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("10")), \dv{SortN{}}("10"))) []
+  axiom{R} \implies{R}(\ceil{SortB{}, R}(Lblrep{}(\dv{SortB{}}("ab"), \dv{SortN{}}("5"), \dv{SortB{}}(""))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("11")), \dv{SortN{}}("11"))) []
+endmodule []

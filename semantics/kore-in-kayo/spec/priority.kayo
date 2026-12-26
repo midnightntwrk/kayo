@@ -1,6 +1,7 @@
 import ast::{KoreApp, KorePattern};
 import signature::{has_attr, lit_body};
 import builtins_int::{unsigned_literal};
+import helpers::{unwrap_or};
 
 pub const DEFAULT_PRIORITY: Int = 50;
 
@@ -165,24 +166,16 @@ pub fn resolve_priority(numeral: Option<Str>, multiple: Option<Str>, owise_readi
                 let ns = if ow {
                     List::filter_map(ps, |p| mark_digits(p))
                 } else {
-                    List::map(ps, |p| match mark_digits(p) {
-                        Option::Some(n) => n,
-                        Option::None => DEFAULT_PRIORITY,
-                    })
+                    List::map(ps, |p| unwrap_or(mark_digits(p), DEFAULT_PRIORITY))
                 };
                 choose(multiple, owise_reading, ow, erase_dups(ns))
-            } else if v == "nonnegative-numeral-else-unstated" {
+            } else if v == "nonnegative-numeral-else-unstated" || v == "as-integer" {
                 match all_marks(ps, true) {
-                    Option::Some(ns) => if any_negative(ns) {
+                    Option::Some(ns) => if v == "nonnegative-numeral-else-unstated" && any_negative(ns) {
                         Option::None
                     } else {
                         choose(multiple, owise_reading, ow, erase_dups(ns))
                     },
-                    Option::None => Option::None,
-                }
-            } else if v == "as-integer" {
-                match all_marks(ps, true) {
-                    Option::Some(ns) => choose(multiple, owise_reading, ow, erase_dups(ns)),
                     Option::None => Option::None,
                 }
             } else {

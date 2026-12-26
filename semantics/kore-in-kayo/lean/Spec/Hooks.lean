@@ -218,7 +218,7 @@ abbrev __kayo_req_left_out {ε : Type} (th : Theory) (p : KorePattern) (q : Kore
     | .ret_left_out v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_left_out (th : Theory) (p : KorePattern) (q : KorePattern) : KayoBody kayo_left_outIn kayo_left_outOut Empty Bool :=
-  (match q with | (KorePattern.Bottom _) => (pure true) | (KorePattern.Exists _ _ x) => ((__kayo_req_left_out th p x)) | (KorePattern.App (KoreApp.App g _ _)) => (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_apart th p q)); if __k_sc_0 then pure true else (if (KayoSet.contains (th).ctors g) then (match p with | (KorePattern.App (KoreApp.App f _ _)) => (if (f != g) then (pure (KayoSet.contains (th).ctors f)) else pure false) | _ => (pure false)) else pure false)) | _ => (pure false))
+  (match q with | (KorePattern.Bottom _) => (pure true) | (KorePattern.Exists _ _ x) => ((__kayo_req_left_out th p x)) | (KorePattern.App (KoreApp.App g _ _)) => (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_apart th p q)); if __k_sc_0 then pure true else (if (KayoSet.contains (th).ctors g) then (let f := (__kayo_fn_app_head p); (do let __k_sc_2 ← (if (f != "") then (pure (f != g)) else pure false); if __k_sc_2 then (pure (KayoSet.contains (th).ctors f)) else pure false)) else pure false)) | _ => (pure false))
 def kayo_left_out_body : kayo_left_outIn → KayoBody kayo_left_outIn kayo_left_outOut Empty kayo_left_outOut
   | .call_left_out th p q => do let v ← __kayo_body_left_out th p q; pure (.ret_left_out v)
 def kayo_left_out_step (r : kayo_left_outIn → Outcome kayo_left_outOut) (s : kayo_left_outIn) := (kayo_left_out_body s).run r

@@ -52,16 +52,6 @@ pub fn decode_text(domain: Str, raw: Str) -> Option<HVal> {
     }
 }
 
-pub fn encode_text(v: HVal) -> Str {
-    match v {
-        HVal::S(codes) => codes_lit(codes),
-        HVal::Y(codes) => codes_lit(codes),
-        HVal::I(n) => "\"" ++ Int::to_str(n) ++ "\"",
-        HVal::B(_) => "\"\"",
-        HVal::E(t) => "\"" ++ t ++ "\"",
-    }
-}
-
 pub partial fn codes_lt(a: List<Int>, b: List<Int>) -> Bool {
     match (a, b) {
         (_, []) => false,
@@ -507,73 +497,29 @@ pub fn string2base_answer(s: List<Int>, b: Int) -> Answer {
 }
 
 pub fn text_family(key: Str, args: List<HVal>) -> Option<Answer> {
-    match args {
-        [HVal::S(a), HVal::S(b)] => if key == "STRING.concat" {
-            Option::Some(str_val(List::concat(a, b)))
-        } else if key == "STRING.countAllOccurrences" {
-            Option::Some(count_answer(a, b))
-        } else {
-            match text_compare(key, a, b) {
-                Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
-                Option::None => Option::None,
-            }
+    match (key, args) {
+        ("STRING.concat", [HVal::S(a), HVal::S(b)]) => Option::Some(str_val(List::concat(a, b))),
+        ("STRING.countAllOccurrences", [HVal::S(a), HVal::S(b)]) => Option::Some(count_answer(a, b)),
+        (_, [HVal::S(a), HVal::S(b)]) => match text_compare(key, a, b) {
+            Option::Some(r) => Option::Some(Answer::Val(HVal::B(r))),
+            Option::None => Option::None,
         },
-        [HVal::S(a)] => if key == "STRING.length" {
-            Option::Some(ival(size(a)))
-        } else if key == "STRING.ord" {
-            Option::Some(ord_answer(a))
-        } else if key == "STRING.string2int" {
-            Option::Some(string2int_answer(a))
-        } else if key == "STRING.category" {
-            Option::Some(Answer::Choice("string-category-results", [("closure-none", Answer::NoValue), ("any-member", Answer::Past), ("rest", Answer::Ticket("hook-arg"))]))
-        } else {
-            Option::None
-        },
-        [HVal::I(v)] => if key == "STRING.chr" {
-            Option::Some(chr_answer(v))
-        } else if key == "STRING.int2string" {
-            Option::Some(str_val(int2string_codes(v)))
-        } else {
-            Option::None
-        },
-        [HVal::I(v), HVal::I(b)] => if key == "STRING.base2string" {
-            Option::Some(base2string_answer(v, b))
-        } else {
-            Option::None
-        },
-        [HVal::S(s), HVal::I(b)] => if key == "STRING.string2base" {
-            Option::Some(string2base_answer(s, b))
-        } else {
-            Option::None
-        },
-        [HVal::S(s), HVal::I(b), HVal::I(e)] => if key == "STRING.substr" {
-            Option::Some(substr_answer(s, b, e))
-        } else {
-            Option::None
-        },
-        [HVal::S(s), HVal::S(t), HVal::I(i)] => if key == "STRING.find" {
-            Option::Some(find_answer(s, t, i))
-        } else if key == "STRING.rfind" {
-            Option::Some(rfind_answer(s, t, i))
-        } else if key == "STRING.findChar" {
-            Option::Some(find_char_answer(s, t, i))
-        } else if key == "STRING.rfindChar" {
-            Option::Some(rfind_char_answer(s, t, i))
-        } else {
-            Option::None
-        },
-        [HVal::S(s), HVal::S(t), HVal::S(r)] => if key == "STRING.replaceAll" {
-            Option::Some(replace_all_answer(s, t, r))
-        } else if key == "STRING.replaceFirst" {
-            Option::Some(replace_first_answer(s, t, r))
-        } else {
-            Option::None
-        },
-        [HVal::S(s), HVal::S(t), HVal::S(r), HVal::I(k)] => if key == "STRING.replace" {
-            Option::Some(replace_answer(s, t, r, k))
-        } else {
-            Option::None
-        },
+        ("STRING.length", [HVal::S(a)]) => Option::Some(ival(size(a))),
+        ("STRING.ord", [HVal::S(a)]) => Option::Some(ord_answer(a)),
+        ("STRING.string2int", [HVal::S(a)]) => Option::Some(string2int_answer(a)),
+        ("STRING.category", [HVal::S(_)]) => Option::Some(Answer::Choice("string-category-results", [("closure-none", Answer::NoValue), ("any-member", Answer::Past), ("rest", Answer::Ticket("hook-arg"))])),
+        ("STRING.chr", [HVal::I(v)]) => Option::Some(chr_answer(v)),
+        ("STRING.int2string", [HVal::I(v)]) => Option::Some(str_val(int2string_codes(v))),
+        ("STRING.base2string", [HVal::I(v), HVal::I(b)]) => Option::Some(base2string_answer(v, b)),
+        ("STRING.string2base", [HVal::S(s), HVal::I(b)]) => Option::Some(string2base_answer(s, b)),
+        ("STRING.substr", [HVal::S(s), HVal::I(b), HVal::I(e)]) => Option::Some(substr_answer(s, b, e)),
+        ("STRING.find", [HVal::S(s), HVal::S(t), HVal::I(i)]) => Option::Some(find_answer(s, t, i)),
+        ("STRING.rfind", [HVal::S(s), HVal::S(t), HVal::I(i)]) => Option::Some(rfind_answer(s, t, i)),
+        ("STRING.findChar", [HVal::S(s), HVal::S(t), HVal::I(i)]) => Option::Some(find_char_answer(s, t, i)),
+        ("STRING.rfindChar", [HVal::S(s), HVal::S(t), HVal::I(i)]) => Option::Some(rfind_char_answer(s, t, i)),
+        ("STRING.replaceAll", [HVal::S(s), HVal::S(t), HVal::S(r)]) => Option::Some(replace_all_answer(s, t, r)),
+        ("STRING.replaceFirst", [HVal::S(s), HVal::S(t), HVal::S(r)]) => Option::Some(replace_first_answer(s, t, r)),
+        ("STRING.replace", [HVal::S(s), HVal::S(t), HVal::S(r), HVal::I(k)]) => Option::Some(replace_answer(s, t, r, k)),
         _ => Option::None,
     }
 }

@@ -1095,30 +1095,6 @@ def GK_TERM_SIZE : Int :=
   | .ok v => v
   | .refused _ => default
 
-def FC_INSTANCES : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (216 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FC_TERMS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (14 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FC_SENTENCES : UInt64 :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (160 : UInt64)) : KayoRes UInt64) with
-  | .ok v => v
-  | .refused _ => default
-
-def FC_STEPS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (160 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
 def COUNT_STATES : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (400 : Int)) : KayoRes Int) with

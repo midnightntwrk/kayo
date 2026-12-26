@@ -34,6 +34,8 @@ def __kayo_fn_str_lt_from (a : String) (b : String) (i : UInt64) : Outcome Bool 
 end
 @[expose] def __kayo_fn_str_lt (a : String) (b : String) : Outcome Bool :=
   ((KayoBody.lift (__kayo_fn_str_lt_from a b (0 : UInt64))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_unwrap_or {T : Type} [BEq T] [KayoCanon T] [KayoKeyOrd T] [KayoCmp T] (o : (Option T)) (d : T) : T :=
+  (match o with | (Option.some v) => v | Option.none => d)
 @[expose] def __kayo_fn_join (xs : (List String)) (sep : String) : KayoRes String :=
   (match xs with | [] => (pure "") | (x :: rest) => (do let __k_fl_0 ← (pure rest); let __k_fi_1 ← (pure x); __k_fl_0.foldlM (fun acc y => (pure (KayoConcat.kConcat (KayoConcat.kConcat acc sep) y))) __k_fi_1))
 @[expose] def __kayo_fn_insert_sorted_uniq (x : String) (xs : (List String)) : Outcome (List String) :=

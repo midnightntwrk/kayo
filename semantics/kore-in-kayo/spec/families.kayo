@@ -1,9 +1,9 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
-import signature::{SymInfo, bare, distinct_vars, has, has_attr, lit_body, simplification_attr, references};
+import signature::{SymInfo, annotated, bare, distinct_vars, has, has_attr, lit_body, simplification_attr, references};
 import theory::{Eqn, Theory, apart_heads, direct_children, edge_image, flatten_and, has_vars, injective_app, one_value_app, open_sort, stated_body};
 import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_result, plain_sig};
 import builtins_int::{int_literal};
-import anywhere::{anywhere_facts};
+import anywhere::{anywhere_facts, bare_side};
 import values::{has_kore_sort, uncovered_unstated, with_anywhere};
 
 pub enum Meet {
@@ -139,24 +139,11 @@ fn app_spot(syms: Map<Str, SymInfo>, f: Str, ss: List<KoreSort>) -> Spot {
 
 fn spot_of(syms: Map<Str, SymInfo>, p: KorePattern) -> Spot {
     match p {
-        KorePattern::ElemVar(KoreElemVar::ElemVar(_, s)) => Spot::Sort(s),
-        KorePattern::SetVar(KoreSetVar::SetVar(_, s)) => Spot::Sort(s),
         KorePattern::App(KoreApp::App(f, ss, _)) => app_spot(syms, f, ss),
-        KorePattern::Dv(s, _) => Spot::Sort(s),
-        KorePattern::Top(s) => Spot::Sort(s),
-        KorePattern::Bottom(s) => Spot::Sort(s),
-        KorePattern::And(s, _) => Spot::Sort(s),
-        KorePattern::Or(s, _) => Spot::Sort(s),
-        KorePattern::Not(s, _) => Spot::Sort(s),
-        KorePattern::Implies(s, _, _) => Spot::Sort(s),
-        KorePattern::Iff(s, _, _) => Spot::Sort(s),
-        KorePattern::Exists(s, _, _) => Spot::Sort(s),
-        KorePattern::Forall(s, _, _) => Spot::Sort(s),
-        KorePattern::Ceil(_, s, _) => Spot::Sort(s),
-        KorePattern::Floor(_, s, _) => Spot::Sort(s),
-        KorePattern::Equals(_, s, _, _) => Spot::Sort(s),
-        KorePattern::In(_, s, _, _) => Spot::Sort(s),
-        _ => Spot::Anywhere,
+        _ => match annotated(p) {
+            Option::Some(s) => Spot::Sort(s),
+            Option::None => Spot::Anywhere,
+        },
     }
 }
 
@@ -302,16 +289,6 @@ fn reach_edges(ss: List<KoreSentence>, edges: List<(KoreSort, KoreSort)>, inject
 struct Written {
     names: Set<Str>,
     spots: List<Spot>,
-}
-
-partial fn bare_side(p: KorePattern) -> KorePattern {
-    match p {
-        KorePattern::And(_, xs) => match List::filter(xs, |x| !nothing_asked([x])) {
-            [x] => bare_side(x),
-            _ => p,
-        },
-        _ => p,
-    }
 }
 
 fn inverse_parts(p: KorePattern) -> Option<(Str, KorePattern, KorePattern)> {

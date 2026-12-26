@@ -83,6 +83,15 @@ partial fn coll_unit_simp(th: Theory, p: KorePattern) -> KorePattern {
     }
 }
 
+fn bind_faced(th: Theory, w: Walk, n: Str, s: KoreSort, other: KorePattern, c: KorePattern) -> Option<Walk> {
+    let simp = coll_unit_simp(th, other);
+    if !calls(th, simp) && !List::fold(open_vars(simp, []), false, |acc, u| acc || u == KoreElemVar::ElemVar(n, s)) {
+        Option::Some(new Walk { ..w, env: new Env { ..w.env, terms: Map::insert(w.env.terms, var_key(n, s), simp) } })
+    } else {
+        Option::Some(new Walk { ..w, conds: List::push(w.conds, c) })
+    }
+}
+
 fn faced(th: Theory, w: Walk, x: KorePattern, y: KorePattern, c: KorePattern) -> Option<Walk> {
     if !has_vars(y) && names_one(th, y) {
         walked(th, w, x, y)
@@ -90,22 +99,8 @@ fn faced(th: Theory, w: Walk, x: KorePattern, y: KorePattern, c: KorePattern) ->
         walked(th, w, y, x)
     } else {
         match (x, y) {
-            (KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), _) => {
-                let simp = coll_unit_simp(th, y);
-                if !calls(th, simp) && !List::fold(open_vars(simp, []), false, |acc, u| acc || u == KoreElemVar::ElemVar(n, s)) {
-                    Option::Some(new Walk { ..w, env: new Env { ..w.env, terms: Map::insert(w.env.terms, var_key(n, s), simp) } })
-                } else {
-                    Option::Some(new Walk { ..w, conds: List::push(w.conds, c) })
-                }
-            },
-            (_, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))) => {
-                let simp = coll_unit_simp(th, x);
-                if !calls(th, simp) && !List::fold(open_vars(simp, []), false, |acc, u| acc || u == KoreElemVar::ElemVar(n, s)) {
-                    Option::Some(new Walk { ..w, env: new Env { ..w.env, terms: Map::insert(w.env.terms, var_key(n, s), simp) } })
-                } else {
-                    Option::Some(new Walk { ..w, conds: List::push(w.conds, c) })
-                }
-            },
+            (KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), _) => bind_faced(th, w, n, s, y, c),
+            (_, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))) => bind_faced(th, w, n, s, x, c),
             _ => Option::Some(new Walk { ..w, conds: List::push(w.conds, c) }),
         }
     }

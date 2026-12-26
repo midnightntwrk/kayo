@@ -467,16 +467,16 @@ id = "list-push-at-back"
 misunderstanding = "`LIST.push` appends its element at the back of the list"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "Option::Some((c, xs)) => CollOut::Val(write_coll(c, List::concat([elem_of(c, [x])], xs))),"
-  replace = "Option::Some((c, xs)) => CollOut::Val(write_coll(c, List::concat(xs, [elem_of(c, [x])]))),"
+  find = "Option::Some((c, xs)) => CollOut::Val(write_coll(c, List::concat([elem_of(c, [p])], xs))),"
+  replace = "Option::Some((c, xs)) => CollOut::Val(write_coll(c, List::concat(xs, [elem_of(c, [p])]))),"
 
 [[mutation]]
 id = "list-fill-index-length-swapped"
 misunderstanding = "`LIST.fill(L, I, N, V)` reads its index and its length the other way round"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "Option::Some(m) => list_fill(th, c, xs, i, m, v),"
-  replace = "Option::Some(m) => list_fill(th, c, xs, m, i, v),"
+  find = "(Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, i, m, v),"
+  replace = "(Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, m, i, v),"
 
 [[mutation]]
 id = "set-difference-operands-swapped"
@@ -515,8 +515,8 @@ id = "map-lookup-default-ignored"
 misunderstanding = "`MAP.lookupOrDefault` at a missing key has no value instead of the default"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "            (Seek::Miss, [d]) => CollOut::Val(d),"
-  replace = "            (Seek::Miss, [_]) => CollOut::NoVal,"
+  find = "            Seek::Miss => CollOut::Val(v),"
+  replace = "            Seek::Miss => CollOut::NoVal,"
 
 [[mutation]]
 id = "int-log2-zero-valued"
@@ -539,16 +539,16 @@ id = "string-concat-reversed"
 misunderstanding = "`STRING.concat(A, B)` writes `B` before `A`"
   [[mutation.edit]]
   file = "builtins_text.kayo"
-  find = "            Option::Some(str_val(List::concat(a, b)))"
-  replace = "            Option::Some(str_val(List::concat(b, a)))"
+  find = "        (\"STRING.concat\", [HVal::S(a), HVal::S(b)]) => Option::Some(str_val(List::concat(a, b))),"
+  replace = "        (\"STRING.concat\", [HVal::S(a), HVal::S(b)]) => Option::Some(str_val(List::concat(b, a))),"
 
 [[mutation]]
 id = "string-replace-first-replaces-all"
 misunderstanding = "`STRING.replaceFirst` replaces every occurrence"
   [[mutation.edit]]
   file = "builtins_text.kayo"
-  find = "        } else if key == \"STRING.replaceFirst\" {\n            Option::Some(replace_first_answer(s, t, r))"
-  replace = "        } else if key == \"STRING.replaceFirst\" {\n            Option::Some(replace_all_answer(s, t, r))"
+  find = "        (\"STRING.replaceFirst\", [HVal::S(s), HVal::S(t), HVal::S(r)]) => Option::Some(replace_first_answer(s, t, r)),"
+  replace = "        (\"STRING.replaceFirst\", [HVal::S(s), HVal::S(t), HVal::S(r)]) => Option::Some(replace_all_answer(s, t, r)),"
 
 [[mutation]]
 id = "bytes2int-endianness-swapped"
@@ -611,8 +611,8 @@ id = "rangemap-lookup-or-default-prefers-default"
 misunderstanding = "`RANGEMAP.lookupOrDefault` answers the default even at a key in the map"
   [[mutation.edit]]
   file = "builtins_rangemap.kayo"
-  find = "                    Option::Some(x) => RangeOut::Val(rm_payload(x)),\n                    Option::None => RangeOut::Val(d),"
-  replace = "                    Option::Some(_) => RangeOut::Val(d),\n                    Option::None => RangeOut::Val(d),"
+  find = "                Option::Some(x) => RangeOut::Val(rm_payload(x)),\n                Option::None => RangeOut::Val(d),"
+  replace = "                Option::Some(_) => RangeOut::Val(d),\n                Option::None => RangeOut::Val(d),"
 
 [[mutation]]
 id = "float-lt-includes-equal"
@@ -1831,8 +1831,8 @@ id = "size-needs-unit-and-concatenation"
 misunderstanding = "`LIST.size` has no value where the text writes no unit and no concatenation"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "(th.make_on || key == \"LIST.size\") && on_made"
-  replace = "th.make_on && on_made"
+  find = "if th.make_on || key == \"LIST.size\" {"
+  replace = "if th.make_on {"
 
 [[mutation]]
 id = "undetermined-hides-literal-domain"
@@ -2876,7 +2876,7 @@ id = "float-total-nan-unnamed-dropped"
 misunderstanding = "a total float hook with no stated value at `NaN` (`FLOAT.float2int`, `FLOAT.floor`) stays unknown rather than standing as one unnamed element (`t296`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dv_domain(th, r)) {\n            FloatOut::Val(app)"
+  find = "FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dom) {\n            FloatOut::Val(app)"
   replace = "FD::S(Spread::TotalOne) => if false {\n            FloatOut::Val(app)"
 
 [[mutation]]
@@ -2956,8 +2956,8 @@ id = "rangemap-foreign-range-ignored"
 misunderstanding = "`RANGEMAP.elementRng` ignores `rangemap-foreign-range-results` on non-pair range constructors"
   [[mutation.edit]]
   file = "builtins_rangemap.kayo"
-  find = "                Option::Some(\"closure-none\") => RangeOut::NoVal,"
-  replace = "                Option::Some(\"closure-none\") => RangeOut::Stuck,"
+  find = "            Option::Some(\"closure-none\") => RangeOut::NoVal,"
+  replace = "            Option::Some(\"closure-none\") => RangeOut::Stuck,"
 
 [[mutation]]
 id = "rangemap-as-written-keys-stuck"
@@ -3252,8 +3252,8 @@ id = "bytes2hex-blocked-in-explicit"
 misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`t477`)"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
-  replace = "                        Option::Some(bs) => if th.explicit {\n                            HookResult::Unimplemented\n                        } else if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
+  find = "                    } else if key == \"BYTES.bytes2hex\" && dv_domain(th, s) == Option::Some(BYTES) {\n                        answer_result(r, hex_answer(lit_codes(raw)))"
+  replace = "                    } else if key == \"BYTES.bytes2hex\" && dv_domain(th, s) == Option::Some(BYTES) {\n                        if th.explicit {\n                            HookResult::Unimplemented\n                        } else {\n                            answer_result(r, hex_answer(lit_codes(raw)))\n                        }"
 
 [[mutation]]
 id = "bytes-concat-past-cap-unknown"
@@ -3276,8 +3276,8 @@ id = "string-category-unrecognized"
 misunderstanding = "`STRING.category` is left out of the text hook family (`t793`)"
   [[mutation.edit]]
   file = "builtins_text.kayo"
-  find = "        } else if key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
-  replace = "        } else if false && key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
+  find = "        (\"STRING.category\", [HVal::S(_)]) => Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))])),"
+  replace = "        (\"STRING.category\", [HVal::S(_)]) => Option::None,"
 
 [[mutation]]
 id = "float-two-zeros-select-unread"

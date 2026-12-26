@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KoreMode, KoreModule, KoreParam, KorePattern, KoreReading, KoreSentence, KoreSort};
-import helpers::{insert_sorted_uniq};
+import helpers::{insert_sorted_uniq, unwrap_or};
 import normalize::{norm_pat};
 import endform::{end_form};
 import families::{with_families};
@@ -132,10 +132,7 @@ partial fn has_dv(p: KorePattern) -> Bool {
 
 fn zero_literal(raw: Str) -> Bool {
     let text = lit_body(raw);
-    let bare = match Str::strip_prefix(text, "-") {
-        Option::Some(rest) => rest,
-        Option::None => text,
-    };
+    let bare = unwrap_or(Str::strip_prefix(text, "-"), text);
     Str::starts_with(bare, "0.0") && !List::fold(["1", "2", "3", "4", "5", "6", "7", "8", "9"], false, |acc, d| acc || Str::starts_with(bare, "0.0" ++ d))
 }
 
@@ -294,9 +291,7 @@ fn tried(t: Traits, base: KoreEnd, key: Str) -> List<Str> {
         }
     } else if key == "constructor-terms-finite" && dead && rests_on(base, "kk:t710-ctor-terms-finite") {
         ["one-step"]
-    } else if key == "functional-attribute-meaning" && dead && List::fold(t.unvalued, false, |acc, f| acc || !Set::contains(t.valued, f)) {
-        ["stated-laws-only"]
-    } else if key == "functional-attribute-meaning" && !dead && List::fold(t.unvalued, false, |acc, f| acc || !Set::contains(t.valued, f)) {
+    } else if key == "functional-attribute-meaning" && List::fold(t.unvalued, false, |acc, f| acc || !Set::contains(t.valued, f)) {
         ["stated-laws-only"]
     } else if key == "total-attribute-meaning" && !dead && List::fold(t.bare_total, false, |acc, f| acc || !Set::contains(t.valued, f)) {
         ["states-nothing"]
@@ -488,20 +483,18 @@ fn same_ends(xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
     List::len(xs) == List::len(ys) && List::fold(xs, true, |acc, x| acc && List::fold(ys, false, |b, y| b || x == y))
 }
 
+fn ends_same(a: Ask, more: List<KoreReading>, from: List<KorePattern>, target: List<KorePattern>) -> Bool {
+    match ends_from(a, more, from) {
+        Option::Some(zs) => same_ends(zs, target),
+        Option::None => false,
+    }
+}
+
 fn only_names(a: Ask, r: KoreReading, e: KoreEnd) -> Bool {
     match (a.base, e) {
         (KoreEnd::Finals([]), _) => false,
         (_, KoreEnd::Finals([])) => false,
-        (KoreEnd::Finals(xs), KoreEnd::Finals(ys)) => match ends_from(a, [], ys) {
-            Option::Some(zs) => same_ends(zs, xs) || match ends_from(a, [r], xs) {
-                Option::Some(ws) => same_ends(ws, ys),
-                Option::None => false,
-            },
-            Option::None => match ends_from(a, [r], xs) {
-                Option::Some(ws) => same_ends(ws, ys),
-                Option::None => false,
-            },
-        },
+        (KoreEnd::Finals(xs), KoreEnd::Finals(ys)) => ends_same(a, [], ys, xs) || ends_same(a, [r], xs, ys),
         _ => false,
     }
 }
@@ -860,10 +853,7 @@ struct Named {
 
 fn default_text(key: Str) -> Str {
     match find_param(key) {
-        Option::Some(p) => match param_default(p) {
-            Option::Some(v) => v,
-            Option::None => "",
-        },
+        Option::Some(p) => unwrap_or(param_default(p), ""),
         Option::None => "",
     }
 }
@@ -999,10 +989,7 @@ fn length_free(keys: List<Str>) -> Bool {
 fn hooked_key(a: Ask, f: Str) -> Str {
     List::fold(scope_sentences(a.nmods, a.root), "", |acc, s| match s {
         KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => if g == f {
-            match hook_name(attrs) {
-                Option::Some(h) => h,
-                Option::None => acc,
-            }
+            unwrap_or(hook_name(attrs), acc)
         } else {
             acc
         },
@@ -1265,17 +1252,11 @@ fn literal_stage(a: Ask, old: KoreEnd) -> KoreEnd {
     }
 }
 
-fn loose_float_match(_a: Ask, _old: KoreEnd) -> Bool {
-    false
-}
-
 fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     let params = List::filter(family_params(a.rs, old), |p| !world_named(param_key(p)));
     let family = List::map(params, |p| (param_key(p), default_text(param_key(p))));
     if params == [] {
         signed_zeros(a, old)
-    } else if loose_float_match(a, old) {
-        old
     } else {
         let n = List::fold(bearing(a, read_params(a, params)), new Named { keys: [], ids: [], valued: [], none: [], blocks: false, unsure: false, free: false, open: false }, |acc, p| read_point(a, acc, p));
         let plain = over_end(a, KoreMode::Explicit, family, a.start);
@@ -1685,10 +1666,7 @@ struct Loose {
 fn loose_of(ss: List<KoreSentence>, t: Traits) -> Loose {
     List::fold(ss, new Loose { calls: [], marked: [], plain: [] }, |acc, s| match s {
         KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), _, _, attrs) => {
-            let key = match hook_name(attrs) {
-                Option::Some(h) => h,
-                Option::None => "",
-            };
+            let key = unwrap_or(hook_name(attrs), "");
             if has_attr(attrs, "total") || Set::contains(t.valued, f) || has(NAMELESS, key) || is_coll_ctor(key) {
                 acc
             } else if has_attr(attrs, "functional") {
@@ -1800,6 +1778,14 @@ fn void_points(a: Ask, t: Traits) -> List<Str> {
     }
 }
 
+fn finish_sweep(a: Ask, void: List<Str>, parts: List<Str>) -> KoreEnd {
+    if parts == [] && void == [] {
+        a.base
+    } else {
+        KoreEnd::Open(cite(void, parts))
+    }
+}
+
 fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     let void = void_points(a, t);
     match a.base {
@@ -1821,10 +1807,8 @@ fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
                 let seen = sweep(a, t, unread_points(a.rs, t, a.base, []));
                 if seen.open != [] {
                     old
-                } else if seen.parts == [] && void == [] {
-                    a.base
                 } else {
-                    KoreEnd::Open(cite(void, seen.parts))
+                    finish_sweep(a, void, seen.parts)
                 }
             }
         } else if split_list(ps) && t.dvs && !is_given(a.rs, DOMAIN) {
@@ -1837,10 +1821,8 @@ fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
             };
             if seen.open != [] || plain_reads(a, List::filter(registry(), |p| !is_given(a.rs, param_key(p)))) {
                 old
-            } else if seen.parts == [] && void == [] {
-                a.base
             } else {
-                KoreEnd::Open(cite(void, seen.parts))
+                finish_sweep(a, void, seen.parts)
             }
         },
         _ => old,
@@ -1926,7 +1908,7 @@ fn unnamed_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
                     }
                 }
             },
-            Option::None => if !Str::starts_with(ticket, "hook:") || loose_float_match(a, old) || plain_reads(a, named) {
+            Option::None => if !Str::starts_with(ticket, "hook:") || plain_reads(a, named) {
                 old
             } else {
                 unnamed_settle(a, t, old, ps, [])

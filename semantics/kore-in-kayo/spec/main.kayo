@@ -500,6 +500,7 @@ test entrypoints_report_parse_and_canonical_forms {
     assert(is_err(parse_kore_result("[] module M endmodule"), "parse-error"));
     assert(canon_end_source("[] module M sort S{} [] axiom{} \\right-assoc{}(p{}(c{}(), c{}(), c{}())) [] claim{} c{}() [] axiom{} \\dv{S{}}(\"\\x41\") [] endmodule []") == "finals:[\\dv{S{}}(\"A\"), p{}(c{}(),p{}(c{}(),c{}()))]");
     assert(canon_end_source("[] module M axiom{} \\dv{S{}}(\"A\") [] axiom{} p{}(c{}(),p{}(c{}(),c{}())) [] endmodule []") == "finals:[\\dv{S{}}(\"A\"), p{}(c{}(),p{}(c{}(),c{}()))]");
+    assert(Str::starts_with(canon_end_source("[] module M axiom{} \\and{S{}}(\"z\", X:S{}, @V:S{}, c{}(), \\or{S{}}(a{}(), b{}()), \\not{S{}}(a{}()), \\next{S{}}(a{}()), \\implies{S{}}(a{}(), b{}()), \\iff{S{}}(a{}(), b{}()), \\rewrites{S{}}(a{}(), b{}()), \\exists{S{}}(Y:S{}, Y:S{}), \\forall{S{}}(Z:S{}, Z:S{}), \\mu{}(@A:S{}, @A:S{}), \\nu{}(@B:S{}, @B:S{}), \\ceil{S{}, S{}}(a{}()), \\floor{S{}, S{}}(a{}()), \\equals{S{}, S{}}(a{}(), b{}()), \\in{S{}, S{}}(a{}(), b{}()), \\dv{S{}}(\"1\")) [] endmodule []"), "finals:[\\and{S{}}(\"z\","));
     assert(canon_end_source(run_with("#default () { c{}() }", "")) == "not-a-definition");
     assert(canon_end_source("") == "parse-error");
     true

@@ -1,0 +1,79 @@
+#run COV-S4-MINT-OPS #default () {
+  Lblc{}(
+    Lblsdiv{}(\dv{SortM{SortEight{}}}("250p8"), \dv{SortM{SortEight{}}}("2p8")),
+    Lbludiv{}(\dv{SortM{SortEight{}}}("250p8"), \dv{SortM{SortEight{}}}("2p8")),
+    Lblsrem{}(\dv{SortM{SortEight{}}}("250p8"), \dv{SortM{SortEight{}}}("3p8")),
+    Lblurem{}(\dv{SortM{SortEight{}}}("250p8"), \dv{SortM{SortEight{}}}("3p8")),
+    Lbland{}(\dv{SortM{SortEight{}}}("15p8"), \dv{SortM{SortEight{}}}("6p8")),
+    Lblor{}(\dv{SortM{SortEight{}}}("1p8"), \dv{SortM{SortEight{}}}("2p8")),
+    Lblxor{}(\dv{SortM{SortEight{}}}("3p8"), \dv{SortM{SortEight{}}}("5p8")),
+    Lblsmin{}(\dv{SortM{SortEight{}}}("255p8"), \dv{SortM{SortEight{}}}("1p8")),
+    Lblsmax{}(\dv{SortM{SortEight{}}}("255p8"), \dv{SortM{SortEight{}}}("1p8")),
+    Lblumin{}(\dv{SortM{SortEight{}}}("255p8"), \dv{SortM{SortEight{}}}("1p8")),
+    Lblrnd816{}(\dv{SortM{SortEight{}}}("250p8")),
+    Lblrnd168{}(\dv{SortM{SortSixteen{}}}("300p16")),
+    Lblrnd88{}(\dv{SortM{SortEight{}}}("5p8")),
+    Lbllup{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), \dv{SortM{SortEight{}}}("1p8"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))),
+    Lbllsz{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))),
+    Lblbget{}(\dv{SortB{}}("ab"), \dv{SortM{SortEight{}}}("1p8")),
+    Lblblen{}(\dv{SortB{}}("ab")),
+    Lblbupd{}(\dv{SortB{}}("ab"), \dv{SortM{SortEight{}}}("0p8"), \dv{SortM{SortEight{}}}("99p8")),
+    Lblbsub{}(\dv{SortB{}}("abcd"), \dv{SortM{SortEight{}}}("1p8"), \dv{SortM{SortEight{}}}("3p8")),
+    Lblbpl{}(\dv{SortB{}}("a"), \dv{SortM{SortEight{}}}("3p8"), \dv{SortM{SortEight{}}}("98p8")),
+    Lblbpr{}(\dv{SortB{}}("a"), \dv{SortM{SortEight{}}}("3p8"), \dv{SortM{SortEight{}}}("98p8")),
+    Lblbrep{}(\dv{SortB{}}("abcd"), \dv{SortM{SortEight{}}}("1p8"), \dv{SortB{}}("xy")),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3")),
+    Lblchk{}(\dv{SortN{}}("4")),
+    Lblchk{}(\dv{SortN{}}("5")),
+    Lblchk{}(\dv{SortN{}}("6"))
+  )
+}
+[]
+module COV-S4-MINT-OPS
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BYTES.Bytes")]
+  hooked-sort SortL{} [hook{}("LIST.List"), element{}(Lbllel{}()), unit{}(Lbllnil{}()), concat{}(Lbllcat{}())]
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort SortEight{} []
+  sort SortSixteen{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{}, R}(V:SortKItem{}, inj{SortN{}, SortKItem{}}(X:SortN{}))) [subsort{SortN{}, SortKItem{}}()]
+  hooked-symbol Lbllnil{}() : SortL{} [function{}(), total{}(), hook{}("LIST.unit")]
+  hooked-symbol Lbllel{}(SortKItem{}) : SortL{} [function{}(), total{}(), hook{}("LIST.element")]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), total{}(), hook{}("LIST.concat")]
+  hooked-symbol Lblsdiv{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), hook{}("MINT.sdiv")]
+  hooked-symbol Lbludiv{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), hook{}("MINT.udiv")]
+  hooked-symbol Lblsrem{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), hook{}("MINT.srem")]
+  hooked-symbol Lblurem{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), hook{}("MINT.urem")]
+  hooked-symbol Lbland{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.and")]
+  hooked-symbol Lblor{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.or")]
+  hooked-symbol Lblxor{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.xor")]
+  hooked-symbol Lblsmin{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.smin")]
+  hooked-symbol Lblsmax{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.smax")]
+  hooked-symbol Lblumin{}(SortM{SortEight{}}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.umin")]
+  hooked-symbol Lblrnd816{}(SortM{SortEight{}}) : SortM{SortSixteen{}} [function{}(), total{}(), hook{}("MINT.round")]
+  hooked-symbol Lblrnd168{}(SortM{SortSixteen{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.round")]
+  hooked-symbol Lblrnd88{}(SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("MINT.round")]
+  hooked-symbol Lbllget{}(SortL{}, SortM{SortEight{}}) : SortKItem{} [function{}(), hook{}("LIST.getMInt")]
+  hooked-symbol Lbllup{}(SortL{}, SortM{SortEight{}}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.updateMInt")]
+  hooked-symbol Lbllsz{}(SortL{}) : SortM{SortEight{}} [function{}(), hook{}("LIST.sizeMInt")]
+  hooked-symbol Lblbget{}(SortB{}, SortM{SortEight{}}) : SortM{SortEight{}} [function{}(), hook{}("BYTES.getMInt")]
+  hooked-symbol Lblblen{}(SortB{}) : SortM{SortEight{}} [function{}(), total{}(), hook{}("BYTES.lengthMInt")]
+  hooked-symbol Lblbupd{}(SortB{}, SortM{SortEight{}}, SortM{SortEight{}}) : SortB{} [function{}(), hook{}("BYTES.updateMInt")]
+  hooked-symbol Lblbsub{}(SortB{}, SortM{SortEight{}}, SortM{SortEight{}}) : SortB{} [function{}(), hook{}("BYTES.substrMInt")]
+  hooked-symbol Lblbpl{}(SortB{}, SortM{SortEight{}}, SortM{SortEight{}}) : SortB{} [function{}(), hook{}("BYTES.padLeftMInt")]
+  hooked-symbol Lblbpr{}(SortB{}, SortM{SortEight{}}, SortM{SortEight{}}) : SortB{} [function{}(), hook{}("BYTES.padRightMInt")]
+  hooked-symbol Lblbrep{}(SortB{}, SortM{SortEight{}}, SortB{}) : SortB{} [function{}(), hook{}("BYTES.replaceAtMInt")]
+  symbol Lblc{}(SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortSixteen{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortL{}, SortM{SortEight{}}, SortM{SortEight{}}, SortM{SortEight{}}, SortB{}, SortB{}, SortB{}, SortB{}, SortB{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortM{SortEight{}}, R}(Lblsdiv{}(\dv{SortM{SortEight{}}}("1p8"), \dv{SortM{SortEight{}}}("0p8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortM{SortEight{}}, R}(Lbludiv{}(\dv{SortM{SortEight{}}}("1p8"), \dv{SortM{SortEight{}}}("0p8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortM{SortEight{}}, R}(Lblsrem{}(\dv{SortM{SortEight{}}}("1p8"), \dv{SortM{SortEight{}}}("0p8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lbllget{}(Lbllnil{}(), \dv{SortM{SortEight{}}}("5p8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllup{}(Lbllnil{}(), \dv{SortM{SortEight{}}}("5p8"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortM{SortEight{}}, R}(Lblbget{}(\dv{SortB{}}("a"), \dv{SortM{SortEight{}}}("5p8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+endmodule []

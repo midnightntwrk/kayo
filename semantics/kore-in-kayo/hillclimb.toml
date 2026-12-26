@@ -563,12 +563,6 @@ tags = ["core"]
 expect = "ok:finals:[]"
 
 [[case]]
-id = "hook-list-c1245-kdlist-t356-make-updateall-fill-values"
-file = "corpus/smoke/hook-list-c1245-kdlist-t356-make-updateall-fill-values.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblq{}(Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"0\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"0\")))),Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"1\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"8\")))),Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"0\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"2\")))),Lblk{}(\\dv{SortN{}}(\"0\")),\\dv{SortN{}}(\"0\"))]"
-
-[[case]]
 id = "hook-list-c12502-list-make-held-get"
 file = "corpus/smoke/hook-list-c12502-list-make-held-get.kore"
 tags = ["core"]
@@ -811,12 +805,6 @@ expect = "ok:finals:[Lblpair{}(\\dv{SortInt{}}(\"3\"),\\dv{SortInt{}}(\"4\"))]"
 [[case]]
 id = "m4d-rangemap-t355-concat-overlap"
 file = "corpus/smoke/m4d-rangemap-t355-concat-overlap.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
-
-[[case]]
-id = "m4d-rangemap-t355-lookup-off-domain"
-file = "corpus/smoke/m4d-rangemap-t355-lookup-off-domain.kore"
 tags = ["core"]
 expect = "ok:finals:[]"
 
@@ -1615,12 +1603,6 @@ tags = ["core"]
 expect = "ok:finals:[c{}()]"
 
 [[case]]
-id = "hook-bytes-c307-bytesslice-memset-host"
-file = "corpus/smoke/hook-bytes-c307-bytesslice-memset-host.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"65535\"))]"
-
-[[case]]
 id = "hook-bytes-c4866-kundech-bytes-concat-length-reverse-substr-update"
 file = "corpus/smoke/hook-bytes-c4866-kundech-bytes-concat-length-reverse-substr-update.kore"
 tags = ["core"]
@@ -1633,12 +1615,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-2.0p53x11\"),\\dv{SortF{}}(\"5.0p53x11\"),\\dv{SortF{}}(\"2.0p24x8\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-3.0p53x11\"),\\dv{SortF{}}(\"1.5p24x8\"),\\dv{SortF{}}(\"1.5p53x11\"),\\dv{SortF{}}(\"0.5p24x8\"))]"
 
 [[case]]
-id = "hook-float-c326-floatslice-host-values"
-file = "corpus/smoke/hook-float-c326-floatslice-host-values.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0p53x11\"),\\dv{SortF{}}(\"340282346638528859811704183484516925440.0p24x8\"),\\dv{SortF{}}(\"-3.0p24x8\"),\\dv{SortF{}}(\"0.1000000000000000055511151231257827021181583404541015625p53x11\"))]"
-
-[[case]]
 id = "hook-float-c3934-floatnan3-rem-nan-operand"
 file = "corpus/smoke/hook-float-c3934-floatnan3-rem-nan-operand.kore"
 tags = ["core"]
@@ -1649,12 +1625,6 @@ id = "hook-float-c4270-floatround-atan2-one-one"
 file = "corpus/smoke/hook-float-c4270-floatround-atan2-one-one.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.78539816339744827899949086713604629039764404296875p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4754-floatsup7-asin-one"
-file = "corpus/smoke/hook-float-c4754-floatsup7-asin-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.5707963267948965579989817342720925807952880859375p53x11\"))]"
 
 [[case]]
 id = "hook-float-c5665-n1b-infinite-dividend-two-formats"
@@ -1673,12 +1643,6 @@ id = "hook-float-c7788-hostsize2-float-scale"
 file = "corpus/smoke/hook-float-c7788-hostsize2-float-scale.kore"
 tags = ["core"]
 expect = "ok:finals:[\\dv{SortF{}}(\"1.0p53x11\")]"
-
-[[case]]
-id = "hook-float-c810-kdfloat7-t143-infinity-rest"
-file = "corpus/smoke/hook-float-c810-kdfloat7-t143-infinity-rest.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"Infinityp24x8\"))]"
 
 [[case]]
 id = "hook-float-c9768-hostsize3-float-overflow-thin-format"
@@ -1741,12 +1705,6 @@ tags = ["core"]
 expect = "ok:finals:[\\dv{SortN{}}(\"3\")]"
 
 [[case]]
-id = "hook-list-c1243-kdlist-t456-update-off-list"
-file = "corpus/smoke/hook-list-c1243-kdlist-t456-update-off-list.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
-
-[[case]]
 id = "hook-list-c7504-collwrite-t356-fill-held-copies"
 file = "corpus/smoke/hook-list-c7504-collwrite-t356-fill-held-copies.kore"
 tags = ["core"]
@@ -1783,18 +1741,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortM{SortEight{}}}(\"8p8\"),\\dv{SortN{}}(\"255\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"8\"),\\dv{SortB{}}(\"true\"),\\dv{SortM{SortEight{}}}(\"28p8\"),\\dv{SortM{SortEight{}}}(\"44p8\"))]"
 
 [[case]]
-id = "hook-mint-c801-minthooks-updatemint-host"
-file = "corpus/smoke/hook-mint-c801-minthooks-updatemint-host.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"6387811\"))]"
-
-[[case]]
-id = "hook-mint-c803-minthooks-replaceatmint-host"
-file = "corpus/smoke/hook-mint-c803-minthooks-replaceatmint-host.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1635279716\"))]"
-
-[[case]]
 id = "hook-rangemap-c1408-rangebuf-t717-update-improper"
 file = "corpus/smoke/hook-rangemap-c1408-rangebuf-t717-update-improper.kore"
 tags = ["core"]
@@ -1825,22 +1771,10 @@ tags = ["core"]
 expect = "ok:finals:[Lblr{}(LblSetItem{}(\\dv{SortKItem{}}(\"1\")))]"
 
 [[case]]
-id = "hook-string-c202-strslice-t174-ord-no-value"
-file = "corpus/smoke/hook-string-c202-strslice-t174-ord-no-value.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
-
-[[case]]
 id = "hook-string-c205-strslice-t171-substr-empty"
 file = "corpus/smoke/hook-string-c205-strslice-t171-substr-empty.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"\"))]"
-
-[[case]]
-id = "hook-string-c206-strslice-t172-find-past"
-file = "corpus/smoke/hook-string-c206-strslice-t172-find-past.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-1\"))]"
 
 [[case]]
 id = "hook-string-c2162-hookpins-t33-string-compare"
@@ -1871,12 +1805,6 @@ id = "hook-string-c770-strslice-t466-base2string-values"
 file = "corpus/smoke/hook-string-c770-strslice-t466-base2string-values.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"ff\"),\\dv{SortT{}}(\"a\"),\\dv{SortT{}}(\"-101\"),\\dv{SortT{}}(\"0\"),\\dv{SortT{}}(\"-12\"),\\dv{SortT{}}(\"0\"))]"
-
-[[case]]
-id = "hook-string-c775-strslice-t466-string2base-off-digits"
-file = "corpus/smoke/hook-string-c775-strslice-t466-string2base-off-digits.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
 
 [[case]]
 id = "lex-adjacent-tokens"
@@ -2491,12 +2419,6 @@ tags = ["core"]
 expect = "ok:finals:[\\dv{SortI{}}(\"9\")]"
 
 [[case]]
-id = "run-default-c9424-thin-nan-guard"
-file = "corpus/smoke/run-default-c9424-thin-nan-guard.kore"
-tags = ["core"]
-expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(\\equals{SortB{},SortS{}}(Lblp{}(\\dv{SortF{}}(\"NaNp1x8\")),\\dv{SortB{}}(\"true\")))), \\and{SortS{}}(Lblm{}(),\\equals{SortB{},SortS{}}(Lblp{}(\\dv{SortF{}}(\"NaNp1x8\")),\\dv{SortB{}}(\"true\")))]"
-
-[[case]]
 id = "run-default-c9468-ranked-equation-conclusion-wrapped-fact-first"
 file = "corpus/smoke/run-default-c9468-ranked-equation-conclusion-wrapped-fact-first.kore"
 tags = ["core"]
@@ -2623,12 +2545,6 @@ tags = ["core"]
 expect = "ok:finals:[\\dv{M{Sort8{}}}(\"0p8\")]"
 
 [[case]]
-id = "hook-mint-round-wider-top-bit"
-file = "corpus/smoke/hook-mint-round-wider-top-bit.kore"
-tags = ["core"]
-expect = "ok:finals:[\\dv{M{Sort16{}}}(\"255p16\")]"
-
-[[case]]
 id = "hook-float-lt-equal-operands"
 file = "corpus/smoke/hook-float-lt-equal-operands.kore"
 tags = ["core"]
@@ -2701,22 +2617,10 @@ tags = ["core"]
 expect = "ok:finals:[\\dv{N{}}(\"3\")]"
 
 [[case]]
-id = "hook-float-c4550-floatsup4-t809-rem-zero-result-negative"
-file = "corpus/smoke/hook-float-c4550-floatsup4-t809-rem-zero-result-negative.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"-0.0p53x11\"))]"
-
-[[case]]
 id = "hook-float-c1786-kdfollowd-t143-neg-nan-compare"
 file = "corpus/smoke/hook-float-c1786-kdfollowd-t143-neg-nan-compare.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"false\"))]"
-
-[[case]]
-id = "hook-rangemap-c1412-range4-rangemap-two-maps"
-file = "corpus/smoke/hook-rangemap-c1412-range4-rangemap-two-maps.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblt{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"))]"
 
 [[case]]
 id = "hook-json-c4174-kdjsonk-t838-leading-zero"
@@ -2735,12 +2639,6 @@ id = "hook-bytes-c873-cases2-t721-bytes2int-nonempty"
 file = "corpus/smoke/hook-bytes-c873-cases2-t721-bytes2int-nonempty.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"258\"),\\dv{SortN{}}(\"513\"),\\dv{SortN{}}(\"-32768\"),\\dv{SortN{}}(\"128\"),\\dv{SortN{}}(\"128\"),\\dv{SortN{}}(\"255\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"128\"),\\dv{SortN{}}(\"-128\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"255\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"18446744073709551616\"),\\dv{SortN{}}(\"-2361183241434822606848\"),\\dv{SortN{}}(\"-1\"))]"
-
-[[case]]
-id = "hook-bytes-c805-minthooks-padrightmint-host"
-file = "corpus/smoke/hook-bytes-c805-minthooks-padrightmint-host.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1633814279\"))]"
 
 [[case]]
 id = "hook-list-c970-cases4-t791-list-get-in-range"
@@ -3435,12 +3333,6 @@ tags = ["core"]
 expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t836-written-facts-no-denotation]"
 
 [[case]]
-id = "run-default-c362-tokslice-token-hooks"
-file = "corpus/smoke/run-default-c362-tokslice-token-hooks.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"k1\"),\\dv{SortK{}}(\"a b\"),\\dv{SortT{}}(\"A\\n\"))]"
-
-[[case]]
 id = "nomodel-c112-judge-t100-a-alias"
 file = "corpus/smoke/nomodel-c112-judge-t100-a-alias.kore"
 tags = ["core"]
@@ -3536,12 +3428,6 @@ id = "unsupported-right-assoc-typed-from-right"
 file = "corpus/smoke/unsupported-right-assoc-typed-from-right.kore"
 tags = ["core"]
 expect = "ok:unsupported:assoc"
-
-[[case]]
-id = "hook-float-min-value-subnormal"
-file = "corpus/smoke/hook-float-min-value-subnormal.kore"
-tags = ["core"]
-expect = "ok:finals:[c{}(\\dv{F{}}(\"0.00390625p3x4\"))]"
 
 [[case]]
 id = "hook-float-far-exponent-product"
@@ -5361,12 +5247,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblb{}()]"
 
 [[case]]
-id = "cov-c4020-smalli3-nu-identity-premise"
-file = "corpus/smoke/cov-c4020-smalli3-nu-identity-premise.kore"
-tags = ["core"]
-expect = "ok:finals:[Lbla{}()]"
-
-[[case]]
 id = "cov-c850-cases1-t714-bool-table"
 file = "corpus/smoke/cov-c850-cases1-t714-bool-table.kore"
 tags = ["core"]
@@ -5395,12 +5275,6 @@ id = "cov-c2163-hookpins-t713-chr-substr-find"
 file = "corpus/smoke/cov-c2163-hookpins-t713-chr-substr-find.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"a\"),\\dv{SortT{}}(\"\\u0100\"),\\dv{SortT{}}(\"b\"),\\dv{SortT{}}(\"abc\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"-1\"))]"
-
-[[case]]
-id = "cov-c753-kdbytes5-codec-values"
-file = "corpus/smoke/cov-c753-kdbytes5-codec-values.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"2\"))]"
 
 [[case]]
 id = "cov-c5318-t842w-membership-bound-exists-apart-nomodel"
@@ -5713,6 +5587,76 @@ id = "cov-x-rename-param-vars"
 file = "corpus/smoke/cov-x-rename-param-vars.kore"
 tags = ["core"]
 expect = "ok:unsupported:coll-match"
+
+[[case]]
+id = "cov-s4-bytes-ops"
+file = "corpus/smoke/cov-s4-bytes-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"0\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"513\"),\\dv{SortB{}}(\"a\\xff\\xffd\"),\\dv{SortB{}}(\"ab\"),\\dv{SortB{}}(\"abc\"),\\dv{SortB{}}(\"abc\"),\\dv{SortB{}}(\"\\x01\\x02\"),\\dv{SortB{}}(\"\\x02\\x01\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"),\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"8\"),\\dv{SortN{}}(\"9\"),\\dv{SortN{}}(\"10\"),\\dv{SortN{}}(\"11\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-text-ops"
+file = "corpus/smoke/cov-s4-text-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-255\"),\\dv{SortN{}}(\"26\"),\\dv{SortN{}}(\"97\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"1\"),\\dv{SortT{}}(\"aaa\"),\\dv{SortT{}}(\"babaa\"),\\dv{SortT{}}(\"baaa\"),\\dv{SortT{}}(\"aaa\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"),Lblchk{}(\\dv{SortN{}}(\"7\")),Lblchk{}(\\dv{SortN{}}(\"8\")),Lblchk{}(\\dv{SortN{}}(\"9\")),Lblchk{}(\\dv{SortN{}}(\"10\")),Lblchk{}(\\dv{SortN{}}(\"11\")),Lblchk{}(\\dv{SortN{}}(\"12\")))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-json-ops"
+file = "corpus/smoke/cov-s4-json-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lbls2j{}(\\dv{SortString{}}(\"{\\\"a\\\":1,\\\"b\\\":[true,false,null,-1.5e+2,2e-1,\\\"x\\\\\\\"\\\\\\\\\\\\/\\\\b\\\\f\\\\n\\\\r\\\\t\\\\u0041\\\"],\\\"c\\\":{},\\\"d\\\":[]}\")),Lblj2s{}(LblJSONObject{}(LblJSONs{}(LblJSONEntry{}(inj{SortString{},SortJSONKey{}}(\\dv{SortString{}}(\"k\")),inj{SortInt{},SortJSON{}}(\\dv{SortInt{}}(\"1\"))),Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'{}()))),Lblj2s{}(LblJSONList{}(LblJSONs{}(inj{SortBool{},SortJSON{}}(\\dv{SortBool{}}(\"true\")),Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'{}()))),\\dv{SortInt{}}(\"1\"),\\dv{SortInt{}}(\"2\"),\\dv{SortInt{}}(\"3\"),\\dv{SortInt{}}(\"4\"),\\dv{SortInt{}}(\"5\"),\\dv{SortInt{}}(\"6\"),\\dv{SortInt{}}(\"7\"),\\dv{SortInt{}}(\"8\"),\\dv{SortInt{}}(\"9\"),\\dv{SortInt{}}(\"10\"),\\dv{SortInt{}}(\"11\"),\\dv{SortInt{}}(\"12\"),\\dv{SortInt{}}(\"13\"),\\dv{SortInt{}}(\"14\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-eval-premises"
+file = "corpus/smoke/cov-s4-eval-premises.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"),\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"8\"),\\dv{SortN{}}(\"9\"),\\dv{SortN{}}(\"10\"),\\dv{SortN{}}(\"11\"),\\dv{SortN{}}(\"12\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-float-parse-arith"
+file = "corpus/smoke/cov-s4-float-parse-arith.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"NaNp53x11\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"1250.0p53x11\"),\\dv{SortF{}}(\"0.05000000000000000277555756156289135105907917022705078125p53x11\"),\\dv{SortF{}}(\"-0.0p53x11\"),\\dv{SortF{}}(\"0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009999888671826830054133752367652800576668810404913933231973854213813672267149025137753668687959512485767082469435821326873955531817604221479111201871258225213276326434971902827643599339477263397778659665193793654309834532129281161268155283999204461560808953010434241919400457020315068567565301579569187340188105680700687048622572297011807295865142440458678820197825330390728703465639787631241688381084672868858070030425350029497774728423376227873672231502648785563207544427133780751498964842238650982976359736953654567288487694940230564769292298397759684630055091384876749698303915591084358566671856101564376699700392294336955627042165899589336900634182050515934614876820804363177575320916352342137470725187361510200023673178293392993509769439697265625p53x11\"),\\dv{SortF{}}(\"Infinityp53x11\"),Lblfmt{}(\\dv{SortF{}}(\"1.25p53x11\"),\\dv{SortT{}}(\"%.2Rf\")),\\dv{SortT{}}(\"1.2500000000000000e+00\"),\\dv{SortT{}}(\"1.2500000000000000E+00\"),Lblfmt{}(\\dv{SortF{}}(\"1.25p53x11\"),\\dv{SortT{}}(\"%Rg\")),Lblfmt{}(\\dv{SortF{}}(\"1.25p53x11\"),\\dv{SortT{}}(\"%Ra\")),Lblfmt{}(\\dv{SortF{}}(\"1.25p53x11\"),\\dv{SortT{}}(\"%RA\")),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"-8.0p53x11\"),\\dv{SortF{}}(\"4.0p53x11\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"-2.0p53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"-0.0p53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortN{}}(\"24\"),\\dv{SortN{}}(\"8\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-mint-ops"
+file = "corpus/smoke/cov-s4-mint-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortM{SortEight{}}}(\"253p8\"),\\dv{SortM{SortEight{}}}(\"125p8\"),\\dv{SortM{SortEight{}}}(\"0p8\"),\\dv{SortM{SortEight{}}}(\"1p8\"),\\dv{SortM{SortEight{}}}(\"6p8\"),\\dv{SortM{SortEight{}}}(\"3p8\"),\\dv{SortM{SortEight{}}}(\"6p8\"),\\dv{SortM{SortEight{}}}(\"255p8\"),\\dv{SortM{SortEight{}}}(\"1p8\"),\\dv{SortM{SortEight{}}}(\"1p8\"),\\dv{SortM{SortSixteen{}}}(\"250p16\"),\\dv{SortM{SortEight{}}}(\"44p8\"),Lblrnd88{}(\\dv{SortM{SortEight{}}}(\"5p8\")),Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")))),\\dv{SortM{SortEight{}}}(\"2p8\"),\\dv{SortM{SortEight{}}}(\"98p8\"),\\dv{SortM{SortEight{}}}(\"2p8\"),\\dv{SortB{}}(\"cb\"),\\dv{SortB{}}(\"bc\"),\\dv{SortB{}}(\"bba\"),\\dv{SortB{}}(\"abb\"),\\dv{SortB{}}(\"axyd\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-coll-ops"
+file = "corpus/smoke/cov-s4-coll-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")))),Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"8\")))),Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\")))),Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"7\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"7\")))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"5\"))),Lbllnil{}(),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"10\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"10\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"99\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"10\")),Lblmel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"20\"))),Lblmel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"10\"))),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"),\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"8\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-rangemap-ops"
+file = "corpus/smoke/cov-s4-rangemap-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"0\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),Lbllnil{}(),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lbllcat{}(Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lbllel{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")))),Lblsnil{}(),Lbllnil{}(),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"5\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),Lblrmv{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"5\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"3\")))),\\dv{SortB{}}(\"false\"),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"3\")),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-float-trig-nan-edge"
+file = "corpus/smoke/cov-s4-float-trig-nan-edge.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lbladd{}(\\dv{SortF{}}(\"NaNp53x11\"),\\dv{SortF{}}(\"1.0p53x11\")),Lbladd{}(\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"NaNp53x11\")),Lblsub{}(\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"Infinityp53x11\")),Lblmul{}(\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"0.0p53x11\")),Lbldiv{}(\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\")),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"-0.0p53x11\"),\\dv{SortF{}}(\"-0.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"-0.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"-2.0p53x11\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\"),Lblcl{}(\\dv{SortF{}}(\"-Infinityp53x11\")),Lblrnd{}(\\dv{SortF{}}(\"0.5p53x11\")),Lblrnd{}(\\dv{SortF{}}(\"1.5p53x11\")),Lblrnd{}(\\dv{SortF{}}(\"-0.5p53x11\")),Lblrnd{}(\\dv{SortF{}}(\"-0.0p53x11\")),Lblf2i{}(\\dv{SortF{}}(\"1.5p53x11\")),Lblf2i{}(\\dv{SortF{}}(\"-1.5p53x11\")),\\dv{SortF{}}(\"42.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"340282346638528859811704183484516925440.0p24x8\"),\\dv{SortF{}}(\"0.00000000000000000000000000000000000000000000140129846432481707092372958328991613128026194187651577175706828388979108268586060148663818836212158203125p24x8\"),Lbllog{}(\\dv{SortF{}}(\"0.0p53x11\")),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"1.5707963267948965579989817342720925807952880859375p53x11\"),\\dv{SortF{}}(\"-1.5707963267948965579989817342720925807952880859375p53x11\"),Lblacos{}(\\dv{SortF{}}(\"1.0p53x11\")),\\dv{SortF{}}(\"3.141592653589793115997963468544185161590576171875p53x11\"),Lblatan2{}(\\dv{SortF{}}(\"0.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\")),Lblatan2{}(\\dv{SortF{}}(\"-1.0p53x11\"),\\dv{SortF{}}(\"0.0p53x11\")),\\dv{SortF{}}(\"1.5707963267948965579989817342720925807952880859375p53x11\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-s4-token-world-ops"
+file = "corpus/smoke/cov-s4-token-world-ops.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"42\"),Lbls2tN{}(\\dv{SortT{}}(\"abc\")),\\dv{SortB{}}(\"true\"),Lbls2tB{}(\\dv{SortT{}}(\"maybe\")),\\dv{SortKVar{}}(\"x_1\"),Lbls2tK{}(\\dv{SortT{}}(\"1bad\")),\\dv{SortU{}}(\"tok\"),Lbls2tP{}(\\dv{SortT{}}(\"tok\")),\\dv{SortT{}}(\"tok\"),\\dv{SortT{}}(\"1234\"),Lblhex{}(\\dv{SortY{}}(\"\\x00\\xab\\xff\")),\\dv{SortY{}}(\"a\\xc3\\xa9\\xe2\\x82\\xac\\xf0\\x9f\\x98\\x80\"),\\dv{SortY{}}(\"A\\x00=\\xd8\\x00\\xde\"),\\dv{SortY{}}(\"\\x00A\\xd8=\\xde\\x00\"),\\dv{SortY{}}(\"A\\x00\\x00\\x00\"),\\dv{SortY{}}(\"\\x00\\x00\\x00A\"),\\dv{SortT{}}(\"a\\xe9\\u20ac\\U0001f600\"),\\dv{SortT{}}(\"A\\U0001f600\"),\\dv{SortT{}}(\"A\\U0001f600\"),\\dv{SortT{}}(\"A\"),\\dv{SortT{}}(\"A\"),\\dv{SortT{}}(\"\"),\\dv{SortT{}}(\"abcd\"),Lblbemp{}(),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"6\"),\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"8\"),\\dv{SortN{}}(\"9\"),\\dv{SortN{}}(\"10\"))]"
+budget = { call_fuel = 1_500_000 }
 
 [[case]]
 id = "run-explicit-c1330-nonpositive-field-some-value"

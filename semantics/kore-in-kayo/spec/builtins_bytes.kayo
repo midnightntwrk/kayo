@@ -253,71 +253,26 @@ fn by_constants(es: List<Str>, a: Answer) -> Answer {
 }
 
 pub fn bytes_family(key: Str, args: List<HVal>) -> Option<Answer> {
-    match args {
-        [] => if key == "BYTES.empty" {
-            Option::Some(bval([]))
+    match (key, args) {
+        ("BYTES.empty", []) => Option::Some(bval([])),
+        ("BYTES.length", [HVal::Y(a)]) => Option::Some(ival(size(a))),
+        ("BYTES.reverse", [HVal::Y(a)]) => Option::Some(bval(List::reverse(a))),
+        ("BYTES.bytes2string", [HVal::Y(a)]) => Option::Some(Answer::Val(HVal::S(a))),
+        ("BYTES.string2bytes", [HVal::S(a)]) => Option::Some(if List::fold(a, true, |acc, c| acc && in_byte(c)) {
+            bval(a)
         } else {
-            Option::None
-        },
-        [HVal::Y(a)] => if key == "BYTES.length" {
-            Option::Some(ival(size(a)))
-        } else if key == "BYTES.reverse" {
-            Option::Some(bval(List::reverse(a)))
-        } else if key == "BYTES.bytes2string" {
-            Option::Some(Answer::Val(HVal::S(a)))
-        } else {
-            Option::None
-        },
-        [HVal::S(a)] => if key == "BYTES.string2bytes" {
-            if List::fold(a, true, |acc, c| acc && in_byte(c)) {
-                Option::Some(bval(a))
-            } else {
-                Option::Some(Answer::Ticket("silent"))
-            }
-        } else {
-            Option::None
-        },
-        [HVal::Y(a), HVal::Y(b)] => if key == "BYTES.concat" {
-            Option::Some(bval(List::concat(a, b)))
-        } else {
-            Option::None
-        },
-        [HVal::Y(s), HVal::I(i)] => if key == "BYTES.get" {
-            Option::Some(get_byte(s, i))
-        } else {
-            Option::None
-        },
-        [HVal::Y(s), HVal::I(b), HVal::I(e)] => if key == "BYTES.substr" {
-            Option::Some(substr_bytes(s, b, e))
-        } else if key == "BYTES.update" {
-            Option::Some(update_byte(s, b, e))
-        } else if key == "BYTES.padLeft" {
-            Option::Some(pad(true, s, b, e))
-        } else if key == "BYTES.padRight" {
-            Option::Some(pad(false, s, b, e))
-        } else {
-            Option::None
-        },
-        [HVal::Y(d), HVal::I(i), HVal::Y(s)] => if key == "BYTES.replaceAt" {
-            Option::Some(replace_at(d, i, s))
-        } else {
-            Option::None
-        },
-        [HVal::Y(d), HVal::I(i), HVal::I(c), HVal::I(v)] => if key == "BYTES.memset" {
-            Option::Some(memset(d, i, c, v))
-        } else {
-            Option::None
-        },
-        [HVal::I(n), HVal::I(i), HVal::E(e)] => if key == "BYTES.int2bytes" {
-            Option::Some(by_constants([e], int2bytes(n, i, e)))
-        } else {
-            Option::None
-        },
-        [HVal::Y(b), HVal::E(e), HVal::E(g)] => if key == "BYTES.bytes2int" {
-            Option::Some(by_constants([e, g], bytes2int(b, e, g)))
-        } else {
-            Option::None
-        },
+            Answer::Ticket("silent")
+        }),
+        ("BYTES.concat", [HVal::Y(a), HVal::Y(b)]) => Option::Some(bval(List::concat(a, b))),
+        ("BYTES.get", [HVal::Y(s), HVal::I(i)]) => Option::Some(get_byte(s, i)),
+        ("BYTES.substr", [HVal::Y(s), HVal::I(b), HVal::I(e)]) => Option::Some(substr_bytes(s, b, e)),
+        ("BYTES.update", [HVal::Y(s), HVal::I(b), HVal::I(e)]) => Option::Some(update_byte(s, b, e)),
+        ("BYTES.padLeft", [HVal::Y(s), HVal::I(b), HVal::I(e)]) => Option::Some(pad(true, s, b, e)),
+        ("BYTES.padRight", [HVal::Y(s), HVal::I(b), HVal::I(e)]) => Option::Some(pad(false, s, b, e)),
+        ("BYTES.replaceAt", [HVal::Y(d), HVal::I(i), HVal::Y(s)]) => Option::Some(replace_at(d, i, s)),
+        ("BYTES.memset", [HVal::Y(d), HVal::I(i), HVal::I(c), HVal::I(v)]) => Option::Some(memset(d, i, c, v)),
+        ("BYTES.int2bytes", [HVal::I(n), HVal::I(i), HVal::E(e)]) => Option::Some(by_constants([e], int2bytes(n, i, e))),
+        ("BYTES.bytes2int", [HVal::Y(b), HVal::E(e), HVal::E(g)]) => Option::Some(by_constants([e, g], bytes2int(b, e, g))),
         _ => Option::None,
     }
 }

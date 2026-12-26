@@ -1,5 +1,5 @@
 import ast::{KoreApp, KorePattern, KoreSentence, KoreSort};
-import signature::{SymInfo, lit_body, subst_sort};
+import signature::{SymInfo, app_head, lit_body, subst_sort};
 import theory::{Theory};
 import pretty::{codes_lit, lit_codes};
 import values::{dv_domain};
@@ -281,10 +281,7 @@ fn codes_at(th: Theory, p: KorePattern, domain: Str) -> Option<List<Int>> {
 }
 
 fn hook_on(th: Theory, p: KorePattern) -> Str {
-    match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => Map::get_or(th.hooks, f, ""),
-        _ => "",
-    }
+    Map::get_or(th.hooks, app_head(p), "")
 }
 
 pub fn buffer_text(th: Theory, p: KorePattern) -> Option<List<Int>> {
@@ -321,26 +318,17 @@ pub fn token_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
             let r = subst_sort(ps, ss, r0);
             if Str::starts_with(key, "BUFFER.") {
                 buffer_answer(th, key, f, ss, r, args)
-            } else if key == "STRING.string2token" {
-                match args {
-                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::Some(STRING) {
-                        token_answer(th, r, raw)
-                    } else {
-                        HookResult::Past
-                    },
-                    _ => HookResult::Past,
-                }
-            } else if key == "STRING.token2string" {
-                match args {
-                    [KorePattern::Dv(s, raw)] => if dv_domain(th, s) == Option::None && dv_domain(th, r) == Option::Some(STRING) {
-                        HookResult::Value(encode(r, HVal::S(lit_codes(raw))))
-                    } else {
-                        HookResult::Past
-                    },
-                    _ => HookResult::Past,
-                }
             } else {
                 match args {
+                    [KorePattern::Dv(s, raw)] => if key == "STRING.string2token" && dv_domain(th, s) == Option::Some(STRING) {
+                        token_answer(th, r, raw)
+                    } else if key == "STRING.token2string" && dv_domain(th, s) == Option::None && dv_domain(th, r) == Option::Some(STRING) {
+                        HookResult::Value(encode(r, HVal::S(lit_codes(raw))))
+                    } else if key == "BYTES.bytes2hex" && dv_domain(th, s) == Option::Some(BYTES) {
+                        answer_result(r, hex_answer(lit_codes(raw)))
+                    } else {
+                        HookResult::Past
+                    },
                     [n, b] => match (codes_at(th, n, STRING), codes_at(th, b, BYTES), codes_at(th, b, STRING)) {
                         (Option::Some(name), Option::Some(bs), _) => if key == "BYTES.decodeBytes" {
                             answer_result(r, settle(th.readings, codec_read(codec_name(name), bs)))
@@ -353,14 +341,6 @@ pub fn token_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
                             HookResult::Past
                         },
                         _ => HookResult::Past,
-                    },
-                    [b] => match codes_at(th, b, BYTES) {
-                        Option::Some(bs) => if key == "BYTES.bytes2hex" {
-                            answer_result(r, hex_answer(bs))
-                        } else {
-                            HookResult::Past
-                        },
-                        Option::None => HookResult::Past,
                     },
                     _ => HookResult::Past,
                 }

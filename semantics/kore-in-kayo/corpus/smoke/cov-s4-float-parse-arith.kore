@@ -1,0 +1,65 @@
+#run COV-S4-FLOAT-PARSE-ARITH #default () {
+  Lblc{}(
+    Lbls2f{}(\dv{SortT{}}("NaN")),
+    Lbls2f{}(\dv{SortT{}}("Infinity")),
+    Lbls2f{}(\dv{SortT{}}("-Infinity")),
+    Lbls2f{}(\dv{SortT{}}("1.25e+3")),
+    Lbls2f{}(\dv{SortT{}}("5e-2")),
+    Lbls2f{}(\dv{SortT{}}("-0.0")),
+    Lbls2f{}(\dv{SortT{}}("1e-320")),
+    Lbls2f{}(\dv{SortT{}}("1e400")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%.2Rf")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%Re")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%RE")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%Rg")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%Ra")),
+    Lblfmt{}(\dv{SortF{}}("1.25p53x11"), \dv{SortT{}}("%RA")),
+    Lblsgn{}(\dv{SortF{}}("Infinityp53x11")),
+    Lblsgn{}(\dv{SortF{}}("-Infinityp53x11")),
+    Lblsgn{}(\dv{SortF{}}("1.0p53x11")),
+    Lblsgn{}(\dv{SortF{}}("-1.0p53x11")),
+    Lblnan{}(\dv{SortF{}}("NaNp53x11")),
+    Lblnan{}(\dv{SortF{}}("1.0p53x11")),
+    Lbladd{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("Infinityp53x11")),
+    Lblmul{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("-2.0p53x11")),
+    Lbldiv{}(\dv{SortF{}}("1.0p53x11"), \dv{SortF{}}("Infinityp53x11")),
+    Lblpow{}(\dv{SortF{}}("-2.0p53x11"), \dv{SortF{}}("3.0p53x11")),
+    Lblpow{}(\dv{SortF{}}("-2.0p53x11"), \dv{SortF{}}("2.0p53x11")),
+    Lblroot{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortN{}}("2")),
+    Lblroot{}(\dv{SortF{}}("-Infinityp53x11"), \dv{SortN{}}("3")),
+    Lblroot{}(\dv{SortF{}}("-8.0p53x11"), \dv{SortN{}}("3")),
+    Lblroot{}(\dv{SortF{}}("1.0p53x11"), \dv{SortN{}}("2")),
+    Lblrem{}(\dv{SortF{}}("5.0p53x11"), \dv{SortF{}}("2.0p53x11")),
+    Lblrem{}(\dv{SortF{}}("4.0p53x11"), \dv{SortF{}}("2.0p53x11")),
+    Lblrem{}(\dv{SortF{}}("-4.0p53x11"), \dv{SortF{}}("2.0p53x11")),
+    Lblrem{}(\dv{SortF{}}("1.0p53x11"), \dv{SortF{}}("Infinityp53x11")),
+    Lblprec{}(\dv{SortF{}}("Infinityp24x8")),
+    Lblexp{}(\dv{SortF{}}("Infinityp24x8")),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2"))
+  )
+}
+[]
+module COV-S4-FLOAT-PARSE-ARITH
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblc{}(SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortB{}, SortB{}, SortB{}, SortB{}, SortB{}, SortB{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol Lbls2f{}(SortT{}) : SortF{} [function{}(), hook{}("STRING.string2float")]
+  hooked-symbol Lblfmt{}(SortF{}, SortT{}) : SortT{} [function{}(), hook{}("STRING.floatFormat")]
+  hooked-symbol Lblsgn{}(SortF{}) : SortB{} [function{}(), hook{}("FLOAT.sign")]
+  hooked-symbol Lblnan{}(SortF{}) : SortB{} [function{}(), hook{}("FLOAT.isNaN")]
+  hooked-symbol Lbladd{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.add")]
+  hooked-symbol Lblmul{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.mul")]
+  hooked-symbol Lbldiv{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.div")]
+  hooked-symbol Lblpow{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.pow")]
+  hooked-symbol Lblroot{}(SortF{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.root")]
+  hooked-symbol Lblrem{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.rem")]
+  hooked-symbol Lblprec{}(SortF{}) : SortN{} [function{}(), hook{}("FLOAT.precision")]
+  hooked-symbol Lblexp{}(SortF{}) : SortN{} [function{}(), hook{}("FLOAT.exponentBits")]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortF{}, R}(Lbls2f{}(\dv{SortT{}}("abc")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortF{}, R}(Lbls2f{}(\dv{SortT{}}("")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+endmodule []

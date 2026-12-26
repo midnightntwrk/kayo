@@ -2,7 +2,7 @@ import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort
 import theory::{Coll, Rule, Theory, reading};
 import domain::{hook_strings};
 import helpers::{str_lt};
-import signature::{SymInfo, has_attr, simplification_attr};
+import signature::{SymInfo, children, has_attr, simplification_attr, with_children};
 import builtins_coll::{holds_unwritten, list_count, list_parts, unwritten_at};
 
 const LONE_BY_CTOR: Str = "kk:t396-ctor-attribute-alone";
@@ -496,13 +496,7 @@ fn sole_values(th: Theory) -> Map<Str, KorePattern> {
 partial fn renamed(names: Map<Str, KorePattern>, p: KorePattern) -> KorePattern {
     match p {
         KorePattern::App(KoreApp::App(f, [], [])) => Map::get_or(names, f, p),
-        KorePattern::App(KoreApp::App(f, ss, xs)) => KorePattern::App(KoreApp::App(f, ss, List::map(xs, |x| renamed(names, x)))),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| renamed(names, x))),
-        KorePattern::Not(s, x) => KorePattern::Not(s, renamed(names, x)),
-        KorePattern::Equals(s, r, a, b) => KorePattern::Equals(s, r, renamed(names, a), renamed(names, b)),
-        KorePattern::In(s, r, a, b) => KorePattern::In(s, r, renamed(names, a), renamed(names, b)),
-        KorePattern::Ceil(s, r, x) => KorePattern::Ceil(s, r, renamed(names, x)),
-        _ => p,
+        _ => with_children(p, List::map(children(p), |x| renamed(names, x))),
     }
 }
 

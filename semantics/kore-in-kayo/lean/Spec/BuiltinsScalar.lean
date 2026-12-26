@@ -13,7 +13,7 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 @[expose] def __kayo_fn_encode (r : KoreSort) (v : HVal) : KayoRes KorePattern :=
-  (match v with | (HVal.I n) => (pure (KorePattern.Dv r (__kayo_fn_dv_quoted (toString (n : Int))))) | (HVal.B b) => (pure (KorePattern.Dv r (__kayo_fn_dv_quoted (__kayo_fn_bool_text b)))) | _ => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_encode_text v)); pure (KorePattern.Dv r __k_ca_0)))
+  (match v with | (HVal.I n) => (pure (KorePattern.Dv r (__kayo_fn_dv_quoted (toString (n : Int))))) | (HVal.B b) => (pure (KorePattern.Dv r (__kayo_fn_dv_quoted (__kayo_fn_bool_text b)))) | (HVal.S codes) => (do let __k_ca_0 ← (KayoLift.kLift (__kayo_fn_codes_lit codes)); pure (KorePattern.Dv r __k_ca_0)) | (HVal.Y codes) => (do let __k_ca_1 ← (KayoLift.kLift (__kayo_fn_codes_lit codes)); pure (KorePattern.Dv r __k_ca_1)) | (HVal.E t) => (pure (KorePattern.Dv r (__kayo_fn_dv_quoted t))))
 @[expose] def __kayo_fn_sort_domain (sort_hooks : (KayoMap String String)) (s : KoreSort) : (Option String) :=
   Id.run ((match s with | (KoreSort.App n []) => (pure (KayoMap.get sort_hooks n)) | _ => (pure Option.none)) : Id (Option String))
 def __kayo_fn_ints (n : UInt64) : (List String) :=

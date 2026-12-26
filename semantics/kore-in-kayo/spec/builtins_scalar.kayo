@@ -1,8 +1,9 @@
 import ast::{KoreApp, KorePattern, KoreSort};
 import signature::{SymInfo, lit_body, subst_sort};
 import builtins_int::{Answer, HVal, bool_literal, bool_text, int_family, int_literal};
-import builtins_text::{decode_text, encode_text, text_family, text_signature};
+import builtins_text::{decode_text, text_family, text_signature};
 import builtins_bytes::{ENDIANNESS, SIGNEDNESS, bytes_family, bytes_signature};
+import pretty::{codes_lit};
 import values::{dv_quoted};
 
 pub const INT: Str = "INT.Int";
@@ -198,7 +199,9 @@ pub fn encode(r: KoreSort, v: HVal) -> KorePattern {
     match v {
         HVal::I(n) => KorePattern::Dv(r, dv_quoted(Int::to_str(n))),
         HVal::B(b) => KorePattern::Dv(r, dv_quoted(bool_text(b))),
-        _ => KorePattern::Dv(r, encode_text(v)),
+        HVal::S(codes) => KorePattern::Dv(r, codes_lit(codes)),
+        HVal::Y(codes) => KorePattern::Dv(r, codes_lit(codes)),
+        HVal::E(t) => KorePattern::Dv(r, dv_quoted(t)),
     }
 }
 

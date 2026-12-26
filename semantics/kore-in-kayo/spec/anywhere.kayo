@@ -23,8 +23,8 @@ fn aw_equations(ss: List<KoreSentence>) -> List<(List<KorePattern>, KoreSort, Ko
             Option::None
         } else {
             match body {
-                KorePattern::Equals(s, _, l, r) => Option::Some(([], s, aw_side(l), aw_side(r))),
-                KorePattern::Implies(_, p, KorePattern::Equals(s, _, l, r)) => Option::Some((aw_asked(p), s, aw_side(l), aw_side(r))),
+                KorePattern::Equals(s, _, l, r) => Option::Some(([], s, bare_side(l), bare_side(r))),
+                KorePattern::Implies(_, p, KorePattern::Equals(s, _, l, r)) => Option::Some((flatten_and(p), s, bare_side(l), bare_side(r))),
                 _ => Option::None,
             }
         },
@@ -32,21 +32,10 @@ fn aw_equations(ss: List<KoreSentence>) -> List<(List<KorePattern>, KoreSort, Ko
     })
 }
 
-fn aw_asked(p: KorePattern) -> List<KorePattern> {
-    List::filter(flatten_and(p), |q| match q {
-        KorePattern::Top(_) => false,
-        _ => true,
-    })
-}
-
-partial fn aw_side(p: KorePattern) -> KorePattern {
+pub fn bare_side(p: KorePattern) -> KorePattern {
     match p {
-        KorePattern::And(_, xs) => match aw_asked(p) {
-            [x] => if List::len(xs) == 1 && x == p {
-                p
-            } else {
-                aw_side(x)
-            },
+        KorePattern::And(_, _) => match flatten_and(p) {
+            [x] => x,
             _ => p,
         },
         _ => p,
