@@ -82,6 +82,9 @@ structure Theory where
   stop : (Option KoreEnd)
   weighed : Bool
   anywhere : Anywhere
+  assumed : (List KorePattern)
+  residuals : (List KorePattern)
+  loose : Bool
 inductive Built where
   | Ready : Theory → (List KoreSentence) → Built
   | Stop : KoreEnd → Built

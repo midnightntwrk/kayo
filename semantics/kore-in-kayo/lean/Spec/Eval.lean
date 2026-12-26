@@ -20,6 +20,11 @@ public import Spec.BuiltinsFloat
 public import Spec.BuiltinsRangemap
 public import Spec.Unwritten
 public import Spec.BuiltinsColl
+public import Spec.Loose
+public import Spec.Premises
+public import Spec.Overload
+public import Spec.Carriers
+public import Spec.Endform
 public import Spec.Readings
 
 public section
@@ -96,47 +101,12 @@ def __kayo_fn_absent_parts_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (ac
 abbrev __kayo_worker_absent_parts := @__kayo_fn_absent_parts_fuel
 def __kayo_fn_absent_parts (th : Theory) (p : KorePattern) (acc : (List KorePattern)) : Outcome (List KorePattern) := __kayo_fn_absent_parts_fuel defaultFuel th p acc
 end
+@[expose] def __kayo_fn_has_pat (ps : (List KorePattern)) (p : KorePattern) : Bool :=
+  Id.run ((do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else (pure (x == p)))) __k_fi_1) : Id Bool)
 @[expose] def __kayo_fn_cite (ids : (List String)) (cited : (List String)) : Outcome (List String) :=
   ((do let __k_fl_0 ← (pure ids); let __k_fi_1 ← (pure cited); __k_fl_0.foldlM (fun acc x => (KayoBody.lift (__kayo_fn_insert_sorted_uniq x acc))) __k_fi_1) : KayoBody Unit Unit Empty (List String)).run (fun _ => .timeout)
-def __kayo_fn_lost_parts (before : (List KorePattern)) (after : (List KorePattern)) : Outcome (List KorePattern) :=
-  ((do let __k_fl_0 ← (pure before); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_if_4 ← (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_has_absent after p)); pure (!__k_nb_3)); if __k_if_4 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_1) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
-def __kayo_fn_guarded_off (hits : (List (Prio × ((Option KorePattern) × Bool)))) (r : Rule) : Bool :=
-  Id.run ((let __k_scrut_0 := (__kayo_fn_rule_prio r); (match __k_scrut_0 with | (Prio.Unknown _) => (pure false) | (Prio.Known n) => (do let __k_sc_10 ← (do let __k_fl_1 ← (pure hits); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_4).1; let __k_p2_7 := (__k_lv_4).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (let s := __k_p1_8; (let dead := __k_p2_9; (if acc then pure true else (let __k_scrut_5 := (p, s); (match __k_scrut_5 with | ((Prio.Known m), (Option.some _)) => (pure (decide (m < n))) | ((Prio.Known m), Option.none) => (if dead then (pure (decide (m < n))) else pure false) | _ => (pure false)))))))))))) __k_fi_2); if __k_sc_10 then (do let __k_nb_19 ← (do let __k_fl_11 ← (pure hits); let __k_fi_12 ← (pure false); __k_fl_11.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_14 ← (pure __fold_elem); (let __k_p1_15 := (__k_lv_14).1; let __k_p2_16 := (__k_lv_14).2; (let p := __k_p1_15; (let __k_p1_17 := (__k_p2_16).1; let __k_p2_18 := (__k_p2_16).2; (if acc then pure true else (match p with | (Prio.Unknown _) => (pure true) | (Prio.Known _) => (pure false))))))))) __k_fi_12); pure (!__k_nb_19)) else pure false))) : Id Bool)
-@[expose] section
-inductive kayo_all_topIn where
-  | call_all_top (p : KorePattern)
-inductive kayo_all_topOut where
-  | ret_all_top : Bool → kayo_all_topOut
-abbrev __kayo_req_all_top {ε : Type} (p : KorePattern) : KayoBody kayo_all_topIn kayo_all_topOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_all_top p)) fun
-    | .ret_all_top v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_all_top (p : KorePattern) : KayoBody kayo_all_topIn kayo_all_topOut Empty Bool :=
-  (match p with | (KorePattern.Top _) => (pure true) | (KorePattern.And _ xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc x => (if acc then ((__kayo_req_all_top x)) else pure false)) __k_fi_1) | _ => (pure false))
-def kayo_all_top_body : kayo_all_topIn → KayoBody kayo_all_topIn kayo_all_topOut Empty kayo_all_topOut
-  | .call_all_top p => do let v ← __kayo_body_all_top p; pure (.ret_all_top v)
-def kayo_all_top_step (r : kayo_all_topIn → Outcome kayo_all_topOut) (s : kayo_all_topIn) := (kayo_all_top_body s).run r
-theorem kayo_all_top_fuel_mono : FuelMono (runFuel kayo_all_top_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_all_top_body)
-def __kayo_fn_all_top_fuel (fuel : Nat) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_all_top_step fuel (.call_all_top p) with
-  | .ret_all_top v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_all_top := @__kayo_fn_all_top_fuel
-def __kayo_fn_all_top (p : KorePattern) : Outcome Bool := __kayo_fn_all_top_fuel defaultFuel p
-end
-def __kayo_fn_no_step (th : Theory) (state : KorePattern) : Outcome Bool :=
-  ((do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else (match x with | (KoreSentence.Axiom _ (KorePattern.Not s (KorePattern.Next _ p)) _) => (do let __k_sc_3 ← (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_all_top p)); if __k_sc_2 then pure true else (match p with | (KorePattern.ElemVar _) => (pure true) | _ => (pure false))); if __k_sc_3 then (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_result_in (th).syms state)); pure (__k_cmp_4 == (Option.some s))) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-def __kayo_fn_least (hits : (List (Prio × ((Option KorePattern) × Bool)))) : Int :=
-  Id.run ((do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (pure (((0 : Int) : Int) - (1 : Int))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_3).1; let __k_p2_7 := (__k_lv_3).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (let n := (__kayo_fn_prio_value p); (do let __k_if_5 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (n < acc)))); if __k_if_5 then (pure n) else (pure acc))))))))) __k_fi_1) : Id Int)
-def __kayo_checked_least (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes Int :=
-  (do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) (1 : Int))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_3).1; let __k_p2_7 := (__k_lv_3).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (do let __k_lv_4 ← (KayoLift.kLift (__kayo_checked_prio_value p)); (let n := __k_lv_4; (do let __k_if_5 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (n < acc)))); if __k_if_5 then (pure n) else (pure acc)))))))))) __k_fi_1)
-def __kayo_fn_one_result (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes Bool :=
-  (match hits with | ((_, (s, d)) :: rest) => (do let __k_fl_0 ← (pure rest); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_3).1; let __k_p2_6 := (__k_lv_3).2; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let t := __k_p1_7; (let e := __k_p2_8; (do let __k_sc_4 ← (if acc then (pure (s == t)) else pure false); if __k_sc_4 then (pure (d == e)) else pure false)))))))) __k_fi_1) | [] => (pure true))
-def __kayo_fn_open_priority (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes (Option String) :=
-  (do let __k_if_0 ← (if (decide ((UInt64.ofNat (hits).length) < (2 : UInt64))) then pure true else (KayoLift.kLift (__kayo_fn_one_result hits))); if __k_if_0 then (pure Option.none) else (do let __k_fl_1 ← (pure hits); let __k_fi_2 ← (pure Option.none); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let p := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (match acc with | (Option.some _) => (pure acc) | Option.none => (match p with | (Prio.Unknown id) => (pure (Option.some id)) | (Prio.Known _) => (pure Option.none))))))))) __k_fi_2))
-def __kayo_fn_outcome (hits : (List (Prio × ((Option KorePattern) × Bool)))) (blocks : Bool) : KayoRes StepOut :=
-  (do let __k_lv_8 ← (if blocks then (pure hits) else (do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (pure ([] : List (Prio × ((Option KorePattern) × Bool)))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_2 ← (pure __fold_el_1); (let __k_p1_4 := (__k_lv_2).1; let __k_p2_5 := (__k_lv_2).2; (let __k_p1_6 := (__k_p2_5).1; let __k_p2_7 := (__k_p2_5).2; (let s := __k_p1_6; (let dead := __k_p2_7; (do let __k_if_3 ← (if dead then pure true else (pure (s != Option.none))); if __k_if_3 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))))))) __k_fi_1)); (let live := __k_lv_8; (match live with | [] => (pure StepOut.Final) | _ => (do let __k_scrut_9 ← (KayoLift.kLift (__kayo_fn_open_priority live)); (match __k_scrut_9 with | (Option.some id) => (pure (StepOut.Halt (KoreEnd.Open [id]))) | Option.none => (do let __k_lv_10 ← (KayoLift.kLift (__kayo_checked_least live)); (let low := __k_lv_10; (do let __k_ca_25 ← (do let __k_fl_11 ← (pure live); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_14 ← (pure __fold_elem); (let __k_p1_21 := (__k_lv_14).1; let __k_p2_22 := (__k_lv_14).2; (let p := __k_p1_21; (let __k_p1_23 := (__k_p2_22).1; let __k_p2_24 := (__k_p2_22).2; (let s := __k_p1_23; (match s with | (Option.some v) => (do let __k_if_20 ← (do let __k_sc_16 ← (do let __k_cmp_15 ← (KayoLift.kLift (__kayo_checked_prio_value p)); pure (__k_cmp_15 == low)); if __k_sc_16 then (do let __k_nb_19 ← (do let __k_fl_17 ← (pure acc); let __k_fi_18 ← (pure false); __k_fl_17.foldlM (fun a w => (if a then pure true else (pure (w == v)))) __k_fi_18); pure (!__k_nb_19)) else pure false); if __k_if_20 then (pure (acc ++ [v])) else (pure acc)) | Option.none => (pure acc))))))))) __k_fi_12); pure (StepOut.Succ __k_ca_25)))))))))
+@[expose] def __kayo_fn_sort_hooked (th : Theory) (s : KoreSort) (h : String) : Bool :=
+  Id.run ((match s with | (KoreSort.App n []) => (pure ((KayoMap.get (th).sort_hooks n) == (Option.some h))) | _ => (pure false)) : Id Bool)
 @[expose] section
 inductive kayo_held_appIn where
   | call_held_app (th : Theory) (k : String) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern))
@@ -161,30 +131,123 @@ abbrev __kayo_worker_held_app := @__kayo_fn_held_app_fuel
 def __kayo_fn_held_app (th : Theory) (k : String) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) : Outcome Bool := __kayo_fn_held_app_fuel defaultFuel th k f ss ps
 end
 @[expose] section
-inductive kayo_loose_rawIn where
-  | call_loose_raw (th : Theory) (p : KorePattern)
-inductive kayo_loose_rawOut where
-  | ret_loose_raw : Bool → kayo_loose_rawOut
-abbrev __kayo_req_loose_raw {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_loose_rawIn kayo_loose_rawOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_loose_raw th p)) fun
-    | .ret_loose_raw v => pure v
+inductive kayo_denotes_oneIn where
+  | call_denotes_one (th : Theory) (p : KorePattern)
+inductive kayo_denotes_oneOut where
+  | ret_denotes_one : Bool → kayo_denotes_oneOut
+abbrev __kayo_req_denotes_one {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_denotes_oneIn kayo_denotes_oneOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_denotes_one th p)) fun
+    | .ret_denotes_one v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_loose_raw (th : Theory) (p : KorePattern) : KayoBody kayo_loose_rawIn kayo_loose_rawOut Empty Bool :=
-  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (do let __k_sc_2 ← (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_loose_raw th x)))) __k_fi_1); if __k_sc_2 then pure true else (if (!(KayoSet.contains (th).total f)) then (let __k_scrut_3 := (__kayo_fn_hook_of th f); (match __k_scrut_3 with | (Option.some key) => (KayoBody.lift (__kayo_fn_held_app th key f ss ps)) | Option.none => (pure false))) else pure false)) | _ => (pure false))
-def kayo_loose_raw_body : kayo_loose_rawIn → KayoBody kayo_loose_rawIn kayo_loose_rawOut Empty kayo_loose_rawOut
-  | .call_loose_raw th p => do let v ← __kayo_body_loose_raw th p; pure (.ret_loose_raw v)
-def kayo_loose_raw_step (r : kayo_loose_rawIn → Outcome kayo_loose_rawOut) (s : kayo_loose_rawIn) := (kayo_loose_raw_body s).run r
-theorem kayo_loose_raw_fuel_mono : FuelMono (runFuel kayo_loose_raw_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_loose_raw_body)
-def __kayo_fn_loose_raw_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_loose_raw_step fuel (.call_loose_raw th p) with
-  | .ret_loose_raw v => pure v
+def __kayo_body_denotes_one (th : Theory) (p : KorePattern) : KayoBody kayo_denotes_oneIn kayo_denotes_oneOut Empty Bool :=
+  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.ElemVar _) => (pure true) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_made_of th p)); (match __k_scrut_0 with | (Option.some (_, x)) => ((__kayo_req_denotes_one th x)) | Option.none => (do let __k_sc_2 ← (do let __k_sc_1 ← (if (KayoSet.contains (th).total f) then pure true else (KayoBody.lift (__kayo_fn_linked_cast th f fs))); if __k_sc_1 then pure true else (if ((__kayo_fn_reading th "constructor-term-value-count") == (Option.some "one-value")) then (pure (KayoSet.contains (th).plain_terms f)) else pure false)); if __k_sc_2 then (do let __k_fl_3 ← (pure ps); let __k_fi_4 ← (pure true); __k_fl_3.foldlM (fun acc x => (if acc then ((__kayo_req_denotes_one th x)) else pure false)) __k_fi_4) else pure false))) | _ => (pure false))
+def kayo_denotes_one_body : kayo_denotes_oneIn → KayoBody kayo_denotes_oneIn kayo_denotes_oneOut Empty kayo_denotes_oneOut
+  | .call_denotes_one th p => do let v ← __kayo_body_denotes_one th p; pure (.ret_denotes_one v)
+def kayo_denotes_one_step (r : kayo_denotes_oneIn → Outcome kayo_denotes_oneOut) (s : kayo_denotes_oneIn) := (kayo_denotes_one_body s).run r
+theorem kayo_denotes_one_fuel_mono : FuelMono (runFuel kayo_denotes_one_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_denotes_one_body)
+def __kayo_fn_denotes_one_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_denotes_one_step fuel (.call_denotes_one th p) with
+  | .ret_denotes_one v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_loose_raw := @__kayo_fn_loose_raw_fuel
-def __kayo_fn_loose_raw (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_loose_raw_fuel defaultFuel th p
+abbrev __kayo_worker_denotes_one := @__kayo_fn_denotes_one_fuel
+def __kayo_fn_denotes_one (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_denotes_one_fuel defaultFuel th p
 end
-def __kayo_fn_drops_raw (th : Theory) (env : Env) (rhs : KorePattern) : Outcome Bool :=
-  ((do let __k_sc_0 ← (if (KayoMap.contains (th).readings UNNAMED) then (pure (!(KayoMap.contains (th).readings HELD))) else pure false); if __k_sc_0 then (do let __k_fl_1 ← (pure ((env).terms).entries); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_7 := (__k_lv_4).1; let __k_p2_8 := (__k_lv_4).2; (let k := __k_p1_7; (let v := __k_p2_8; (if acc then pure true else (do let __k_sc_6 ← (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_free_in k rhs)); pure (!__k_nb_5)); if __k_sc_6 then (KayoBody.lift (__kayo_fn_loose_raw th v)) else pure false)))))))) __k_fi_2) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_held_builtIn where
+  | call_held_built (th : Theory) (p : KorePattern)
+inductive kayo_held_builtOut where
+  | ret_held_built : Bool → kayo_held_builtOut
+abbrev __kayo_req_held_built {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_held_builtIn kayo_held_builtOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_held_built th p)) fun
+    | .ret_held_built v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_held_built (th : Theory) (p : KorePattern) : KayoBody kayo_held_builtIn kayo_held_builtOut Empty Bool :=
+  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_sc_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_linked_cast th f fs)); if __k_sc_0 then pure true else (pure (KayoSet.contains (th).ctors f))); if __k_sc_1 then (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then ((__kayo_req_held_built th x)) else pure false)) __k_fi_3) else pure false) | _ => (pure false))
+def kayo_held_built_body : kayo_held_builtIn → KayoBody kayo_held_builtIn kayo_held_builtOut Empty kayo_held_builtOut
+  | .call_held_built th p => do let v ← __kayo_body_held_built th p; pure (.ret_held_built v)
+def kayo_held_built_step (r : kayo_held_builtIn → Outcome kayo_held_builtOut) (s : kayo_held_builtIn) := (kayo_held_built_body s).run r
+theorem kayo_held_built_fuel_mono : FuelMono (runFuel kayo_held_built_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_held_built_body)
+def __kayo_fn_held_built_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_held_built_step fuel (.call_held_built th p) with
+  | .ret_held_built v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_held_built := @__kayo_fn_held_built_fuel
+def __kayo_fn_held_built (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_held_built_fuel defaultFuel th p
+end
+def __kayo_fn_held_key (th : Theory) (p : KorePattern) : Outcome Int :=
+  ((do let __k_a_6 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_has_vars p)); if __k_if_0 then (pure (2 : Int)) else (pure (0 : Int))); KayoLift.kLift (KayoInt.kMul __k_a_1 (1000000 : Int))); let __k_b_5 ← (do let __k_a_4 ← (do let __k_if_3 ← (KayoBody.lift (__kayo_fn_held_built th p)); if __k_if_3 then (pure (0 : Int)) else (pure (1 : Int))); KayoLift.kLift (KayoInt.kMul __k_a_4 (100000 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_2 __k_b_5)); let __k_b_7 ← (KayoBody.lift (__kayo_fn_pat_nodes p)); KayoLift.kLift (KayoInt.kAdd __k_a_6 __k_b_7)) : KayoBody Unit Unit Empty Int).run (fun _ => .timeout)
+def __kayo_fn_held_first_class (th : Theory) (xs : (List KorePattern)) : Outcome (List KorePattern) :=
+  ((do let __k_lv_4 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) (1 : Int))); __k_fl_0.foldlM (fun acc x => (do let __k_lv_2 ← (KayoBody.lift (__kayo_fn_held_key th x)); (let k := __k_lv_2; (do let __k_if_3 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (k < acc)))); if __k_if_3 then (pure k) else (pure acc))))) __k_fi_1); (let best := __k_lv_4; (do let __k_fl_5 ← (pure xs); let __k_fi_6 ← (pure ([] : List KorePattern)); __k_fl_5.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_if_9 ← (do let __k_cmp_8 ← (KayoBody.lift (__kayo_fn_held_key th x)); pure (__k_cmp_8 == best)); if __k_if_9 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_6))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
+def __kayo_fn_held_choice (th : Theory) (xs : (List KorePattern)) : Outcome (Option KorePattern) :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_held_first_class th xs)); (match __k_scrut_0 with | [v] => (pure (Option.some v)) | _ => (pure Option.none))) : KayoBody Unit Unit Empty (Option KorePattern)).run (fun _ => .timeout)
+def __kayo_fn_hit_values (hs : (List (Prio × ((Option KorePattern) × Bool)))) : (List KorePattern) :=
+  Id.run ((do let __k_fl_0 ← (pure hs); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_2 ← (pure __fold_el_1); (let __k_p1_3 := (__k_lv_2).1; let __k_p2_4 := (__k_lv_2).2; (let __k_p1_5 := (__k_p2_4).1; let __k_p2_6 := (__k_p2_4).2; (let s := __k_p1_5; (match s with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))))) __k_fi_1) : Id (List KorePattern))
+@[expose] def __kayo_fn_app_head (p : KorePattern) : String :=
+  (match p with | (KorePattern.App (KoreApp.App f _ _)) => f | _ => "")
+@[expose] def __kayo_fn_instantiate (env : Env) (p : KorePattern) : Outcome KorePattern :=
+  ((let pairs := ((env).sorts).entries; (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_subst_env env p)); (let filled := __k_lv_1; (match pairs with | [] => (pure filled) | _ => (do let __k_arg_7 ← (do let __k_fl_2 ← (pure pairs); let __k_fi_3 ← (pure ([] : List String)); __k_fl_2.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_4 ← (pure __fold_el_1); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let k := __k_p1_5; (pure (__fold_acc_0 ++ [k])))))) __k_fi_3); let __k_arg_13 ← (do let __k_fl_8 ← (pure pairs); let __k_fi_9 ← (pure ([] : List KoreSort)); __k_fl_8.foldlM (fun __fold_acc_2 __fold_el_3 => (do let __k_lv_10 ← (pure __fold_el_3); (let __k_p1_11 := (__k_lv_10).1; let __k_p2_12 := (__k_lv_10).2; (let v := __k_p2_12; (pure (__fold_acc_2 ++ [v])))))) __k_fi_9); KayoBody.lift (__kayo_fn_subst_sort_pat __k_arg_7 __k_arg_13 filled)))))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
+def __kayo_fn_told_loose (th : Theory) (app : KorePattern) (e : Eqn) : Outcome (Option Fire) :=
+  ((if ((th).assumed == ([] : List KorePattern)) then (pure Option.none) else (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_loose_premise th app e)); (match __k_scrut_0 with | (Option.some (q, env)) => (do let __k_lv_1 ← (pure e); (match __k_lv_1 with | Eqn.Eqn __k_cv_5 __k_cv_6 __k_cv_7 __k_cv_8 __k_cv_9 => (let p := __k_cv_5; (let rhs := __k_cv_8; (do let __k_lv_2 ← (KayoBody.lift (__kayo_fn_instantiate env rhs)); (let value := __k_lv_2; (do let __k_scrut_3 ← (KayoBody.lift (__kayo_fn_assumed_truth th q)); (match __k_scrut_3 with | (Option.some false) => (pure (Option.some Fire.Skip)) | (Option.some true) => (do let __k_if_4 ← (KayoBody.lift (__kayo_fn_has_vars value)); if __k_if_4 then (pure Option.none) else (pure (Option.some (Fire.Hit p (Option.some value))))) | Option.none => (pure Option.none))))))))) | Option.none => (pure Option.none)))) : KayoBody Unit Unit Empty (Option Fire)).run (fun _ => .timeout)
+def __kayo_fn_first_hit (fires : (List Fire)) : (Option Fire) :=
+  Id.run ((do let __k_fl_0 ← (pure fires); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc f => (let __k_scrut_2 := (acc, f); (match __k_scrut_2 with | (Option.none, (Fire.Hit p v)) => (pure (Option.some (Fire.Hit p v))) | (Option.none, (Fire.Many [(p, (v, false))])) => (pure (Option.some (Fire.Many [(p, (v, false))]))) | _ => (pure acc)))) __k_fi_1) : Id (Option Fire))
+@[expose] section
+inductive kayo_count_varIn where
+  | call_count_var (k : String) (p : KorePattern)
+inductive kayo_count_varOut where
+  | ret_count_var : Int → kayo_count_varOut
+abbrev __kayo_req_count_var {ε : Type} (k : String) (p : KorePattern) : KayoBody kayo_count_varIn kayo_count_varOut ε Int :=
+  KayoBody.bind (KayoBody.request (.call_count_var k p)) fun
+    | .ret_count_var v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_count_var (k : String) (p : KorePattern) : KayoBody kayo_count_varIn kayo_count_varOut Empty Int :=
+  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_if_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (__k_cmp_0 == k)); if __k_if_1 then (pure (1 : Int)) else (pure (0 : Int))) | _ => (do let __k_fl_2 ← (pure (__kayo_fn_direct_children p)); let __k_fi_3 ← (pure (0 : Int)); __k_fl_2.foldlM (fun acc x => (do let __k_b_4 ← ((__kayo_req_count_var k x)); KayoLift.kLift (KayoInt.kAdd acc __k_b_4))) __k_fi_3))
+def kayo_count_var_body : kayo_count_varIn → KayoBody kayo_count_varIn kayo_count_varOut Empty kayo_count_varOut
+  | .call_count_var k p => do let v ← __kayo_body_count_var k p; pure (.ret_count_var v)
+def kayo_count_var_step (r : kayo_count_varIn → Outcome kayo_count_varOut) (s : kayo_count_varIn) := (kayo_count_var_body s).run r
+theorem kayo_count_var_fuel_mono : FuelMono (runFuel kayo_count_var_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_count_var_body)
+def __kayo_fn_count_var_fuel (fuel : Nat) (k : String) (p : KorePattern) : Outcome Int := do
+  match ← runFuel kayo_count_var_step fuel (.call_count_var k p) with
+  | .ret_count_var v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_count_var := @__kayo_fn_count_var_fuel
+def __kayo_fn_count_var (k : String) (p : KorePattern) : Outcome Int := __kayo_fn_count_var_fuel defaultFuel k p
+end
+def __kayo_fn_binds_many (th : Theory) (env : Env) (lhs : KorePattern) (rhs : KorePattern) : Outcome Bool :=
+  ((if ((th).manifold != (KayoSet.empty : KayoSet String)) then (do let __k_fl_0 ← (pure ((env).terms).entries); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let k := __k_p1_9; (let p := __k_p2_10; (if acc then pure true else (match p with | (KorePattern.App (KoreApp.App f fs _)) => (do let __k_sc_5 ← (do let __k_e_4 ← (KayoBody.lift (__kayo_fn_head_key f fs)); pure (KayoSet.contains (th).manifold __k_e_4)); if __k_sc_5 then (do let __k_sc_7 ← (do let __k_cmp_6 ← (KayoBody.lift (__kayo_fn_count_var k rhs)); pure (decide (__k_cmp_6 > (0 : Int)))); if __k_sc_7 then pure true else (do let __k_cmp_8 ← (KayoBody.lift (__kayo_fn_count_var k lhs)); pure (decide (__k_cmp_8 > (1 : Int))))) else pure false) | _ => (pure false))))))))) __k_fi_1) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_bindersIn where
+  | call_binders (p : KorePattern) (keys : (List String))
+inductive kayo_bindersOut where
+  | ret_binders : ((List String) × KorePattern) → kayo_bindersOut
+abbrev __kayo_req_binders {ε : Type} (p : KorePattern) (keys : (List String)) : KayoBody kayo_bindersIn kayo_bindersOut ε ((List String) × KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_binders p keys)) fun
+    | .ret_binders v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_binders (p : KorePattern) (keys : (List String)) : KayoBody kayo_bindersIn kayo_bindersOut Empty ((List String) × KorePattern) :=
+  (match p with | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_1 ← (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (keys ++ [__k_e_0])); (__kayo_req_binders body __k_arg_1)) | _ => (pure (keys, p)))
+def kayo_binders_body : kayo_bindersIn → KayoBody kayo_bindersIn kayo_bindersOut Empty kayo_bindersOut
+  | .call_binders p keys => do let v ← __kayo_body_binders p keys; pure (.ret_binders v)
+def kayo_binders_step (r : kayo_bindersIn → Outcome kayo_bindersOut) (s : kayo_bindersIn) := (kayo_binders_body s).run r
+theorem kayo_binders_fuel_mono : FuelMono (runFuel kayo_binders_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_binders_body)
+def __kayo_fn_binders_fuel (fuel : Nat) (p : KorePattern) (keys : (List String)) : Outcome ((List String) × KorePattern) := do
+  match ← runFuel kayo_binders_step fuel (.call_binders p keys) with
+  | .ret_binders v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_binders := @__kayo_fn_binders_fuel
+def __kayo_fn_binders (p : KorePattern) (keys : (List String)) : Outcome ((List String) × KorePattern) := __kayo_fn_binders_fuel defaultFuel p keys
+end
+def __kayo_fn_several_against_one (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Bool :=
+  ((match a with | (KorePattern.Top s) => (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_one_value th b)); if __k_sc_0 then (do let __k_fl_1 ← (pure ["BOOL.Bool", "INT.Int", "STRING.String", "BYTES.Bytes"]); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun acc h => (if acc then pure true else (pure (__kayo_fn_sort_hooked th s h)))) __k_fi_2) else pure false) | _ => (pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_unsupported (ticket : String) : KoreEnd :=
+  (KoreEnd.Unsupported ticket)
+def __kayo_fn_decide_rest (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Truth :=
+  ((do let __k_if_0 ← (if (__kayo_fn_is_bottom a) then pure true else (pure (__kayo_fn_is_bottom b))); if __k_if_0 then (pure Truth.Fails) else (do let __k_if_2 ← (do let __k_sc_1 ← (KayoBody.lift (__kayo_fn_several_against_one th a b)); if __k_sc_1 then pure true else (KayoBody.lift (__kayo_fn_several_against_one th b a))); if __k_if_2 then (pure Truth.Fails) else (pure (Truth.Undecided (__kayo_fn_unsupported "undecided-condition"))))) : KayoBody Unit Unit Empty Truth).run (fun _ => .timeout)
+def __kayo_fn_decide_same (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Truth :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_same_value th a b)); (match __k_scrut_0 with | (Option.some true) => (pure Truth.Holds) | (Option.some false) => (pure Truth.Fails) | Option.none => (KayoBody.lift (__kayo_fn_decide_rest th a b)))) : KayoBody Unit Unit Empty Truth).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_mentions_equatedIn where
   | call_mentions_equated (th : Theory) (p : KorePattern)
@@ -208,106 +271,62 @@ def __kayo_fn_mentions_equated_fuel (fuel : Nat) (th : Theory) (p : KorePattern)
 abbrev __kayo_worker_mentions_equated := @__kayo_fn_mentions_equated_fuel
 def __kayo_fn_mentions_equated (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_mentions_equated_fuel defaultFuel th p
 end
+def __kayo_fn_stated_apart_m4eval (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Bool :=
+  ((let __k_scrut_0 := (a, b); (match __k_scrut_0 with | ((KorePattern.App (KoreApp.App f fs _)), (KorePattern.App (KoreApp.App g gs _))) => (do let __k_sc_6 ← (do let __k_sc_5 ← (do let __k_e_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (KayoBody.lift (__kayo_fn_head_key f fs)); pure (KayoConcat.kConcat __k_a_1 "|")); let __k_b_3 ← (KayoBody.lift (__kayo_fn_head_key g gs)); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoSet.contains (th).apart __k_e_4)); if __k_sc_5 then (KayoBody.lift (__kayo_fn_denotes_one th a)) else pure false); if __k_sc_6 then (KayoBody.lift (__kayo_fn_denotes_one th b)) else pure false) | _ => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+def __kayo_fn_decide_eq (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Truth :=
+  ((do let __k_if_0 ← (KayoBody.lift (__kayo_fn_stated_apart_m4eval th a b)); if __k_if_0 then (pure Truth.Fails) else (do let __k_if_2 ← (if (a != b) then (do let __k_sc_1 ← (KayoBody.lift (__kayo_fn_mentions_equated th a)); if __k_sc_1 then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th b))) else pure false); if __k_if_2 then (pure (Truth.Undecided (__kayo_fn_unsupported "equated-constructor"))) else (KayoBody.lift (__kayo_fn_decide_same th a b)))) : KayoBody Unit Unit Empty Truth).run (fun _ => .timeout)
+def __kayo_fn_lost_parts (before : (List KorePattern)) (after : (List KorePattern)) : Outcome (List KorePattern) :=
+  ((do let __k_fl_0 ← (pure before); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_if_4 ← (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_has_absent after p)); pure (!__k_nb_3)); if __k_if_4 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_1) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
+def __kayo_fn_dropped_literals (th : Theory) (raw : KorePattern) (v : KorePattern) : Outcome (List KorePattern) :=
+  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_held_literals th raw ([] : List KorePattern))); (match __k_scrut_0 with | [] => (pure ([] : List KorePattern)) | before => (do let __k_fl_1 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_held_literals th v ([] : List KorePattern))); KayoBody.lift (__kayo_fn_lost_parts before __k_arg_3)); let __k_fi_2 ← (pure ([] : List KorePattern)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_if_6 ← (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_named_literal th p)); pure (!__k_nb_5)); if __k_if_6 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_2))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_args_gapIn where
-  | call_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern))
-  | call_head_gap (th : Theory) (l : KorePattern) (s : KorePattern)
-inductive kayo_args_gapOut where
-  | ret_args_gap : Bool → kayo_args_gapOut
-  | ret_head_gap : Bool → kayo_args_gapOut
-abbrev __kayo_req_args_gap {ε : Type} (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : KayoBody kayo_args_gapIn kayo_args_gapOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_args_gap th ls xs)) fun
-    | .ret_args_gap v => pure v
+inductive kayo_stated_valuedIn where
+  | call_stated_valued (th : Theory) (p : KorePattern)
+inductive kayo_stated_valuedOut where
+  | ret_stated_valued : Bool → kayo_stated_valuedOut
+abbrev __kayo_req_stated_valued {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_stated_valuedIn kayo_stated_valuedOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_stated_valued th p)) fun
+    | .ret_stated_valued v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_head_gap {ε : Type} (th : Theory) (l : KorePattern) (s : KorePattern) : KayoBody kayo_args_gapIn kayo_args_gapOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_head_gap th l s)) fun
-    | .ret_head_gap v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : KayoBody kayo_args_gapIn kayo_args_gapOut Empty Bool :=
-  (let __k_scrut_0 := (ls, xs); (match __k_scrut_0 with | ((a :: ra), (b :: rb)) => (do let __k_sc_1 ← ((__kayo_req_head_gap th a b)); if __k_sc_1 then pure true else ((__kayo_req_args_gap th ra rb))) | _ => (pure false)))
-def __kayo_body_head_gap (th : Theory) (l : KorePattern) (s : KorePattern) : KayoBody kayo_args_gapIn kayo_args_gapOut Empty Bool :=
-  (let __k_scrut_0 := (l, s); (match __k_scrut_0 with | ((KorePattern.ElemVar _), _) => (pure false) | ((KorePattern.SetVar _), _) => (pure false) | ((KorePattern.App (KoreApp.App f fs ls)), (KorePattern.App (KoreApp.App g gs xs))) => (do let __k_if_2 ← (do let __k_sc_1 ← (if (f == g) then (pure (fs == gs)) else pure false); if __k_sc_1 then (pure ((UInt64.ofNat (ls).length) == (UInt64.ofNat (xs).length))) else pure false); if __k_if_2 then (do let __k_sc_3 ← (if (KayoSet.contains (th).equated f) then (pure (ls != xs)) else pure false); if __k_sc_3 then pure true else ((__kayo_req_args_gap th ls xs))) else (do let __k_sc_4 ← (if (KayoSet.contains (th).equated f) then pure true else (pure (KayoSet.contains (th).equated g))); if __k_sc_4 then (do let __k_nb_9 ← (do let __k_e_8 ← (do let __k_a_6 ← (do let __k_a_5 ← (KayoBody.lift (__kayo_fn_head_key f fs)); pure (KayoConcat.kConcat __k_a_5 "|")); let __k_b_7 ← (KayoBody.lift (__kayo_fn_head_key g gs)); pure (KayoConcat.kConcat __k_a_6 __k_b_7)); pure (KayoSet.contains (th).apart __k_e_8)); pure (!__k_nb_9)) else pure false)) | ((KorePattern.App (KoreApp.App f _ _)), _) => (if (KayoSet.contains (th).equated f) then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th s))) | (_, (KorePattern.App (KoreApp.App g _ _))) => (if (KayoSet.contains (th).equated g) then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th l))) | _ => (do let __k_sc_10 ← (KayoBody.lift (__kayo_fn_mentions_equated th l)); if __k_sc_10 then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th s)))))
-def kayo_args_gap_body : kayo_args_gapIn → KayoBody kayo_args_gapIn kayo_args_gapOut Empty kayo_args_gapOut
-  | .call_args_gap th ls xs => do let v ← __kayo_body_args_gap th ls xs; pure (.ret_args_gap v)
-  | .call_head_gap th l s => do let v ← __kayo_body_head_gap th l s; pure (.ret_head_gap v)
-def kayo_args_gap_step (r : kayo_args_gapIn → Outcome kayo_args_gapOut) (s : kayo_args_gapIn) := (kayo_args_gap_body s).run r
-theorem kayo_args_gap_fuel_mono : FuelMono (runFuel kayo_args_gap_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_args_gap_body)
-theorem kayo_args_gap_step_eq (__r : kayo_args_gapIn → Outcome kayo_args_gapOut) (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) :
-    kayo_args_gap_step __r (.call_args_gap th ls xs) =
-      KayoProg.run (do let v ← __kayo_body_args_gap th ls xs; pure (.ret_args_gap v)) __r := rfl
-abbrev kayo_head_gapIn := kayo_args_gapIn
-abbrev kayo_head_gapOut := kayo_args_gapOut
-abbrev kayo_head_gap_step := kayo_args_gap_step
-theorem kayo_head_gap_fuel_mono : FuelMono (runFuel kayo_head_gap_step) := kayo_args_gap_fuel_mono
-theorem kayo_head_gap_step_eq (__r : kayo_args_gapIn → Outcome kayo_args_gapOut) (th : Theory) (l : KorePattern) (s : KorePattern) :
-    kayo_head_gap_step __r (.call_head_gap th l s) =
-      KayoProg.run (do let v ← __kayo_body_head_gap th l s; pure (.ret_head_gap v)) __r := rfl
-def __kayo_fn_args_gap_fuel (fuel : Nat) (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : Outcome Bool := do
-  match ← runFuel kayo_args_gap_step fuel (.call_args_gap th ls xs) with
-  | .ret_args_gap v => pure v
+def __kayo_body_stated_valued (th : Theory) (p : KorePattern) : KayoBody kayo_stated_valuedIn kayo_stated_valuedOut Empty Bool :=
+  (match p with | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_number_named th p)); pure (__k_cmp_0 != p)); if __k_sc_1 then pure true else (do let __k_sc_5 ← (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then (do let __k_sc_4 ← (KayoBody.lift (__kayo_fn_surely_valued th x)); if __k_sc_4 then pure true else (KayoBody.lift (__kayo_fn_has_choice th x))) else pure false)) __k_fi_3); if __k_sc_5 then (do let __k_fl_6 ← (pure (th).sentences); let __k_fi_7 ← (pure false); __k_fl_6.foldlM (fun acc x => (if acc then pure true else (match x with | (KoreSentence.Axiom _ (KorePattern.Exists _ v (KorePattern.Equals _ _ w (KorePattern.App (KoreApp.App g gs qs)))) attrs) => (do let __k_sc_13 ← (do let __k_sc_9 ← (do let __k_sc_8 ← (if (g == f) then (pure (gs == fs)) else pure false); if __k_sc_8 then (pure (w == (KorePattern.ElemVar v))) else pure false); if __k_sc_9 then (do let __k_fl_10 ← (pure qs); let __k_fi_11 ← (pure true); __k_fl_10.foldlM (fun b q => (do let __k_sc_12 ← (if b then (pure (__kayo_fn_is_elem_var q)) else pure false); if __k_sc_12 then (pure (q != w)) else pure false)) __k_fi_11) else pure false); if __k_sc_13 then (do let __k_nb_14 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_14)) else pure false) | _ => (pure false)))) __k_fi_7) else pure false)) | _ => (pure false))
+def kayo_stated_valued_body : kayo_stated_valuedIn → KayoBody kayo_stated_valuedIn kayo_stated_valuedOut Empty kayo_stated_valuedOut
+  | .call_stated_valued th p => do let v ← __kayo_body_stated_valued th p; pure (.ret_stated_valued v)
+def kayo_stated_valued_step (r : kayo_stated_valuedIn → Outcome kayo_stated_valuedOut) (s : kayo_stated_valuedIn) := (kayo_stated_valued_body s).run r
+theorem kayo_stated_valued_fuel_mono : FuelMono (runFuel kayo_stated_valued_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_stated_valued_body)
+def __kayo_fn_stated_valued_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_stated_valued_step fuel (.call_stated_valued th p) with
+  | .ret_stated_valued v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_args_gap := @__kayo_fn_args_gap_fuel
-def __kayo_fn_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : Outcome Bool := __kayo_fn_args_gap_fuel defaultFuel th ls xs
-def __kayo_fn_head_gap_fuel (fuel : Nat) (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_args_gap_step fuel (.call_head_gap th l s) with
-  | .ret_head_gap v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_head_gap := @__kayo_fn_head_gap_fuel
-def __kayo_fn_head_gap (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool := __kayo_fn_head_gap_fuel defaultFuel th l s
+abbrev __kayo_worker_stated_valued := @__kayo_fn_stated_valued_fuel
+def __kayo_fn_stated_valued (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_stated_valued_fuel defaultFuel th p
 end
-def __kayo_fn_repeats (xs : (List String)) : Bool :=
-  Id.run ((do let __k_lv_7 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure (false, (KayoSet.empty : KayoSet String))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let d := __k_p1_5; (let seen := __k_p2_6; (let x := __fold_elem; (do let __k_t1_4 ← (if d then pure true else (pure (KayoSet.contains seen x))); pure (__k_t1_4, (KayoSet.insert seen x))))))))) __k_fi_1); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let dup := __k_p1_8; (pure dup)))) : Id Bool)
 @[expose] section
-inductive kayo_var_keysIn where
-  | call_var_keys (p : KorePattern) (acc : (List String))
-inductive kayo_var_keysOut where
-  | ret_var_keys : (List String) → kayo_var_keysOut
-abbrev __kayo_req_var_keys {ε : Type} (p : KorePattern) (acc : (List String)) : KayoBody kayo_var_keysIn kayo_var_keysOut ε (List String) :=
-  KayoBody.bind (KayoBody.request (.call_var_keys p acc)) fun
-    | .ret_var_keys v => pure v
+inductive kayo_strictly_insideIn where
+  | call_strictly_inside (x : KorePattern) (p : KorePattern)
+inductive kayo_strictly_insideOut where
+  | ret_strictly_inside : Bool → kayo_strictly_insideOut
+abbrev __kayo_req_strictly_inside {ε : Type} (x : KorePattern) (p : KorePattern) : KayoBody kayo_strictly_insideIn kayo_strictly_insideOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_strictly_inside x p)) fun
+    | .ret_strictly_inside v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_var_keys (p : KorePattern) (acc : (List String)) : KayoBody kayo_var_keysIn kayo_var_keysOut Empty (List String) :=
-  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])) | (KorePattern.SetVar (KoreSetVar.SetVar n s)) => (do let __k_e_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_1])) | _ => (do let __k_fl_2 ← (pure (__kayo_fn_direct_children p)); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a x => ((__kayo_req_var_keys x a))) __k_fi_3))
-def kayo_var_keys_body : kayo_var_keysIn → KayoBody kayo_var_keysIn kayo_var_keysOut Empty kayo_var_keysOut
-  | .call_var_keys p acc => do let v ← __kayo_body_var_keys p acc; pure (.ret_var_keys v)
-def kayo_var_keys_step (r : kayo_var_keysIn → Outcome kayo_var_keysOut) (s : kayo_var_keysIn) := (kayo_var_keys_body s).run r
-theorem kayo_var_keys_fuel_mono : FuelMono (runFuel kayo_var_keys_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_var_keys_body)
-def __kayo_fn_var_keys_fuel (fuel : Nat) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
-  match ← runFuel kayo_var_keys_step fuel (.call_var_keys p acc) with
-  | .ret_var_keys v => pure v
+def __kayo_body_strictly_inside (x : KorePattern) (p : KorePattern) : KayoBody kayo_strictly_insideIn kayo_strictly_insideOut Empty Bool :=
+  (match p with | (KorePattern.App (KoreApp.App _ _ ps)) => (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc q => (do let __k_sc_2 ← (if acc then pure true else (pure (q == x))); if __k_sc_2 then pure true else ((__kayo_req_strictly_inside x q)))) __k_fi_1) | _ => (pure false))
+def kayo_strictly_inside_body : kayo_strictly_insideIn → KayoBody kayo_strictly_insideIn kayo_strictly_insideOut Empty kayo_strictly_insideOut
+  | .call_strictly_inside x p => do let v ← __kayo_body_strictly_inside x p; pure (.ret_strictly_inside v)
+def kayo_strictly_inside_step (r : kayo_strictly_insideIn → Outcome kayo_strictly_insideOut) (s : kayo_strictly_insideIn) := (kayo_strictly_inside_body s).run r
+theorem kayo_strictly_inside_fuel_mono : FuelMono (runFuel kayo_strictly_inside_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_strictly_inside_body)
+def __kayo_fn_strictly_inside_fuel (fuel : Nat) (x : KorePattern) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_strictly_inside_step fuel (.call_strictly_inside x p) with
+  | .ret_strictly_inside v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_var_keys := @__kayo_fn_var_keys_fuel
-def __kayo_fn_var_keys (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_var_keys_fuel defaultFuel p acc
+abbrev __kayo_worker_strictly_inside := @__kayo_fn_strictly_inside_fuel
+def __kayo_fn_strictly_inside (x : KorePattern) (p : KorePattern) : Outcome Bool := __kayo_fn_strictly_inside_fuel defaultFuel x p
 end
-@[expose] def __kayo_fn_equated_gap (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool :=
-  ((if (th).equated_on then (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_head_gap th l s)); if __k_sc_0 then pure true else (do let __k_sc_2 ← (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_var_keys l ([] : List String))); pure (__kayo_fn_repeats __k_arg_1)); if __k_sc_2 then (KayoBody.lift (__kayo_fn_mentions_equated th s)) else pure false)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_firm_keysIn where
-  | call_firm_keys (th : Theory) (p : KorePattern) (acc : (List String))
-inductive kayo_firm_keysOut where
-  | ret_firm_keys : (List String) → kayo_firm_keysOut
-abbrev __kayo_req_firm_keys {ε : Type} (th : Theory) (p : KorePattern) (acc : (List String)) : KayoBody kayo_firm_keysIn kayo_firm_keysOut ε (List String) :=
-  KayoBody.bind (KayoBody.request (.call_firm_keys th p acc)) fun
-    | .ret_firm_keys v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_firm_keys (th : Theory) (p : KorePattern) (acc : (List String)) : KayoBody kayo_firm_keysIn kayo_firm_keysOut Empty (List String) :=
-  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_one_way_head th f fs)); if __k_if_1 then (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a x => ((__kayo_req_firm_keys th x a))) __k_fi_3) else (pure acc)) | (KorePattern.And _ xs) => (do let __k_fl_4 ← (pure xs); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun a x => ((__kayo_req_firm_keys th x a))) __k_fi_5) | _ => (pure acc))
-def kayo_firm_keys_body : kayo_firm_keysIn → KayoBody kayo_firm_keysIn kayo_firm_keysOut Empty kayo_firm_keysOut
-  | .call_firm_keys th p acc => do let v ← __kayo_body_firm_keys th p acc; pure (.ret_firm_keys v)
-def kayo_firm_keys_step (r : kayo_firm_keysIn → Outcome kayo_firm_keysOut) (s : kayo_firm_keysIn) := (kayo_firm_keys_body s).run r
-theorem kayo_firm_keys_fuel_mono : FuelMono (runFuel kayo_firm_keys_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_firm_keys_body)
-def __kayo_fn_firm_keys_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
-  match ← runFuel kayo_firm_keys_step fuel (.call_firm_keys th p acc) with
-  | .ret_firm_keys v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_firm_keys := @__kayo_fn_firm_keys_fuel
-def __kayo_fn_firm_keys (th : Theory) (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_firm_keys_fuel defaultFuel th p acc
-end
-def __kayo_fn_firmed (th : Theory) (parts : (List KorePattern)) (env : Env) : Outcome Env :=
-  ((if ((env).loose == ([] : List String)) then (pure env) else (do let __k_lv_2 ← (do let __k_fl_0 ← (pure parts); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun a x => (KayoBody.lift (__kayo_fn_firm_keys th x a))) __k_fi_1); (let firm := __k_lv_2; (do let __k_sf_10 ← (do let __k_fl_3 ← (pure (env).loose); let __k_fi_4 ← (pure ([] : List String)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (do let __k_if_9 ← (do let __k_nb_8 ← (do let __k_fl_6 ← (pure firm); let __k_fi_7 ← (pure false); __k_fl_6.foldlM (fun acc x => (if acc then pure true else (pure (x == k)))) __k_fi_7); pure (!__k_nb_8)); if __k_if_9 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_4); pure ({ env with loose := __k_sf_10 } : Env))))) : KayoBody Unit Unit Empty Env).run (fun _ => .timeout)
+def __kayo_fn_held_within (ps : (List KorePattern)) (x : KorePattern) : Outcome Bool :=
+  ((do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc p => (do let __k_sc_2 ← (if acc then pure true else (pure (p == x))); if __k_sc_2 then pure true else (KayoBody.lift (__kayo_fn_strictly_inside x p)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_held_callsIn where
   | call_held_calls (th : Theory) (p : KorePattern) (acc : (List KorePattern))
@@ -331,78 +350,38 @@ def __kayo_fn_held_calls_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (acc 
 abbrev __kayo_worker_held_calls := @__kayo_fn_held_calls_fuel
 def __kayo_fn_held_calls (th : Theory) (p : KorePattern) (acc : (List KorePattern)) : Outcome (List KorePattern) := __kayo_fn_held_calls_fuel defaultFuel th p acc
 end
+def __kayo_fn_negate (t : Truth) : Truth :=
+  (match t with | (Truth.Holds ) => (Truth.Fails ) | (Truth.Fails ) => (Truth.Holds ) | _ => t)
+def __kayo_fn_point_of (me : KorePattern) (x : KorePattern) (y : KorePattern) (x_stands : Bool) (y_stands : Bool) (c : KorePattern) : (Option (KorePattern × KorePattern)) :=
+  Id.run ((do let __k_if_0 ← (if (x == me) then (pure y_stands) else pure false); if __k_if_0 then (pure (Option.some (y, c))) else (do let __k_if_1 ← (if (y == me) then (pure x_stands) else pure false); if __k_if_1 then (pure (Option.some (x, c))) else (pure Option.none))) : Id (Option (KorePattern × KorePattern)))
+def __kayo_fn_point_stands (th : Theory) (k : String) (t : KorePattern) : Outcome Bool :=
+  ((do let __k_sc_1 ← (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_free_in k t)); pure (!__k_nb_0)); if __k_sc_1 then (match t with | (KorePattern.ElemVar _) => (pure true) | _ => (KayoBody.lift (__kayo_fn_one_value th t))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+def __kayo_fn_one_point (th : Theory) (v : KoreElemVar) (cs : (List KorePattern)) : Outcome (Option (List KorePattern)) :=
+  ((match v with | (KoreElemVar.ElemVar n s) => (let me := (KorePattern.ElemVar v); (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); (let k := __k_lv_1; (do let __k_lv_8 ← (do let __k_fl_2 ← (pure cs); let __k_fi_3 ← (pure Option.none); __k_fl_2.foldlM (fun acc c => (match acc with | (Option.some _) => (pure acc) | Option.none => (match c with | (KorePattern.In _ _ x y) => (do let __k_arg_4 ← (KayoBody.lift (__kayo_fn_point_stands th k x)); let __k_arg_5 ← (KayoBody.lift (__kayo_fn_point_stands th k y)); pure (__kayo_fn_point_of me x y __k_arg_4 __k_arg_5 c)) | (KorePattern.Equals _ _ x y) => (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_point_stands th k x)); let __k_arg_7 ← (KayoBody.lift (__kayo_fn_point_stands th k y)); pure (__kayo_fn_point_of me x y __k_arg_6 __k_arg_7 c)) | _ => (pure Option.none)))) __k_fi_3); (let point := __k_lv_8; (match point with | Option.none => (do let __k_if_11 ← (do let __k_fl_9 ← (pure cs); let __k_fi_10 ← (pure false); __k_fl_9.foldlM (fun acc c => (if acc then pure true else (KayoBody.lift (__kayo_fn_free_in k c)))) __k_fi_10); if __k_if_11 then (pure Option.none) else (pure (Option.some cs))) | (Option.some (t, c)) => (do let __k_arg_19 ← (do let __k_fl_12 ← (do let __k_fl_14 ← (pure cs); let __k_fi_15 ← (pure ([] : List KorePattern)); __k_fl_14.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (if (x != c) then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_15); let __k_fi_13 ← (pure ([] : List KorePattern)); __k_fl_12.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_18 ← (KayoBody.lift (__kayo_fn_replace_vars (KayoMap.insert (KayoMap.empty : KayoMap String KorePattern) k t) x)); pure (__fold_acc_2 ++ [__k_e_18])))) __k_fi_13); pure (Option.some __k_arg_19))))))))) : KayoBody Unit Unit Empty (Option (List KorePattern))).run (fun _ => .timeout)
+def __kayo_fn_premise_leaf (p : KorePattern) (wanted : Bool) : KayoRes KorePattern :=
+  (if wanted then (pure p) else (do let __k_ca_1 ← (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_annotated p)); (match __k_scrut_0 with | (Option.some s) => (pure s) | Option.none => (pure (KoreSort.Var "R")))); pure (KorePattern.Not __k_ca_1 p)))
 @[expose] section
-inductive kayo_held_veiledIn where
-  | call_held_veiled (th : Theory) (p : KorePattern)
-inductive kayo_held_veiledOut where
-  | ret_held_veiled : KorePattern → kayo_held_veiledOut
-abbrev __kayo_req_held_veiled {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_held_veiledIn kayo_held_veiledOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_held_veiled th p)) fun
-    | .ret_held_veiled v => pure v
+inductive kayo_premise_nnfIn where
+  | call_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool)
+inductive kayo_premise_nnfOut where
+  | ret_premise_nnf : KorePattern → kayo_premise_nnfOut
+abbrev __kayo_req_premise_nnf {ε : Type} (th : Theory) (p : KorePattern) (wanted : Bool) : KayoBody kayo_premise_nnfIn kayo_premise_nnfOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_premise_nnf th p wanted)) fun
+    | .ret_premise_nnf v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_held_veiled (th : Theory) (p : KorePattern) : KayoBody kayo_held_veiledIn kayo_held_veiledOut Empty KorePattern :=
-  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (do let __k_scrut_1 ← (do let __k_t2_0 ← (KayoBody.lift (__kayo_fn_result_in (th).syms p)); pure ((__kayo_fn_hook_of th f), __k_t2_0)); (match __k_scrut_1 with | ((Option.some key), (Option.some s)) => (do let __k_if_2 ← (if (!(__kayo_fn_is_coll_ctor key)) then (KayoBody.lift (__kayo_fn_held th p)) else pure false); if __k_if_2 then (do let __k_ca_5 ← (do let __k_ca_4 ← (do let __k_b_3 ← (KayoBody.lift (__kayo_fn_print_pat p)); pure (KayoConcat.kConcat "!held " __k_b_3)); pure (KoreElemVar.ElemVar __k_ca_4 s)); pure (KorePattern.ElemVar __k_ca_5)) else (do let __k_ca_11 ← (do let __k_ca_10 ← (do let __k_fl_6 ← (pure ps); let __k_fi_7 ← (pure ([] : List KorePattern)); __k_fl_6.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_9 ← ((__kayo_req_held_veiled th x)); pure (__fold_acc_0 ++ [__k_e_9])))) __k_fi_7); pure (KoreApp.App f ss __k_ca_10)); pure (KorePattern.App __k_ca_11))) | _ => (do let __k_ca_17 ← (do let __k_ca_16 ← (do let __k_fl_12 ← (pure ps); let __k_fi_13 ← (pure ([] : List KorePattern)); __k_fl_12.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_15 ← ((__kayo_req_held_veiled th x)); pure (__fold_acc_2 ++ [__k_e_15])))) __k_fi_13); pure (KoreApp.App f ss __k_ca_16)); pure (KorePattern.App __k_ca_17)))) | _ => (pure p))
-def kayo_held_veiled_body : kayo_held_veiledIn → KayoBody kayo_held_veiledIn kayo_held_veiledOut Empty kayo_held_veiledOut
-  | .call_held_veiled th p => do let v ← __kayo_body_held_veiled th p; pure (.ret_held_veiled v)
-def kayo_held_veiled_step (r : kayo_held_veiledIn → Outcome kayo_held_veiledOut) (s : kayo_held_veiledIn) := (kayo_held_veiled_body s).run r
-theorem kayo_held_veiled_fuel_mono : FuelMono (runFuel kayo_held_veiled_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_held_veiled_body)
-def __kayo_fn_held_veiled_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome KorePattern := do
-  match ← runFuel kayo_held_veiled_step fuel (.call_held_veiled th p) with
-  | .ret_held_veiled v => pure v
+def __kayo_body_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool) : KayoBody kayo_premise_nnfIn kayo_premise_nnfOut Empty KorePattern :=
+  (match p with | (KorePattern.Not _ x) => (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_0 then ((__kayo_req_premise_nnf th x (!wanted))) else (KayoLift.kLift (__kayo_fn_premise_leaf p wanted))) | (KorePattern.And s xs) => (do let __k_lv_5 ← (do let __k_fl_1 ← (pure xs); let __k_fi_2 ← (pure ([] : List KorePattern)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_4 ← ((__kayo_req_premise_nnf th x wanted)); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_2); (let ys := __k_lv_5; (if wanted then (pure (KorePattern.And s ys)) else (pure (KorePattern.Or s ys))))) | (KorePattern.Or s xs) => (do let __k_lv_10 ← (do let __k_fl_6 ← (pure xs); let __k_fi_7 ← (pure ([] : List KorePattern)); __k_fl_6.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_9 ← ((__kayo_req_premise_nnf th x wanted)); pure (__fold_acc_2 ++ [__k_e_9])))) __k_fi_7); (let ys := __k_lv_10; (if wanted then (pure (KorePattern.Or s ys)) else (pure (KorePattern.And s ys))))) | (KorePattern.Implies s x y) => ((__kayo_req_premise_nnf th (KorePattern.Or s [(KorePattern.Not s x), y]) wanted)) | (KorePattern.Forall s v x) => ((__kayo_req_premise_nnf th (KorePattern.Exists s v (KorePattern.Not s x)) (!wanted))) | (KorePattern.Exists s v x) => (do let __k_scrut_16 ← (do let __k_arg_15 ← (do let __k_fl_11 ← (do let __k_arg_13 ← ((__kayo_req_premise_nnf th x true)); KayoBody.lift (__kayo_fn_flatten_and __k_arg_13)); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun acc y => (do let __k_b_14 ← (KayoBody.lift (__kayo_fn_flatten_and y)); pure (acc ++ __k_b_14))) __k_fi_12); KayoBody.lift (__kayo_fn_one_point th v __k_arg_15)); (match __k_scrut_16 with | (Option.some ys) => ((__kayo_req_premise_nnf th (KorePattern.And s ys) wanted)) | Option.none => (KayoLift.kLift (__kayo_fn_premise_leaf (KorePattern.Exists s v x) wanted)))) | (KorePattern.Equals a r x (KorePattern.Bottom _)) => ((__kayo_req_premise_nnf th (KorePattern.Ceil a r x) (!wanted))) | (KorePattern.Equals a r (KorePattern.Bottom _) x) => ((__kayo_req_premise_nnf th (KorePattern.Ceil a r x) (!wanted))) | (KorePattern.Ceil _ r (KorePattern.ElemVar _)) => (if wanted then (pure (KorePattern.Top r)) else (pure (KorePattern.Bottom r))) | (KorePattern.Ceil a r (KorePattern.And s xs)) => (do let __k_lv_17 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); (let parts := __k_lv_17; (do let __k_lv_22 ← (do let __k_fl_18 ← (pure parts); let __k_fi_19 ← (pure ([] : List KorePattern)); __k_fl_18.foldlM (fun __fold_acc_4 __fold_el_5 => (let x := __fold_el_5; (do let __k_if_21 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_21 then (pure (__fold_acc_4 ++ [__fold_el_5])) else (pure __fold_acc_4)))) __k_fi_19); (let told := __k_lv_22; (do let __k_scrut_28 ← (do let __k_fl_23 ← (pure parts); let __k_fi_24 ← (pure ([] : List KorePattern)); __k_fl_23.foldlM (fun __fold_acc_6 __fold_el_7 => (let x := __fold_el_7; (do let __k_if_27 ← (do let __k_nb_26 ← (KayoBody.lift (__kayo_fn_is_predicate x)); pure (!__k_nb_26)); if __k_if_27 then (pure (__fold_acc_6 ++ [__fold_el_7])) else (pure __fold_acc_6)))) __k_fi_24); (match __k_scrut_28 with | [] => ((__kayo_req_premise_nnf th (KorePattern.And r told) wanted)) | [x] => (if (told == ([] : List KorePattern)) then (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)) else ((__kayo_req_premise_nnf th (KorePattern.And r (told ++ [(KorePattern.Ceil a r x)])) wanted))) | _ => (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)))))))) | (KorePattern.Top s) => (if wanted then (pure p) else (pure (KorePattern.Bottom s))) | (KorePattern.Bottom s) => (if wanted then (pure p) else (pure (KorePattern.Top s))) | _ => (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)))
+def kayo_premise_nnf_body : kayo_premise_nnfIn → KayoBody kayo_premise_nnfIn kayo_premise_nnfOut Empty kayo_premise_nnfOut
+  | .call_premise_nnf th p wanted => do let v ← __kayo_body_premise_nnf th p wanted; pure (.ret_premise_nnf v)
+def kayo_premise_nnf_step (r : kayo_premise_nnfIn → Outcome kayo_premise_nnfOut) (s : kayo_premise_nnfIn) := (kayo_premise_nnf_body s).run r
+theorem kayo_premise_nnf_fuel_mono : FuelMono (runFuel kayo_premise_nnf_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_premise_nnf_body)
+def __kayo_fn_premise_nnf_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (wanted : Bool) : Outcome KorePattern := do
+  match ← runFuel kayo_premise_nnf_step fuel (.call_premise_nnf th p wanted) with
+  | .ret_premise_nnf v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_held_veiled := @__kayo_fn_held_veiled_fuel
-def __kayo_fn_held_veiled (th : Theory) (p : KorePattern) : Outcome KorePattern := __kayo_fn_held_veiled_fuel defaultFuel th p
-end
-def __kayo_fn_held_unread (th : Theory) (lhs : KorePattern) (state : KorePattern) : Outcome Bool :=
-  ((do let __k_sc_2 ← (do let __k_sc_0 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (KayoBody.lift (__kayo_fn_held th state)) else pure false); if __k_sc_0 then (do let __k_cmp_1 ← (KayoBody.lift (__kayo_fn_held_calls th state ([] : List KorePattern))); pure (__k_cmp_1 != ([] : List KorePattern))) else pure false); if __k_sc_2 then (do let __k_scrut_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_held_veiled th state)); KayoBody.lift (__kayo_fn_match_in th (__kayo_fn_empty_env ) lhs __k_arg_3)); (match __k_scrut_4 with | (Matches.Envs es) => (do let __k_fl_5 ← (pure es); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc e => (do let __k_sc_7 ← (if acc then pure true else (pure (e).doubt)); if __k_sc_7 then pure true else (pure ((e).loose != ([] : List String))))) __k_fi_6) | _ => (pure true))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-def __kayo_fn_reads_loose (env : Env) (p : KorePattern) : Outcome Bool :=
-  ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_var_keys p ([] : List String))); (let kept := __k_lv_0; (do let __k_fl_1 ← (pure (env).loose); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun acc k => (if acc then pure true else (do let __k_fl_3 ← (pure kept); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun b x => (if b then pure true else (pure (x == k)))) __k_fi_4))) __k_fi_2))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_bound_keysIn where
-  | call_bound_keys (p : KorePattern) (acc : (List String))
-inductive kayo_bound_keysOut where
-  | ret_bound_keys : (List String) → kayo_bound_keysOut
-abbrev __kayo_req_bound_keys {ε : Type} (p : KorePattern) (acc : (List String)) : KayoBody kayo_bound_keysIn kayo_bound_keysOut ε (List String) :=
-  KayoBody.bind (KayoBody.request (.call_bound_keys p acc)) fun
-    | .ret_bound_keys v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_bound_keys (p : KorePattern) (acc : (List String)) : KayoBody kayo_bound_keysIn kayo_bound_keysOut Empty (List String) :=
-  (match p with | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_1 ← (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])); (__kayo_req_bound_keys body __k_arg_1)) | (KorePattern.Forall _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_3 ← (do let __k_e_2 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_2])); (__kayo_req_bound_keys body __k_arg_3)) | _ => (do let __k_fl_4 ← (pure (__kayo_fn_direct_children p)); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun a x => ((__kayo_req_bound_keys x a))) __k_fi_5))
-def kayo_bound_keys_body : kayo_bound_keysIn → KayoBody kayo_bound_keysIn kayo_bound_keysOut Empty kayo_bound_keysOut
-  | .call_bound_keys p acc => do let v ← __kayo_body_bound_keys p acc; pure (.ret_bound_keys v)
-def kayo_bound_keys_step (r : kayo_bound_keysIn → Outcome kayo_bound_keysOut) (s : kayo_bound_keysIn) := (kayo_bound_keys_body s).run r
-theorem kayo_bound_keys_fuel_mono : FuelMono (runFuel kayo_bound_keys_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_bound_keys_body)
-def __kayo_fn_bound_keys_fuel (fuel : Nat) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
-  match ← runFuel kayo_bound_keys_step fuel (.call_bound_keys p acc) with
-  | .ret_bound_keys v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_bound_keys := @__kayo_fn_bound_keys_fuel
-def __kayo_fn_bound_keys (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_bound_keys_fuel defaultFuel p acc
-end
-@[expose] section
-inductive kayo_hoistedIn where
-  | call_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern))
-inductive kayo_hoistedOut where
-  | ret_hoisted : ((List KorePattern) × (List String)) → kayo_hoistedOut
-abbrev __kayo_req_hoisted {ε : Type} (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : KayoBody kayo_hoistedIn kayo_hoistedOut ε ((List KorePattern) × (List String)) :=
-  KayoBody.bind (KayoBody.request (.call_hoisted cs keys done)) fun
-    | .ret_hoisted v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : KayoBody kayo_hoistedIn kayo_hoistedOut Empty ((List KorePattern) × (List String)) :=
-  (match cs with | [] => (pure (done, keys)) | ((KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) :: rest) => (do let __k_if_3 ← (do let __k_fl_0 ← (pure keys); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_2)))) __k_fi_1); if __k_if_3 then (pure ((done ++ cs), keys)) else (do let __k_arg_5 ← (do let __k_a_4 ← (KayoBody.lift (__kayo_fn_flatten_and body)); pure (__k_a_4 ++ rest)); let __k_arg_7 ← (do let __k_e_6 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (keys ++ [__k_e_6])); (__kayo_req_hoisted __k_arg_5 __k_arg_7 done))) | ((KorePattern.And s xs) :: rest) => (do let __k_arg_9 ← (do let __k_a_8 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); pure (__k_a_8 ++ rest)); (__kayo_req_hoisted __k_arg_9 keys done)) | (c :: rest) => ((__kayo_req_hoisted rest keys (done ++ [c]))))
-def kayo_hoisted_body : kayo_hoistedIn → KayoBody kayo_hoistedIn kayo_hoistedOut Empty kayo_hoistedOut
-  | .call_hoisted cs keys done => do let v ← __kayo_body_hoisted cs keys done; pure (.ret_hoisted v)
-def kayo_hoisted_step (r : kayo_hoistedIn → Outcome kayo_hoistedOut) (s : kayo_hoistedIn) := (kayo_hoisted_body s).run r
-theorem kayo_hoisted_fuel_mono : FuelMono (runFuel kayo_hoisted_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_hoisted_body)
-def __kayo_fn_hoisted_fuel (fuel : Nat) (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : Outcome ((List KorePattern) × (List String)) := do
-  match ← runFuel kayo_hoisted_step fuel (.call_hoisted cs keys done) with
-  | .ret_hoisted v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_hoisted := @__kayo_fn_hoisted_fuel
-def __kayo_fn_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : Outcome ((List KorePattern) × (List String)) := __kayo_fn_hoisted_fuel defaultFuel cs keys done
+abbrev __kayo_worker_premise_nnf := @__kayo_fn_premise_nnf_fuel
+def __kayo_fn_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool) : Outcome KorePattern := __kayo_fn_premise_nnf_fuel defaultFuel th p wanted
 end
 @[expose] section
 inductive kayo_strayIn where
@@ -506,126 +485,227 @@ def __kayo_fn_ground_ctor_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Ou
 abbrev __kayo_worker_ground_ctor := @__kayo_fn_ground_ctor_fuel
 def __kayo_fn_ground_ctor (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_ground_ctor_fuel defaultFuel th p
 end
+def __kayo_fn_several_or_none (th : Theory) (pat : KorePattern) (v : KorePattern) : Outcome Bool :=
+  ((let __k_scrut_0 := (pat, v); (match __k_scrut_0 with | ((KorePattern.ElemVar _), (KorePattern.App (KoreApp.App f _ _))) => (do let __k_sc_1 ← (if (KayoSet.contains (th).uncounted_terms f) then (pure (!(KayoSet.contains (th).plain_terms f))) else pure false); if __k_sc_1 then (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_denotes_one th v)); pure (!__k_nb_2)) else pure false) | _ => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] section
-inductive kayo_bindersIn where
-  | call_binders (p : KorePattern) (keys : (List String))
-inductive kayo_bindersOut where
-  | ret_binders : ((List String) × KorePattern) → kayo_bindersOut
-abbrev __kayo_req_binders {ε : Type} (p : KorePattern) (keys : (List String)) : KayoBody kayo_bindersIn kayo_bindersOut ε ((List String) × KorePattern) :=
-  KayoBody.bind (KayoBody.request (.call_binders p keys)) fun
-    | .ret_binders v => pure v
+inductive kayo_apart_nameIn where
+  | call_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort)
+inductive kayo_apart_nameOut where
+  | ret_apart_name : String → kayo_apart_nameOut
+abbrev __kayo_req_apart_name {ε : Type} (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : KayoBody kayo_apart_nameIn kayo_apart_nameOut ε String :=
+  KayoBody.bind (KayoBody.request (.call_apart_name env keys n s)) fun
+    | .ret_apart_name v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_binders (p : KorePattern) (keys : (List String)) : KayoBody kayo_bindersIn kayo_bindersOut Empty ((List String) × KorePattern) :=
-  (match p with | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_1 ← (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (keys ++ [__k_e_0])); (__kayo_req_binders body __k_arg_1)) | _ => (pure (keys, p)))
-def kayo_binders_body : kayo_bindersIn → KayoBody kayo_bindersIn kayo_bindersOut Empty kayo_bindersOut
-  | .call_binders p keys => do let v ← __kayo_body_binders p keys; pure (.ret_binders v)
-def kayo_binders_step (r : kayo_bindersIn → Outcome kayo_bindersOut) (s : kayo_bindersIn) := (kayo_binders_body s).run r
-theorem kayo_binders_fuel_mono : FuelMono (runFuel kayo_binders_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_binders_body)
-def __kayo_fn_binders_fuel (fuel : Nat) (p : KorePattern) (keys : (List String)) : Outcome ((List String) × KorePattern) := do
-  match ← runFuel kayo_binders_step fuel (.call_binders p keys) with
-  | .ret_binders v => pure v
+def __kayo_body_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : KayoBody kayo_apart_nameIn kayo_apart_nameOut Empty String :=
+  (do let __k_if_5 ← (do let __k_sc_1 ← (do let __k_k_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.contains (env).terms __k_k_0)); if __k_sc_1 then pure true else (do let __k_fl_2 ← (pure keys); let __k_fi_3 ← (pure false); __k_fl_2.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_4)))) __k_fi_3)); if __k_if_5 then ((__kayo_req_apart_name env keys (KayoConcat.kConcat n "'") s)) else (pure n))
+def kayo_apart_name_body : kayo_apart_nameIn → KayoBody kayo_apart_nameIn kayo_apart_nameOut Empty kayo_apart_nameOut
+  | .call_apart_name env keys n s => do let v ← __kayo_body_apart_name env keys n s; pure (.ret_apart_name v)
+def kayo_apart_name_step (r : kayo_apart_nameIn → Outcome kayo_apart_nameOut) (s : kayo_apart_nameIn) := (kayo_apart_name_body s).run r
+theorem kayo_apart_name_fuel_mono : FuelMono (runFuel kayo_apart_name_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_apart_name_body)
+def __kayo_fn_apart_name_fuel (fuel : Nat) (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : Outcome String := do
+  match ← runFuel kayo_apart_name_step fuel (.call_apart_name env keys n s) with
+  | .ret_apart_name v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_binders := @__kayo_fn_binders_fuel
-def __kayo_fn_binders (p : KorePattern) (keys : (List String)) : Outcome ((List String) × KorePattern) := __kayo_fn_binders_fuel defaultFuel p keys
-end
-@[expose] def __kayo_fn_unsupported (ticket : String) : KoreEnd :=
-  (KoreEnd.Unsupported ticket)
-def __kayo_fn_decide_rest (a : KorePattern) (b : KorePattern) : Truth :=
-  Id.run ((do let __k_if_0 ← (if (__kayo_fn_is_bottom a) then pure true else (pure (__kayo_fn_is_bottom b))); if __k_if_0 then (pure Truth.Fails) else (pure (Truth.Undecided (__kayo_fn_unsupported "undecided-condition")))) : Id Truth)
-def __kayo_fn_decide_same (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Truth :=
-  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_same_value th a b)); (match __k_scrut_0 with | (Option.some true) => (pure Truth.Holds) | (Option.some false) => (pure Truth.Fails) | Option.none => (pure (__kayo_fn_decide_rest a b)))) : KayoBody Unit Unit Empty Truth).run (fun _ => .timeout)
-def __kayo_fn_decide_eq (th : Theory) (a : KorePattern) (b : KorePattern) : Outcome Truth :=
-  ((do let __k_if_1 ← (if (a != b) then (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_mentions_equated th a)); if __k_sc_0 then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th b))) else pure false); if __k_if_1 then (pure (Truth.Undecided (__kayo_fn_unsupported "equated-constructor"))) else (KayoBody.lift (__kayo_fn_decide_same th a b))) : KayoBody Unit Unit Empty Truth).run (fun _ => .timeout)
-def __kayo_fn_dropped_literals (th : Theory) (raw : KorePattern) (v : KorePattern) : Outcome (List KorePattern) :=
-  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_held_literals th raw ([] : List KorePattern))); (match __k_scrut_0 with | [] => (pure ([] : List KorePattern)) | before => (do let __k_fl_1 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_held_literals th v ([] : List KorePattern))); KayoBody.lift (__kayo_fn_lost_parts before __k_arg_3)); let __k_fi_2 ← (pure ([] : List KorePattern)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_if_6 ← (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_named_literal th p)); pure (!__k_nb_5)); if __k_if_6 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_2))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
-@[expose] def __kayo_fn_app_head (p : KorePattern) : String :=
-  (match p with | (KorePattern.App (KoreApp.App f _ _)) => f | _ => "")
-@[expose] section
-inductive kayo_stated_valuedIn where
-  | call_stated_valued (th : Theory) (p : KorePattern)
-inductive kayo_stated_valuedOut where
-  | ret_stated_valued : Bool → kayo_stated_valuedOut
-abbrev __kayo_req_stated_valued {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_stated_valuedIn kayo_stated_valuedOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_stated_valued th p)) fun
-    | .ret_stated_valued v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_stated_valued (th : Theory) (p : KorePattern) : KayoBody kayo_stated_valuedIn kayo_stated_valuedOut Empty Bool :=
-  (match p with | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_number_named th p)); pure (__k_cmp_0 != p)); if __k_sc_1 then pure true else (do let __k_sc_5 ← (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then (do let __k_sc_4 ← (KayoBody.lift (__kayo_fn_surely_valued th x)); if __k_sc_4 then pure true else (KayoBody.lift (__kayo_fn_has_choice th x))) else pure false)) __k_fi_3); if __k_sc_5 then (do let __k_fl_6 ← (pure (th).sentences); let __k_fi_7 ← (pure false); __k_fl_6.foldlM (fun acc x => (if acc then pure true else (match x with | (KoreSentence.Axiom _ (KorePattern.Exists _ v (KorePattern.Equals _ _ w (KorePattern.App (KoreApp.App g gs qs)))) attrs) => (do let __k_sc_13 ← (do let __k_sc_9 ← (do let __k_sc_8 ← (if (g == f) then (pure (gs == fs)) else pure false); if __k_sc_8 then (pure (w == (KorePattern.ElemVar v))) else pure false); if __k_sc_9 then (do let __k_fl_10 ← (pure qs); let __k_fi_11 ← (pure true); __k_fl_10.foldlM (fun b q => (do let __k_sc_12 ← (if b then (pure (__kayo_fn_is_elem_var q)) else pure false); if __k_sc_12 then (pure (q != w)) else pure false)) __k_fi_11) else pure false); if __k_sc_13 then (do let __k_nb_14 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_14)) else pure false) | _ => (pure false)))) __k_fi_7) else pure false)) | _ => (pure false))
-def kayo_stated_valued_body : kayo_stated_valuedIn → KayoBody kayo_stated_valuedIn kayo_stated_valuedOut Empty kayo_stated_valuedOut
-  | .call_stated_valued th p => do let v ← __kayo_body_stated_valued th p; pure (.ret_stated_valued v)
-def kayo_stated_valued_step (r : kayo_stated_valuedIn → Outcome kayo_stated_valuedOut) (s : kayo_stated_valuedIn) := (kayo_stated_valued_body s).run r
-theorem kayo_stated_valued_fuel_mono : FuelMono (runFuel kayo_stated_valued_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_stated_valued_body)
-def __kayo_fn_stated_valued_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_stated_valued_step fuel (.call_stated_valued th p) with
-  | .ret_stated_valued v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_stated_valued := @__kayo_fn_stated_valued_fuel
-def __kayo_fn_stated_valued (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_stated_valued_fuel defaultFuel th p
+abbrev __kayo_worker_apart_name := @__kayo_fn_apart_name_fuel
+def __kayo_fn_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : Outcome String := __kayo_fn_apart_name_fuel defaultFuel env keys n s
 end
 @[expose] section
-inductive kayo_held_builtIn where
-  | call_held_built (th : Theory) (p : KorePattern)
-inductive kayo_held_builtOut where
-  | ret_held_built : Bool → kayo_held_builtOut
-abbrev __kayo_req_held_built {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_held_builtIn kayo_held_builtOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_held_built th p)) fun
-    | .ret_held_built v => pure v
+inductive kayo_premise_flatIn where
+  | call_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern))
+inductive kayo_premise_flatOut where
+  | ret_premise_flat : ((List String) × (List KorePattern)) → kayo_premise_flatOut
+abbrev __kayo_req_premise_flat {ε : Type} (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : KayoBody kayo_premise_flatIn kayo_premise_flatOut ε ((List String) × (List KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_premise_flat env keys cs done)) fun
+    | .ret_premise_flat v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_held_built (th : Theory) (p : KorePattern) : KayoBody kayo_held_builtIn kayo_held_builtOut Empty Bool :=
-  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_sc_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_linked_cast th f fs)); if __k_sc_0 then pure true else (pure (KayoSet.contains (th).ctors f))); if __k_sc_1 then (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then ((__kayo_req_held_built th x)) else pure false)) __k_fi_3) else pure false) | _ => (pure false))
-def kayo_held_built_body : kayo_held_builtIn → KayoBody kayo_held_builtIn kayo_held_builtOut Empty kayo_held_builtOut
-  | .call_held_built th p => do let v ← __kayo_body_held_built th p; pure (.ret_held_built v)
-def kayo_held_built_step (r : kayo_held_builtIn → Outcome kayo_held_builtOut) (s : kayo_held_builtIn) := (kayo_held_built_body s).run r
-theorem kayo_held_built_fuel_mono : FuelMono (runFuel kayo_held_built_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_held_built_body)
-def __kayo_fn_held_built_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_held_built_step fuel (.call_held_built th p) with
-  | .ret_held_built v => pure v
+def __kayo_body_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : KayoBody kayo_premise_flatIn kayo_premise_flatOut Empty ((List String) × (List KorePattern)) :=
+  (match cs with | [] => (pure (keys, done)) | ((KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) :: rest) => (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_apart_name env keys n s)); (let m := __k_lv_0; (do let __k_lv_3 ← (if (m == n) then (pure body) else (do let __k_arg_2 ← (do let __k_k_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.insert (KayoMap.empty : KayoMap String KorePattern) __k_k_1 (KorePattern.ElemVar (KoreElemVar.ElemVar m s)))); KayoBody.lift (__kayo_fn_replace_vars __k_arg_2 body))); (let inner := __k_lv_3; (do let __k_arg_5 ← (do let __k_e_4 ← (KayoBody.lift (__kayo_fn_var_key m s)); pure (keys ++ [__k_e_4])); let __k_arg_7 ← (do let __k_a_6 ← (KayoBody.lift (__kayo_fn_flatten_and inner)); pure (__k_a_6 ++ rest)); (__kayo_req_premise_flat env __k_arg_5 __k_arg_7 done)))))) | ((KorePattern.And s xs) :: rest) => (do let __k_arg_9 ← (do let __k_a_8 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); pure (__k_a_8 ++ rest)); (__kayo_req_premise_flat env keys __k_arg_9 done)) | ((KorePattern.Top _) :: rest) => ((__kayo_req_premise_flat env keys rest done)) | (c :: rest) => ((__kayo_req_premise_flat env keys rest (done ++ [c]))))
+def kayo_premise_flat_body : kayo_premise_flatIn → KayoBody kayo_premise_flatIn kayo_premise_flatOut Empty kayo_premise_flatOut
+  | .call_premise_flat env keys cs done => do let v ← __kayo_body_premise_flat env keys cs done; pure (.ret_premise_flat v)
+def kayo_premise_flat_step (r : kayo_premise_flatIn → Outcome kayo_premise_flatOut) (s : kayo_premise_flatIn) := (kayo_premise_flat_body s).run r
+theorem kayo_premise_flat_fuel_mono : FuelMono (runFuel kayo_premise_flat_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_premise_flat_body)
+def __kayo_fn_premise_flat_fuel (fuel : Nat) (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : Outcome ((List String) × (List KorePattern)) := do
+  match ← runFuel kayo_premise_flat_step fuel (.call_premise_flat env keys cs done) with
+  | .ret_premise_flat v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_held_built := @__kayo_fn_held_built_fuel
-def __kayo_fn_held_built (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_held_built_fuel defaultFuel th p
+abbrev __kayo_worker_premise_flat := @__kayo_fn_premise_flat_fuel
+def __kayo_fn_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : Outcome ((List String) × (List KorePattern)) := __kayo_fn_premise_flat_fuel defaultFuel env keys cs done
 end
-def __kayo_fn_held_key (th : Theory) (p : KorePattern) : Outcome Int :=
-  ((do let __k_a_6 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_has_vars p)); if __k_if_0 then (pure (2 : Int)) else (pure (0 : Int))); KayoLift.kLift (KayoInt.kMul __k_a_1 (1000000 : Int))); let __k_b_5 ← (do let __k_a_4 ← (do let __k_if_3 ← (KayoBody.lift (__kayo_fn_held_built th p)); if __k_if_3 then (pure (0 : Int)) else (pure (1 : Int))); KayoLift.kLift (KayoInt.kMul __k_a_4 (100000 : Int))); KayoLift.kLift (KayoInt.kAdd __k_a_2 __k_b_5)); let __k_b_7 ← (KayoBody.lift (__kayo_fn_pat_nodes p)); KayoLift.kLift (KayoInt.kAdd __k_a_6 __k_b_7)) : KayoBody Unit Unit Empty Int).run (fun _ => .timeout)
-def __kayo_fn_held_first_class (th : Theory) (xs : (List KorePattern)) : Outcome (List KorePattern) :=
-  ((do let __k_lv_4 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) (1 : Int))); __k_fl_0.foldlM (fun acc x => (do let __k_lv_2 ← (KayoBody.lift (__kayo_fn_held_key th x)); (let k := __k_lv_2; (do let __k_if_3 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (k < acc)))); if __k_if_3 then (pure k) else (pure acc))))) __k_fi_1); (let best := __k_lv_4; (do let __k_fl_5 ← (pure xs); let __k_fi_6 ← (pure ([] : List KorePattern)); __k_fl_5.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_if_9 ← (do let __k_cmp_8 ← (KayoBody.lift (__kayo_fn_held_key th x)); pure (__k_cmp_8 == best)); if __k_if_9 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_6))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
-def __kayo_fn_held_choice (th : Theory) (xs : (List KorePattern)) : Outcome (Option KorePattern) :=
-  ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_held_first_class th xs)); (match __k_scrut_0 with | [v] => (pure (Option.some v)) | _ => (pure Option.none))) : KayoBody Unit Unit Empty (Option KorePattern)).run (fun _ => .timeout)
-def __kayo_fn_hit_values (hs : (List (Prio × ((Option KorePattern) × Bool)))) : (List KorePattern) :=
-  Id.run ((do let __k_fl_0 ← (pure hs); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_2 ← (pure __fold_el_1); (let __k_p1_3 := (__k_lv_2).1; let __k_p2_4 := (__k_lv_2).2; (let __k_p1_5 := (__k_p2_4).1; let __k_p2_6 := (__k_p2_4).2; (let s := __k_p1_5; (match s with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))))) __k_fi_1) : Id (List KorePattern))
 @[expose] section
-inductive kayo_count_varIn where
-  | call_count_var (k : String) (p : KorePattern)
-inductive kayo_count_varOut where
-  | ret_count_var : Int → kayo_count_varOut
-abbrev __kayo_req_count_var {ε : Type} (k : String) (p : KorePattern) : KayoBody kayo_count_varIn kayo_count_varOut ε Int :=
-  KayoBody.bind (KayoBody.request (.call_count_var k p)) fun
-    | .ret_count_var v => pure v
+inductive kayo_first_openIn where
+  | call_first_open (env : Env) (keys : (List String)) (p : KorePattern)
+inductive kayo_first_openOut where
+  | ret_first_open : (Option KoreElemVar) → kayo_first_openOut
+abbrev __kayo_req_first_open {ε : Type} (env : Env) (keys : (List String)) (p : KorePattern) : KayoBody kayo_first_openIn kayo_first_openOut ε (Option KoreElemVar) :=
+  KayoBody.bind (KayoBody.request (.call_first_open env keys p)) fun
+    | .ret_first_open v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_count_var (k : String) (p : KorePattern) : KayoBody kayo_count_varIn kayo_count_varOut Empty Int :=
-  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_if_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (__k_cmp_0 == k)); if __k_if_1 then (pure (1 : Int)) else (pure (0 : Int))) | _ => (do let __k_fl_2 ← (pure (__kayo_fn_direct_children p)); let __k_fi_3 ← (pure (0 : Int)); __k_fl_2.foldlM (fun acc x => (do let __k_b_4 ← ((__kayo_req_count_var k x)); KayoLift.kLift (KayoInt.kAdd acc __k_b_4))) __k_fi_3))
-def kayo_count_var_body : kayo_count_varIn → KayoBody kayo_count_varIn kayo_count_varOut Empty kayo_count_varOut
-  | .call_count_var k p => do let v ← __kayo_body_count_var k p; pure (.ret_count_var v)
-def kayo_count_var_step (r : kayo_count_varIn → Outcome kayo_count_varOut) (s : kayo_count_varIn) := (kayo_count_var_body s).run r
-theorem kayo_count_var_fuel_mono : FuelMono (runFuel kayo_count_var_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_count_var_body)
-def __kayo_fn_count_var_fuel (fuel : Nat) (k : String) (p : KorePattern) : Outcome Int := do
-  match ← runFuel kayo_count_var_step fuel (.call_count_var k p) with
-  | .ret_count_var v => pure v
+def __kayo_body_first_open (env : Env) (keys : (List String)) (p : KorePattern) : KayoBody kayo_first_openIn kayo_first_openOut Empty (Option KoreElemVar) :=
+  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_if_6 ← (do let __k_sc_2 ← (do let __k_nb_1 ← (do let __k_k_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.contains (env).terms __k_k_0)); pure (!__k_nb_1)); if __k_sc_2 then (do let __k_fl_3 ← (pure keys); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_5 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_5)))) __k_fi_4) else pure false); if __k_if_6 then (pure (Option.some (KoreElemVar.ElemVar n s))) else (pure Option.none)) | (KorePattern.Exists _ _ _) => (pure Option.none) | (KorePattern.Forall _ _ _) => (pure Option.none) | _ => (do let __k_fl_7 ← (pure (__kayo_fn_direct_children p)); let __k_fi_8 ← (pure Option.none); __k_fl_7.foldlM (fun acc x => (match acc with | (Option.some _) => (pure acc) | Option.none => ((__kayo_req_first_open env keys x)))) __k_fi_8))
+def kayo_first_open_body : kayo_first_openIn → KayoBody kayo_first_openIn kayo_first_openOut Empty kayo_first_openOut
+  | .call_first_open env keys p => do let v ← __kayo_body_first_open env keys p; pure (.ret_first_open v)
+def kayo_first_open_step (r : kayo_first_openIn → Outcome kayo_first_openOut) (s : kayo_first_openIn) := (kayo_first_open_body s).run r
+theorem kayo_first_open_fuel_mono : FuelMono (runFuel kayo_first_open_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_first_open_body)
+def __kayo_fn_first_open_fuel (fuel : Nat) (env : Env) (keys : (List String)) (p : KorePattern) : Outcome (Option KoreElemVar) := do
+  match ← runFuel kayo_first_open_step fuel (.call_first_open env keys p) with
+  | .ret_first_open v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_count_var := @__kayo_fn_count_var_fuel
-def __kayo_fn_count_var (k : String) (p : KorePattern) : Outcome Int := __kayo_fn_count_var_fuel defaultFuel k p
+abbrev __kayo_worker_first_open := @__kayo_fn_first_open_fuel
+def __kayo_fn_first_open (env : Env) (keys : (List String)) (p : KorePattern) : Outcome (Option KoreElemVar) := __kayo_fn_first_open_fuel defaultFuel env keys p
 end
-def __kayo_fn_binds_many (th : Theory) (env : Env) (lhs : KorePattern) (rhs : KorePattern) : Outcome Bool :=
-  ((if ((th).manifold != (KayoSet.empty : KayoSet String)) then (do let __k_fl_0 ← (pure ((env).terms).entries); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let k := __k_p1_9; (let p := __k_p2_10; (if acc then pure true else (match p with | (KorePattern.App (KoreApp.App f fs _)) => (do let __k_sc_5 ← (do let __k_e_4 ← (KayoBody.lift (__kayo_fn_head_key f fs)); pure (KayoSet.contains (th).manifold __k_e_4)); if __k_sc_5 then (do let __k_sc_7 ← (do let __k_cmp_6 ← (KayoBody.lift (__kayo_fn_count_var k rhs)); pure (decide (__k_cmp_6 > (0 : Int)))); if __k_sc_7 then pure true else (do let __k_cmp_8 ← (KayoBody.lift (__kayo_fn_count_var k lhs)); pure (decide (__k_cmp_8 > (1 : Int))))) else pure false) | _ => (pure false))))))))) __k_fi_1) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_instantiate (env : Env) (p : KorePattern) : Outcome KorePattern :=
-  ((let pairs := ((env).sorts).entries; (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_subst_env env p)); (let filled := __k_lv_1; (match pairs with | [] => (pure filled) | _ => (do let __k_arg_7 ← (do let __k_fl_2 ← (pure pairs); let __k_fi_3 ← (pure ([] : List String)); __k_fl_2.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_4 ← (pure __fold_el_1); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let k := __k_p1_5; (pure (__fold_acc_0 ++ [k])))))) __k_fi_3); let __k_arg_13 ← (do let __k_fl_8 ← (pure pairs); let __k_fi_9 ← (pure ([] : List KoreSort)); __k_fl_8.foldlM (fun __fold_acc_2 __fold_el_3 => (do let __k_lv_10 ← (pure __fold_el_3); (let __k_p1_11 := (__k_lv_10).1; let __k_p2_12 := (__k_lv_10).2; (let v := __k_p2_12; (pure (__fold_acc_2 ++ [v])))))) __k_fi_9); KayoBody.lift (__kayo_fn_subst_sort_pat __k_arg_7 __k_arg_13 filled)))))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_witnessesIn where
+  | call_witnesses (th : Theory) (s : KoreSort) (depth : Int)
+inductive kayo_witnessesOut where
+  | ret_witnesses : (List KorePattern) → kayo_witnessesOut
+abbrev __kayo_req_witnesses {ε : Type} (th : Theory) (s : KoreSort) (depth : Int) : KayoBody kayo_witnessesIn kayo_witnessesOut ε (List KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_witnesses th s depth)) fun
+    | .ret_witnesses v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_witnesses (th : Theory) (s : KoreSort) (depth : Int) : KayoBody kayo_witnessesIn kayo_witnessesOut Empty (List KorePattern) :=
+  (if (__kayo_fn_sort_hooked th s "BOOL.Bool") then (pure [(KorePattern.Dv s "\"true\""), (KorePattern.Dv s "\"false\"")]) else (if (__kayo_fn_sort_hooked th s "INT.Int") then (do let __k_fl_0 ← (pure [(0 : Int), (1 : Int), (2 : Int), (3 : Int), (4 : Int), (5 : Int), (6 : Int), (7 : Int)]); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (pure (__fold_acc_0 ++ [(KorePattern.Dv s (KayoConcat.kConcat (KayoConcat.kConcat "\"" (toString (k : Int))) "\""))])))) __k_fi_1) else (if (depth == (0 : Int)) then (pure ([] : List KorePattern)) else (do let __k_l_22 ← (do let __k_fl_3 ← (pure ((th).syms).entries); let __k_fi_4 ← (pure ([] : List KorePattern)); __k_fl_3.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_6 ← (pure __fold_elem); (let __k_p1_20 := (__k_lv_6).1; let __k_p2_21 := (__k_lv_6).2; (let f := __k_p1_20; (let info := __k_p2_21; (match info with | (SymInfo.Sym [] args r) => (do let __k_if_8 ← (do let __k_sc_7 ← (if (r != s) then pure true else (pure (KayoSet.contains (th).funcs f))); if __k_sc_7 then pure true else (pure (KayoMap.contains (th).hooks f))); if __k_if_8 then (pure acc) else (match args with | [] => (let v := (KorePattern.App (KoreApp.App f ([] : List KoreSort) ([] : List KorePattern))); (do let __k_if_10 ← (KayoBody.lift (__kayo_fn_one_value th v)); if __k_if_10 then (pure ([v] ++ acc)) else (pure acc))) | [a] => (do let __k_b_19 ← (do let __k_fl_11 ← (do let __k_fl_13 ← (do let __k_arg_15 ← (KayoLift.kLift (KayoInt.kSub depth (1 : Int))); (__kayo_req_witnesses th a __k_arg_15)); let __k_fi_14 ← (pure ([] : List KorePattern)); __k_fl_13.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (pure (__fold_acc_2 ++ [(KorePattern.App (KoreApp.App f ([] : List KoreSort) [x]))])))) __k_fi_14); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun __fold_acc_4 __fold_el_5 => (let v := __fold_el_5; (do let __k_if_18 ← (KayoBody.lift (__kayo_fn_one_value th v)); if __k_if_18 then (pure (__fold_acc_4 ++ [__fold_el_5])) else (pure __fold_acc_4)))) __k_fi_12); pure (acc ++ __k_b_19)) | _ => (pure acc))) | _ => (pure acc)))))))) __k_fi_4); pure (kayoListTake __k_l_22 (UInt64.ofInt WITNESS_BOUND))))))
+def kayo_witnesses_body : kayo_witnessesIn → KayoBody kayo_witnessesIn kayo_witnessesOut Empty kayo_witnessesOut
+  | .call_witnesses th s depth => do let v ← __kayo_body_witnesses th s depth; pure (.ret_witnesses v)
+def kayo_witnesses_step (r : kayo_witnessesIn → Outcome kayo_witnessesOut) (s : kayo_witnessesIn) := (kayo_witnesses_body s).run r
+theorem kayo_witnesses_fuel_mono : FuelMono (runFuel kayo_witnesses_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_witnesses_body)
+def __kayo_fn_witnesses_fuel (fuel : Nat) (th : Theory) (s : KoreSort) (depth : Int) : Outcome (List KorePattern) := do
+  match ← runFuel kayo_witnesses_step fuel (.call_witnesses th s depth) with
+  | .ret_witnesses v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_witnesses := @__kayo_fn_witnesses_fuel
+def __kayo_fn_witnesses (th : Theory) (s : KoreSort) (depth : Int) : Outcome (List KorePattern) := __kayo_fn_witnesses_fuel defaultFuel th s depth
+end
+def __kayo_fn_told_true (th : Theory) (p : KorePattern) (v : KorePattern) : Outcome Bool :=
+  ((do let __k_sc_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_is_predicate p)); if __k_sc_0 then (pure (!(__kayo_fn_is_bottom p))) else pure false); if __k_sc_1 then (match v with | (KorePattern.Dv s raw) => (if (__kayo_fn_sort_hooked th s "BOOL.Bool") then (pure (raw == "\"true\"")) else pure false) | _ => (pure false)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_twice_negatedIn where
+  | call_twice_negated (p : KorePattern)
+inductive kayo_twice_negatedOut where
+  | ret_twice_negated : KorePattern → kayo_twice_negatedOut
+abbrev __kayo_req_twice_negated {ε : Type} (p : KorePattern) : KayoBody kayo_twice_negatedIn kayo_twice_negatedOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_twice_negated p)) fun
+    | .ret_twice_negated v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_twice_negated (p : KorePattern) : KayoBody kayo_twice_negatedIn kayo_twice_negatedOut Empty KorePattern :=
+  (match p with | (KorePattern.Not _ (KorePattern.Not _ x)) => ((__kayo_req_twice_negated x)) | _ => (pure p))
+def kayo_twice_negated_body : kayo_twice_negatedIn → KayoBody kayo_twice_negatedIn kayo_twice_negatedOut Empty kayo_twice_negatedOut
+  | .call_twice_negated p => do let v ← __kayo_body_twice_negated p; pure (.ret_twice_negated v)
+def kayo_twice_negated_step (r : kayo_twice_negatedIn → Outcome kayo_twice_negatedOut) (s : kayo_twice_negatedIn) := (kayo_twice_negated_body s).run r
+theorem kayo_twice_negated_fuel_mono : FuelMono (runFuel kayo_twice_negated_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_twice_negated_body)
+def __kayo_fn_twice_negated_fuel (fuel : Nat) (p : KorePattern) : Outcome KorePattern := do
+  match ← runFuel kayo_twice_negated_step fuel (.call_twice_negated p) with
+  | .ret_twice_negated v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_twice_negated := @__kayo_fn_twice_negated_fuel
+def __kayo_fn_twice_negated (p : KorePattern) : Outcome KorePattern := __kayo_fn_twice_negated_fuel defaultFuel p
+end
+def __kayo_fn_x_sort (p : KorePattern) : KoreSort :=
+  (match p with | (KorePattern.Ceil _ r _) => r | _ => (KoreSort.Var ""))
+def __kayo_fn_unasking (th : Theory) : Theory :=
+  Id.run ((pure ({ th with readings := (KayoMap.remove (th).readings KEYS_ASKED) } : Theory)) : Id Theory)
 def __kayo_fn_is_top_m4eval (p : KorePattern) : Bool :=
   (match p with | (KorePattern.Top _) => true | _ => false)
 def __kayo_fn_total_head (th : Theory) (app : KorePattern) : Outcome Bool :=
   ((match app with | (KorePattern.App (KoreApp.App f fs _)) => (if (KayoSet.contains (th).total f) then (KayoBody.lift (__kayo_fn_instance_valued (th).sentences f fs)) else pure false) | _ => (pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_firm_keysIn where
+  | call_firm_keys (th : Theory) (p : KorePattern) (acc : (List String))
+inductive kayo_firm_keysOut where
+  | ret_firm_keys : (List String) → kayo_firm_keysOut
+abbrev __kayo_req_firm_keys {ε : Type} (th : Theory) (p : KorePattern) (acc : (List String)) : KayoBody kayo_firm_keysIn kayo_firm_keysOut ε (List String) :=
+  KayoBody.bind (KayoBody.request (.call_firm_keys th p acc)) fun
+    | .ret_firm_keys v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_firm_keys (th : Theory) (p : KorePattern) (acc : (List String)) : KayoBody kayo_firm_keysIn kayo_firm_keysOut Empty (List String) :=
+  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_one_way_head th f fs)); if __k_if_1 then (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a x => ((__kayo_req_firm_keys th x a))) __k_fi_3) else (pure acc)) | (KorePattern.And _ xs) => (do let __k_fl_4 ← (pure xs); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun a x => ((__kayo_req_firm_keys th x a))) __k_fi_5) | _ => (pure acc))
+def kayo_firm_keys_body : kayo_firm_keysIn → KayoBody kayo_firm_keysIn kayo_firm_keysOut Empty kayo_firm_keysOut
+  | .call_firm_keys th p acc => do let v ← __kayo_body_firm_keys th p acc; pure (.ret_firm_keys v)
+def kayo_firm_keys_step (r : kayo_firm_keysIn → Outcome kayo_firm_keysOut) (s : kayo_firm_keysIn) := (kayo_firm_keys_body s).run r
+theorem kayo_firm_keys_fuel_mono : FuelMono (runFuel kayo_firm_keys_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_firm_keys_body)
+def __kayo_fn_firm_keys_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
+  match ← runFuel kayo_firm_keys_step fuel (.call_firm_keys th p acc) with
+  | .ret_firm_keys v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_firm_keys := @__kayo_fn_firm_keys_fuel
+def __kayo_fn_firm_keys (th : Theory) (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_firm_keys_fuel defaultFuel th p acc
+end
+def __kayo_fn_firmed (th : Theory) (parts : (List KorePattern)) (env : Env) : Outcome Env :=
+  ((if ((env).loose == ([] : List String)) then (pure env) else (do let __k_lv_2 ← (do let __k_fl_0 ← (pure parts); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun a x => (KayoBody.lift (__kayo_fn_firm_keys th x a))) __k_fi_1); (let firm := __k_lv_2; (do let __k_sf_10 ← (do let __k_fl_3 ← (pure (env).loose); let __k_fi_4 ← (pure ([] : List String)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (do let __k_if_9 ← (do let __k_nb_8 ← (do let __k_fl_6 ← (pure firm); let __k_fi_7 ← (pure false); __k_fl_6.foldlM (fun acc x => (if acc then pure true else (pure (x == k)))) __k_fi_7); pure (!__k_nb_8)); if __k_if_9 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_4); pure ({ env with loose := __k_sf_10 } : Env))))) : KayoBody Unit Unit Empty Env).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_bound_keysIn where
+  | call_bound_keys (p : KorePattern) (acc : (List String))
+inductive kayo_bound_keysOut where
+  | ret_bound_keys : (List String) → kayo_bound_keysOut
+abbrev __kayo_req_bound_keys {ε : Type} (p : KorePattern) (acc : (List String)) : KayoBody kayo_bound_keysIn kayo_bound_keysOut ε (List String) :=
+  KayoBody.bind (KayoBody.request (.call_bound_keys p acc)) fun
+    | .ret_bound_keys v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_bound_keys (p : KorePattern) (acc : (List String)) : KayoBody kayo_bound_keysIn kayo_bound_keysOut Empty (List String) :=
+  (match p with | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_1 ← (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])); (__kayo_req_bound_keys body __k_arg_1)) | (KorePattern.Forall _ (KoreElemVar.ElemVar n s) body) => (do let __k_arg_3 ← (do let __k_e_2 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_2])); (__kayo_req_bound_keys body __k_arg_3)) | _ => (do let __k_fl_4 ← (pure (__kayo_fn_direct_children p)); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun a x => ((__kayo_req_bound_keys x a))) __k_fi_5))
+def kayo_bound_keys_body : kayo_bound_keysIn → KayoBody kayo_bound_keysIn kayo_bound_keysOut Empty kayo_bound_keysOut
+  | .call_bound_keys p acc => do let v ← __kayo_body_bound_keys p acc; pure (.ret_bound_keys v)
+def kayo_bound_keys_step (r : kayo_bound_keysIn → Outcome kayo_bound_keysOut) (s : kayo_bound_keysIn) := (kayo_bound_keys_body s).run r
+theorem kayo_bound_keys_fuel_mono : FuelMono (runFuel kayo_bound_keys_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_bound_keys_body)
+def __kayo_fn_bound_keys_fuel (fuel : Nat) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
+  match ← runFuel kayo_bound_keys_step fuel (.call_bound_keys p acc) with
+  | .ret_bound_keys v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_bound_keys := @__kayo_fn_bound_keys_fuel
+def __kayo_fn_bound_keys (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_bound_keys_fuel defaultFuel p acc
+end
+@[expose] section
+inductive kayo_hoistedIn where
+  | call_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern))
+inductive kayo_hoistedOut where
+  | ret_hoisted : ((List KorePattern) × (List String)) → kayo_hoistedOut
+abbrev __kayo_req_hoisted {ε : Type} (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : KayoBody kayo_hoistedIn kayo_hoistedOut ε ((List KorePattern) × (List String)) :=
+  KayoBody.bind (KayoBody.request (.call_hoisted cs keys done)) fun
+    | .ret_hoisted v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : KayoBody kayo_hoistedIn kayo_hoistedOut Empty ((List KorePattern) × (List String)) :=
+  (match cs with | [] => (pure (done, keys)) | ((KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) :: rest) => (do let __k_if_3 ← (do let __k_fl_0 ← (pure keys); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_2)))) __k_fi_1); if __k_if_3 then (pure ((done ++ cs), keys)) else (do let __k_arg_5 ← (do let __k_a_4 ← (KayoBody.lift (__kayo_fn_flatten_and body)); pure (__k_a_4 ++ rest)); let __k_arg_7 ← (do let __k_e_6 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (keys ++ [__k_e_6])); (__kayo_req_hoisted __k_arg_5 __k_arg_7 done))) | ((KorePattern.And s xs) :: rest) => (do let __k_arg_9 ← (do let __k_a_8 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); pure (__k_a_8 ++ rest)); (__kayo_req_hoisted __k_arg_9 keys done)) | (c :: rest) => ((__kayo_req_hoisted rest keys (done ++ [c]))))
+def kayo_hoisted_body : kayo_hoistedIn → KayoBody kayo_hoistedIn kayo_hoistedOut Empty kayo_hoistedOut
+  | .call_hoisted cs keys done => do let v ← __kayo_body_hoisted cs keys done; pure (.ret_hoisted v)
+def kayo_hoisted_step (r : kayo_hoistedIn → Outcome kayo_hoistedOut) (s : kayo_hoistedIn) := (kayo_hoisted_body s).run r
+theorem kayo_hoisted_fuel_mono : FuelMono (runFuel kayo_hoisted_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_hoisted_body)
+def __kayo_fn_hoisted_fuel (fuel : Nat) (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : Outcome ((List KorePattern) × (List String)) := do
+  match ← runFuel kayo_hoisted_step fuel (.call_hoisted cs keys done) with
+  | .ret_hoisted v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_hoisted := @__kayo_fn_hoisted_fuel
+def __kayo_fn_hoisted (cs : (List KorePattern)) (keys : (List String)) (done : (List KorePattern)) : Outcome ((List KorePattern) × (List String)) := __kayo_fn_hoisted_fuel defaultFuel cs keys done
+end
+@[expose] section
+inductive kayo_var_keysIn where
+  | call_var_keys (p : KorePattern) (acc : (List String))
+inductive kayo_var_keysOut where
+  | ret_var_keys : (List String) → kayo_var_keysOut
+abbrev __kayo_req_var_keys {ε : Type} (p : KorePattern) (acc : (List String)) : KayoBody kayo_var_keysIn kayo_var_keysOut ε (List String) :=
+  KayoBody.bind (KayoBody.request (.call_var_keys p acc)) fun
+    | .ret_var_keys v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_var_keys (p : KorePattern) (acc : (List String)) : KayoBody kayo_var_keysIn kayo_var_keysOut Empty (List String) :=
+  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_e_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_0])) | (KorePattern.SetVar (KoreSetVar.SetVar n s)) => (do let __k_e_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (acc ++ [__k_e_1])) | _ => (do let __k_fl_2 ← (pure (__kayo_fn_direct_children p)); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a x => ((__kayo_req_var_keys x a))) __k_fi_3))
+def kayo_var_keys_body : kayo_var_keysIn → KayoBody kayo_var_keysIn kayo_var_keysOut Empty kayo_var_keysOut
+  | .call_var_keys p acc => do let v ← __kayo_body_var_keys p acc; pure (.ret_var_keys v)
+def kayo_var_keys_step (r : kayo_var_keysIn → Outcome kayo_var_keysOut) (s : kayo_var_keysIn) := (kayo_var_keys_body s).run r
+theorem kayo_var_keys_fuel_mono : FuelMono (runFuel kayo_var_keys_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_var_keys_body)
+def __kayo_fn_var_keys_fuel (fuel : Nat) (p : KorePattern) (acc : (List String)) : Outcome (List String) := do
+  match ← runFuel kayo_var_keys_step fuel (.call_var_keys p acc) with
+  | .ret_var_keys v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_var_keys := @__kayo_fn_var_keys_fuel
+def __kayo_fn_var_keys (p : KorePattern) (acc : (List String)) : Outcome (List String) := __kayo_fn_var_keys_fuel defaultFuel p acc
+end
 @[expose] section
 inductive kayo_stuck_functionIn where
   | call_stuck_function (th : Theory) (p : KorePattern)
@@ -674,31 +754,85 @@ def __kayo_fn_unvalued (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_
 end
 def __kayo_fn_undecided_match (th : Theory) (t : KorePattern) : Outcome KoreEnd :=
   ((do let __k_if_3 ← (do let __k_sc_0 ← (if (th).explicit then (pure ((__kayo_fn_reading th "function-application-without-equation") == Option.none)) else pure false); if __k_sc_0 then (do let __k_fl_1 ← (pure (__kayo_fn_direct_children t)); let __k_fi_2 ← (KayoBody.lift (__kayo_fn_stuck_function th t)); __k_fl_1.foldlM (fun acc x => (if acc then pure true else (KayoBody.lift (__kayo_fn_unvalued th x)))) __k_fi_2) else pure false); if __k_if_3 then (pure (KoreEnd.Open [T13])) else (pure (__kayo_fn_unsupported UNDECIDED_MATCH))) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_denotes_oneIn where
-  | call_denotes_one (th : Theory) (p : KorePattern)
-inductive kayo_denotes_oneOut where
-  | ret_denotes_one : Bool → kayo_denotes_oneOut
-abbrev __kayo_req_denotes_one {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_denotes_oneIn kayo_denotes_oneOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_denotes_one th p)) fun
-    | .ret_denotes_one v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_denotes_one (th : Theory) (p : KorePattern) : KayoBody kayo_denotes_oneIn kayo_denotes_oneOut Empty Bool :=
-  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.ElemVar _) => (pure true) | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_sc_1 ← (do let __k_sc_0 ← (if (KayoSet.contains (th).total f) then pure true else (KayoBody.lift (__kayo_fn_linked_cast th f fs))); if __k_sc_0 then pure true else (if ((__kayo_fn_reading th "constructor-term-value-count") == (Option.some "one-value")) then (pure (KayoSet.contains (th).plain_terms f)) else pure false)); if __k_sc_1 then (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then ((__kayo_req_denotes_one th x)) else pure false)) __k_fi_3) else pure false) | _ => (pure false))
-def kayo_denotes_one_body : kayo_denotes_oneIn → KayoBody kayo_denotes_oneIn kayo_denotes_oneOut Empty kayo_denotes_oneOut
-  | .call_denotes_one th p => do let v ← __kayo_body_denotes_one th p; pure (.ret_denotes_one v)
-def kayo_denotes_one_step (r : kayo_denotes_oneIn → Outcome kayo_denotes_oneOut) (s : kayo_denotes_oneIn) := (kayo_denotes_one_body s).run r
-theorem kayo_denotes_one_fuel_mono : FuelMono (runFuel kayo_denotes_one_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_denotes_one_body)
-def __kayo_fn_denotes_one_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_denotes_one_step fuel (.call_denotes_one th p) with
-  | .ret_denotes_one v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_denotes_one := @__kayo_fn_denotes_one_fuel
-def __kayo_fn_denotes_one (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_denotes_one_fuel defaultFuel th p
-end
 def __kayo_fn_dropped_undefined (th : Theory) (env : Env) (lhs : KorePattern) (rhs : KorePattern) : Outcome Bool :=
   ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_var_keys rhs ([] : List String))); (let kept := __k_lv_0; (do let __k_fl_1 ← (KayoBody.lift (__kayo_fn_var_keys lhs ([] : List String))); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun acc k => (if acc then pure true else (do let __k_sc_6 ← (do let __k_nb_5 ← (do let __k_fl_3 ← (pure kept); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun b x => (if b then pure true else (pure (x == k)))) __k_fi_4); pure (!__k_nb_5)); if __k_sc_6 then (let __k_scrut_7 := (KayoMap.get (env).terms k); (match __k_scrut_7 with | (Option.some v) => (do let __k_nb_8 ← (KayoBody.lift (__kayo_fn_denotes_one th v)); pure (!__k_nb_8)) | Option.none => (pure true))) else pure false))) __k_fi_2))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_args_gapIn where
+  | call_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern))
+  | call_head_gap (th : Theory) (l : KorePattern) (s : KorePattern)
+inductive kayo_args_gapOut where
+  | ret_args_gap : Bool → kayo_args_gapOut
+  | ret_head_gap : Bool → kayo_args_gapOut
+abbrev __kayo_req_args_gap {ε : Type} (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : KayoBody kayo_args_gapIn kayo_args_gapOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_args_gap th ls xs)) fun
+    | .ret_args_gap v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_head_gap {ε : Type} (th : Theory) (l : KorePattern) (s : KorePattern) : KayoBody kayo_args_gapIn kayo_args_gapOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_head_gap th l s)) fun
+    | .ret_head_gap v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : KayoBody kayo_args_gapIn kayo_args_gapOut Empty Bool :=
+  (let __k_scrut_0 := (ls, xs); (match __k_scrut_0 with | ((a :: ra), (b :: rb)) => (do let __k_sc_1 ← ((__kayo_req_head_gap th a b)); if __k_sc_1 then pure true else ((__kayo_req_args_gap th ra rb))) | _ => (pure false)))
+def __kayo_body_head_gap (th : Theory) (l : KorePattern) (s : KorePattern) : KayoBody kayo_args_gapIn kayo_args_gapOut Empty Bool :=
+  (let __k_scrut_0 := (l, s); (match __k_scrut_0 with | ((KorePattern.ElemVar _), _) => (pure false) | ((KorePattern.SetVar _), _) => (pure false) | ((KorePattern.App (KoreApp.App f fs ls)), (KorePattern.App (KoreApp.App g gs xs))) => (do let __k_if_2 ← (do let __k_sc_1 ← (if (f == g) then (pure (fs == gs)) else pure false); if __k_sc_1 then (pure ((UInt64.ofNat (ls).length) == (UInt64.ofNat (xs).length))) else pure false); if __k_if_2 then (do let __k_sc_3 ← (if (KayoSet.contains (th).equated f) then (pure (ls != xs)) else pure false); if __k_sc_3 then pure true else ((__kayo_req_args_gap th ls xs))) else (do let __k_sc_4 ← (if (KayoSet.contains (th).equated f) then pure true else (pure (KayoSet.contains (th).equated g))); if __k_sc_4 then (do let __k_nb_9 ← (do let __k_e_8 ← (do let __k_a_6 ← (do let __k_a_5 ← (KayoBody.lift (__kayo_fn_head_key f fs)); pure (KayoConcat.kConcat __k_a_5 "|")); let __k_b_7 ← (KayoBody.lift (__kayo_fn_head_key g gs)); pure (KayoConcat.kConcat __k_a_6 __k_b_7)); pure (KayoSet.contains (th).apart __k_e_8)); pure (!__k_nb_9)) else pure false)) | ((KorePattern.App (KoreApp.App f _ _)), _) => (if (KayoSet.contains (th).equated f) then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th s))) | (_, (KorePattern.App (KoreApp.App g _ _))) => (if (KayoSet.contains (th).equated g) then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th l))) | _ => (do let __k_sc_10 ← (KayoBody.lift (__kayo_fn_mentions_equated th l)); if __k_sc_10 then pure true else (KayoBody.lift (__kayo_fn_mentions_equated th s)))))
+def kayo_args_gap_body : kayo_args_gapIn → KayoBody kayo_args_gapIn kayo_args_gapOut Empty kayo_args_gapOut
+  | .call_args_gap th ls xs => do let v ← __kayo_body_args_gap th ls xs; pure (.ret_args_gap v)
+  | .call_head_gap th l s => do let v ← __kayo_body_head_gap th l s; pure (.ret_head_gap v)
+def kayo_args_gap_step (r : kayo_args_gapIn → Outcome kayo_args_gapOut) (s : kayo_args_gapIn) := (kayo_args_gap_body s).run r
+theorem kayo_args_gap_fuel_mono : FuelMono (runFuel kayo_args_gap_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_args_gap_body)
+theorem kayo_args_gap_step_eq (__r : kayo_args_gapIn → Outcome kayo_args_gapOut) (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) :
+    kayo_args_gap_step __r (.call_args_gap th ls xs) =
+      KayoProg.run (do let v ← __kayo_body_args_gap th ls xs; pure (.ret_args_gap v)) __r := rfl
+abbrev kayo_head_gapIn := kayo_args_gapIn
+abbrev kayo_head_gapOut := kayo_args_gapOut
+abbrev kayo_head_gap_step := kayo_args_gap_step
+theorem kayo_head_gap_fuel_mono : FuelMono (runFuel kayo_head_gap_step) := kayo_args_gap_fuel_mono
+theorem kayo_head_gap_step_eq (__r : kayo_args_gapIn → Outcome kayo_args_gapOut) (th : Theory) (l : KorePattern) (s : KorePattern) :
+    kayo_head_gap_step __r (.call_head_gap th l s) =
+      KayoProg.run (do let v ← __kayo_body_head_gap th l s; pure (.ret_head_gap v)) __r := rfl
+def __kayo_fn_args_gap_fuel (fuel : Nat) (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : Outcome Bool := do
+  match ← runFuel kayo_args_gap_step fuel (.call_args_gap th ls xs) with
+  | .ret_args_gap v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_args_gap := @__kayo_fn_args_gap_fuel
+def __kayo_fn_args_gap (th : Theory) (ls : (List KorePattern)) (xs : (List KorePattern)) : Outcome Bool := __kayo_fn_args_gap_fuel defaultFuel th ls xs
+def __kayo_fn_head_gap_fuel (fuel : Nat) (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_args_gap_step fuel (.call_head_gap th l s) with
+  | .ret_head_gap v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_head_gap := @__kayo_fn_head_gap_fuel
+def __kayo_fn_head_gap (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool := __kayo_fn_head_gap_fuel defaultFuel th l s
+end
+def __kayo_fn_repeats (xs : (List String)) : Bool :=
+  Id.run ((do let __k_lv_7 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure (false, (KayoSet.empty : KayoSet String))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let d := __k_p1_5; (let seen := __k_p2_6; (let x := __fold_elem; (do let __k_t1_4 ← (if d then pure true else (pure (KayoSet.contains seen x))); pure (__k_t1_4, (KayoSet.insert seen x))))))))) __k_fi_1); (let __k_p1_8 := (__k_lv_7).1; let __k_p2_9 := (__k_lv_7).2; (let dup := __k_p1_8; (pure dup)))) : Id Bool)
+@[expose] def __kayo_fn_equated_gap (th : Theory) (l : KorePattern) (s : KorePattern) : Outcome Bool :=
+  ((if (th).equated_on then (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_head_gap th l s)); if __k_sc_0 then pure true else (do let __k_sc_2 ← (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_var_keys l ([] : List String))); pure (__kayo_fn_repeats __k_arg_1)); if __k_sc_2 then (KayoBody.lift (__kayo_fn_mentions_equated th s)) else pure false)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_held_veiledIn where
+  | call_held_veiled (th : Theory) (p : KorePattern)
+inductive kayo_held_veiledOut where
+  | ret_held_veiled : KorePattern → kayo_held_veiledOut
+abbrev __kayo_req_held_veiled {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_held_veiledIn kayo_held_veiledOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_held_veiled th p)) fun
+    | .ret_held_veiled v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_held_veiled (th : Theory) (p : KorePattern) : KayoBody kayo_held_veiledIn kayo_held_veiledOut Empty KorePattern :=
+  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (do let __k_scrut_1 ← (do let __k_t2_0 ← (KayoBody.lift (__kayo_fn_result_in (th).syms p)); pure ((__kayo_fn_hook_of th f), __k_t2_0)); (match __k_scrut_1 with | ((Option.some key), (Option.some s)) => (do let __k_if_2 ← (if (!(__kayo_fn_is_coll_ctor key)) then (KayoBody.lift (__kayo_fn_held th p)) else pure false); if __k_if_2 then (do let __k_ca_5 ← (do let __k_ca_4 ← (do let __k_b_3 ← (KayoBody.lift (__kayo_fn_print_pat p)); pure (KayoConcat.kConcat "!held " __k_b_3)); pure (KoreElemVar.ElemVar __k_ca_4 s)); pure (KorePattern.ElemVar __k_ca_5)) else (do let __k_ca_11 ← (do let __k_ca_10 ← (do let __k_fl_6 ← (pure ps); let __k_fi_7 ← (pure ([] : List KorePattern)); __k_fl_6.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_9 ← ((__kayo_req_held_veiled th x)); pure (__fold_acc_0 ++ [__k_e_9])))) __k_fi_7); pure (KoreApp.App f ss __k_ca_10)); pure (KorePattern.App __k_ca_11))) | _ => (do let __k_ca_17 ← (do let __k_ca_16 ← (do let __k_fl_12 ← (pure ps); let __k_fi_13 ← (pure ([] : List KorePattern)); __k_fl_12.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_15 ← ((__kayo_req_held_veiled th x)); pure (__fold_acc_2 ++ [__k_e_15])))) __k_fi_13); pure (KoreApp.App f ss __k_ca_16)); pure (KorePattern.App __k_ca_17)))) | _ => (pure p))
+def kayo_held_veiled_body : kayo_held_veiledIn → KayoBody kayo_held_veiledIn kayo_held_veiledOut Empty kayo_held_veiledOut
+  | .call_held_veiled th p => do let v ← __kayo_body_held_veiled th p; pure (.ret_held_veiled v)
+def kayo_held_veiled_step (r : kayo_held_veiledIn → Outcome kayo_held_veiledOut) (s : kayo_held_veiledIn) := (kayo_held_veiled_body s).run r
+theorem kayo_held_veiled_fuel_mono : FuelMono (runFuel kayo_held_veiled_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_held_veiled_body)
+def __kayo_fn_held_veiled_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome KorePattern := do
+  match ← runFuel kayo_held_veiled_step fuel (.call_held_veiled th p) with
+  | .ret_held_veiled v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_held_veiled := @__kayo_fn_held_veiled_fuel
+def __kayo_fn_held_veiled (th : Theory) (p : KorePattern) : Outcome KorePattern := __kayo_fn_held_veiled_fuel defaultFuel th p
+end
+def __kayo_fn_held_unread (th : Theory) (lhs : KorePattern) (state : KorePattern) : Outcome Bool :=
+  ((do let __k_sc_2 ← (do let __k_sc_0 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (KayoBody.lift (__kayo_fn_held th state)) else pure false); if __k_sc_0 then (do let __k_cmp_1 ← (KayoBody.lift (__kayo_fn_held_calls th state ([] : List KorePattern))); pure (__k_cmp_1 != ([] : List KorePattern))) else pure false); if __k_sc_2 then (do let __k_scrut_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_held_veiled th state)); KayoBody.lift (__kayo_fn_match_in th (__kayo_fn_empty_env ) lhs __k_arg_3)); (match __k_scrut_4 with | (Matches.Envs es) => (do let __k_fl_5 ← (pure es); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc e => (do let __k_sc_7 ← (if acc then pure true else (pure (e).doubt)); if __k_sc_7 then pure true else (pure ((e).loose != ([] : List String))))) __k_fi_6) | _ => (pure true))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 def __kayo_fn_higher (p : Prio) (q : Prio) : Bool :=
   (decide ((__kayo_fn_prio_value p) < (__kayo_fn_prio_value q)))
 def __kayo_checked_higher (p : Prio) (q : Prio) : KayoRes Bool :=
@@ -748,6 +882,62 @@ def __kayo_fn_span_fire_fuel (fuel : Nat) (th : Theory) (app : KorePattern) (p :
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_span_fire := @__kayo_fn_span_fire_fuel
 def __kayo_fn_span_fire (th : Theory) (app : KorePattern) (p : Prio) (lhs : KorePattern) (rhs : KorePattern) : Outcome Fire := __kayo_fn_span_fire_fuel defaultFuel th app p lhs rhs
+end
+def __kayo_fn_total_alone (th : Theory) (p : KorePattern) : Bool :=
+  Id.run ((do let __k_sc_4 ← (do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.SymbolDecl (KoreHead.Head n _) _ _ attrs) => (do let __k_sc_3 ← (do let __k_sc_2 ← (if (n == (__kayo_fn_app_head p)) then (pure (__kayo_fn_has_attr attrs "total")) else pure false); if __k_sc_2 then (pure (!(__kayo_fn_has_attr attrs "function"))) else pure false); if __k_sc_3 then (pure (!(__kayo_fn_has_attr attrs "functional"))) else pure false) | _ => (pure false)))) __k_fi_1); if __k_sc_4 then (do let __k_nb_7 ← (do let __k_fl_5 ← (pure (th).sentences); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.Axiom _ (KorePattern.Exists _ _ (KorePattern.Equals _ _ (KorePattern.ElemVar _) t)) _) => (pure ((__kayo_fn_app_head t) == (__kayo_fn_app_head p))) | _ => (pure false)))) __k_fi_6); pure (!__k_nb_7)) else pure false) : Id Bool)
+def __kayo_fn_marked_head (th : Theory) (f : String) : Bool :=
+  Id.run ((if (__kayo_fn_touches (th).ovl f) then pure true else (do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.SymbolDecl (KoreHead.Head n _) _ _ attrs) => (if (n == f) then (if (__kayo_fn_has_attr attrs "constructor") then pure true else (pure (__kayo_fn_has_attr attrs "injective"))) else pure false) | _ => (pure false)))) __k_fi_1)) : Id Bool)
+def __kayo_fn_mark_unread (th : Theory) (f : String) : Bool :=
+  Id.run ((do let __k_sc_0 ← (if ((__kayo_fn_reading th "constructor-attribute-meaning") == Option.none) then pure true else (pure ((__kayo_fn_reading th "injective-attribute-meaning") == Option.none))); if __k_sc_0 then (pure (__kayo_fn_marked_head th f)) else pure false) : Id Bool)
+def __kayo_fn_swaps (th : Theory) (f : String) : Outcome Bool :=
+  ((if (!(__kayo_fn_mark_unread th f)) then (do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.SymbolDecl (KoreHead.Head n []) (a :: [b]) r attrs) => (do let __k_sc_4 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (if (n == f) then (pure (a == b)) else pure false); if __k_sc_2 then (pure (r == a)) else pure false); if __k_sc_3 then (pure (__kayo_fn_bare attrs "comm")) else pure false); if __k_sc_4 then (pure (!(KayoSet.contains (th).funcs f))) else pure false) | (KoreSentence.Axiom _ (KorePattern.Equals _ _ (KorePattern.App (KoreApp.App g _ (x :: [y]))) (KorePattern.App (KoreApp.App h _ (u :: [v])))) attrs) => (do let __k_sc_10 ← (do let __k_sc_9 ← (do let __k_sc_8 ← (do let __k_sc_7 ← (do let __k_sc_6 ← (do let __k_sc_5 ← (if (g == f) then (pure (h == f)) else pure false); if __k_sc_5 then (pure (x == v)) else pure false); if __k_sc_6 then (pure (y == u)) else pure false); if __k_sc_7 then (pure (__kayo_fn_is_elem_var x)) else pure false); if __k_sc_8 then (pure (__kayo_fn_is_elem_var y)) else pure false); if __k_sc_9 then (pure (x != y)) else pure false); if __k_sc_10 then (do let __k_nb_11 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_11)) else pure false) | _ => (pure false)))) __k_fi_1) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_turned_argsIn where
+  | call_turned_args (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern))
+  | call_turned_inside (th : Theory) (p : KorePattern)
+inductive kayo_turned_argsOut where
+  | ret_turned_args : (List KorePattern) → kayo_turned_argsOut
+  | ret_turned_inside : (List KorePattern) → kayo_turned_argsOut
+abbrev __kayo_req_turned_args {ε : Type} (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern)) : KayoBody kayo_turned_argsIn kayo_turned_argsOut ε (List KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_turned_args th f fs done ps)) fun
+    | .ret_turned_args v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_turned_inside {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_turned_argsIn kayo_turned_argsOut ε (List KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_turned_inside th p)) fun
+    | .ret_turned_inside v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_turned_args (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern)) : KayoBody kayo_turned_argsIn kayo_turned_argsOut Empty (List KorePattern) :=
+  (match ps with | [] => (pure ([] : List KorePattern)) | (x :: rest) => (do let __k_a_3 ← (do let __k_fl_0 ← ((__kayo_req_turned_inside th x)); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let y := __fold_el_1; (pure (__fold_acc_0 ++ [(KorePattern.App (KoreApp.App f fs (done ++ ([y] ++ rest))))])))) __k_fi_1); let __k_b_4 ← ((__kayo_req_turned_args th f fs (done ++ [x]) rest)); pure (__k_a_3 ++ __k_b_4)))
+def __kayo_body_turned_inside (th : Theory) (p : KorePattern) : KayoBody kayo_turned_argsIn kayo_turned_argsOut Empty (List KorePattern) :=
+  (match p with | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_lv_3 ← (match ps with | (a :: [b]) => (do let __k_if_2 ← (do let __k_sc_1 ← (if (a != b) then (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_has_vars p)); pure (!__k_nb_0)) else pure false); if __k_sc_1 then (KayoBody.lift (__kayo_fn_swaps th f)) else pure false); if __k_if_2 then (pure [(KorePattern.App (KoreApp.App f fs [b, a]))]) else (pure ([] : List KorePattern))) | _ => (pure ([] : List KorePattern))); (let here := __k_lv_3; (do let __k_b_4 ← ((__kayo_req_turned_args th f fs ([] : List KorePattern) ps)); pure (here ++ __k_b_4)))) | _ => (pure ([] : List KorePattern)))
+def kayo_turned_args_body : kayo_turned_argsIn → KayoBody kayo_turned_argsIn kayo_turned_argsOut Empty kayo_turned_argsOut
+  | .call_turned_args th f fs done ps => do let v ← __kayo_body_turned_args th f fs done ps; pure (.ret_turned_args v)
+  | .call_turned_inside th p => do let v ← __kayo_body_turned_inside th p; pure (.ret_turned_inside v)
+def kayo_turned_args_step (r : kayo_turned_argsIn → Outcome kayo_turned_argsOut) (s : kayo_turned_argsIn) := (kayo_turned_args_body s).run r
+theorem kayo_turned_args_fuel_mono : FuelMono (runFuel kayo_turned_args_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_turned_args_body)
+theorem kayo_turned_args_step_eq (__r : kayo_turned_argsIn → Outcome kayo_turned_argsOut) (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern)) :
+    kayo_turned_args_step __r (.call_turned_args th f fs done ps) =
+      KayoProg.run (do let v ← __kayo_body_turned_args th f fs done ps; pure (.ret_turned_args v)) __r := rfl
+abbrev kayo_turned_insideIn := kayo_turned_argsIn
+abbrev kayo_turned_insideOut := kayo_turned_argsOut
+abbrev kayo_turned_inside_step := kayo_turned_args_step
+theorem kayo_turned_inside_fuel_mono : FuelMono (runFuel kayo_turned_inside_step) := kayo_turned_args_fuel_mono
+theorem kayo_turned_inside_step_eq (__r : kayo_turned_argsIn → Outcome kayo_turned_argsOut) (th : Theory) (p : KorePattern) :
+    kayo_turned_inside_step __r (.call_turned_inside th p) =
+      KayoProg.run (do let v ← __kayo_body_turned_inside th p; pure (.ret_turned_inside v)) __r := rfl
+def __kayo_fn_turned_args_fuel (fuel : Nat) (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern)) : Outcome (List KorePattern) := do
+  match ← runFuel kayo_turned_args_step fuel (.call_turned_args th f fs done ps) with
+  | .ret_turned_args v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_turned_args := @__kayo_fn_turned_args_fuel
+def __kayo_fn_turned_args (th : Theory) (f : String) (fs : (List KoreSort)) (done : (List KorePattern)) (ps : (List KorePattern)) : Outcome (List KorePattern) := __kayo_fn_turned_args_fuel defaultFuel th f fs done ps
+def __kayo_fn_turned_inside_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome (List KorePattern) := do
+  match ← runFuel kayo_turned_args_step fuel (.call_turned_inside th p) with
+  | .ret_turned_inside v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_turned_inside := @__kayo_fn_turned_inside_fuel
+def __kayo_fn_turned_inside (th : Theory) (p : KorePattern) : Outcome (List KorePattern) := __kayo_fn_turned_inside_fuel defaultFuel th p
 end
 @[expose] section
 inductive kayo_spanning_valueIn where
@@ -851,189 +1041,6 @@ def __kayo_fn_unnested_fuel (spare : Int) (fuel : Int) : Int :=
 def __kayo_checked_unnested_fuel (spare : Int) (fuel : Int) : KayoRes Int :=
   (if (decide (spare < STEP_FUEL)) then (pure (0 : Int)) else (do let __k_a_1 ← (do let __k_b_0 ← (KayoLift.kLift (KayoInt.kRem spare STEP_FUEL)); KayoLift.kLift (KayoInt.kSub spare __k_b_0)); let __k_b_2 ← (KayoLift.kLift (KayoInt.kRem fuel STEP_FUEL)); KayoLift.kLift (KayoInt.kAdd __k_a_1 __k_b_2)))
 @[expose] section
-inductive kayo_strictly_insideIn where
-  | call_strictly_inside (x : KorePattern) (p : KorePattern)
-inductive kayo_strictly_insideOut where
-  | ret_strictly_inside : Bool → kayo_strictly_insideOut
-abbrev __kayo_req_strictly_inside {ε : Type} (x : KorePattern) (p : KorePattern) : KayoBody kayo_strictly_insideIn kayo_strictly_insideOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_strictly_inside x p)) fun
-    | .ret_strictly_inside v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_strictly_inside (x : KorePattern) (p : KorePattern) : KayoBody kayo_strictly_insideIn kayo_strictly_insideOut Empty Bool :=
-  (match p with | (KorePattern.App (KoreApp.App _ _ ps)) => (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc q => (do let __k_sc_2 ← (if acc then pure true else (pure (q == x))); if __k_sc_2 then pure true else ((__kayo_req_strictly_inside x q)))) __k_fi_1) | _ => (pure false))
-def kayo_strictly_inside_body : kayo_strictly_insideIn → KayoBody kayo_strictly_insideIn kayo_strictly_insideOut Empty kayo_strictly_insideOut
-  | .call_strictly_inside x p => do let v ← __kayo_body_strictly_inside x p; pure (.ret_strictly_inside v)
-def kayo_strictly_inside_step (r : kayo_strictly_insideIn → Outcome kayo_strictly_insideOut) (s : kayo_strictly_insideIn) := (kayo_strictly_inside_body s).run r
-theorem kayo_strictly_inside_fuel_mono : FuelMono (runFuel kayo_strictly_inside_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_strictly_inside_body)
-def __kayo_fn_strictly_inside_fuel (fuel : Nat) (x : KorePattern) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_strictly_inside_step fuel (.call_strictly_inside x p) with
-  | .ret_strictly_inside v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_strictly_inside := @__kayo_fn_strictly_inside_fuel
-def __kayo_fn_strictly_inside (x : KorePattern) (p : KorePattern) : Outcome Bool := __kayo_fn_strictly_inside_fuel defaultFuel x p
-end
-def __kayo_fn_held_within (ps : (List KorePattern)) (x : KorePattern) : Outcome Bool :=
-  ((do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc p => (do let __k_sc_2 ← (if acc then pure true else (pure (p == x))); if __k_sc_2 then pure true else (KayoBody.lift (__kayo_fn_strictly_inside x p)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-def __kayo_fn_negate (t : Truth) : Truth :=
-  (match t with | (Truth.Holds ) => (Truth.Fails ) | (Truth.Fails ) => (Truth.Holds ) | _ => t)
-def __kayo_fn_point_of (me : KorePattern) (x : KorePattern) (y : KorePattern) (x_stands : Bool) (y_stands : Bool) (c : KorePattern) : (Option (KorePattern × KorePattern)) :=
-  Id.run ((do let __k_if_0 ← (if (x == me) then (pure y_stands) else pure false); if __k_if_0 then (pure (Option.some (y, c))) else (do let __k_if_1 ← (if (y == me) then (pure x_stands) else pure false); if __k_if_1 then (pure (Option.some (x, c))) else (pure Option.none))) : Id (Option (KorePattern × KorePattern)))
-def __kayo_fn_point_stands (th : Theory) (k : String) (t : KorePattern) : Outcome Bool :=
-  ((do let __k_sc_1 ← (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_free_in k t)); pure (!__k_nb_0)); if __k_sc_1 then (match t with | (KorePattern.ElemVar _) => (pure true) | _ => (KayoBody.lift (__kayo_fn_one_value th t))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-def __kayo_fn_one_point (th : Theory) (v : KoreElemVar) (cs : (List KorePattern)) : Outcome (Option (List KorePattern)) :=
-  ((match v with | (KoreElemVar.ElemVar n s) => (let me := (KorePattern.ElemVar v); (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); (let k := __k_lv_1; (do let __k_lv_8 ← (do let __k_fl_2 ← (pure cs); let __k_fi_3 ← (pure Option.none); __k_fl_2.foldlM (fun acc c => (match acc with | (Option.some _) => (pure acc) | Option.none => (match c with | (KorePattern.In _ _ x y) => (do let __k_arg_4 ← (KayoBody.lift (__kayo_fn_point_stands th k x)); let __k_arg_5 ← (KayoBody.lift (__kayo_fn_point_stands th k y)); pure (__kayo_fn_point_of me x y __k_arg_4 __k_arg_5 c)) | (KorePattern.Equals _ _ x y) => (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_point_stands th k x)); let __k_arg_7 ← (KayoBody.lift (__kayo_fn_point_stands th k y)); pure (__kayo_fn_point_of me x y __k_arg_6 __k_arg_7 c)) | _ => (pure Option.none)))) __k_fi_3); (let point := __k_lv_8; (match point with | Option.none => (do let __k_if_11 ← (do let __k_fl_9 ← (pure cs); let __k_fi_10 ← (pure false); __k_fl_9.foldlM (fun acc c => (if acc then pure true else (KayoBody.lift (__kayo_fn_free_in k c)))) __k_fi_10); if __k_if_11 then (pure Option.none) else (pure (Option.some cs))) | (Option.some (t, c)) => (do let __k_arg_19 ← (do let __k_fl_12 ← (do let __k_fl_14 ← (pure cs); let __k_fi_15 ← (pure ([] : List KorePattern)); __k_fl_14.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (if (x != c) then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_15); let __k_fi_13 ← (pure ([] : List KorePattern)); __k_fl_12.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_18 ← (KayoBody.lift (__kayo_fn_replace_vars (KayoMap.insert (KayoMap.empty : KayoMap String KorePattern) k t) x)); pure (__fold_acc_2 ++ [__k_e_18])))) __k_fi_13); pure (Option.some __k_arg_19))))))))) : KayoBody Unit Unit Empty (Option (List KorePattern))).run (fun _ => .timeout)
-def __kayo_fn_premise_leaf (p : KorePattern) (wanted : Bool) : KayoRes KorePattern :=
-  (if wanted then (pure p) else (do let __k_ca_1 ← (do let __k_scrut_0 ← (KayoLift.kLift (__kayo_fn_annotated p)); (match __k_scrut_0 with | (Option.some s) => (pure s) | Option.none => (pure (KoreSort.Var "R")))); pure (KorePattern.Not __k_ca_1 p)))
-@[expose] section
-inductive kayo_premise_nnfIn where
-  | call_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool)
-inductive kayo_premise_nnfOut where
-  | ret_premise_nnf : KorePattern → kayo_premise_nnfOut
-abbrev __kayo_req_premise_nnf {ε : Type} (th : Theory) (p : KorePattern) (wanted : Bool) : KayoBody kayo_premise_nnfIn kayo_premise_nnfOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_premise_nnf th p wanted)) fun
-    | .ret_premise_nnf v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool) : KayoBody kayo_premise_nnfIn kayo_premise_nnfOut Empty KorePattern :=
-  (match p with | (KorePattern.Not _ x) => (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_0 then ((__kayo_req_premise_nnf th x (!wanted))) else (KayoLift.kLift (__kayo_fn_premise_leaf p wanted))) | (KorePattern.And s xs) => (do let __k_lv_5 ← (do let __k_fl_1 ← (pure xs); let __k_fi_2 ← (pure ([] : List KorePattern)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (do let __k_e_4 ← ((__kayo_req_premise_nnf th x wanted)); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_2); (let ys := __k_lv_5; (if wanted then (pure (KorePattern.And s ys)) else (pure (KorePattern.Or s ys))))) | (KorePattern.Or s xs) => (do let __k_lv_10 ← (do let __k_fl_6 ← (pure xs); let __k_fi_7 ← (pure ([] : List KorePattern)); __k_fl_6.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (do let __k_e_9 ← ((__kayo_req_premise_nnf th x wanted)); pure (__fold_acc_2 ++ [__k_e_9])))) __k_fi_7); (let ys := __k_lv_10; (if wanted then (pure (KorePattern.Or s ys)) else (pure (KorePattern.And s ys))))) | (KorePattern.Implies s x y) => ((__kayo_req_premise_nnf th (KorePattern.Or s [(KorePattern.Not s x), y]) wanted)) | (KorePattern.Forall s v x) => ((__kayo_req_premise_nnf th (KorePattern.Exists s v (KorePattern.Not s x)) (!wanted))) | (KorePattern.Exists s v x) => (do let __k_scrut_16 ← (do let __k_arg_15 ← (do let __k_fl_11 ← (do let __k_arg_13 ← ((__kayo_req_premise_nnf th x true)); KayoBody.lift (__kayo_fn_flatten_and __k_arg_13)); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun acc y => (do let __k_b_14 ← (KayoBody.lift (__kayo_fn_flatten_and y)); pure (acc ++ __k_b_14))) __k_fi_12); KayoBody.lift (__kayo_fn_one_point th v __k_arg_15)); (match __k_scrut_16 with | (Option.some ys) => ((__kayo_req_premise_nnf th (KorePattern.And s ys) wanted)) | Option.none => (KayoLift.kLift (__kayo_fn_premise_leaf (KorePattern.Exists s v x) wanted)))) | (KorePattern.Equals a r x (KorePattern.Bottom _)) => ((__kayo_req_premise_nnf th (KorePattern.Ceil a r x) (!wanted))) | (KorePattern.Equals a r (KorePattern.Bottom _) x) => ((__kayo_req_premise_nnf th (KorePattern.Ceil a r x) (!wanted))) | (KorePattern.Ceil _ r (KorePattern.ElemVar _)) => (if wanted then (pure (KorePattern.Top r)) else (pure (KorePattern.Bottom r))) | (KorePattern.Ceil a r (KorePattern.And s xs)) => (do let __k_lv_17 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); (let parts := __k_lv_17; (do let __k_lv_22 ← (do let __k_fl_18 ← (pure parts); let __k_fi_19 ← (pure ([] : List KorePattern)); __k_fl_18.foldlM (fun __fold_acc_4 __fold_el_5 => (let x := __fold_el_5; (do let __k_if_21 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_21 then (pure (__fold_acc_4 ++ [__fold_el_5])) else (pure __fold_acc_4)))) __k_fi_19); (let told := __k_lv_22; (do let __k_scrut_28 ← (do let __k_fl_23 ← (pure parts); let __k_fi_24 ← (pure ([] : List KorePattern)); __k_fl_23.foldlM (fun __fold_acc_6 __fold_el_7 => (let x := __fold_el_7; (do let __k_if_27 ← (do let __k_nb_26 ← (KayoBody.lift (__kayo_fn_is_predicate x)); pure (!__k_nb_26)); if __k_if_27 then (pure (__fold_acc_6 ++ [__fold_el_7])) else (pure __fold_acc_6)))) __k_fi_24); (match __k_scrut_28 with | [] => ((__kayo_req_premise_nnf th (KorePattern.And r told) wanted)) | [x] => (if (told == ([] : List KorePattern)) then (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)) else ((__kayo_req_premise_nnf th (KorePattern.And r (told ++ [(KorePattern.Ceil a r x)])) wanted))) | _ => (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)))))))) | (KorePattern.Top s) => (if wanted then (pure p) else (pure (KorePattern.Bottom s))) | (KorePattern.Bottom s) => (if wanted then (pure p) else (pure (KorePattern.Top s))) | _ => (KayoLift.kLift (__kayo_fn_premise_leaf p wanted)))
-def kayo_premise_nnf_body : kayo_premise_nnfIn → KayoBody kayo_premise_nnfIn kayo_premise_nnfOut Empty kayo_premise_nnfOut
-  | .call_premise_nnf th p wanted => do let v ← __kayo_body_premise_nnf th p wanted; pure (.ret_premise_nnf v)
-def kayo_premise_nnf_step (r : kayo_premise_nnfIn → Outcome kayo_premise_nnfOut) (s : kayo_premise_nnfIn) := (kayo_premise_nnf_body s).run r
-theorem kayo_premise_nnf_fuel_mono : FuelMono (runFuel kayo_premise_nnf_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_premise_nnf_body)
-def __kayo_fn_premise_nnf_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (wanted : Bool) : Outcome KorePattern := do
-  match ← runFuel kayo_premise_nnf_step fuel (.call_premise_nnf th p wanted) with
-  | .ret_premise_nnf v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_premise_nnf := @__kayo_fn_premise_nnf_fuel
-def __kayo_fn_premise_nnf (th : Theory) (p : KorePattern) (wanted : Bool) : Outcome KorePattern := __kayo_fn_premise_nnf_fuel defaultFuel th p wanted
-end
-def __kayo_fn_sort_hooked (th : Theory) (s : KoreSort) (h : String) : Bool :=
-  Id.run ((match s with | (KoreSort.App n []) => (pure ((KayoMap.get (th).sort_hooks n) == (Option.some h))) | _ => (pure false)) : Id Bool)
-def __kayo_fn_told_true (th : Theory) (p : KorePattern) (v : KorePattern) : Outcome Bool :=
-  ((do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_is_predicate p)); if __k_sc_0 then (pure (!(__kayo_fn_is_top_m4eval p))) else pure false); if __k_sc_1 then (pure (!(__kayo_fn_is_bottom p))) else pure false); if __k_sc_2 then (match v with | (KorePattern.Dv s raw) => (if (__kayo_fn_sort_hooked th s "BOOL.Bool") then (pure (raw == "\"true\"")) else pure false) | _ => (pure false)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_twice_negatedIn where
-  | call_twice_negated (p : KorePattern)
-inductive kayo_twice_negatedOut where
-  | ret_twice_negated : KorePattern → kayo_twice_negatedOut
-abbrev __kayo_req_twice_negated {ε : Type} (p : KorePattern) : KayoBody kayo_twice_negatedIn kayo_twice_negatedOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_twice_negated p)) fun
-    | .ret_twice_negated v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_twice_negated (p : KorePattern) : KayoBody kayo_twice_negatedIn kayo_twice_negatedOut Empty KorePattern :=
-  (match p with | (KorePattern.Not _ (KorePattern.Not _ x)) => ((__kayo_req_twice_negated x)) | _ => (pure p))
-def kayo_twice_negated_body : kayo_twice_negatedIn → KayoBody kayo_twice_negatedIn kayo_twice_negatedOut Empty kayo_twice_negatedOut
-  | .call_twice_negated p => do let v ← __kayo_body_twice_negated p; pure (.ret_twice_negated v)
-def kayo_twice_negated_step (r : kayo_twice_negatedIn → Outcome kayo_twice_negatedOut) (s : kayo_twice_negatedIn) := (kayo_twice_negated_body s).run r
-theorem kayo_twice_negated_fuel_mono : FuelMono (runFuel kayo_twice_negated_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_twice_negated_body)
-def __kayo_fn_twice_negated_fuel (fuel : Nat) (p : KorePattern) : Outcome KorePattern := do
-  match ← runFuel kayo_twice_negated_step fuel (.call_twice_negated p) with
-  | .ret_twice_negated v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_twice_negated := @__kayo_fn_twice_negated_fuel
-def __kayo_fn_twice_negated (p : KorePattern) : Outcome KorePattern := __kayo_fn_twice_negated_fuel defaultFuel p
-end
-def __kayo_fn_x_sort (p : KorePattern) : KoreSort :=
-  (match p with | (KorePattern.Ceil _ r _) => r | _ => (KoreSort.Var ""))
-def __kayo_fn_unasking (th : Theory) : Theory :=
-  Id.run ((pure ({ th with readings := (KayoMap.remove (th).readings KEYS_ASKED) } : Theory)) : Id Theory)
-def __kayo_fn_several_or_none (th : Theory) (pat : KorePattern) (v : KorePattern) : Outcome Bool :=
-  ((let __k_scrut_0 := (pat, v); (match __k_scrut_0 with | ((KorePattern.ElemVar _), (KorePattern.App (KoreApp.App f _ _))) => (do let __k_sc_1 ← (if (KayoSet.contains (th).uncounted_terms f) then (pure (!(KayoSet.contains (th).plain_terms f))) else pure false); if __k_sc_1 then (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_denotes_one th v)); pure (!__k_nb_2)) else pure false) | _ => (pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_apart_nameIn where
-  | call_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort)
-inductive kayo_apart_nameOut where
-  | ret_apart_name : String → kayo_apart_nameOut
-abbrev __kayo_req_apart_name {ε : Type} (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : KayoBody kayo_apart_nameIn kayo_apart_nameOut ε String :=
-  KayoBody.bind (KayoBody.request (.call_apart_name env keys n s)) fun
-    | .ret_apart_name v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : KayoBody kayo_apart_nameIn kayo_apart_nameOut Empty String :=
-  (do let __k_if_5 ← (do let __k_sc_1 ← (do let __k_k_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.contains (env).terms __k_k_0)); if __k_sc_1 then pure true else (do let __k_fl_2 ← (pure keys); let __k_fi_3 ← (pure false); __k_fl_2.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_4)))) __k_fi_3)); if __k_if_5 then ((__kayo_req_apart_name env keys (KayoConcat.kConcat n "'") s)) else (pure n))
-def kayo_apart_name_body : kayo_apart_nameIn → KayoBody kayo_apart_nameIn kayo_apart_nameOut Empty kayo_apart_nameOut
-  | .call_apart_name env keys n s => do let v ← __kayo_body_apart_name env keys n s; pure (.ret_apart_name v)
-def kayo_apart_name_step (r : kayo_apart_nameIn → Outcome kayo_apart_nameOut) (s : kayo_apart_nameIn) := (kayo_apart_name_body s).run r
-theorem kayo_apart_name_fuel_mono : FuelMono (runFuel kayo_apart_name_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_apart_name_body)
-def __kayo_fn_apart_name_fuel (fuel : Nat) (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : Outcome String := do
-  match ← runFuel kayo_apart_name_step fuel (.call_apart_name env keys n s) with
-  | .ret_apart_name v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_apart_name := @__kayo_fn_apart_name_fuel
-def __kayo_fn_apart_name (env : Env) (keys : (List String)) (n : String) (s : KoreSort) : Outcome String := __kayo_fn_apart_name_fuel defaultFuel env keys n s
-end
-@[expose] section
-inductive kayo_premise_flatIn where
-  | call_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern))
-inductive kayo_premise_flatOut where
-  | ret_premise_flat : ((List String) × (List KorePattern)) → kayo_premise_flatOut
-abbrev __kayo_req_premise_flat {ε : Type} (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : KayoBody kayo_premise_flatIn kayo_premise_flatOut ε ((List String) × (List KorePattern)) :=
-  KayoBody.bind (KayoBody.request (.call_premise_flat env keys cs done)) fun
-    | .ret_premise_flat v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : KayoBody kayo_premise_flatIn kayo_premise_flatOut Empty ((List String) × (List KorePattern)) :=
-  (match cs with | [] => (pure (keys, done)) | ((KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) :: rest) => (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_apart_name env keys n s)); (let m := __k_lv_0; (do let __k_lv_3 ← (if (m == n) then (pure body) else (do let __k_arg_2 ← (do let __k_k_1 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.insert (KayoMap.empty : KayoMap String KorePattern) __k_k_1 (KorePattern.ElemVar (KoreElemVar.ElemVar m s)))); KayoBody.lift (__kayo_fn_replace_vars __k_arg_2 body))); (let inner := __k_lv_3; (do let __k_arg_5 ← (do let __k_e_4 ← (KayoBody.lift (__kayo_fn_var_key m s)); pure (keys ++ [__k_e_4])); let __k_arg_7 ← (do let __k_a_6 ← (KayoBody.lift (__kayo_fn_flatten_and inner)); pure (__k_a_6 ++ rest)); (__kayo_req_premise_flat env __k_arg_5 __k_arg_7 done)))))) | ((KorePattern.And s xs) :: rest) => (do let __k_arg_9 ← (do let __k_a_8 ← (KayoBody.lift (__kayo_fn_flatten_and (KorePattern.And s xs))); pure (__k_a_8 ++ rest)); (__kayo_req_premise_flat env keys __k_arg_9 done)) | ((KorePattern.Top _) :: rest) => ((__kayo_req_premise_flat env keys rest done)) | (c :: rest) => ((__kayo_req_premise_flat env keys rest (done ++ [c]))))
-def kayo_premise_flat_body : kayo_premise_flatIn → KayoBody kayo_premise_flatIn kayo_premise_flatOut Empty kayo_premise_flatOut
-  | .call_premise_flat env keys cs done => do let v ← __kayo_body_premise_flat env keys cs done; pure (.ret_premise_flat v)
-def kayo_premise_flat_step (r : kayo_premise_flatIn → Outcome kayo_premise_flatOut) (s : kayo_premise_flatIn) := (kayo_premise_flat_body s).run r
-theorem kayo_premise_flat_fuel_mono : FuelMono (runFuel kayo_premise_flat_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_premise_flat_body)
-def __kayo_fn_premise_flat_fuel (fuel : Nat) (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : Outcome ((List String) × (List KorePattern)) := do
-  match ← runFuel kayo_premise_flat_step fuel (.call_premise_flat env keys cs done) with
-  | .ret_premise_flat v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_premise_flat := @__kayo_fn_premise_flat_fuel
-def __kayo_fn_premise_flat (env : Env) (keys : (List String)) (cs : (List KorePattern)) (done : (List KorePattern)) : Outcome ((List String) × (List KorePattern)) := __kayo_fn_premise_flat_fuel defaultFuel env keys cs done
-end
-@[expose] section
-inductive kayo_first_openIn where
-  | call_first_open (env : Env) (keys : (List String)) (p : KorePattern)
-inductive kayo_first_openOut where
-  | ret_first_open : (Option KoreElemVar) → kayo_first_openOut
-abbrev __kayo_req_first_open {ε : Type} (env : Env) (keys : (List String)) (p : KorePattern) : KayoBody kayo_first_openIn kayo_first_openOut ε (Option KoreElemVar) :=
-  KayoBody.bind (KayoBody.request (.call_first_open env keys p)) fun
-    | .ret_first_open v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_first_open (env : Env) (keys : (List String)) (p : KorePattern) : KayoBody kayo_first_openIn kayo_first_openOut Empty (Option KoreElemVar) :=
-  (match p with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_if_6 ← (do let __k_sc_2 ← (do let __k_nb_1 ← (do let __k_k_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.contains (env).terms __k_k_0)); pure (!__k_nb_1)); if __k_sc_2 then (do let __k_fl_3 ← (pure keys); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun acc k => (if acc then pure true else (do let __k_cmp_5 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (k == __k_cmp_5)))) __k_fi_4) else pure false); if __k_if_6 then (pure (Option.some (KoreElemVar.ElemVar n s))) else (pure Option.none)) | (KorePattern.Exists _ _ _) => (pure Option.none) | (KorePattern.Forall _ _ _) => (pure Option.none) | _ => (do let __k_fl_7 ← (pure (__kayo_fn_direct_children p)); let __k_fi_8 ← (pure Option.none); __k_fl_7.foldlM (fun acc x => (match acc with | (Option.some _) => (pure acc) | Option.none => ((__kayo_req_first_open env keys x)))) __k_fi_8))
-def kayo_first_open_body : kayo_first_openIn → KayoBody kayo_first_openIn kayo_first_openOut Empty kayo_first_openOut
-  | .call_first_open env keys p => do let v ← __kayo_body_first_open env keys p; pure (.ret_first_open v)
-def kayo_first_open_step (r : kayo_first_openIn → Outcome kayo_first_openOut) (s : kayo_first_openIn) := (kayo_first_open_body s).run r
-theorem kayo_first_open_fuel_mono : FuelMono (runFuel kayo_first_open_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_first_open_body)
-def __kayo_fn_first_open_fuel (fuel : Nat) (env : Env) (keys : (List String)) (p : KorePattern) : Outcome (Option KoreElemVar) := do
-  match ← runFuel kayo_first_open_step fuel (.call_first_open env keys p) with
-  | .ret_first_open v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_first_open := @__kayo_fn_first_open_fuel
-def __kayo_fn_first_open (env : Env) (keys : (List String)) (p : KorePattern) : Outcome (Option KoreElemVar) := __kayo_fn_first_open_fuel defaultFuel env keys p
-end
-@[expose] section
-inductive kayo_witnessesIn where
-  | call_witnesses (th : Theory) (s : KoreSort) (depth : Int)
-inductive kayo_witnessesOut where
-  | ret_witnesses : (List KorePattern) → kayo_witnessesOut
-abbrev __kayo_req_witnesses {ε : Type} (th : Theory) (s : KoreSort) (depth : Int) : KayoBody kayo_witnessesIn kayo_witnessesOut ε (List KorePattern) :=
-  KayoBody.bind (KayoBody.request (.call_witnesses th s depth)) fun
-    | .ret_witnesses v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_witnesses (th : Theory) (s : KoreSort) (depth : Int) : KayoBody kayo_witnessesIn kayo_witnessesOut Empty (List KorePattern) :=
-  (if (__kayo_fn_sort_hooked th s "BOOL.Bool") then (pure [(KorePattern.Dv s "\"true\""), (KorePattern.Dv s "\"false\"")]) else (if (__kayo_fn_sort_hooked th s "INT.Int") then (do let __k_fl_0 ← (pure [(0 : Int), (1 : Int), (2 : Int), (3 : Int), (4 : Int), (5 : Int), (6 : Int), (7 : Int)]); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (pure (__fold_acc_0 ++ [(KorePattern.Dv s (KayoConcat.kConcat (KayoConcat.kConcat "\"" (toString (k : Int))) "\""))])))) __k_fi_1) else (if (depth == (0 : Int)) then (pure ([] : List KorePattern)) else (do let __k_l_22 ← (do let __k_fl_3 ← (pure ((th).syms).entries); let __k_fi_4 ← (pure ([] : List KorePattern)); __k_fl_3.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_6 ← (pure __fold_elem); (let __k_p1_20 := (__k_lv_6).1; let __k_p2_21 := (__k_lv_6).2; (let f := __k_p1_20; (let info := __k_p2_21; (match info with | (SymInfo.Sym [] args r) => (do let __k_if_8 ← (do let __k_sc_7 ← (if (r != s) then pure true else (pure (KayoSet.contains (th).funcs f))); if __k_sc_7 then pure true else (pure (KayoMap.contains (th).hooks f))); if __k_if_8 then (pure acc) else (match args with | [] => (let v := (KorePattern.App (KoreApp.App f ([] : List KoreSort) ([] : List KorePattern))); (do let __k_if_10 ← (KayoBody.lift (__kayo_fn_one_value th v)); if __k_if_10 then (pure ([v] ++ acc)) else (pure acc))) | [a] => (do let __k_b_19 ← (do let __k_fl_11 ← (do let __k_fl_13 ← (do let __k_arg_15 ← (KayoLift.kLift (KayoInt.kSub depth (1 : Int))); (__kayo_req_witnesses th a __k_arg_15)); let __k_fi_14 ← (pure ([] : List KorePattern)); __k_fl_13.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (pure (__fold_acc_2 ++ [(KorePattern.App (KoreApp.App f ([] : List KoreSort) [x]))])))) __k_fi_14); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun __fold_acc_4 __fold_el_5 => (let v := __fold_el_5; (do let __k_if_18 ← (KayoBody.lift (__kayo_fn_one_value th v)); if __k_if_18 then (pure (__fold_acc_4 ++ [__fold_el_5])) else (pure __fold_acc_4)))) __k_fi_12); pure (acc ++ __k_b_19)) | _ => (pure acc))) | _ => (pure acc)))))))) __k_fi_4); pure (kayoListTake __k_l_22 (UInt64.ofInt WITNESS_BOUND))))))
-def kayo_witnesses_body : kayo_witnessesIn → KayoBody kayo_witnessesIn kayo_witnessesOut Empty kayo_witnessesOut
-  | .call_witnesses th s depth => do let v ← __kayo_body_witnesses th s depth; pure (.ret_witnesses v)
-def kayo_witnesses_step (r : kayo_witnessesIn → Outcome kayo_witnessesOut) (s : kayo_witnessesIn) := (kayo_witnesses_body s).run r
-theorem kayo_witnesses_fuel_mono : FuelMono (runFuel kayo_witnesses_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_witnesses_body)
-def __kayo_fn_witnesses_fuel (fuel : Nat) (th : Theory) (s : KoreSort) (depth : Int) : Outcome (List KorePattern) := do
-  match ← runFuel kayo_witnesses_step fuel (.call_witnesses th s depth) with
-  | .ret_witnesses v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_witnesses := @__kayo_fn_witnesses_fuel
-def __kayo_fn_witnesses (th : Theory) (s : KoreSort) (depth : Int) : Outcome (List KorePattern) := __kayo_fn_witnesses_fuel defaultFuel th s depth
-end
-@[expose] section
 inductive kayo_apply_functionIn where
   | call_apply_function (th : Theory) (eqs : (List Eqn)) (fuel : Int) (f : String) (app : KorePattern)
   | call_apply_written (th : Theory) (eqs : (List Eqn)) (fuel : Int) (f : String) (app : KorePattern)
@@ -1041,8 +1048,11 @@ inductive kayo_apply_functionIn where
   | call_doubted_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) (es : (List Env))
   | call_dropped_calls (th : Theory) (fuel : Int) (raw : KorePattern) (v : KorePattern)
   | call_drops_call (th : Theory) (fuel : Int) (raw : KorePattern) (v : KorePattern)
-  | call_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern))
+  | call_either_side (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern)
+  | call_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern))
+  | call_equality_atom (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern)
   | call_eval_app (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool)
+  | call_existence_atom (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern)
   | call_gives_value (th : Theory) (fuel : Int) (p : KorePattern)
   | call_held_equated (th : Theory) (fuel : Int) (f : String) (app : KorePattern)
   | call_held_loose (th : Theory) (fuel : Int) (xs : (List KorePattern))
@@ -1054,16 +1064,27 @@ inductive kayo_apply_functionIn where
   | call_lazy_ite (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern))
   | call_may_be_empty (th : Theory) (fuel : Int) (env : Env) (p : KorePattern)
   | call_may_miss (th : Theory) (p : KorePattern) (acc : (List KorePattern))
+  | call_member_side (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern)
   | call_missed_inside (th : Theory) (p : KorePattern) (inside : Bool) (acc : (List KorePattern))
   | call_norm (th : Theory) (fuel : Int) (t : KorePattern)
   | call_norm_list (th : Theory) (fuel : Int) (xs : (List KorePattern))
+  | call_normal_ground (th : Theory) (env : Env) (p : KorePattern)
+  | call_one_member (th : Theory) (env : Env) (c : KorePattern)
+  | call_premise_atom (th : Theory) (env : Env) (c : KorePattern)
+  | call_premise_denied (th : Theory) (env : Env) (cs : (List KorePattern))
+  | call_premise_of (th : Theory) (env : Env) (cs : (List KorePattern))
   | call_refuted (th : Theory) (fuel : Int) (env : Env) (conds : (List KorePattern))
   | call_settled_beside (th : Theory) (fuel : Int) (eqs : (List Eqn)) (app : KorePattern) (e : Eqn)
   | call_solve (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern))
   | call_solve_split (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern))
   | call_solve_witness (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern))
+  | call_told_by_assumption (th : Theory) (env : Env) (c : KorePattern)
+  | call_tried_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn)
   | call_try_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn)
+  | call_turned_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn)
+  | call_undecided_conds (th : Theory) (env : Env) (cs : (List KorePattern))
   | call_valued_by_equation (th : Theory) (p : KorePattern)
+  | call_with_members (th : Theory) (env : Env) (cs : (List KorePattern))
   | call_written_agrees (th : Theory) (fuel : Int) (f : String) (app : KorePattern) (v : KorePattern)
 inductive kayo_apply_functionOut where
   | ret_apply_function : (Ev × Int) → kayo_apply_functionOut
@@ -1072,8 +1093,11 @@ inductive kayo_apply_functionOut where
   | ret_doubted_eqn : (Fire × Int) → kayo_apply_functionOut
   | ret_dropped_calls : (Evs × Int) → kayo_apply_functionOut
   | ret_drops_call : Bool → kayo_apply_functionOut
+  | ret_either_side : (Option (String × KorePattern)) → kayo_apply_functionOut
   | ret_eqn_at : (Fire × Int) → kayo_apply_functionOut
+  | ret_equality_atom : (Option KorePattern) → kayo_apply_functionOut
   | ret_eval_app : (Ev × Int) → kayo_apply_functionOut
+  | ret_existence_atom : (Option KorePattern) → kayo_apply_functionOut
   | ret_gives_value : Bool → kayo_apply_functionOut
   | ret_held_equated : (Ev × Int) → kayo_apply_functionOut
   | ret_held_loose : (Bool × Int) → kayo_apply_functionOut
@@ -1085,16 +1109,27 @@ inductive kayo_apply_functionOut where
   | ret_lazy_ite : (Ev × Int) → kayo_apply_functionOut
   | ret_may_be_empty : Bool → kayo_apply_functionOut
   | ret_may_miss : (List KorePattern) → kayo_apply_functionOut
+  | ret_member_side : (Option (String × KorePattern)) → kayo_apply_functionOut
   | ret_missed_inside : (List KorePattern) → kayo_apply_functionOut
   | ret_norm : (Ev × Int) → kayo_apply_functionOut
   | ret_norm_list : (Evs × Int) → kayo_apply_functionOut
+  | ret_normal_ground : (Option KorePattern) → kayo_apply_functionOut
+  | ret_one_member : (Option (String × KorePattern)) → kayo_apply_functionOut
+  | ret_premise_atom : (Option KorePattern) → kayo_apply_functionOut
+  | ret_premise_denied : Bool → kayo_apply_functionOut
+  | ret_premise_of : (Option KorePattern) → kayo_apply_functionOut
   | ret_refuted : (Bool × Int) → kayo_apply_functionOut
   | ret_settled_beside : (Option KorePattern) → kayo_apply_functionOut
   | ret_solve : (Truth × Int) → kayo_apply_functionOut
   | ret_solve_split : (Truth × Int) → kayo_apply_functionOut
   | ret_solve_witness : (Truth × Int) → kayo_apply_functionOut
+  | ret_told_by_assumption : (Option Bool) → kayo_apply_functionOut
+  | ret_tried_eqn : (Fire × Int) → kayo_apply_functionOut
   | ret_try_eqn : (Fire × Int) → kayo_apply_functionOut
+  | ret_turned_eqn : (Fire × Int) → kayo_apply_functionOut
+  | ret_undecided_conds : (List KorePattern) → kayo_apply_functionOut
   | ret_valued_by_equation : Bool → kayo_apply_functionOut
+  | ret_with_members : Env → kayo_apply_functionOut
   | ret_written_agrees : (Ev × Int) → kayo_apply_functionOut
 abbrev __kayo_req_apply_function {ε : Type} (th : Theory) (eqs : (List Eqn)) (fuel : Int) (f : String) (app : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Ev × Int) :=
   KayoBody.bind (KayoBody.request (.call_apply_function th eqs fuel f app)) fun
@@ -1120,13 +1155,25 @@ abbrev __kayo_req_drops_call {ε : Type} (th : Theory) (fuel : Int) (raw : KoreP
   KayoBody.bind (KayoBody.request (.call_drops_call th fuel raw v)) fun
     | .ret_drops_call v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_req_eqn_at {ε : Type} (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Fire × Int) :=
-  KayoBody.bind (KayoBody.request (.call_eqn_at th fuel app p lhs env conds rhs posts)) fun
+abbrev __kayo_req_either_side {ε : Type} (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option (String × KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_either_side th env x y)) fun
+    | .ret_either_side v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_eqn_at {ε : Type} (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Fire × Int) :=
+  KayoBody.bind (KayoBody.request (.call_eqn_at th fuel app p lhs matched conds rhs posts)) fun
     | .ret_eqn_at v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_equality_atom {ε : Type} (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_equality_atom th env a x y)) fun
+    | .ret_equality_atom v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_eval_app {ε : Type} (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Ev × Int) :=
   KayoBody.bind (KayoBody.request (.call_eval_app th fuel t f ss args read)) fun
     | .ret_eval_app v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_existence_atom {ε : Type} (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_existence_atom th env v body)) fun
+    | .ret_existence_atom v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_gives_value {ε : Type} (th : Theory) (fuel : Int) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε Bool :=
   KayoBody.bind (KayoBody.request (.call_gives_value th fuel p)) fun
@@ -1172,6 +1219,10 @@ abbrev __kayo_req_may_miss {ε : Type} (th : Theory) (p : KorePattern) (acc : (L
   KayoBody.bind (KayoBody.request (.call_may_miss th p acc)) fun
     | .ret_may_miss v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_member_side {ε : Type} (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option (String × KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_member_side th env x t)) fun
+    | .ret_member_side v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_missed_inside {ε : Type} (th : Theory) (p : KorePattern) (inside : Bool) (acc : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (List KorePattern) :=
   KayoBody.bind (KayoBody.request (.call_missed_inside th p inside acc)) fun
     | .ret_missed_inside v => pure v
@@ -1183,6 +1234,26 @@ abbrev __kayo_req_norm {ε : Type} (th : Theory) (fuel : Int) (t : KorePattern) 
 abbrev __kayo_req_norm_list {ε : Type} (th : Theory) (fuel : Int) (xs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Evs × Int) :=
   KayoBody.bind (KayoBody.request (.call_norm_list th fuel xs)) fun
     | .ret_norm_list v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_normal_ground {ε : Type} (th : Theory) (env : Env) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_normal_ground th env p)) fun
+    | .ret_normal_ground v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_one_member {ε : Type} (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option (String × KorePattern)) :=
+  KayoBody.bind (KayoBody.request (.call_one_member th env c)) fun
+    | .ret_one_member v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_premise_atom {ε : Type} (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_premise_atom th env c)) fun
+    | .ret_premise_atom v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_premise_denied {ε : Type} (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_premise_denied th env cs)) fun
+    | .ret_premise_denied v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_premise_of {ε : Type} (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_premise_of th env cs)) fun
+    | .ret_premise_of v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_refuted {ε : Type} (th : Theory) (fuel : Int) (env : Env) (conds : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Bool × Int) :=
   KayoBody.bind (KayoBody.request (.call_refuted th fuel env conds)) fun
@@ -1204,13 +1275,33 @@ abbrev __kayo_req_solve_witness {ε : Type} (th : Theory) (fuel : Int) (env : En
   KayoBody.bind (KayoBody.request (.call_solve_witness th fuel env keys cs)) fun
     | .ret_solve_witness v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_told_by_assumption {ε : Type} (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Option Bool) :=
+  KayoBody.bind (KayoBody.request (.call_told_by_assumption th env c)) fun
+    | .ret_told_by_assumption v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_tried_eqn {ε : Type} (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Fire × Int) :=
+  KayoBody.bind (KayoBody.request (.call_tried_eqn th fuel app e)) fun
+    | .ret_tried_eqn v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_try_eqn {ε : Type} (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Fire × Int) :=
   KayoBody.bind (KayoBody.request (.call_try_eqn th fuel app e)) fun
     | .ret_try_eqn v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_turned_eqn {ε : Type} (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Fire × Int) :=
+  KayoBody.bind (KayoBody.request (.call_turned_eqn th fuel app e)) fun
+    | .ret_turned_eqn v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_undecided_conds {ε : Type} (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (List KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_undecided_conds th env cs)) fun
+    | .ret_undecided_conds v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_valued_by_equation {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε Bool :=
   KayoBody.bind (KayoBody.request (.call_valued_by_equation th p)) fun
     | .ret_valued_by_equation v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_req_with_members {ε : Type} (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε Env :=
+  KayoBody.bind (KayoBody.request (.call_with_members th env cs)) fun
+    | .ret_with_members v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_req_written_agrees {ε : Type} (th : Theory) (fuel : Int) (f : String) (app : KorePattern) (v : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut ε (Ev × Int) :=
   KayoBody.bind (KayoBody.request (.call_written_agrees th fuel f app v)) fun
@@ -1219,7 +1310,7 @@ abbrev __kayo_req_written_agrees {ε : Type} (th : Theory) (fuel : Int) (f : Str
 def __kayo_body_apply_function (th : Theory) (eqs : (List Eqn)) (fuel : Int) (f : String) (app : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
   (match app with | (KorePattern.App (KoreApp.App g gs (a :: [b]))) => (do let __k_if_0 ← (if (a == b) then pure true else (pure (!(KayoSet.contains (th).comm_heads g)))); if __k_if_0 then (do let __k_arg_1 ← (KayoLift.kLift (__kayo_checked_nested_fuel fuel (3 : Int))); (__kayo_req_apply_written th eqs __k_arg_1 f app)) else (do let __k_scrut_3 ← (do let __k_arg_2 ← (KayoLift.kLift (__kayo_checked_nested_fuel fuel (3 : Int))); (__kayo_req_apply_written th eqs __k_arg_2 f app)); (match __k_scrut_3 with | ((Ev.Val v), fl) => (do let __k_if_6 ← (do let __k_sc_4 ← (KayoBody.lift (__kayo_fn_is_value th v)); if __k_sc_4 then (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_calls_out th v)); pure (!__k_nb_5)) else pure false); if __k_if_6 then (pure ((Ev.Val v), fl)) else (do let __k_scrut_7 ← ((__kayo_req_apply_written th eqs fl f (KorePattern.App (KoreApp.App g gs [b, a])))); (match __k_scrut_7 with | ((Ev.Val w), rest) => (do let __k_t1_12 ← (do let __k_ca_11 ← (do let __k_if_10 ← (do let __k_sc_8 ← (KayoBody.lift (__kayo_fn_is_value th w)); if __k_sc_8 then (do let __k_nb_9 ← (KayoBody.lift (__kayo_fn_calls_out th w)); pure (!__k_nb_9)) else pure false); if __k_if_10 then (pure w) else (pure v)); pure (Ev.Val __k_ca_11)); pure (__k_t1_12, rest)) | (_, rest) => (pure ((Ev.Val v), rest))))) | other => (pure other)))) | _ => (do let __k_arg_13 ← (KayoLift.kLift (__kayo_checked_nested_fuel fuel (3 : Int))); (__kayo_req_apply_written th eqs __k_arg_13 f app)))
 def __kayo_body_apply_written (th : Theory) (eqs : (List Eqn)) (fuel : Int) (f : String) (app : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
-  (let several := (decide ((UInt64.ofNat (eqs).length) > (1 : UInt64))); (do let __k_lv_2 ← (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_spanning_value th eqs app)); (match __k_scrut_1 with | (Option.some v) => (pure (Pick.Spanned v)) | Option.none => (pure Pick.Scanning))); (let first := __k_lv_2; (do let __k_lv_20 ← (do let __k_fl_3 ← (pure eqs); let __k_fi_4 ← (pure (first, fuel)); __k_fl_3.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_5 ← (pure __fold_acc); (let __k_p1_18 := (__k_lv_5).1; let __k_p2_19 := (__k_lv_5).2; (let acc := __k_p1_18; (let fu := __k_p2_19; (let e := __fold_elem; (match acc with | (Pick.Halted _) => (pure (acc, fu)) | (Pick.Spanned _) => (pure (acc, fu)) | (Pick.Found p rs) => (do let __k_if_9 ← (do let __k_cmp_7 ← (KayoLift.kLift (__kayo_checked_prio_value (__kayo_fn_eqn_prio e))); let __k_cmp_8 ← (KayoLift.kLift (__kayo_checked_prio_value p)); pure (__k_cmp_7 == __k_cmp_8)); if __k_if_9 then (do let __k_scrut_10 ← ((__kayo_req_try_eqn th fu app e)); (match __k_scrut_10 with | ((Fire.Hit _ (Option.some r)), rest) => (pure ((Pick.Found p (rs ++ [r])), rest)) | ((Fire.Many hs), rest) => (pure ((Pick.Found p (rs ++ (__kayo_fn_hit_values hs))), rest)) | ((Fire.Halt x), rest) => (do let __k_t1_13 ← (do let __k_if_12 ← (do let __k_cmp_11 ← ((__kayo_req_settled_beside th rest eqs app e)); pure (__k_cmp_11 == Option.none)); if __k_if_12 then (pure (Pick.Halted x)) else (pure acc)); pure (__k_t1_13, rest)) | (_, rest) => (pure (acc, rest)))) else (pure (acc, fu))) | (Pick.Scanning ) => (do let __k_scrut_14 ← ((__kayo_req_try_eqn th fu app e)); (match __k_scrut_14 with | ((Fire.Hit p (Option.some r)), rest) => (match p with | (Prio.Unknown id) => (if several then (pure ((Pick.Halted (__kayo_fn_unordered th id)), rest)) else (pure ((Pick.Found p [r]), rest))) | (Prio.Known _) => (pure ((Pick.Found p [r]), rest))) | ((Fire.Many hs), rest) => (let __k_scrut_15 := ((__kayo_fn_eqn_prio e), (__kayo_fn_hit_values hs)); (match __k_scrut_15 with | (_, []) => (pure (acc, rest)) | ((Prio.Unknown id), _) => (if several then (pure ((Pick.Halted (__kayo_fn_unordered th id)), rest)) else (pure ((Pick.Found (__kayo_fn_eqn_prio e) (__kayo_fn_hit_values hs)), rest))) | (q, vs) => (pure ((Pick.Found q vs), rest)))) | ((Fire.Halt x), rest) => (do let __k_t1_17 ← (do let __k_scrut_16 ← ((__kayo_req_settled_beside th rest eqs app e)); (match __k_scrut_16 with | (Option.some v) => (pure (Pick.Found (__kayo_fn_eqn_prio e) [v])) | Option.none => (pure (Pick.Halted x)))); pure (__k_t1_17, rest)) | ((Fire.Dead p), rest) => (pure ((Pick.Found p ([] : List KorePattern)), rest)) | (_, rest) => (pure (acc, rest))))))))))) __k_fi_4); (let __k_p1_32 := (__k_lv_20).1; let __k_p2_33 := (__k_lv_20).2; (let pick := __k_p1_32; (let fl := __k_p2_33; (match pick with | (Pick.Halted e) => (if (e == (__kayo_fn_unsupported UNORDERED)) then (pure ((Ev.Val app), fl)) else (pure ((Ev.Stop e), fl))) | (Pick.Spanned v) => ((__kayo_req_norm th fl v)) | (Pick.Scanning ) => (if ((__kayo_fn_hook_of th f) != Option.none) then (pure ((Ev.Stop (__kayo_fn_unsupported (KayoConcat.kConcat "hook:" (KayoMap.getOr (th).hooks f "?")))), fl)) else (pure ((Ev.Val app), fl))) | (Pick.Found _ rs) => (do let __k_if_21 ← (if (!(KayoSet.contains (th).funcs f)) then (pure (decide ((UInt64.ofNat ((__kayo_fn_unique_pats rs)).length) > (1 : UInt64)))) else pure false); if __k_if_21 then (do let __k_scrut_22 ← (KayoBody.lift (__kayo_fn_held_choice th (__kayo_fn_unique_pats rs))); (match __k_scrut_22 with | (Option.some v) => ((__kayo_req_norm th fl v)) | Option.none => (do let __k_scrut_23 ← ((__kayo_req_held_loose th fl (__kayo_fn_unique_pats rs))); (match __k_scrut_23 with | (true, rest) => (pure ((Ev.Val app), rest)) | (false, rest) => (pure ((Ev.Stop (__kayo_fn_unsupported "equation-overlap")), rest)))))) else (do let __k_scrut_24 ← ((__kayo_req_norm_list th fl rs)); (match __k_scrut_24 with | ((Evs.Halt e), rest) => (pure ((Ev.Stop e), rest)) | ((Evs.Vals vs), rest) => (match vs with | (v :: more) => (do let __k_if_31 ← (do let __k_fl_25 ← (pure more); let __k_fi_26 ← (pure true); __k_fl_25.foldlM (fun acc w => (if acc then (do let __k_sc_28 ← (if (w == v) then pure true else (do let __k_cmp_27 ← (KayoBody.lift (__kayo_fn_same_value th v w)); pure (__k_cmp_27 == (Option.some true)))); if __k_sc_28 then pure true else (do let __k_cmp_29 ← (KayoBody.lift (__kayo_fn_respell_floats th v)); let __k_cmp_30 ← (KayoBody.lift (__kayo_fn_respell_floats th w)); pure (__k_cmp_29 == __k_cmp_30))) else pure false)) __k_fi_26); if __k_if_31 then (pure ((Ev.Val v), rest)) else (pure ((Ev.Stop (__kayo_fn_unsupported "equation-overlap")), rest))) | [] => (pure ((Ev.Val app), rest))))))))))))))
+  (let several := (decide ((UInt64.ofNat (eqs).length) > (1 : UInt64))); (do let __k_lv_2 ← (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_spanning_value th eqs app)); (match __k_scrut_1 with | (Option.some v) => (pure (Pick.Spanned v)) | Option.none => (pure Pick.Scanning))); (let first := __k_lv_2; (do let __k_lv_20 ← (do let __k_fl_3 ← (pure eqs); let __k_fi_4 ← (pure (first, fuel)); __k_fl_3.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_5 ← (pure __fold_acc); (let __k_p1_18 := (__k_lv_5).1; let __k_p2_19 := (__k_lv_5).2; (let acc := __k_p1_18; (let fu := __k_p2_19; (let e := __fold_elem; (match acc with | (Pick.Halted _) => (pure (acc, fu)) | (Pick.Spanned _) => (pure (acc, fu)) | (Pick.Found p rs) => (do let __k_if_9 ← (do let __k_cmp_7 ← (KayoLift.kLift (__kayo_checked_prio_value (__kayo_fn_eqn_prio e))); let __k_cmp_8 ← (KayoLift.kLift (__kayo_checked_prio_value p)); pure (__k_cmp_7 == __k_cmp_8)); if __k_if_9 then (do let __k_scrut_10 ← ((__kayo_req_try_eqn th fu app e)); (match __k_scrut_10 with | ((Fire.Hit _ (Option.some r)), rest) => (pure ((Pick.Found p (rs ++ [r])), rest)) | ((Fire.Many hs), rest) => (pure ((Pick.Found p (rs ++ (__kayo_fn_hit_values hs))), rest)) | ((Fire.Halt x), rest) => (do let __k_t1_13 ← (do let __k_if_12 ← (do let __k_cmp_11 ← ((__kayo_req_settled_beside th rest eqs app e)); pure (__k_cmp_11 == Option.none)); if __k_if_12 then (pure (Pick.Halted x)) else (pure acc)); pure (__k_t1_13, rest)) | (_, rest) => (pure (acc, rest)))) else (pure (acc, fu))) | (Pick.Scanning ) => (do let __k_scrut_14 ← ((__kayo_req_try_eqn th fu app e)); (match __k_scrut_14 with | ((Fire.Hit p (Option.some r)), rest) => (match p with | (Prio.Unknown id) => (if several then (pure ((Pick.Halted (__kayo_fn_unordered th id)), rest)) else (pure ((Pick.Found p [r]), rest))) | (Prio.Known _) => (pure ((Pick.Found p [r]), rest))) | ((Fire.Many hs), rest) => (let __k_scrut_15 := ((__kayo_fn_eqn_prio e), (__kayo_fn_hit_values hs)); (match __k_scrut_15 with | (_, []) => (pure (acc, rest)) | ((Prio.Unknown id), _) => (if several then (pure ((Pick.Halted (__kayo_fn_unordered th id)), rest)) else (pure ((Pick.Found (__kayo_fn_eqn_prio e) (__kayo_fn_hit_values hs)), rest))) | (q, vs) => (pure ((Pick.Found q vs), rest)))) | ((Fire.Halt x), rest) => (do let __k_t1_17 ← (do let __k_scrut_16 ← ((__kayo_req_settled_beside th rest eqs app e)); (match __k_scrut_16 with | (Option.some v) => (pure (Pick.Found (__kayo_fn_eqn_prio e) [v])) | Option.none => (pure (Pick.Halted x)))); pure (__k_t1_17, rest)) | ((Fire.Dead p), rest) => (pure ((Pick.Found p ([] : List KorePattern)), rest)) | (_, rest) => (pure (acc, rest))))))))))) __k_fi_4); (let __k_p1_49 := (__k_lv_20).1; let __k_p2_50 := (__k_lv_20).2; (let pick := __k_p1_49; (let fl := __k_p2_50; (match pick with | (Pick.Halted e) => (do let __k_if_21 ← (if (e == (__kayo_fn_unsupported UNORDERED)) then pure true else (pure (__kayo_fn_has_pat (th).residuals app))); if __k_if_21 then (pure ((Ev.Val app), fl)) else (do let __k_scrut_22 ← (KayoBody.lift (__kayo_fn_emptied_call th eqs app)); (match __k_scrut_22 with | (Option.some v) => (pure ((Ev.Val v), fl)) | Option.none => (pure ((Ev.Stop e), fl))))) | (Pick.Spanned v) => ((__kayo_req_norm th fl v)) | (Pick.Scanning ) => (if ((__kayo_fn_hook_of th f) != Option.none) then (pure ((Ev.Stop (__kayo_fn_unsupported (KayoConcat.kConcat "hook:" (KayoMap.getOr (th).hooks f "?")))), fl)) else (pure ((Ev.Val app), fl))) | (Pick.Found _ rs) => (do let __k_if_29 ← (do let __k_sc_25 ← (do let __k_fl_23 ← (pure rs); let __k_fi_24 ← (pure false); __k_fl_23.foldlM (fun acc r => (if acc then pure true else (pure (__kayo_fn_is_bottom r)))) __k_fi_24); if __k_sc_25 then (do let __k_fl_26 ← (pure rs); let __k_fi_27 ← (pure true); __k_fl_26.foldlM (fun acc r => (if acc then (do let __k_nb_28 ← (KayoBody.lift (__kayo_fn_denotes_one th r)); pure (!__k_nb_28)) else pure false)) __k_fi_27) else pure false); if __k_if_29 then (do let __k_t1_33 ← (do let __k_ca_32 ← (do let __k_fl_30 ← (pure rs); let __k_fi_31 ← (pure app); __k_fl_30.foldlM (fun acc r => (if (__kayo_fn_is_bottom r) then (pure r) else (pure acc))) __k_fi_31); pure (Ev.Val __k_ca_32)); pure (__k_t1_33, fl)) else (do let __k_if_34 ← (if (!(KayoSet.contains (th).funcs f)) then (pure (decide ((UInt64.ofNat ((__kayo_fn_unique_pats rs)).length) > (1 : UInt64)))) else pure false); if __k_if_34 then (do let __k_scrut_35 ← (KayoBody.lift (__kayo_fn_held_choice th (__kayo_fn_unique_pats rs))); (match __k_scrut_35 with | (Option.some v) => ((__kayo_req_norm th fl v)) | Option.none => (do let __k_scrut_36 ← ((__kayo_req_held_loose th fl (__kayo_fn_unique_pats rs))); (match __k_scrut_36 with | (true, rest) => (pure ((Ev.Val app), rest)) | (false, rest) => (pure ((Ev.Stop (__kayo_fn_unsupported "equation-overlap")), rest)))))) else (do let __k_scrut_37 ← ((__kayo_req_norm_list th fl rs)); (match __k_scrut_37 with | ((Evs.Halt e), rest) => (pure ((Ev.Stop e), rest)) | ((Evs.Vals vs), rest) => (match vs with | (v :: more) => (do let __k_if_44 ← (do let __k_fl_38 ← (pure more); let __k_fi_39 ← (pure true); __k_fl_38.foldlM (fun acc w => (if acc then (do let __k_sc_41 ← (if (w == v) then pure true else (do let __k_cmp_40 ← (KayoBody.lift (__kayo_fn_same_value th v w)); pure (__k_cmp_40 == (Option.some true)))); if __k_sc_41 then pure true else (do let __k_cmp_42 ← (KayoBody.lift (__kayo_fn_respell_floats th v)); let __k_cmp_43 ← (KayoBody.lift (__kayo_fn_respell_floats th w)); pure (__k_cmp_42 == __k_cmp_43))) else pure false)) __k_fi_39); if __k_if_44 then (pure ((Ev.Val v), rest)) else (do let __k_if_48 ← (if ((th).assumed != ([] : List KorePattern)) then (do let __k_fl_45 ← (pure more); let __k_fi_46 ← (pure false); __k_fl_45.foldlM (fun acc w => (if acc then pure true else (do let __k_cmp_47 ← (KayoBody.lift (__kayo_fn_same_value th v w)); pure (__k_cmp_47 == (Option.some false))))) __k_fi_46) else pure false); if __k_if_48 then (pure ((Ev.Stop (__kayo_fn_unsupported BRANCH_VOID)), rest)) else (pure ((Ev.Stop (__kayo_fn_unsupported "equation-overlap")), rest)))) | [] => (pure ((Ev.Val app), rest)))))))))))))))
 def __kayo_body_compare (th : Theory) (fuel : Int) (env : Env) (a : KorePattern) (b : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
   (do let __k_scrut_3 ← (do let __k_arg_2 ← (do let __k_el_0 ← (KayoBody.lift (__kayo_fn_instantiate env a)); let __k_el_1 ← (KayoBody.lift (__kayo_fn_instantiate env b)); pure [__k_el_0, __k_el_1]); (__kayo_req_norm_list th fuel __k_arg_2)); (match __k_scrut_3 with | ((Evs.Halt e), fl) => (pure ((Truth.Undecided e), fl)) | ((Evs.Vals (x :: [y])), fl) => (do let __k_if_9 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (do let __k_sc_6 ← (do let __k_cmp_5 ← (do let __k_arg_4 ← (KayoBody.lift (__kayo_fn_instantiate env a)); KayoBody.lift (__kayo_fn_dropped_literals th __k_arg_4 x)); pure (__k_cmp_5 != ([] : List KorePattern))); if __k_sc_6 then pure true else (do let __k_cmp_8 ← (do let __k_arg_7 ← (KayoBody.lift (__kayo_fn_instantiate env b)); KayoBody.lift (__kayo_fn_dropped_literals th __k_arg_7 y)); pure (__k_cmp_8 != ([] : List KorePattern)))) else pure false); if __k_if_9 then (pure ((Truth.Undecided (__kayo_fn_unsupported "held-dv")), fl)) else (do let __k_if_13 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (do let __k_sc_11 ← (do let __k_arg_10 ← (KayoBody.lift (__kayo_fn_instantiate env a)); (__kayo_req_drops_call th fl __k_arg_10 x)); if __k_sc_11 then pure true else (do let __k_arg_12 ← (KayoBody.lift (__kayo_fn_instantiate env b)); (__kayo_req_drops_call th fl __k_arg_12 y))) else pure false); if __k_if_13 then (pure ((Truth.Undecided (__kayo_fn_unsupported "residual-dropped")), fl)) else (do let __k_t1_14 ← (KayoBody.lift (__kayo_fn_decide_eq th x y)); pure (__k_t1_14, fl)))) | (_, fl) => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fl))))
 def __kayo_body_doubted_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) (es : (List Env)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
@@ -1228,10 +1319,16 @@ def __kayo_body_dropped_calls (th : Theory) (fuel : Int) (raw : KorePattern) (v 
   (do let __k_lv_5 ← (do let __k_fl_0 ← ((__kayo_req_may_miss th v ([] : List KorePattern))); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (do let __k_e_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_respell_floats th k)); KayoBody.lift (__kayo_fn_canon th __k_arg_3)); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_1); (let kept := __k_lv_5; (do let __k_fl_6 ← ((__kayo_req_missed_inside th raw false ([] : List KorePattern))); let __k_fi_7 ← (pure ((Evs.Vals ([] : List KorePattern)), fuel)); __k_fl_6.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_8 ← (pure __fold_acc); (let __k_p1_19 := (__k_lv_8).1; let __k_p2_20 := (__k_lv_8).2; (let acc := __k_p1_19; (let fl := __k_p2_20; (let t := __fold_elem; (match acc with | (Evs.Halt _) => (pure (acc, fl)) | (Evs.Vals ds) => (do let __k_scrut_10 ← ((__kayo_req_norm th fl t)); (match __k_scrut_10 with | ((Ev.Stop e), more) => (pure ((Evs.Halt e), more)) | ((Ev.Val (KorePattern.App (KoreApp.App "#needs" _ _))), more) => (pure (acc, more)) | ((Ev.Val u), more) => (do let __k_t1_18 ← (do let __k_ca_17 ← (if (__kayo_fn_is_bottom u) then (pure (__kayo_fn_noted u ds)) else (do let __k_fl_11 ← ((__kayo_req_may_miss th u ([] : List KorePattern))); let __k_fi_12 ← (pure ds); __k_fl_11.foldlM (fun a x => (do let __k_if_16 ← (do let __k_sc_15 ← (do let __k_arg_14 ← (do let __k_arg_13 ← (KayoBody.lift (__kayo_fn_respell_floats th x)); KayoBody.lift (__kayo_fn_canon th __k_arg_13)); KayoBody.lift (__kayo_fn_held_within kept __k_arg_14)); if __k_sc_15 then pure true else ((__kayo_req_gives_value th more x))); if __k_if_16 then (pure a) else (pure (__kayo_fn_noted x a)))) __k_fi_12)); pure (Evs.Vals __k_ca_17)); pure (__k_t1_18, more))))))))))) __k_fi_7)))
 def __kayo_body_drops_call (th : Theory) (fuel : Int) (raw : KorePattern) (v : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Bool :=
   (if (!(__kayo_fn_is_bottom v)) then (do let __k_scrut_0 ← ((__kayo_req_dropped_calls th fuel raw v)); (match __k_scrut_0 with | ((Evs.Vals []), _) => (pure false) | _ => (pure true))) else pure false)
-def __kayo_body_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
-  (do let __k_scrut_0 ← ((__kayo_req_holds_all th fuel env conds)); (match __k_scrut_0 with | ((Truth.Holds ), fl) => (do let __k_scrut_1 ← ((__kayo_req_holds_all th fl env posts)); (match __k_scrut_1 with | ((Truth.Holds ), rest) => (if (__kayo_fn_is_top_m4eval rhs) then (pure ((Fire.Halt (__kayo_fn_unsupported "eq-rhs")), rest)) else (do let __k_if_2 ← (if (__kayo_fn_is_bottom rhs) then (KayoBody.lift (__kayo_fn_total_head th app)) else pure false); if __k_if_2 then (pure ((Fire.Halt (__kayo_fn_unsupported "total-bottom")), rest)) else (do let __k_if_3 ← (KayoBody.lift (__kayo_fn_binds_many th env lhs rhs)); if __k_if_3 then (pure ((Fire.Halt (__kayo_fn_unsupported "undecided-condition")), rest)) else (do let __k_t1_6 ← (do let __k_ca_5 ← (do let __k_arg_4 ← (KayoBody.lift (__kayo_fn_instantiate env rhs)); pure (Option.some __k_arg_4)); pure (Fire.Hit p __k_ca_5)); pure (__k_t1_6, rest))))) | ((Truth.Fails ), rest) => (do let __k_if_7 ← (KayoBody.lift (__kayo_fn_total_head th app)); if __k_if_7 then (pure ((Fire.Halt (__kayo_fn_unsupported "total-bottom")), rest)) else (do let __k_scrut_8 ← (KayoBody.lift (__kayo_fn_result_in (th).syms app)); (match __k_scrut_8 with | (Option.some s) => (pure ((Fire.Hit p (Option.some (KorePattern.Bottom s))), rest)) | Option.none => (pure ((Fire.Halt (__kayo_fn_unsupported "off-sort")), rest))))) | ((Truth.Undecided x), rest) => (pure ((Fire.Halt x), rest)))) | ((Truth.Fails ), fl) => (pure (Fire.Skip, fl)) | ((Truth.Undecided x), fl) => (pure ((Fire.Halt x), fl))))
+def __kayo_body_either_side (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option (String × KorePattern)) :=
+  (do let __k_scrut_0 ← ((__kayo_req_member_side th env x y)); (match __k_scrut_0 with | (Option.some b) => (pure (Option.some b)) | Option.none => ((__kayo_req_member_side th env y x))))
+def __kayo_body_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
+  (do let __k_lv_0 ← ((__kayo_req_with_members th matched conds)); (let env := __k_lv_0; (do let __k_scrut_1 ← ((__kayo_req_holds_all th fuel env conds)); (match __k_scrut_1 with | ((Truth.Holds ), fl) => (do let __k_scrut_2 ← ((__kayo_req_holds_all th fl env posts)); (match __k_scrut_2 with | ((Truth.Holds ), rest) => (if (__kayo_fn_is_top_m4eval rhs) then (pure ((Fire.Halt (__kayo_fn_unsupported "eq-rhs")), rest)) else (do let __k_if_3 ← (if (__kayo_fn_is_bottom rhs) then (KayoBody.lift (__kayo_fn_total_head th app)) else pure false); if __k_if_3 then (pure ((Fire.Halt (__kayo_fn_unsupported "total-bottom")), rest)) else (do let __k_if_4 ← (KayoBody.lift (__kayo_fn_binds_many th env lhs rhs)); if __k_if_4 then (pure ((Fire.Halt (__kayo_fn_unsupported "undecided-condition")), rest)) else (do let __k_t1_7 ← (do let __k_ca_6 ← (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_instantiate env rhs)); pure (Option.some __k_arg_5)); pure (Fire.Hit p __k_ca_6)); pure (__k_t1_7, rest))))) | ((Truth.Fails ), rest) => (do let __k_if_8 ← (KayoBody.lift (__kayo_fn_total_head th app)); if __k_if_8 then (pure ((Fire.Halt (__kayo_fn_unsupported "total-bottom")), rest)) else (do let __k_scrut_9 ← (KayoBody.lift (__kayo_fn_result_in (th).syms app)); (match __k_scrut_9 with | (Option.some s) => (pure ((Fire.Hit p (Option.some (KorePattern.Bottom s))), rest)) | Option.none => (pure ((Fire.Halt (__kayo_fn_unsupported "off-sort")), rest))))) | ((Truth.Undecided x), rest) => (pure ((Fire.Halt x), rest)))) | ((Truth.Fails ), fl) => (pure (Fire.Skip, fl)) | ((Truth.Undecided x), fl) => (do let __k_if_10 ← ((__kayo_req_premise_denied th env conds)); if __k_if_10 then (pure (Fire.Skip, fl)) else (pure ((Fire.Halt x), fl)))))))
+def __kayo_body_equality_atom (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
+  (do let __k_scrut_2 ← (do let __k_t1_0 ← ((__kayo_req_normal_ground th env x)); let __k_t2_1 ← ((__kayo_req_normal_ground th env y)); pure (__k_t1_0, __k_t2_1)); (match __k_scrut_2 with | ((Option.some u), (Option.some v)) => (do let __k_if_6 ← (do let __k_sc_4 ← (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_names_one th u)); pure (!__k_nb_3)); if __k_sc_4 then pure true else (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_names_one th v)); pure (!__k_nb_5))); if __k_if_6 then (pure Option.none) else (do let __k_if_7 ← (KayoBody.lift (__kayo_fn_pat_lt v u)); if __k_if_7 then (pure (Option.some (KorePattern.Equals a (KoreSort.Var PLACE) v u))) else (pure (Option.some (KorePattern.Equals a (KoreSort.Var PLACE) u v))))) | _ => (pure Option.none)))
 def __kayo_body_eval_app (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
   (do let __k_scrut_2 ← (if read then (do let __k_t2_0 ← (KayoLift.kLift (KayoInt.kSub fuel STEP_FUEL)); pure ((Evs.Vals args), __k_t2_0)) else (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kSub fuel STEP_FUEL)); (__kayo_req_norm_list th __k_arg_1 args))); (match __k_scrut_2 with | ((Evs.Halt e), fl) => (pure ((Ev.Stop e), fl)) | ((Evs.Vals vs), fl) => (do let __k_if_5 ← (do let __k_fl_3 ← (pure vs); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun acc v => (if acc then pure true else (pure (__kayo_fn_is_bottom v)))) __k_fi_4); if __k_if_5 then (do let __k_scrut_6 ← (KayoBody.lift (__kayo_fn_result_in (th).syms t)); (match __k_scrut_6 with | (Option.some s) => (pure ((Ev.Val (KorePattern.Bottom s)), fl)) | Option.none => (pure ((Ev.Stop (__kayo_fn_unsupported "off-sort")), fl)))) else (do let __k_if_9 ← (do let __k_fl_7 ← (pure vs); let __k_fi_8 ← (pure false); __k_fl_7.foldlM (fun acc v => (if acc then pure true else (pure ((__kayo_fn_unneeding v) != (v, ([] : List KorePattern)))))) __k_fi_8); if __k_if_9 then (do let __k_lv_22 ← (do let __k_fl_10 ← (pure vs); let __k_fi_11 ← (pure (([] : List KorePattern), ([] : List KorePattern))); __k_fl_10.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_12 ← (pure __fold_acc); (let __k_p1_20 := (__k_lv_12).1; let __k_p2_21 := (__k_lv_12).2; (let xs := __k_p1_20; (let acc := __k_p2_21; (let v := __fold_elem; (do let __k_lv_14 ← (pure (__kayo_fn_unneeding v)); (let __k_p1_18 := (__k_lv_14).1; let __k_p2_19 := (__k_lv_14).2; (let w := __k_p1_18; (let ns := __k_p2_19; (do let __k_t2_17 ← (do let __k_fl_15 ← (pure ns); let __k_fi_16 ← (pure acc); __k_fl_15.foldlM (fun a n => (pure (__kayo_fn_noted n a))) __k_fi_16); pure ((xs ++ [w]), __k_t2_17)))))))))))) __k_fi_11); (let __k_p1_32 := (__k_lv_22).1; let __k_p2_33 := (__k_lv_22).2; (let ws := __k_p1_32; (let needs := __k_p2_33; (do let __k_scrut_23 ← ((__kayo_req_eval_app th fl (KorePattern.App (KoreApp.App f ss ws)) f ss ws true)); (match __k_scrut_23 with | ((Ev.Val v), rest) => (if (__kayo_fn_is_bottom v) then (pure ((Ev.Val v), rest)) else (do let __k_lv_24 ← (pure (__kayo_fn_unneeding v)); (let __k_p1_30 := (__k_lv_24).1; let __k_p2_31 := (__k_lv_24).2; (let w := __k_p1_30; (let ns := __k_p2_31; (do let __k_t1_29 ← (do let __k_ca_28 ← (do let __k_arg_27 ← (do let __k_fl_25 ← (pure ns); let __k_fi_26 ← (pure needs); __k_fl_25.foldlM (fun a n => (pure (__kayo_fn_noted n a))) __k_fi_26); pure (__kayo_fn_needing w __k_arg_27)); pure (Ev.Val __k_ca_28)); pure (__k_t1_29, rest))))))) | other => (pure other))))))) else (do let __k_lv_34 ← (KayoBody.lift (__kayo_fn_inj_collapse th (KorePattern.App (KoreApp.App f ss vs)))); (let app := __k_lv_34; (match app with | (KorePattern.App (KoreApp.App g gs gargs)) => (do let __k_scrut_35 ← (KayoBody.lift (__kayo_fn_unit_step th g gargs)); (match __k_scrut_35 with | (Option.some v) => (pure ((Ev.Val v), fl)) | Option.none => (let __k_scrut_36 := (__kayo_fn_hook_of th g); (match __k_scrut_36 with | (Option.some key) => (do let __k_scrut_37 ← (KayoBody.lift (__kayo_fn_dispatch_read th key g gs gargs)); (match __k_scrut_37 with | (HookOut.Value v) => ((__kayo_req_written_agrees th fl g app v)) | (HookOut.Undefined ) => (do let __k_scrut_38 ← (KayoBody.lift (__kayo_fn_result_in (th).syms app)); (match __k_scrut_38 with | (Option.some s) => ((__kayo_req_written_agrees th fl g app (KorePattern.Bottom s))) | Option.none => (pure ((Ev.Stop (__kayo_fn_unsupported "off-sort")), fl)))) | (HookOut.Stop e) => (pure ((Ev.Stop e), fl)) | (HookOut.Itself ) => (if (KayoMap.contains (th).eqns g) then ((__kayo_req_held_equated th fl g app)) else (pure ((Ev.Val app), fl))) | (HookOut.Raw ) => (do let __k_t1_40 ← (do let __k_ca_39 ← (if (KayoMap.contains (th).readings AS_WRITTEN) then (pure (__kayo_fn_written_call th t vs)) else (pure app)); pure (Ev.Val __k_ca_39)); pure (__k_t1_40, fl)) | (HookOut.Unknown ) => (if (KayoSet.contains (th).funcs g) then (if (__kayo_fn_stands_unread th key) then ((__kayo_req_held_equated th fl g app)) else ((__kayo_req_apply_function th (KayoMap.getOr (th).eqns g ([] : List Eqn)) fl g app))) else (pure ((Ev.Stop (__kayo_fn_unsupported (KayoConcat.kConcat "hook:" key))), fl))))) | Option.none => (do let __k_if_41 ← (if (KayoSet.contains (th).funcs g) then pure true else (pure (KayoMap.contains (th).eqns g))); if __k_if_41 then ((__kayo_req_apply_function th (KayoMap.getOr (th).eqns g ([] : List Eqn)) fl g app)) else (pure ((Ev.Val app), fl))))))) | _ => (pure ((Ev.Val app), fl)))))))))
+def __kayo_body_existence_atom (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
+  (let me := (KorePattern.ElemVar v); (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_flatten_and body)); (let cs := __k_lv_1; (do let __k_lv_2 ← (pure v); (match __k_lv_2 with | KoreElemVar.ElemVar __k_cv_22 __k_cv_23 => (let n := __k_cv_22; (let s := __k_cv_23; (let here := (KoreSort.Var PLACE); (do let __k_scrut_8 ← (do let __k_fl_4 ← (pure cs); let __k_fi_5 ← (pure ([] : List KorePattern)); __k_fl_4.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (let __k_scrut_7 := (__kayo_fn_member_term me c); (match __k_scrut_7 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_5); (match __k_scrut_8 with | (t :: _) => (do let __k_if_11 ← (do let __k_sc_10 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_var_key n s)); KayoBody.lift (__kayo_fn_free_in __k_arg_9 t)); if __k_sc_10 then pure true else (pure (!(__kayo_fn_whole_member me cs t)))); if __k_if_11 then (pure Option.none) else (do let __k_scrut_12 ← ((__kayo_req_normal_ground th env t)); (match __k_scrut_12 with | Option.none => (pure Option.none) | (Option.some u) => (do let __k_if_18 ← (do let __k_cmp_17 ← (do let __k_fl_13 ← (pure cs); let __k_fi_14 ← (pure ([] : List KorePattern)); __k_fl_13.foldlM (fun __fold_acc_3 __fold_el_4 => (let c := __fold_el_4; (let __k_scrut_16 := (__kayo_fn_point_term me c); (match __k_scrut_16 with | (Option.some __fm_val_5) => (pure (__fold_acc_3 ++ [__fm_val_5])) | Option.none => (pure __fold_acc_3))))) __k_fi_14); pure (__k_cmp_17 == ([] : List KorePattern))); if __k_if_18 then (pure (Option.some (KorePattern.Ceil s here u))) else (do let __k_arg_21 ← (do let __k_ca_20 ← (do let __k_arg_19 ← (KayoBody.lift (__kayo_fn_bound_over here [v] (KorePattern.Equals s here me u))); KayoBody.lift (__kayo_fn_alpha_form __k_arg_19)); pure (KorePattern.Ceil here here __k_ca_20)); pure (Option.some __k_arg_21)))))) | [] => (pure Option.none)))))))))))
 def __kayo_body_gives_value (th : Theory) (fuel : Int) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Bool :=
   (do let __k_fl_0 ← (pure (KayoMap.getOr (th).eqns (__kayo_fn_app_head p) ([] : List Eqn))); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc e => (if acc then pure true else (do let __k_scrut_2 ← ((__kayo_req_try_eqn th fuel p e)); (match __k_scrut_2 with | ((Fire.Hit _ (Option.some v)), _) => (do let __k_cmp_3 ← ((__kayo_req_may_miss th v ([] : List KorePattern))); pure (__k_cmp_3 == ([] : List KorePattern))) | _ => (pure false))))) __k_fi_1)
 def __kayo_body_held_equated (th : Theory) (fuel : Int) (f : String) (app : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
@@ -1239,7 +1336,7 @@ def __kayo_body_held_equated (th : Theory) (fuel : Int) (f : String) (app : Kore
 def __kayo_body_held_loose (th : Theory) (fuel : Int) (xs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Bool × Int) :=
   (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_held_first_class th xs)); let __k_fi_1 ← (pure (true, fuel)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_7 := (__k_lv_2).1; let __k_p2_8 := (__k_lv_2).2; (let acc := __k_p1_7; (let fu := __k_p2_8; (let x := __fold_elem; (do let __k_if_5 ← (if acc then (do let __k_nb_4 ← (KayoBody.lift (__kayo_fn_held_built th x)); pure (!__k_nb_4)) else pure false); if __k_if_5 then (do let __k_scrut_6 ← ((__kayo_req_norm th fu x)); (match __k_scrut_6 with | ((Ev.Val v), rest) => (pure ((v == x), rest)) | (_, rest) => (pure (false, rest)))) else (pure (false, fu))))))))) __k_fi_1)
 def __kayo_body_holds (th : Theory) (fuel : Int) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
-  (if (KayoMap.contains (th).readings KEYS_ASKED) then ((__kayo_req_holds (__kayo_fn_unasking th) fuel env c)) else ((__kayo_req_holds_plain th fuel env c)))
+  (if (KayoMap.contains (th).readings KEYS_ASKED) then ((__kayo_req_holds (__kayo_fn_unasking th) fuel env c)) else (do let __k_scrut_0 ← ((__kayo_req_holds_plain th fuel env c)); (match __k_scrut_0 with | ((Truth.Undecided e), fl) => (do let __k_scrut_1 ← ((__kayo_req_told_by_assumption th env c)); (match __k_scrut_1 with | (Option.some true) => (pure (Truth.Holds, fl)) | (Option.some false) => (pure (Truth.Fails, fl)) | Option.none => (pure ((Truth.Undecided e), fl)))) | other => (pure other))))
 def __kayo_body_holds_all (th : Theory) (fuel : Int) (env : Env) (conds : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
   (do let __k_fl_0 ← (pure conds); let __k_fi_1 ← (pure (Truth.Holds, fuel)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let acc := __k_p1_5; (let fl := __k_p2_6; (let c := __fold_elem; (match acc with | (Truth.Fails ) => (pure (acc, fl)) | _ => (do let __k_scrut_4 ← ((__kayo_req_holds th fl env c)); (match __k_scrut_4 with | ((Truth.Holds ), rest) => (pure (acc, rest)) | ((Truth.Fails ), rest) => (pure (Truth.Fails, rest)) | ((Truth.Undecided e), rest) => (match acc with | (Truth.Undecided _) => (pure (acc, rest)) | _ => (pure ((Truth.Undecided e), rest)))))))))))) __k_fi_1)
 def __kayo_body_holds_any (th : Theory) (fuel : Int) (env : Env) (xs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
@@ -1247,19 +1344,31 @@ def __kayo_body_holds_any (th : Theory) (fuel : Int) (env : Env) (xs : (List Kor
 def __kayo_body_holds_as_true (th : Theory) (fuel : Int) (env : Env) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
   (let __k_scrut_0 := (__kayo_fn_reading th "requires-predicate-at-bool"); (match __k_scrut_0 with | (Option.some "can-evaluate-to-true") => ((__kayo_req_holds th fuel env p)) | (Option.some "evaluates-to-true") => (pure (Truth.Fails, fuel)) | _ => (pure ((Truth.Undecided (__kayo_fn_unsupported "reading:requires-predicate-at-bool")), fuel))))
 def __kayo_body_holds_plain (th : Theory) (fuel : Int) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
-  (match c with | (KorePattern.Top _) => (pure (Truth.Holds, fuel)) | (KorePattern.Bottom _) => (pure (Truth.Fails, fuel)) | (KorePattern.Equals _ _ a b) => (if (a == b) then (pure (Truth.Holds, fuel)) else (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_told_true th a b)); if __k_if_0 then ((__kayo_req_holds_as_true th fuel env a)) else (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_told_true th b a)); if __k_if_1 then ((__kayo_req_holds_as_true th fuel env b)) else ((__kayo_req_compare th fuel env a b))))) | (KorePattern.In s r a b) => (if (a == b) then ((__kayo_req_holds th fuel env (KorePattern.Ceil s r a))) else (do let __k_scrut_2 ← ((__kayo_req_compare th fuel env a b)); (match __k_scrut_2 with | ((Truth.Holds ), fl) => (do let __k_if_3 ← ((__kayo_req_may_be_empty th fl env a)); if __k_if_3 then (pure ((Truth.Undecided (__kayo_fn_unsupported "undecided-condition")), fl)) else (pure (Truth.Holds, fl))) | other => (pure other)))) | (KorePattern.Ceil _ _ a) => (do let __k_if_4 ← (KayoBody.lift (__kayo_fn_unbound env a)); if __k_if_4 then (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)) else (do let __k_scrut_6 ← (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_instantiate env a)); (__kayo_req_norm th fuel __k_arg_5)); (match __k_scrut_6 with | ((Ev.Stop e), fl) => (do let __k_t1_8 ← (do let __k_ca_7 ← (if (e == (__kayo_fn_unsupported "held-dv")) then (pure (__kayo_fn_unsupported "eq-silent")) else (pure e)); pure (Truth.Undecided __k_ca_7)); pure (__k_t1_8, fl)) | ((Ev.Val v), fl) => (if (__kayo_fn_is_bottom v) then (pure (Truth.Fails, fl)) else (do let __k_if_11 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (do let __k_cmp_10 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_instantiate env a)); KayoBody.lift (__kayo_fn_dropped_literals th __k_arg_9 v)); pure (__k_cmp_10 != ([] : List KorePattern))) else pure false); if __k_if_11 then (pure ((Truth.Undecided (__kayo_fn_unsupported "eq-silent")), fl)) else (do let __k_if_12 ← (KayoBody.lift (__kayo_fn_held th v)); if __k_if_12 then (do let __k_t1_16 ← (do let __k_ca_15 ← (do let __k_if_14 ← (do let __k_cmp_13 ← (KayoBody.lift (__kayo_fn_held_calls th v ([] : List KorePattern))); pure (__k_cmp_13 == ([] : List KorePattern))); if __k_if_14 then (pure (__kayo_fn_unsupported "undecided-condition")) else (pure (__kayo_fn_unsupported "eq-silent"))); pure (Truth.Undecided __k_ca_15)); pure (__k_t1_16, fl)) else (do let __k_if_18 ← (do let __k_sc_17 ← (KayoBody.lift (__kayo_fn_is_value th v)); if __k_sc_17 then pure true else (KayoBody.lift (__kayo_fn_settled_value th v))); if __k_if_18 then (pure (Truth.Holds, fl)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "undecided-condition")), fl))))))))) | (KorePattern.Not _ x) => (do let __k_scrut_19 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_19 with | (t, fl) => (pure ((__kayo_fn_negate t), fl)))) | (KorePattern.And _ xs) => ((__kayo_req_holds_all th fuel env xs)) | (KorePattern.Or _ xs) => ((__kayo_req_holds_any th fuel env xs)) | (KorePattern.Implies _ x y) => (do let __k_scrut_20 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_20 with | ((Truth.Fails ), fl) => (pure (Truth.Holds, fl)) | ((Truth.Holds ), fl) => ((__kayo_req_holds th fl env y)) | ((Truth.Undecided e), fl) => (do let __k_scrut_21 ← ((__kayo_req_holds th fl env y)); (match __k_scrut_21 with | ((Truth.Holds ), rest) => (pure (Truth.Holds, rest)) | (_, rest) => (pure ((Truth.Undecided e), rest)))))) | (KorePattern.Iff _ x y) => (do let __k_scrut_22 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_22 with | ((Truth.Undecided e), fl) => (pure ((Truth.Undecided e), fl)) | (tx, fl) => (do let __k_scrut_23 ← ((__kayo_req_holds th fl env y)); (match __k_scrut_23 with | ((Truth.Undecided e), rest) => (pure ((Truth.Undecided e), rest)) | (ty, rest) => (if (tx == ty) then (pure (Truth.Holds, rest)) else (pure (Truth.Fails, rest))))))) | (KorePattern.Nu (KoreSetVar.SetVar n s) x) => (do let __k_if_25 ← (do let __k_cmp_24 ← (KayoBody.lift (__kayo_fn_flatten_and x)); pure (__k_cmp_24 == [(KorePattern.SetVar (KoreSetVar.SetVar n s))])); if __k_if_25 then (pure (Truth.Holds, fuel)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel))) | (KorePattern.Mu (KoreSetVar.SetVar n s) x) => (if (x == (KorePattern.SetVar (KoreSetVar.SetVar n s))) then (pure (Truth.Fails, fuel)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel))) | (KorePattern.Floor a r x) => (do let __k_if_26 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_26 then ((__kayo_req_holds th fuel env x)) else (match x with | (KorePattern.Iff _ y z) => (do let __k_arg_29 ← (do let __k_ca_27 ← (KayoBody.lift (__kayo_fn_twice_negated y)); let __k_ca_28 ← (KayoBody.lift (__kayo_fn_twice_negated z)); pure (KorePattern.Equals a r __k_ca_27 __k_ca_28)); (__kayo_req_holds th fuel env __k_arg_29)) | _ => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)))) | (KorePattern.Forall _ (KoreElemVar.ElemVar n s) x) => (do let __k_if_32 ← (do let __k_nb_31 ← (do let __k_arg_30 ← (KayoBody.lift (__kayo_fn_var_key n s)); KayoBody.lift (__kayo_fn_free_in __k_arg_30 x)); pure (!__k_nb_31)); if __k_if_32 then ((__kayo_req_holds th fuel env x)) else (if (x == (KorePattern.Ceil s (__kayo_fn_x_sort x) (KorePattern.ElemVar (KoreElemVar.ElemVar n s)))) then (pure (Truth.Holds, fuel)) else (do let __k_scrut_35 ← (do let __k_arg_34 ← (do let __k_ca_33 ← (KayoBody.lift (__kayo_fn_premise_nnf th x false)); pure (KorePattern.Exists (__kayo_fn_x_sort x) (KoreElemVar.ElemVar n s) __k_ca_33)); (__kayo_req_holds th fuel env __k_arg_34)); (match __k_scrut_35 with | (t, fl) => (pure ((__kayo_fn_negate t), fl)))))) | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_lv_38 ← (do let __k_arg_37 ← (do let __k_el_36 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure [__k_el_36]); KayoBody.lift (__kayo_fn_binders body __k_arg_37)); (let __k_p1_44 := (__k_lv_38).1; let __k_p2_45 := (__k_lv_38).2; (let keys := __k_p1_44; (let inner := __k_p2_45; (do let __k_arg_42 ← (do let __k_sf_41 ← (do let __k_fl_39 ← (pure keys); let __k_fi_40 ← (pure (env).terms); __k_fl_39.foldlM (fun m k => (pure (KayoMap.remove m k))) __k_fi_40); pure ({ env with terms := __k_sf_41 } : Env)); let __k_arg_43 ← (KayoBody.lift (__kayo_fn_flatten_and inner)); (__kayo_req_solve th fuel __k_arg_42 keys __k_arg_43)))))) | _ => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)))
+  (match c with | (KorePattern.Top _) => (pure (Truth.Holds, fuel)) | (KorePattern.Bottom _) => (pure (Truth.Fails, fuel)) | (KorePattern.Equals _ _ a b) => (if (a == b) then (pure (Truth.Holds, fuel)) else (do let __k_if_0 ← (KayoBody.lift (__kayo_fn_told_true th a b)); if __k_if_0 then ((__kayo_req_holds_as_true th fuel env a)) else (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_told_true th b a)); if __k_if_1 then ((__kayo_req_holds_as_true th fuel env b)) else ((__kayo_req_compare th fuel env a b))))) | (KorePattern.In s r a b) => (if (a == b) then ((__kayo_req_holds th fuel env (KorePattern.Ceil s r a))) else (do let __k_scrut_2 ← ((__kayo_req_compare th fuel env a b)); (match __k_scrut_2 with | ((Truth.Holds ), fl) => (do let __k_if_3 ← ((__kayo_req_may_be_empty th fl env a)); if __k_if_3 then (pure ((Truth.Undecided (__kayo_fn_unsupported "undecided-condition")), fl)) else (pure (Truth.Holds, fl))) | other => (pure other)))) | (KorePattern.Ceil _ _ a) => (do let __k_if_4 ← (KayoBody.lift (__kayo_fn_unbound env a)); if __k_if_4 then (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)) else (do let __k_scrut_6 ← (do let __k_arg_5 ← (KayoBody.lift (__kayo_fn_instantiate env a)); (__kayo_req_norm th fuel __k_arg_5)); (match __k_scrut_6 with | ((Ev.Stop e), fl) => (do let __k_t1_8 ← (do let __k_ca_7 ← (if (e == (__kayo_fn_unsupported "held-dv")) then (pure (__kayo_fn_unsupported "eq-silent")) else (pure e)); pure (Truth.Undecided __k_ca_7)); pure (__k_t1_8, fl)) | ((Ev.Val v), fl) => (if (__kayo_fn_is_bottom v) then (pure (Truth.Fails, fl)) else (do let __k_if_11 ← (if (!(KayoMap.contains (th).readings UNNAMED)) then (do let __k_cmp_10 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_instantiate env a)); KayoBody.lift (__kayo_fn_dropped_literals th __k_arg_9 v)); pure (__k_cmp_10 != ([] : List KorePattern))) else pure false); if __k_if_11 then (pure ((Truth.Undecided (__kayo_fn_unsupported "eq-silent")), fl)) else (do let __k_if_12 ← (KayoBody.lift (__kayo_fn_held th v)); if __k_if_12 then (do let __k_t1_16 ← (do let __k_ca_15 ← (do let __k_if_14 ← (do let __k_cmp_13 ← (KayoBody.lift (__kayo_fn_held_calls th v ([] : List KorePattern))); pure (__k_cmp_13 == ([] : List KorePattern))); if __k_if_14 then (pure (__kayo_fn_unsupported "undecided-condition")) else (pure (__kayo_fn_unsupported "eq-silent"))); pure (Truth.Undecided __k_ca_15)); pure (__k_t1_16, fl)) else (do let __k_if_18 ← (do let __k_sc_17 ← (KayoBody.lift (__kayo_fn_is_value th v)); if __k_sc_17 then pure true else (KayoBody.lift (__kayo_fn_settled_value th v))); if __k_if_18 then (pure (Truth.Holds, fl)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "undecided-condition")), fl))))))))) | (KorePattern.Not _ x) => (do let __k_scrut_19 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_19 with | (t, fl) => (pure ((__kayo_fn_negate t), fl)))) | (KorePattern.And _ xs) => ((__kayo_req_holds_all th fuel env xs)) | (KorePattern.Or _ xs) => ((__kayo_req_holds_any ({ th with readings := (KayoMap.insert (th).readings "requires-predicate-at-bool" "evaluates-to-true") } : Theory) fuel env xs)) | (KorePattern.Implies _ x y) => (do let __k_scrut_20 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_20 with | ((Truth.Fails ), fl) => (pure (Truth.Holds, fl)) | ((Truth.Holds ), fl) => ((__kayo_req_holds th fl env y)) | ((Truth.Undecided e), fl) => (do let __k_scrut_21 ← ((__kayo_req_holds th fl env y)); (match __k_scrut_21 with | ((Truth.Holds ), rest) => (pure (Truth.Holds, rest)) | (_, rest) => (pure ((Truth.Undecided e), rest)))))) | (KorePattern.Iff _ x y) => (do let __k_scrut_22 ← ((__kayo_req_holds th fuel env x)); (match __k_scrut_22 with | ((Truth.Undecided e), fl) => (pure ((Truth.Undecided e), fl)) | (tx, fl) => (do let __k_scrut_23 ← ((__kayo_req_holds th fl env y)); (match __k_scrut_23 with | ((Truth.Undecided e), rest) => (pure ((Truth.Undecided e), rest)) | (ty, rest) => (if (tx == ty) then (pure (Truth.Holds, rest)) else (pure (Truth.Fails, rest))))))) | (KorePattern.Nu (KoreSetVar.SetVar n s) x) => (do let __k_if_25 ← (do let __k_cmp_24 ← (KayoBody.lift (__kayo_fn_flatten_and x)); pure (__k_cmp_24 == [(KorePattern.SetVar (KoreSetVar.SetVar n s))])); if __k_if_25 then (pure (Truth.Holds, fuel)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel))) | (KorePattern.Mu (KoreSetVar.SetVar n s) x) => (if (x == (KorePattern.SetVar (KoreSetVar.SetVar n s))) then (pure (Truth.Fails, fuel)) else (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel))) | (KorePattern.Floor a r x) => (do let __k_if_26 ← (KayoBody.lift (__kayo_fn_is_predicate x)); if __k_if_26 then ((__kayo_req_holds th fuel env x)) else (match x with | (KorePattern.Iff _ y z) => (do let __k_arg_29 ← (do let __k_ca_27 ← (KayoBody.lift (__kayo_fn_twice_negated y)); let __k_ca_28 ← (KayoBody.lift (__kayo_fn_twice_negated z)); pure (KorePattern.Equals a r __k_ca_27 __k_ca_28)); (__kayo_req_holds th fuel env __k_arg_29)) | _ => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)))) | (KorePattern.Forall _ (KoreElemVar.ElemVar n s) x) => (do let __k_if_32 ← (do let __k_nb_31 ← (do let __k_arg_30 ← (KayoBody.lift (__kayo_fn_var_key n s)); KayoBody.lift (__kayo_fn_free_in __k_arg_30 x)); pure (!__k_nb_31)); if __k_if_32 then ((__kayo_req_holds th fuel env x)) else (if (x == (KorePattern.Ceil s (__kayo_fn_x_sort x) (KorePattern.ElemVar (KoreElemVar.ElemVar n s)))) then (pure (Truth.Holds, fuel)) else (do let __k_scrut_35 ← (do let __k_arg_34 ← (do let __k_ca_33 ← (KayoBody.lift (__kayo_fn_premise_nnf th x false)); pure (KorePattern.Exists (__kayo_fn_x_sort x) (KoreElemVar.ElemVar n s) __k_ca_33)); (__kayo_req_holds th fuel env __k_arg_34)); (match __k_scrut_35 with | (t, fl) => (pure ((__kayo_fn_negate t), fl)))))) | (KorePattern.Exists _ (KoreElemVar.ElemVar n s) body) => (do let __k_lv_38 ← (do let __k_arg_37 ← (do let __k_el_36 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure [__k_el_36]); KayoBody.lift (__kayo_fn_binders body __k_arg_37)); (let __k_p1_44 := (__k_lv_38).1; let __k_p2_45 := (__k_lv_38).2; (let keys := __k_p1_44; (let inner := __k_p2_45; (do let __k_arg_42 ← (do let __k_sf_41 ← (do let __k_fl_39 ← (pure keys); let __k_fi_40 ← (pure (env).terms); __k_fl_39.foldlM (fun m k => (pure (KayoMap.remove m k))) __k_fi_40); pure ({ env with terms := __k_sf_41 } : Env)); let __k_arg_43 ← (KayoBody.lift (__kayo_fn_flatten_and inner)); (__kayo_req_solve th fuel __k_arg_42 keys __k_arg_43)))))) | _ => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)))
 def __kayo_body_lazy_ite (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
   (match args with | (c :: (a :: [b])) => (do let __k_scrut_0 ← ((__kayo_req_norm th fuel c)); (match __k_scrut_0 with | ((Ev.Stop e), fl) => (pure ((Ev.Stop e), fl)) | ((Ev.Val k), fl) => (if (__kayo_fn_is_bottom k) then (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_result_in (th).syms t)); (match __k_scrut_1 with | (Option.some s) => (pure ((Ev.Val (KorePattern.Bottom s)), fl)) | Option.none => (pure ((Ev.Stop (__kayo_fn_unsupported "off-sort")), fl)))) else (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_dispatch th "KEQUAL.ite" f ss [k, a, b])); (match __k_scrut_2 with | (HookOut.Value v) => (do let __k_if_4 ← (do let __k_sc_3 ← (KayoBody.lift (__kayo_fn_surely_valued th a)); if __k_sc_3 then (KayoBody.lift (__kayo_fn_surely_valued th b)) else pure false); if __k_if_4 then ((__kayo_req_norm th fl v)) else ((__kayo_req_eval_app th fl t f ss args false))) | (HookOut.Stop e) => (pure ((Ev.Stop e), fl)) | _ => ((__kayo_req_eval_app th fl t f ss args false))))))) | _ => ((__kayo_req_eval_app th fuel t f ss args false)))
 def __kayo_body_may_be_empty (th : Theory) (fuel : Int) (env : Env) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Bool :=
   (do let __k_scrut_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_instantiate env p)); (__kayo_req_norm th fuel __k_arg_0)); (match __k_scrut_1 with | ((Ev.Val v), _) => (KayoBody.lift (__kayo_fn_held th v)) | _ => (pure false)))
 def __kayo_body_may_miss (th : Theory) (p : KorePattern) (acc : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (List KorePattern) :=
   (match p with | (KorePattern.App (KoreApp.App f fs ps)) => (do let __k_if_7 ← (do let __k_sc_5 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (KayoSet.contains (th).funcs f) then pure true else (if (KayoSet.contains (th).uncounted_terms f) then (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_linked_cast th f fs)); pure (!__k_nb_0)) else pure false)); if __k_sc_1 then (pure (!(KayoSet.contains (th).total f))) else pure false); if __k_sc_2 then (pure ((__kayo_fn_hook_of th f) == Option.none)) else pure false); if __k_sc_3 then (do let __k_nb_4 ← ((__kayo_req_valued_by_equation th p)); pure (!__k_nb_4)) else pure false); if __k_sc_5 then (do let __k_nb_6 ← (KayoBody.lift (__kayo_fn_stated_valued th p)); pure (!__k_nb_6)) else pure false); if __k_if_7 then (pure (__kayo_fn_noted p acc)) else (do let __k_fl_8 ← (pure ps); let __k_fi_9 ← (pure acc); __k_fl_8.foldlM (fun a x => ((__kayo_req_may_miss th x a))) __k_fi_9)) | _ => (pure acc))
+def __kayo_body_member_side (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option (String × KorePattern)) :=
+  (match x with | (KorePattern.ElemVar (KoreElemVar.ElemVar n s)) => (do let __k_if_2 ← (do let __k_sc_1 ← (do let __k_k_0 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.contains (env).terms __k_k_0)); if __k_sc_1 then pure true else (KayoBody.lift (__kayo_fn_unbound env t))); if __k_if_2 then (pure Option.none) else (do let __k_scrut_4 ← (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_instantiate env t)); (__kayo_req_norm th MAX_FUEL __k_arg_3)); (match __k_scrut_4 with | ((Ev.Val v), _) => (do let __k_if_5 ← (KayoBody.lift (__kayo_fn_names_one th v)); if __k_if_5 then (do let __k_arg_7 ← (do let __k_t1_6 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (__k_t1_6, v)); pure (Option.some __k_arg_7)) else (pure Option.none)) | _ => (pure Option.none)))) | _ => (pure Option.none))
 def __kayo_body_missed_inside (th : Theory) (p : KorePattern) (inside : Bool) (acc : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (List KorePattern) :=
   (match p with | (KorePattern.App (KoreApp.App f _ ps)) => (do let __k_lv_1 ← (if inside then (do let __k_cmp_0 ← ((__kayo_req_may_miss th (KorePattern.App (KoreApp.App f ([] : List KoreSort) ([] : List KorePattern))) ([] : List KorePattern))); pure (__k_cmp_0 != ([] : List KorePattern))) else (pure false)); (let missing := __k_lv_1; (if missing then (pure (__kayo_fn_noted p acc)) else (do let __k_lv_3 ← (if inside then pure true else (let __k_scrut_2 := (__kayo_fn_hook_of th f); (match __k_scrut_2 with | (Option.some key) => (pure (!(__kayo_fn_is_coll_ctor key))) | Option.none => (pure false)))); (let deeper := __k_lv_3; (do let __k_fl_4 ← (pure ps); let __k_fi_5 ← (pure acc); __k_fl_4.foldlM (fun a x => ((__kayo_req_missed_inside th x deeper a))) __k_fi_5)))))) | _ => (pure acc))
 def __kayo_body_norm (th : Theory) (fuel : Int) (t : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
   (do let __k_lv_0 ← (KayoLift.kLift (__kayo_checked_nested_fuel fuel (3 : Int))); (let inner := __k_lv_0; (if (decide (inner < STEP_FUEL)) then (pure ((Ev.Stop (__kayo_fn_unsupported "budget")), (0 : Int))) else (do let __k_lv_16 ← (match t with | (KorePattern.App (KoreApp.App f ss args)) => (do let __k_if_1 ← (if ((__kayo_fn_hook_of th f) == (Option.some "KEQUAL.ite")) then (pure ((UInt64.ofNat (args).length) == (3 : UInt64))) else pure false); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kSub inner STEP_FUEL)); (__kayo_req_lazy_ite th __k_arg_2 t f ss args)) else ((__kayo_req_eval_app th inner t f ss args false))) | (KorePattern.And s xs) => (do let __k_scrut_4 ← (do let __k_arg_3 ← (KayoLift.kLift (KayoInt.kSub inner STEP_FUEL)); (__kayo_req_norm_list th __k_arg_3 xs)); (match __k_scrut_4 with | ((Evs.Halt e), fl) => (pure ((Ev.Stop e), fl)) | ((Evs.Vals vs), fl) => (do let __k_t1_5 ← (KayoBody.lift (__kayo_fn_meet th s vs)); pure (__k_t1_5, fl)))) | (KorePattern.Or s xs) => (do let __k_scrut_7 ← (do let __k_arg_6 ← (KayoLift.kLift (KayoInt.kSub inner STEP_FUEL)); (__kayo_req_norm_list th __k_arg_6 xs)); (match __k_scrut_7 with | ((Evs.Halt e), fl) => (pure ((Ev.Stop e), fl)) | ((Evs.Vals vs), fl) => (do let __k_scrut_11 ← (do let __k_fl_8 ← (pure vs); let __k_fi_9 ← (pure ([] : List KorePattern)); __k_fl_8.foldlM (fun __fold_acc_0 __fold_el_1 => (let v := __fold_el_1; (if (!(__kayo_fn_is_bottom v)) then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_9); (match __k_scrut_11 with | [] => (pure ((Ev.Val (KorePattern.Bottom s)), fl)) | [v] => (pure ((Ev.Val v), fl)) | (v :: more) => (do let __k_if_15 ← (do let __k_fl_12 ← (pure more); let __k_fi_13 ← (pure true); __k_fl_12.foldlM (fun acc w => (if acc then (do let __k_cmp_14 ← (KayoBody.lift (__kayo_fn_same_value th v w)); pure (__k_cmp_14 == (Option.some true))) else pure false)) __k_fi_13); if __k_if_15 then (pure ((Ev.Val v), fl)) else (pure ((Ev.Stop (__kayo_fn_unsupported "disjunction")), fl))))))) | (KorePattern.ElemVar _) => (pure ((Ev.Val t), inner)) | (KorePattern.SetVar _) => (pure ((Ev.Val t), inner)) | (KorePattern.Dv _ _) => (pure ((Ev.Val t), inner)) | (KorePattern.Top _) => (pure ((Ev.Val t), inner)) | (KorePattern.Bottom _) => (pure ((Ev.Val t), inner)) | _ => (pure ((Ev.Stop (__kayo_fn_unsupported "connective")), inner))); (let __k_p1_18 := (__k_lv_16).1; let __k_p2_19 := (__k_lv_16).2; (let out := __k_p1_18; (let spare := __k_p2_19; (do let __k_t2_17 ← (KayoLift.kLift (__kayo_checked_unnested_fuel spare fuel)); pure (out, __k_t2_17)))))))))
 def __kayo_body_norm_list (th : Theory) (fuel : Int) (xs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Evs × Int) :=
   (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ((Evs.Vals ([] : List KorePattern)), fuel)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let acc := __k_p1_5; (let fl := __k_p2_6; (let x := __fold_elem; (match acc with | (Evs.Halt _) => (pure (acc, fl)) | (Evs.Vals done) => (do let __k_scrut_4 ← ((__kayo_req_norm th fl x)); (match __k_scrut_4 with | ((Ev.Val v), rest) => (pure ((Evs.Vals (done ++ [v])), rest)) | ((Ev.Stop e), rest) => (pure ((Evs.Halt e), rest))))))))))) __k_fi_1)
+def __kayo_body_normal_ground (th : Theory) (env : Env) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
+  (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_instantiate env p)); (let x := __k_lv_0; (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_has_vars x)); if __k_if_1 then (pure Option.none) else (do let __k_scrut_2 ← ((__kayo_req_norm th MAX_FUEL x)); (match __k_scrut_2 with | ((Ev.Val v), _) => (do let __k_arg_3 ← (KayoBody.lift (__kayo_fn_spelled_m8premises th v)); pure (Option.some __k_arg_3)) | _ => (pure Option.none))))))
+def __kayo_body_one_member (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option (String × KorePattern)) :=
+  (match c with | (KorePattern.In _ _ x y) => ((__kayo_req_either_side th env x y)) | _ => (pure Option.none))
+def __kayo_body_premise_atom (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
+  (match c with | (KorePattern.Equals a _ x y) => ((__kayo_req_equality_atom th env a x y)) | (KorePattern.Ceil a _ x) => (do let __k_scrut_0 ← ((__kayo_req_normal_ground th env x)); (match __k_scrut_0 with | (Option.some u) => (pure (Option.some (KorePattern.Ceil a (KoreSort.Var PLACE) u))) | Option.none => (pure Option.none))) | (KorePattern.Exists _ v body) => (do let __k_scrut_1 ← ((__kayo_req_existence_atom th env v body)); (match __k_scrut_1 with | (Option.some q) => (pure (Option.some q)) | Option.none => (do let __k_arg_2 ← (KayoBody.lift (__kayo_fn_instantiate env c)); KayoBody.lift (__kayo_fn_loose_witness th __k_arg_2)))) | _ => (pure Option.none))
+def __kayo_body_premise_denied (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Bool :=
+  (if ((th).assumed != ([] : List KorePattern)) then (do let __k_scrut_0 ← ((__kayo_req_premise_of th env cs)); (match __k_scrut_0 with | (Option.some q) => (do let __k_cmp_1 ← (KayoBody.lift (__kayo_fn_assumed_truth th q)); pure (__k_cmp_1 == (Option.some false))) | Option.none => (pure false))) else pure false)
+def __kayo_body_premise_of (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
+  (let plain := (__kayo_fn_assuming th ([] : List KorePattern)); (do let __k_lv_5 ← (do let __k_fl_1 ← ((__kayo_req_undecided_conds plain env cs)); let __k_fi_2 ← (pure ([] : List (Option KorePattern))); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_e_4 ← ((__kayo_req_premise_atom plain env c)); pure (__fold_acc_0 ++ [__k_e_4])))) __k_fi_2); (let atoms := __k_lv_5; (do let __k_lv_9 ← (do let __k_fl_6 ← (pure atoms); let __k_fi_7 ← (pure ([] : List KorePattern)); __k_fl_6.foldlM (fun __fold_acc_2 __fold_el_3 => (let a := __fold_el_3; (match a with | (Option.some __fm_val_4) => (pure (__fold_acc_2 ++ [__fm_val_4])) | Option.none => (pure __fold_acc_2)))) __k_fi_7); (let parts := __k_lv_9; (do let __k_if_10 ← (if (parts == ([] : List KorePattern)) then pure true else (pure ((UInt64.ofNat (parts).length) != (UInt64.ofNat (atoms).length)))); if __k_if_10 then (pure Option.none) else (do let __k_arg_14 ← (do let __k_arg_13 ← (do let __k_fl_11 ← (KayoBody.lift (__kayo_fn_sort_pats parts)); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun acc p => (if (__kayo_fn_has_pat acc p) then (pure acc) else (pure (acc ++ [p])))) __k_fi_12); KayoBody.lift (__kayo_fn_right_chain (KoreSort.Var PLACE) __k_arg_13)); pure (Option.some __k_arg_14))))))))
 def __kayo_body_refuted (th : Theory) (fuel : Int) (env : Env) (conds : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Bool × Int) :=
   (do let __k_lv_7 ← (do let __k_fl_0 ← (pure conds); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun acc c => (do let __k_fl_2 ← (KayoBody.lift (__kayo_fn_var_keys c ([] : List String))); let __k_fi_3 ← (pure acc); __k_fl_2.foldlM (fun a k => (do let __k_if_6 ← (if (KayoMap.contains (env).terms k) then pure true else (do let __k_fl_4 ← (pure a); let __k_fi_5 ← (pure false); __k_fl_4.foldlM (fun b x => (if b then pure true else (pure (x == k)))) __k_fi_5)); if __k_if_6 then (pure a) else (pure (a ++ [k])))) __k_fi_3)) __k_fi_1); (let free := __k_lv_7; (do let __k_lv_10 ← (do let __k_fl_8 ← (pure conds); let __k_fi_9 ← (pure ([] : List String)); __k_fl_8.foldlM (fun acc c => (KayoBody.lift (__kayo_fn_bound_keys c acc))) __k_fi_9); (let bound := __k_lv_10; (do let __k_lv_18 ← (do let __k_fl_11 ← (pure free); let __k_fi_12 ← (pure ([] : List String)); __k_fl_11.foldlM (fun __fold_acc_0 __fold_el_1 => (let k := __fold_el_1; (do let __k_if_17 ← (do let __k_nb_16 ← (do let __k_fl_14 ← (pure bound); let __k_fi_15 ← (pure false); __k_fl_14.foldlM (fun acc x => (if acc then pure true else (pure (x == k)))) __k_fi_15); pure (!__k_nb_16)); if __k_if_17 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_12); (let «open» := __k_lv_18; (do let __k_lv_19 ← (KayoBody.lift (__kayo_fn_hoisted conds «open» ([] : List KorePattern))); (let __k_p1_21 := (__k_lv_19).1; let __k_p2_22 := (__k_lv_19).2; (let cs := __k_p1_21; (let keys := __k_p2_22; (do let __k_scrut_20 ← ((__kayo_req_solve th fuel ({ env with loose := ([] : List String), doubt := false } : Env) keys cs)); (match __k_scrut_20 with | ((Truth.Fails ), spare) => (pure (true, spare)) | (_, spare) => (pure (false, spare))))))))))))))
 def __kayo_body_settled_beside (th : Theory) (fuel : Int) (eqs : (List Eqn)) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option KorePattern) :=
@@ -1270,10 +1379,20 @@ def __kayo_body_solve_split (th : Theory) (fuel : Int) (env : Env) (keys : (List
   (do let __k_lv_5 ← (do let __k_arg_4 ← (do let __k_fl_0 ← (pure cs); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_e_3 ← (KayoBody.lift (__kayo_fn_premise_nnf th c true)); pure (__fold_acc_0 ++ [__k_e_3])))) __k_fi_1); KayoBody.lift (__kayo_fn_premise_flat env keys __k_arg_4 ([] : List KorePattern))); (let __k_p1_24 := (__k_lv_5).1; let __k_p2_25 := (__k_lv_5).2; (let more := __k_p1_24; (let flat := __k_p2_25; (if (flat != cs) then ((__kayo_req_solve th fuel env more flat)) else (do let __k_scrut_9 ← (do let __k_fl_6 ← (pure cs); let __k_fi_7 ← (pure Option.none); __k_fl_6.foldlM (fun acc c => (let __k_scrut_8 := (acc, c); (match __k_scrut_8 with | (Option.none, (KorePattern.Or _ xs)) => (pure (Option.some (c, xs))) | _ => (pure acc)))) __k_fi_7); (match __k_scrut_9 with | (Option.some (c, xs)) => (do let __k_lv_13 ← (do let __k_fl_10 ← (pure cs); let __k_fi_11 ← (pure ([] : List KorePattern)); __k_fl_10.foldlM (fun __fold_acc_2 __fold_el_3 => (let x := __fold_el_3; (if (x != c) then (pure (__fold_acc_2 ++ [__fold_el_3])) else (pure __fold_acc_2)))) __k_fi_11); (let others := __k_lv_13; (do let __k_fl_14 ← (pure xs); let __k_fi_15 ← (pure (Truth.Fails, fuel)); __k_fl_14.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_16 ← (pure __fold_acc); (let __k_p1_22 := (__k_lv_16).1; let __k_p2_23 := (__k_lv_16).2; (let acc := __k_p1_22; (let fl := __k_p2_23; (let x := __fold_elem; (match acc with | (Truth.Holds ) => (pure (acc, fl)) | _ => (do let __k_scrut_20 ← (do let __k_arg_19 ← (do let __k_a_18 ← (KayoBody.lift (__kayo_fn_flatten_and x)); pure (__k_a_18 ++ others)); (__kayo_req_solve th fl env keys __k_arg_19)); (match __k_scrut_20 with | ((Truth.Fails ), rest) => (pure (acc, rest)) | ((Truth.Holds ), rest) => (pure (Truth.Holds, rest)) | ((Truth.Undecided e), rest) => (do let __k_t1_21 ← (match acc with | (Truth.Undecided _) => (pure acc) | _ => (pure (Truth.Undecided e))); pure (__k_t1_21, rest))))))))))) __k_fi_15))) | Option.none => ((__kayo_req_solve_witness th fuel env keys cs)))))))))
 def __kayo_body_solve_witness (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Truth × Int) :=
   (do let __k_scrut_2 ← (do let __k_fl_0 ← (pure cs); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc c => (match acc with | (Option.some _) => (pure acc) | Option.none => (KayoBody.lift (__kayo_fn_first_open env keys c)))) __k_fi_1); (match __k_scrut_2 with | Option.none => (pure ((Truth.Undecided (__kayo_fn_unsupported "condition")), fuel)) | (Option.some (KoreElemVar.ElemVar n s)) => (let every := (__kayo_fn_sort_hooked th s "BOOL.Bool"); (do let __k_lv_4 ← (if every then (pure Truth.Fails) else (pure (Truth.Undecided (__kayo_fn_unsupported "condition")))); (let start := __k_lv_4; (do let __k_fl_5 ← (KayoBody.lift (__kayo_fn_witnesses th s (2 : Int))); let __k_fi_6 ← (pure (start, fuel)); __k_fl_5.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_7 ← (pure __fold_acc); (let __k_p1_13 := (__k_lv_7).1; let __k_p2_14 := (__k_lv_7).2; (let acc := __k_p1_13; (let fl := __k_p2_14; (let v := __fold_elem; (match acc with | (Truth.Holds ) => (pure (acc, fl)) | _ => (do let __k_scrut_12 ← (do let __k_arg_11 ← (do let __k_sf_10 ← (do let __k_k_9 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.insert (env).terms __k_k_9 v)); pure ({ env with terms := __k_sf_10 } : Env)); (__kayo_req_solve th fl __k_arg_11 keys cs)); (match __k_scrut_12 with | ((Truth.Holds ), rest) => (pure (Truth.Holds, rest)) | ((Truth.Fails ), rest) => (pure (acc, rest)) | ((Truth.Undecided e), rest) => (pure ((Truth.Undecided e), rest))))))))))) __k_fi_6))))))
+def __kayo_body_told_by_assumption (th : Theory) (env : Env) (c : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Option Bool) :=
+  (if ((th).assumed == ([] : List KorePattern)) then (pure Option.none) else (do let __k_scrut_0 ← ((__kayo_req_premise_atom (__kayo_fn_assuming th ([] : List KorePattern)) env c)); (match __k_scrut_0 with | (Option.some q) => (KayoBody.lift (__kayo_fn_assumed_truth th q)) | Option.none => (pure Option.none))))
+def __kayo_body_tried_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
+  (match e with | (Eqn.Eqn p lhs conds rhs posts) => (do let __k_if_0 ← (if (th).jw_on then (KayoBody.lift (__kayo_fn_meets_standing th lhs app)) else pure false); if __k_if_0 then (pure ((Fire.Halt (__kayo_fn_unsupported "standing-match")), fuel)) else (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_held_unread th lhs app)); if __k_if_1 then (pure ((Fire.Halt (__kayo_fn_unsupported "held-dv")), fuel)) else (do let __k_if_4 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (if (conds == ([] : List KorePattern)) then (pure (posts == ([] : List KorePattern))) else pure false); if __k_sc_2 then (KayoBody.lift (__kayo_fn_spans lhs)) else pure false); if __k_sc_3 then (pure (KayoSet.contains (th).funcs (__kayo_fn_app_head app))) else pure false); if __k_if_4 then (do let __k_t1_5 ← (KayoBody.lift (__kayo_fn_span_fire th app p lhs rhs)); pure (__k_t1_5, fuel)) else (do let __k_scrut_6 ← (KayoBody.lift (__kayo_fn_match_call th (__kayo_fn_empty_env ) lhs app)); (match __k_scrut_6 with | (Matches.Unsure ) => (pure ((Fire.Halt (__kayo_fn_unsupported (__kayo_fn_unsure_ticket th))), fuel)) | (Matches.Maybe ) => (do let __k_t1_8 ← (do let __k_ca_7 ← (KayoBody.lift (__kayo_fn_undecided_match th app)); pure (Fire.Halt __k_ca_7)); pure (__k_t1_8, fuel)) | (Matches.Envs []) => (do let __k_if_9 ← (if (KayoSet.contains (th).funcs (__kayo_fn_app_head app)) then (KayoBody.lift (__kayo_fn_equated_gap th lhs app)) else pure false); if __k_if_9 then (pure ((Fire.Halt (__kayo_fn_unsupported "equated-constructor")), fuel)) else (pure (Fire.Skip, fuel))) | (Matches.Envs [env]) => (do let __k_if_10 ← (if (env).doubt then pure true else (pure ((env).loose != ([] : List String)))); if __k_if_10 then ((__kayo_req_doubted_eqn th fuel app e [env])) else (do let __k_if_11 ← (KayoBody.lift (__kayo_fn_drops_residual th env rhs)); if __k_if_11 then (pure ((Fire.Halt (__kayo_fn_unsupported "residual-dropped")), fuel)) else (do let __k_if_22 ← (do let __k_sc_13 ← (do let __k_sc_12 ← (if (conds != ([] : List KorePattern)) then (pure (KayoSet.contains (th).equated (__kayo_fn_app_head app))) else pure false); if __k_sc_12 then (pure (!(KayoSet.contains (th).funcs (__kayo_fn_app_head app)))) else pure false); if __k_sc_13 then (do let __k_fl_14 ← (pure ((env).terms).entries); let __k_fi_15 ← (pure false); __k_fl_14.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_17 ← (pure __fold_elem); (let __k_p1_20 := (__k_lv_17).1; let __k_p2_21 := (__k_lv_17).2; (let v := __k_p2_21; (do let __k_sc_19 ← (if acc then pure true else (do let __k_nb_18 ← (KayoBody.lift (__kayo_fn_denotes_one th v)); pure (!__k_nb_18))); if __k_sc_19 then pure true else (pure (__kayo_fn_total_alone th v)))))))) __k_fi_15) else pure false); if __k_if_22 then (pure ((Fire.Halt (__kayo_fn_unsupported "equated-constructor")), fuel)) else (do let __k_if_24 ← (do let __k_sc_23 ← (if (th).equated_on then (pure (!(KayoSet.contains (th).funcs (__kayo_fn_app_head app)))) else pure false); if __k_sc_23 then (KayoBody.lift (__kayo_fn_dropped_undefined th env lhs rhs)) else pure false); if __k_if_24 then (pure ((Fire.Halt (__kayo_fn_unsupported "equated-constructor")), fuel)) else ((__kayo_req_eqn_at th fuel app p lhs env conds rhs posts)))))) | (Matches.Envs es) => (do let __k_if_28 ← (do let __k_fl_25 ← (pure es); let __k_fi_26 ← (pure false); __k_fl_25.foldlM (fun acc x => (do let __k_sc_27 ← (if acc then pure true else (pure (x).doubt)); if __k_sc_27 then pure true else (pure ((x).loose != ([] : List String))))) __k_fi_26); if __k_if_28 then ((__kayo_req_doubted_eqn th fuel app e es)) else (do let __k_fl_29 ← (pure es); let __k_fi_30 ← (pure ((Fire.Many ([] : List (Prio × ((Option KorePattern) × Bool)))), fuel)); __k_fl_29.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_31 ← (pure __fold_acc); (let __k_p1_34 := (__k_lv_31).1; let __k_p2_35 := (__k_lv_31).2; (let acc := __k_p1_34; (let fl := __k_p2_35; (let env := __fold_elem; (match acc with | (Fire.Many hs) => (do let __k_scrut_33 ← ((__kayo_req_eqn_at th fl app p lhs env conds rhs posts)); (match __k_scrut_33 with | ((Fire.Hit q s), rest) => (pure ((Fire.Many (hs ++ [(q, (s, false))])), rest)) | ((Fire.Skip ), rest) => (pure (acc, rest)) | (other, rest) => (pure (other, rest)))) | _ => (pure (acc, fl))))))))) __k_fi_30))))))))
 def __kayo_body_try_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
-  (match e with | (Eqn.Eqn p lhs conds rhs posts) => (do let __k_if_0 ← (if (th).jw_on then (KayoBody.lift (__kayo_fn_meets_standing th lhs app)) else pure false); if __k_if_0 then (pure ((Fire.Halt (__kayo_fn_unsupported "standing-match")), fuel)) else (do let __k_if_1 ← (KayoBody.lift (__kayo_fn_held_unread th lhs app)); if __k_if_1 then (pure ((Fire.Halt (__kayo_fn_unsupported "held-dv")), fuel)) else (do let __k_if_4 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (if (conds == ([] : List KorePattern)) then (pure (posts == ([] : List KorePattern))) else pure false); if __k_sc_2 then (KayoBody.lift (__kayo_fn_spans lhs)) else pure false); if __k_sc_3 then (pure (KayoSet.contains (th).funcs (__kayo_fn_app_head app))) else pure false); if __k_if_4 then (do let __k_t1_5 ← (KayoBody.lift (__kayo_fn_span_fire th app p lhs rhs)); pure (__k_t1_5, fuel)) else (do let __k_scrut_6 ← (KayoBody.lift (__kayo_fn_match_call th (__kayo_fn_empty_env ) lhs app)); (match __k_scrut_6 with | (Matches.Unsure ) => (pure ((Fire.Halt (__kayo_fn_unsupported (__kayo_fn_unsure_ticket th))), fuel)) | (Matches.Maybe ) => (do let __k_t1_8 ← (do let __k_ca_7 ← (KayoBody.lift (__kayo_fn_undecided_match th app)); pure (Fire.Halt __k_ca_7)); pure (__k_t1_8, fuel)) | (Matches.Envs []) => (do let __k_if_9 ← (if (KayoSet.contains (th).funcs (__kayo_fn_app_head app)) then (KayoBody.lift (__kayo_fn_equated_gap th lhs app)) else pure false); if __k_if_9 then (pure ((Fire.Halt (__kayo_fn_unsupported "equated-constructor")), fuel)) else (pure (Fire.Skip, fuel))) | (Matches.Envs [env]) => (do let __k_if_10 ← (if (env).doubt then pure true else (pure ((env).loose != ([] : List String)))); if __k_if_10 then ((__kayo_req_doubted_eqn th fuel app e [env])) else (do let __k_if_11 ← (KayoBody.lift (__kayo_fn_drops_residual th env rhs)); if __k_if_11 then (pure ((Fire.Halt (__kayo_fn_unsupported "residual-dropped")), fuel)) else (do let __k_if_13 ← (do let __k_sc_12 ← (if (th).equated_on then (pure (!(KayoSet.contains (th).funcs (__kayo_fn_app_head app)))) else pure false); if __k_sc_12 then (KayoBody.lift (__kayo_fn_dropped_undefined th env lhs rhs)) else pure false); if __k_if_13 then (pure ((Fire.Halt (__kayo_fn_unsupported "equated-constructor")), fuel)) else ((__kayo_req_eqn_at th fuel app p lhs env conds rhs posts))))) | (Matches.Envs es) => (do let __k_if_17 ← (do let __k_fl_14 ← (pure es); let __k_fi_15 ← (pure false); __k_fl_14.foldlM (fun acc x => (do let __k_sc_16 ← (if acc then pure true else (pure (x).doubt)); if __k_sc_16 then pure true else (pure ((x).loose != ([] : List String))))) __k_fi_15); if __k_if_17 then ((__kayo_req_doubted_eqn th fuel app e es)) else (do let __k_fl_18 ← (pure es); let __k_fi_19 ← (pure ((Fire.Many ([] : List (Prio × ((Option KorePattern) × Bool)))), fuel)); __k_fl_18.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_20 ← (pure __fold_acc); (let __k_p1_23 := (__k_lv_20).1; let __k_p2_24 := (__k_lv_20).2; (let acc := __k_p1_23; (let fl := __k_p2_24; (let env := __fold_elem; (match acc with | (Fire.Many hs) => (do let __k_scrut_22 ← ((__kayo_req_eqn_at th fl app p lhs env conds rhs posts)); (match __k_scrut_22 with | ((Fire.Hit q s), rest) => (pure ((Fire.Many (hs ++ [(q, (s, false))])), rest)) | ((Fire.Skip ), rest) => (pure (acc, rest)) | (other, rest) => (pure (other, rest)))) | _ => (pure (acc, fl))))))))) __k_fi_19))))))))
+  (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_told_loose th app e)); (match __k_scrut_0 with | (Option.some f) => (pure (f, fuel)) | Option.none => (do let __k_scrut_1 ← ((__kayo_req_turned_eqn th fuel app e)); (match __k_scrut_1 with | ((Fire.Halt x), rest) => (do let __k_t1_4 ← (do let __k_ca_3 ← (do let __k_if_2 ← (if (KayoSet.contains (th).equated (__kayo_fn_app_head app)) then (pure (!(KayoSet.contains (th).funcs (__kayo_fn_app_head app)))) else pure false); if __k_if_2 then (pure (__kayo_fn_unsupported "equated-constructor")) else (pure x)); pure (Fire.Halt __k_ca_3)); pure (__k_t1_4, rest)) | other => (pure other)))))
+def __kayo_body_turned_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Fire × Int) :=
+  (do let __k_scrut_0 ← ((__kayo_req_tried_eqn th fuel app e)); (match __k_scrut_0 with | ((Fire.Halt x), rest) => (do let __k_scrut_9 ← (do let __k_arg_8 ← (do let __k_fl_1 ← (KayoBody.lift (__kayo_fn_turned_inside th app)); let __k_fi_2 ← (pure ([] : List Fire)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let q := __fold_el_1; (do let __k_e_7 ← (do let __k_lv_4 ← ((__kayo_req_tried_eqn th fuel q e)); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let f := __k_p1_5; (pure f)))); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_2); pure (__kayo_fn_first_hit __k_arg_8)); (match __k_scrut_9 with | (Option.some f) => (pure (f, rest)) | Option.none => (pure ((Fire.Halt x), rest)))) | got => (pure got)))
+def __kayo_body_undecided_conds (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (List KorePattern) :=
+  (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_flat_conds cs)); let __k_fi_1 ← (pure ([] : List KorePattern)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_if_4 ← (do let __k_scrut_3 ← ((__kayo_req_holds th MAX_FUEL env c)); (match __k_scrut_3 with | ((Truth.Undecided _), _) => (pure true) | _ => (pure false))); if __k_if_4 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_1)
 def __kayo_body_valued_by_equation (th : Theory) (p : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Bool :=
   (match p with | (KorePattern.App (KoreApp.App _ ss ps)) => (do let __k_fl_0 ← (pure ((th).eqns).entries); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let g := __k_p1_9; (let es := __k_p2_10; (do let __k_sc_7 ← (if acc then pure true else (do let __k_fl_4 ← (pure es); let __k_fi_5 ← (pure false); __k_fl_4.foldlM (fun b e => (if b then pure true else (match e with | (Eqn.Eqn _ l [] r []) => (do let __k_sc_6 ← (KayoBody.lift (__kayo_fn_strictly_inside p l)); if __k_sc_6 then (KayoBody.lift (__kayo_fn_one_value th r)) else pure false) | _ => (pure false)))) __k_fi_5)); if __k_sc_7 then pure true else (if (KayoSet.contains (th).total g) then (do let __k_scrut_8 ← ((__kayo_req_norm th MAX_FUEL (KorePattern.App (KoreApp.App g ss ps)))); (match __k_scrut_8 with | ((Ev.Val v), _) => (pure (v == p)) | _ => (pure false))) else pure false)))))))) __k_fi_1) | _ => (pure false))
+def __kayo_body_with_members (th : Theory) (env : Env) (cs : (List KorePattern)) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty Env :=
+  (do let __k_scrut_2 ← (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_flat_conds cs)); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc c => (match acc with | (Option.some _) => (pure acc) | Option.none => ((__kayo_req_one_member th env c)))) __k_fi_1); (match __k_scrut_2 with | Option.none => (pure env) | (Option.some (k, v)) => ((__kayo_req_with_members th ({ env with terms := (KayoMap.insert (env).terms k v) } : Env) cs))))
 def __kayo_body_written_agrees (th : Theory) (fuel : Int) (f : String) (app : KorePattern) (v : KorePattern) : KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty (Ev × Int) :=
   (if (!(KayoMap.contains (th).eqns f)) then (pure ((Ev.Val v), fuel)) else (do let __k_scrut_0 ← ((__kayo_req_apply_function ({ th with eqns := (KayoMap.remove (th).eqns f) } : Theory) (KayoMap.getOr (th).eqns f ([] : List Eqn)) fuel f app)); (match __k_scrut_0 with | ((Ev.Val w), fl) => (do let __k_if_3 ← (do let __k_sc_1 ← (if (__kayo_fn_is_bottom v) then (pure (__kayo_fn_is_bottom w)) else pure false); if __k_sc_1 then pure true else (if (!(__kayo_fn_is_bottom v)) then (do let __k_cmp_2 ← (KayoBody.lift (__kayo_fn_same_value th v w)); pure (__k_cmp_2 == (Option.some true))) else pure false)); if __k_if_3 then (pure ((Ev.Val v), fl)) else (pure ((Ev.Stop (__kayo_fn_unsupported "hook-equated")), fl))) | ((Ev.Stop (KoreEnd.Unsupported t)), fl) => (do let __k_if_4 ← (if (t == UNDECIDED_MATCH) then pure true else (pure (t == (KayoConcat.kConcat "hook:" (KayoMap.getOr (th).hooks f "?"))))); if __k_if_4 then (pure ((Ev.Val v), fl)) else (pure ((Ev.Stop (__kayo_fn_unsupported "hook-equated")), fl))) | ((Ev.Stop (KoreEnd.Open [id])), fl) => (if (id == T13) then (pure ((Ev.Val v), fl)) else (pure ((Ev.Stop (__kayo_fn_unsupported "hook-equated")), fl))) | ((Ev.Stop _), fl) => (pure ((Ev.Stop (__kayo_fn_unsupported "hook-equated")), fl)))))
 def kayo_apply_function_body : kayo_apply_functionIn → KayoBody kayo_apply_functionIn kayo_apply_functionOut Empty kayo_apply_functionOut
@@ -1283,8 +1402,11 @@ def kayo_apply_function_body : kayo_apply_functionIn → KayoBody kayo_apply_fun
   | .call_doubted_eqn th fuel app e es => do let v ← __kayo_body_doubted_eqn th fuel app e es; pure (.ret_doubted_eqn v)
   | .call_dropped_calls th fuel raw v => do let v ← __kayo_body_dropped_calls th fuel raw v; pure (.ret_dropped_calls v)
   | .call_drops_call th fuel raw v => do let v ← __kayo_body_drops_call th fuel raw v; pure (.ret_drops_call v)
-  | .call_eqn_at th fuel app p lhs env conds rhs posts => do let v ← __kayo_body_eqn_at th fuel app p lhs env conds rhs posts; pure (.ret_eqn_at v)
+  | .call_either_side th env x y => do let v ← __kayo_body_either_side th env x y; pure (.ret_either_side v)
+  | .call_eqn_at th fuel app p lhs matched conds rhs posts => do let v ← __kayo_body_eqn_at th fuel app p lhs matched conds rhs posts; pure (.ret_eqn_at v)
+  | .call_equality_atom th env a x y => do let v ← __kayo_body_equality_atom th env a x y; pure (.ret_equality_atom v)
   | .call_eval_app th fuel t f ss args read => do let v ← __kayo_body_eval_app th fuel t f ss args read; pure (.ret_eval_app v)
+  | .call_existence_atom th env v body => do let v ← __kayo_body_existence_atom th env v body; pure (.ret_existence_atom v)
   | .call_gives_value th fuel p => do let v ← __kayo_body_gives_value th fuel p; pure (.ret_gives_value v)
   | .call_held_equated th fuel f app => do let v ← __kayo_body_held_equated th fuel f app; pure (.ret_held_equated v)
   | .call_held_loose th fuel xs => do let v ← __kayo_body_held_loose th fuel xs; pure (.ret_held_loose v)
@@ -1296,16 +1418,27 @@ def kayo_apply_function_body : kayo_apply_functionIn → KayoBody kayo_apply_fun
   | .call_lazy_ite th fuel t f ss args => do let v ← __kayo_body_lazy_ite th fuel t f ss args; pure (.ret_lazy_ite v)
   | .call_may_be_empty th fuel env p => do let v ← __kayo_body_may_be_empty th fuel env p; pure (.ret_may_be_empty v)
   | .call_may_miss th p acc => do let v ← __kayo_body_may_miss th p acc; pure (.ret_may_miss v)
+  | .call_member_side th env x t => do let v ← __kayo_body_member_side th env x t; pure (.ret_member_side v)
   | .call_missed_inside th p inside acc => do let v ← __kayo_body_missed_inside th p inside acc; pure (.ret_missed_inside v)
   | .call_norm th fuel t => do let v ← __kayo_body_norm th fuel t; pure (.ret_norm v)
   | .call_norm_list th fuel xs => do let v ← __kayo_body_norm_list th fuel xs; pure (.ret_norm_list v)
+  | .call_normal_ground th env p => do let v ← __kayo_body_normal_ground th env p; pure (.ret_normal_ground v)
+  | .call_one_member th env c => do let v ← __kayo_body_one_member th env c; pure (.ret_one_member v)
+  | .call_premise_atom th env c => do let v ← __kayo_body_premise_atom th env c; pure (.ret_premise_atom v)
+  | .call_premise_denied th env cs => do let v ← __kayo_body_premise_denied th env cs; pure (.ret_premise_denied v)
+  | .call_premise_of th env cs => do let v ← __kayo_body_premise_of th env cs; pure (.ret_premise_of v)
   | .call_refuted th fuel env conds => do let v ← __kayo_body_refuted th fuel env conds; pure (.ret_refuted v)
   | .call_settled_beside th fuel eqs app e => do let v ← __kayo_body_settled_beside th fuel eqs app e; pure (.ret_settled_beside v)
   | .call_solve th fuel env keys cs => do let v ← __kayo_body_solve th fuel env keys cs; pure (.ret_solve v)
   | .call_solve_split th fuel env keys cs => do let v ← __kayo_body_solve_split th fuel env keys cs; pure (.ret_solve_split v)
   | .call_solve_witness th fuel env keys cs => do let v ← __kayo_body_solve_witness th fuel env keys cs; pure (.ret_solve_witness v)
+  | .call_told_by_assumption th env c => do let v ← __kayo_body_told_by_assumption th env c; pure (.ret_told_by_assumption v)
+  | .call_tried_eqn th fuel app e => do let v ← __kayo_body_tried_eqn th fuel app e; pure (.ret_tried_eqn v)
   | .call_try_eqn th fuel app e => do let v ← __kayo_body_try_eqn th fuel app e; pure (.ret_try_eqn v)
+  | .call_turned_eqn th fuel app e => do let v ← __kayo_body_turned_eqn th fuel app e; pure (.ret_turned_eqn v)
+  | .call_undecided_conds th env cs => do let v ← __kayo_body_undecided_conds th env cs; pure (.ret_undecided_conds v)
   | .call_valued_by_equation th p => do let v ← __kayo_body_valued_by_equation th p; pure (.ret_valued_by_equation v)
+  | .call_with_members th env cs => do let v ← __kayo_body_with_members th env cs; pure (.ret_with_members v)
   | .call_written_agrees th fuel f app v => do let v ← __kayo_body_written_agrees th fuel f app v; pure (.ret_written_agrees v)
 def kayo_apply_function_step (r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (s : kayo_apply_functionIn) := (kayo_apply_function_body s).run r
 theorem kayo_apply_function_fuel_mono : FuelMono (runFuel kayo_apply_function_step) :=
@@ -1348,13 +1481,27 @@ theorem kayo_drops_call_fuel_mono : FuelMono (runFuel kayo_drops_call_step) := k
 theorem kayo_drops_call_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (raw : KorePattern) (v : KorePattern) :
     kayo_drops_call_step __r (.call_drops_call th fuel raw v) =
       KayoProg.run (do let v ← __kayo_body_drops_call th fuel raw v; pure (.ret_drops_call v)) __r := rfl
+abbrev kayo_either_sideIn := kayo_apply_functionIn
+abbrev kayo_either_sideOut := kayo_apply_functionOut
+abbrev kayo_either_side_step := kayo_apply_function_step
+theorem kayo_either_side_fuel_mono : FuelMono (runFuel kayo_either_side_step) := kayo_apply_function_fuel_mono
+theorem kayo_either_side_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern) :
+    kayo_either_side_step __r (.call_either_side th env x y) =
+      KayoProg.run (do let v ← __kayo_body_either_side th env x y; pure (.ret_either_side v)) __r := rfl
 abbrev kayo_eqn_atIn := kayo_apply_functionIn
 abbrev kayo_eqn_atOut := kayo_apply_functionOut
 abbrev kayo_eqn_at_step := kayo_apply_function_step
 theorem kayo_eqn_at_fuel_mono : FuelMono (runFuel kayo_eqn_at_step) := kayo_apply_function_fuel_mono
-theorem kayo_eqn_at_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) :
-    kayo_eqn_at_step __r (.call_eqn_at th fuel app p lhs env conds rhs posts) =
-      KayoProg.run (do let v ← __kayo_body_eqn_at th fuel app p lhs env conds rhs posts; pure (.ret_eqn_at v)) __r := rfl
+theorem kayo_eqn_at_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) :
+    kayo_eqn_at_step __r (.call_eqn_at th fuel app p lhs matched conds rhs posts) =
+      KayoProg.run (do let v ← __kayo_body_eqn_at th fuel app p lhs matched conds rhs posts; pure (.ret_eqn_at v)) __r := rfl
+abbrev kayo_equality_atomIn := kayo_apply_functionIn
+abbrev kayo_equality_atomOut := kayo_apply_functionOut
+abbrev kayo_equality_atom_step := kayo_apply_function_step
+theorem kayo_equality_atom_fuel_mono : FuelMono (runFuel kayo_equality_atom_step) := kayo_apply_function_fuel_mono
+theorem kayo_equality_atom_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern) :
+    kayo_equality_atom_step __r (.call_equality_atom th env a x y) =
+      KayoProg.run (do let v ← __kayo_body_equality_atom th env a x y; pure (.ret_equality_atom v)) __r := rfl
 abbrev kayo_eval_appIn := kayo_apply_functionIn
 abbrev kayo_eval_appOut := kayo_apply_functionOut
 abbrev kayo_eval_app_step := kayo_apply_function_step
@@ -1362,6 +1509,13 @@ theorem kayo_eval_app_fuel_mono : FuelMono (runFuel kayo_eval_app_step) := kayo_
 theorem kayo_eval_app_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool) :
     kayo_eval_app_step __r (.call_eval_app th fuel t f ss args read) =
       KayoProg.run (do let v ← __kayo_body_eval_app th fuel t f ss args read; pure (.ret_eval_app v)) __r := rfl
+abbrev kayo_existence_atomIn := kayo_apply_functionIn
+abbrev kayo_existence_atomOut := kayo_apply_functionOut
+abbrev kayo_existence_atom_step := kayo_apply_function_step
+theorem kayo_existence_atom_fuel_mono : FuelMono (runFuel kayo_existence_atom_step) := kayo_apply_function_fuel_mono
+theorem kayo_existence_atom_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern) :
+    kayo_existence_atom_step __r (.call_existence_atom th env v body) =
+      KayoProg.run (do let v ← __kayo_body_existence_atom th env v body; pure (.ret_existence_atom v)) __r := rfl
 abbrev kayo_gives_valueIn := kayo_apply_functionIn
 abbrev kayo_gives_valueOut := kayo_apply_functionOut
 abbrev kayo_gives_value_step := kayo_apply_function_step
@@ -1439,6 +1593,13 @@ theorem kayo_may_miss_fuel_mono : FuelMono (runFuel kayo_may_miss_step) := kayo_
 theorem kayo_may_miss_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (p : KorePattern) (acc : (List KorePattern)) :
     kayo_may_miss_step __r (.call_may_miss th p acc) =
       KayoProg.run (do let v ← __kayo_body_may_miss th p acc; pure (.ret_may_miss v)) __r := rfl
+abbrev kayo_member_sideIn := kayo_apply_functionIn
+abbrev kayo_member_sideOut := kayo_apply_functionOut
+abbrev kayo_member_side_step := kayo_apply_function_step
+theorem kayo_member_side_fuel_mono : FuelMono (runFuel kayo_member_side_step) := kayo_apply_function_fuel_mono
+theorem kayo_member_side_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern) :
+    kayo_member_side_step __r (.call_member_side th env x t) =
+      KayoProg.run (do let v ← __kayo_body_member_side th env x t; pure (.ret_member_side v)) __r := rfl
 abbrev kayo_missed_insideIn := kayo_apply_functionIn
 abbrev kayo_missed_insideOut := kayo_apply_functionOut
 abbrev kayo_missed_inside_step := kayo_apply_function_step
@@ -1460,6 +1621,41 @@ theorem kayo_norm_list_fuel_mono : FuelMono (runFuel kayo_norm_list_step) := kay
 theorem kayo_norm_list_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (xs : (List KorePattern)) :
     kayo_norm_list_step __r (.call_norm_list th fuel xs) =
       KayoProg.run (do let v ← __kayo_body_norm_list th fuel xs; pure (.ret_norm_list v)) __r := rfl
+abbrev kayo_normal_groundIn := kayo_apply_functionIn
+abbrev kayo_normal_groundOut := kayo_apply_functionOut
+abbrev kayo_normal_ground_step := kayo_apply_function_step
+theorem kayo_normal_ground_fuel_mono : FuelMono (runFuel kayo_normal_ground_step) := kayo_apply_function_fuel_mono
+theorem kayo_normal_ground_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (p : KorePattern) :
+    kayo_normal_ground_step __r (.call_normal_ground th env p) =
+      KayoProg.run (do let v ← __kayo_body_normal_ground th env p; pure (.ret_normal_ground v)) __r := rfl
+abbrev kayo_one_memberIn := kayo_apply_functionIn
+abbrev kayo_one_memberOut := kayo_apply_functionOut
+abbrev kayo_one_member_step := kayo_apply_function_step
+theorem kayo_one_member_fuel_mono : FuelMono (runFuel kayo_one_member_step) := kayo_apply_function_fuel_mono
+theorem kayo_one_member_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (c : KorePattern) :
+    kayo_one_member_step __r (.call_one_member th env c) =
+      KayoProg.run (do let v ← __kayo_body_one_member th env c; pure (.ret_one_member v)) __r := rfl
+abbrev kayo_premise_atomIn := kayo_apply_functionIn
+abbrev kayo_premise_atomOut := kayo_apply_functionOut
+abbrev kayo_premise_atom_step := kayo_apply_function_step
+theorem kayo_premise_atom_fuel_mono : FuelMono (runFuel kayo_premise_atom_step) := kayo_apply_function_fuel_mono
+theorem kayo_premise_atom_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (c : KorePattern) :
+    kayo_premise_atom_step __r (.call_premise_atom th env c) =
+      KayoProg.run (do let v ← __kayo_body_premise_atom th env c; pure (.ret_premise_atom v)) __r := rfl
+abbrev kayo_premise_deniedIn := kayo_apply_functionIn
+abbrev kayo_premise_deniedOut := kayo_apply_functionOut
+abbrev kayo_premise_denied_step := kayo_apply_function_step
+theorem kayo_premise_denied_fuel_mono : FuelMono (runFuel kayo_premise_denied_step) := kayo_apply_function_fuel_mono
+theorem kayo_premise_denied_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (cs : (List KorePattern)) :
+    kayo_premise_denied_step __r (.call_premise_denied th env cs) =
+      KayoProg.run (do let v ← __kayo_body_premise_denied th env cs; pure (.ret_premise_denied v)) __r := rfl
+abbrev kayo_premise_ofIn := kayo_apply_functionIn
+abbrev kayo_premise_ofOut := kayo_apply_functionOut
+abbrev kayo_premise_of_step := kayo_apply_function_step
+theorem kayo_premise_of_fuel_mono : FuelMono (runFuel kayo_premise_of_step) := kayo_apply_function_fuel_mono
+theorem kayo_premise_of_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (cs : (List KorePattern)) :
+    kayo_premise_of_step __r (.call_premise_of th env cs) =
+      KayoProg.run (do let v ← __kayo_body_premise_of th env cs; pure (.ret_premise_of v)) __r := rfl
 abbrev kayo_refutedIn := kayo_apply_functionIn
 abbrev kayo_refutedOut := kayo_apply_functionOut
 abbrev kayo_refuted_step := kayo_apply_function_step
@@ -1495,6 +1691,20 @@ theorem kayo_solve_witness_fuel_mono : FuelMono (runFuel kayo_solve_witness_step
 theorem kayo_solve_witness_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern)) :
     kayo_solve_witness_step __r (.call_solve_witness th fuel env keys cs) =
       KayoProg.run (do let v ← __kayo_body_solve_witness th fuel env keys cs; pure (.ret_solve_witness v)) __r := rfl
+abbrev kayo_told_by_assumptionIn := kayo_apply_functionIn
+abbrev kayo_told_by_assumptionOut := kayo_apply_functionOut
+abbrev kayo_told_by_assumption_step := kayo_apply_function_step
+theorem kayo_told_by_assumption_fuel_mono : FuelMono (runFuel kayo_told_by_assumption_step) := kayo_apply_function_fuel_mono
+theorem kayo_told_by_assumption_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (c : KorePattern) :
+    kayo_told_by_assumption_step __r (.call_told_by_assumption th env c) =
+      KayoProg.run (do let v ← __kayo_body_told_by_assumption th env c; pure (.ret_told_by_assumption v)) __r := rfl
+abbrev kayo_tried_eqnIn := kayo_apply_functionIn
+abbrev kayo_tried_eqnOut := kayo_apply_functionOut
+abbrev kayo_tried_eqn_step := kayo_apply_function_step
+theorem kayo_tried_eqn_fuel_mono : FuelMono (runFuel kayo_tried_eqn_step) := kayo_apply_function_fuel_mono
+theorem kayo_tried_eqn_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) :
+    kayo_tried_eqn_step __r (.call_tried_eqn th fuel app e) =
+      KayoProg.run (do let v ← __kayo_body_tried_eqn th fuel app e; pure (.ret_tried_eqn v)) __r := rfl
 abbrev kayo_try_eqnIn := kayo_apply_functionIn
 abbrev kayo_try_eqnOut := kayo_apply_functionOut
 abbrev kayo_try_eqn_step := kayo_apply_function_step
@@ -1502,6 +1712,20 @@ theorem kayo_try_eqn_fuel_mono : FuelMono (runFuel kayo_try_eqn_step) := kayo_ap
 theorem kayo_try_eqn_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) :
     kayo_try_eqn_step __r (.call_try_eqn th fuel app e) =
       KayoProg.run (do let v ← __kayo_body_try_eqn th fuel app e; pure (.ret_try_eqn v)) __r := rfl
+abbrev kayo_turned_eqnIn := kayo_apply_functionIn
+abbrev kayo_turned_eqnOut := kayo_apply_functionOut
+abbrev kayo_turned_eqn_step := kayo_apply_function_step
+theorem kayo_turned_eqn_fuel_mono : FuelMono (runFuel kayo_turned_eqn_step) := kayo_apply_function_fuel_mono
+theorem kayo_turned_eqn_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) :
+    kayo_turned_eqn_step __r (.call_turned_eqn th fuel app e) =
+      KayoProg.run (do let v ← __kayo_body_turned_eqn th fuel app e; pure (.ret_turned_eqn v)) __r := rfl
+abbrev kayo_undecided_condsIn := kayo_apply_functionIn
+abbrev kayo_undecided_condsOut := kayo_apply_functionOut
+abbrev kayo_undecided_conds_step := kayo_apply_function_step
+theorem kayo_undecided_conds_fuel_mono : FuelMono (runFuel kayo_undecided_conds_step) := kayo_apply_function_fuel_mono
+theorem kayo_undecided_conds_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (cs : (List KorePattern)) :
+    kayo_undecided_conds_step __r (.call_undecided_conds th env cs) =
+      KayoProg.run (do let v ← __kayo_body_undecided_conds th env cs; pure (.ret_undecided_conds v)) __r := rfl
 abbrev kayo_valued_by_equationIn := kayo_apply_functionIn
 abbrev kayo_valued_by_equationOut := kayo_apply_functionOut
 abbrev kayo_valued_by_equation_step := kayo_apply_function_step
@@ -1509,6 +1733,13 @@ theorem kayo_valued_by_equation_fuel_mono : FuelMono (runFuel kayo_valued_by_equ
 theorem kayo_valued_by_equation_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (p : KorePattern) :
     kayo_valued_by_equation_step __r (.call_valued_by_equation th p) =
       KayoProg.run (do let v ← __kayo_body_valued_by_equation th p; pure (.ret_valued_by_equation v)) __r := rfl
+abbrev kayo_with_membersIn := kayo_apply_functionIn
+abbrev kayo_with_membersOut := kayo_apply_functionOut
+abbrev kayo_with_members_step := kayo_apply_function_step
+theorem kayo_with_members_fuel_mono : FuelMono (runFuel kayo_with_members_step) := kayo_apply_function_fuel_mono
+theorem kayo_with_members_step_eq (__r : kayo_apply_functionIn → Outcome kayo_apply_functionOut) (th : Theory) (env : Env) (cs : (List KorePattern)) :
+    kayo_with_members_step __r (.call_with_members th env cs) =
+      KayoProg.run (do let v ← __kayo_body_with_members th env cs; pure (.ret_with_members v)) __r := rfl
 abbrev kayo_written_agreesIn := kayo_apply_functionIn
 abbrev kayo_written_agreesOut := kayo_apply_functionOut
 abbrev kayo_written_agrees_step := kayo_apply_function_step
@@ -1552,18 +1783,36 @@ def __kayo_fn_drops_call_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (raw : Ko
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_drops_call := @__kayo_fn_drops_call_fuel
 def __kayo_fn_drops_call (th : Theory) (fuel : Int) (raw : KorePattern) (v : KorePattern) : Outcome Bool := __kayo_fn_drops_call_fuel defaultFuel th fuel raw v
-def __kayo_fn_eqn_at_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : Outcome (Fire × Int) := do
-  match ← runFuel kayo_apply_function_step fuel' (.call_eqn_at th fuel app p lhs env conds rhs posts) with
+def __kayo_fn_either_side_fuel (fuel : Nat) (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern) : Outcome (Option (String × KorePattern)) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_either_side th env x y) with
+  | .ret_either_side v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_either_side := @__kayo_fn_either_side_fuel
+def __kayo_fn_either_side (th : Theory) (env : Env) (x : KorePattern) (y : KorePattern) : Outcome (Option (String × KorePattern)) := __kayo_fn_either_side_fuel defaultFuel th env x y
+def __kayo_fn_eqn_at_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : Outcome (Fire × Int) := do
+  match ← runFuel kayo_apply_function_step fuel' (.call_eqn_at th fuel app p lhs matched conds rhs posts) with
   | .ret_eqn_at v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_eqn_at := @__kayo_fn_eqn_at_fuel
-def __kayo_fn_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (env : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : Outcome (Fire × Int) := __kayo_fn_eqn_at_fuel defaultFuel th fuel app p lhs env conds rhs posts
+def __kayo_fn_eqn_at (th : Theory) (fuel : Int) (app : KorePattern) (p : Prio) (lhs : KorePattern) (matched : Env) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) : Outcome (Fire × Int) := __kayo_fn_eqn_at_fuel defaultFuel th fuel app p lhs matched conds rhs posts
+def __kayo_fn_equality_atom_fuel (fuel : Nat) (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern) : Outcome (Option KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_equality_atom th env a x y) with
+  | .ret_equality_atom v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_equality_atom := @__kayo_fn_equality_atom_fuel
+def __kayo_fn_equality_atom (th : Theory) (env : Env) (a : KoreSort) (x : KorePattern) (y : KorePattern) : Outcome (Option KorePattern) := __kayo_fn_equality_atom_fuel defaultFuel th env a x y
 def __kayo_fn_eval_app_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool) : Outcome (Ev × Int) := do
   match ← runFuel kayo_apply_function_step fuel' (.call_eval_app th fuel t f ss args read) with
   | .ret_eval_app v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_eval_app := @__kayo_fn_eval_app_fuel
 def __kayo_fn_eval_app (th : Theory) (fuel : Int) (t : KorePattern) (f : String) (ss : (List KoreSort)) (args : (List KorePattern)) (read : Bool) : Outcome (Ev × Int) := __kayo_fn_eval_app_fuel defaultFuel th fuel t f ss args read
+def __kayo_fn_existence_atom_fuel (fuel : Nat) (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern) : Outcome (Option KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_existence_atom th env v body) with
+  | .ret_existence_atom v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_existence_atom := @__kayo_fn_existence_atom_fuel
+def __kayo_fn_existence_atom (th : Theory) (env : Env) (v : KoreElemVar) (body : KorePattern) : Outcome (Option KorePattern) := __kayo_fn_existence_atom_fuel defaultFuel th env v body
 def __kayo_fn_gives_value_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (p : KorePattern) : Outcome Bool := do
   match ← runFuel kayo_apply_function_step fuel' (.call_gives_value th fuel p) with
   | .ret_gives_value v => pure v
@@ -1630,6 +1879,12 @@ def __kayo_fn_may_miss_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (acc : 
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_may_miss := @__kayo_fn_may_miss_fuel
 def __kayo_fn_may_miss (th : Theory) (p : KorePattern) (acc : (List KorePattern)) : Outcome (List KorePattern) := __kayo_fn_may_miss_fuel defaultFuel th p acc
+def __kayo_fn_member_side_fuel (fuel : Nat) (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern) : Outcome (Option (String × KorePattern)) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_member_side th env x t) with
+  | .ret_member_side v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_member_side := @__kayo_fn_member_side_fuel
+def __kayo_fn_member_side (th : Theory) (env : Env) (x : KorePattern) (t : KorePattern) : Outcome (Option (String × KorePattern)) := __kayo_fn_member_side_fuel defaultFuel th env x t
 def __kayo_fn_missed_inside_fuel (fuel : Nat) (th : Theory) (p : KorePattern) (inside : Bool) (acc : (List KorePattern)) : Outcome (List KorePattern) := do
   match ← runFuel kayo_apply_function_step fuel (.call_missed_inside th p inside acc) with
   | .ret_missed_inside v => pure v
@@ -1648,6 +1903,36 @@ def __kayo_fn_norm_list_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (xs : (Lis
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_norm_list := @__kayo_fn_norm_list_fuel
 def __kayo_fn_norm_list (th : Theory) (fuel : Int) (xs : (List KorePattern)) : Outcome (Evs × Int) := __kayo_fn_norm_list_fuel defaultFuel th fuel xs
+def __kayo_fn_normal_ground_fuel (fuel : Nat) (th : Theory) (env : Env) (p : KorePattern) : Outcome (Option KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_normal_ground th env p) with
+  | .ret_normal_ground v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_normal_ground := @__kayo_fn_normal_ground_fuel
+def __kayo_fn_normal_ground (th : Theory) (env : Env) (p : KorePattern) : Outcome (Option KorePattern) := __kayo_fn_normal_ground_fuel defaultFuel th env p
+def __kayo_fn_one_member_fuel (fuel : Nat) (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option (String × KorePattern)) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_one_member th env c) with
+  | .ret_one_member v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_one_member := @__kayo_fn_one_member_fuel
+def __kayo_fn_one_member (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option (String × KorePattern)) := __kayo_fn_one_member_fuel defaultFuel th env c
+def __kayo_fn_premise_atom_fuel (fuel : Nat) (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_premise_atom th env c) with
+  | .ret_premise_atom v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_premise_atom := @__kayo_fn_premise_atom_fuel
+def __kayo_fn_premise_atom (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option KorePattern) := __kayo_fn_premise_atom_fuel defaultFuel th env c
+def __kayo_fn_premise_denied_fuel (fuel : Nat) (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome Bool := do
+  match ← runFuel kayo_apply_function_step fuel (.call_premise_denied th env cs) with
+  | .ret_premise_denied v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_premise_denied := @__kayo_fn_premise_denied_fuel
+def __kayo_fn_premise_denied (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome Bool := __kayo_fn_premise_denied_fuel defaultFuel th env cs
+def __kayo_fn_premise_of_fuel (fuel : Nat) (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome (Option KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_premise_of th env cs) with
+  | .ret_premise_of v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_premise_of := @__kayo_fn_premise_of_fuel
+def __kayo_fn_premise_of (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome (Option KorePattern) := __kayo_fn_premise_of_fuel defaultFuel th env cs
 def __kayo_fn_refuted_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (env : Env) (conds : (List KorePattern)) : Outcome (Bool × Int) := do
   match ← runFuel kayo_apply_function_step fuel' (.call_refuted th fuel env conds) with
   | .ret_refuted v => pure v
@@ -1678,18 +1963,48 @@ def __kayo_fn_solve_witness_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (env :
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_solve_witness := @__kayo_fn_solve_witness_fuel
 def __kayo_fn_solve_witness (th : Theory) (fuel : Int) (env : Env) (keys : (List String)) (cs : (List KorePattern)) : Outcome (Truth × Int) := __kayo_fn_solve_witness_fuel defaultFuel th fuel env keys cs
+def __kayo_fn_told_by_assumption_fuel (fuel : Nat) (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option Bool) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_told_by_assumption th env c) with
+  | .ret_told_by_assumption v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_told_by_assumption := @__kayo_fn_told_by_assumption_fuel
+def __kayo_fn_told_by_assumption (th : Theory) (env : Env) (c : KorePattern) : Outcome (Option Bool) := __kayo_fn_told_by_assumption_fuel defaultFuel th env c
+def __kayo_fn_tried_eqn_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := do
+  match ← runFuel kayo_apply_function_step fuel' (.call_tried_eqn th fuel app e) with
+  | .ret_tried_eqn v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_tried_eqn := @__kayo_fn_tried_eqn_fuel
+def __kayo_fn_tried_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := __kayo_fn_tried_eqn_fuel defaultFuel th fuel app e
 def __kayo_fn_try_eqn_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := do
   match ← runFuel kayo_apply_function_step fuel' (.call_try_eqn th fuel app e) with
   | .ret_try_eqn v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_try_eqn := @__kayo_fn_try_eqn_fuel
 def __kayo_fn_try_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := __kayo_fn_try_eqn_fuel defaultFuel th fuel app e
+def __kayo_fn_turned_eqn_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := do
+  match ← runFuel kayo_apply_function_step fuel' (.call_turned_eqn th fuel app e) with
+  | .ret_turned_eqn v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_turned_eqn := @__kayo_fn_turned_eqn_fuel
+def __kayo_fn_turned_eqn (th : Theory) (fuel : Int) (app : KorePattern) (e : Eqn) : Outcome (Fire × Int) := __kayo_fn_turned_eqn_fuel defaultFuel th fuel app e
+def __kayo_fn_undecided_conds_fuel (fuel : Nat) (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome (List KorePattern) := do
+  match ← runFuel kayo_apply_function_step fuel (.call_undecided_conds th env cs) with
+  | .ret_undecided_conds v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_undecided_conds := @__kayo_fn_undecided_conds_fuel
+def __kayo_fn_undecided_conds (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome (List KorePattern) := __kayo_fn_undecided_conds_fuel defaultFuel th env cs
 def __kayo_fn_valued_by_equation_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
   match ← runFuel kayo_apply_function_step fuel (.call_valued_by_equation th p) with
   | .ret_valued_by_equation v => pure v
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_valued_by_equation := @__kayo_fn_valued_by_equation_fuel
 def __kayo_fn_valued_by_equation (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_valued_by_equation_fuel defaultFuel th p
+def __kayo_fn_with_members_fuel (fuel : Nat) (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome Env := do
+  match ← runFuel kayo_apply_function_step fuel (.call_with_members th env cs) with
+  | .ret_with_members v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_with_members := @__kayo_fn_with_members_fuel
+def __kayo_fn_with_members (th : Theory) (env : Env) (cs : (List KorePattern)) : Outcome Env := __kayo_fn_with_members_fuel defaultFuel th env cs
 def __kayo_fn_written_agrees_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (f : String) (app : KorePattern) (v : KorePattern) : Outcome (Ev × Int) := do
   match ← runFuel kayo_apply_function_step fuel' (.call_written_agrees th fuel f app v) with
   | .ret_written_agrees v => pure v
@@ -1697,6 +2012,70 @@ def __kayo_fn_written_agrees_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (f : 
 abbrev __kayo_worker_written_agrees := @__kayo_fn_written_agrees_fuel
 def __kayo_fn_written_agrees (th : Theory) (fuel : Int) (f : String) (app : KorePattern) (v : KorePattern) : Outcome (Ev × Int) := __kayo_fn_written_agrees_fuel defaultFuel th fuel f app v
 end
+def __kayo_fn_guarded_off (hits : (List (Prio × ((Option KorePattern) × Bool)))) (r : Rule) : Bool :=
+  Id.run ((let __k_scrut_0 := (__kayo_fn_rule_prio r); (match __k_scrut_0 with | (Prio.Unknown _) => (pure false) | (Prio.Known n) => (do let __k_sc_10 ← (do let __k_fl_1 ← (pure hits); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_4).1; let __k_p2_7 := (__k_lv_4).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (let s := __k_p1_8; (let dead := __k_p2_9; (if acc then pure true else (let __k_scrut_5 := (p, s); (match __k_scrut_5 with | ((Prio.Known m), (Option.some _)) => (pure (decide (m < n))) | ((Prio.Known m), Option.none) => (if dead then (pure (decide (m < n))) else pure false) | _ => (pure false)))))))))))) __k_fi_2); if __k_sc_10 then (do let __k_nb_19 ← (do let __k_fl_11 ← (pure hits); let __k_fi_12 ← (pure false); __k_fl_11.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_14 ← (pure __fold_elem); (let __k_p1_15 := (__k_lv_14).1; let __k_p2_16 := (__k_lv_14).2; (let p := __k_p1_15; (let __k_p1_17 := (__k_p2_16).1; let __k_p2_18 := (__k_p2_16).2; (if acc then pure true else (match p with | (Prio.Unknown _) => (pure true) | (Prio.Known _) => (pure false))))))))) __k_fi_12); pure (!__k_nb_19)) else pure false))) : Id Bool)
+@[expose] section
+inductive kayo_all_topIn where
+  | call_all_top (p : KorePattern)
+inductive kayo_all_topOut where
+  | ret_all_top : Bool → kayo_all_topOut
+abbrev __kayo_req_all_top {ε : Type} (p : KorePattern) : KayoBody kayo_all_topIn kayo_all_topOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_all_top p)) fun
+    | .ret_all_top v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_all_top (p : KorePattern) : KayoBody kayo_all_topIn kayo_all_topOut Empty Bool :=
+  (match p with | (KorePattern.Top _) => (pure true) | (KorePattern.And _ xs) => (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc x => (if acc then ((__kayo_req_all_top x)) else pure false)) __k_fi_1) | _ => (pure false))
+def kayo_all_top_body : kayo_all_topIn → KayoBody kayo_all_topIn kayo_all_topOut Empty kayo_all_topOut
+  | .call_all_top p => do let v ← __kayo_body_all_top p; pure (.ret_all_top v)
+def kayo_all_top_step (r : kayo_all_topIn → Outcome kayo_all_topOut) (s : kayo_all_topIn) := (kayo_all_top_body s).run r
+theorem kayo_all_top_fuel_mono : FuelMono (runFuel kayo_all_top_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_all_top_body)
+def __kayo_fn_all_top_fuel (fuel : Nat) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_all_top_step fuel (.call_all_top p) with
+  | .ret_all_top v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_all_top := @__kayo_fn_all_top_fuel
+def __kayo_fn_all_top (p : KorePattern) : Outcome Bool := __kayo_fn_all_top_fuel defaultFuel p
+end
+def __kayo_fn_no_step (th : Theory) (state : KorePattern) : Outcome Bool :=
+  ((do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else (match x with | (KoreSentence.Axiom _ (KorePattern.Not s (KorePattern.Next _ p)) _) => (do let __k_sc_3 ← (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_all_top p)); if __k_sc_2 then pure true else (match p with | (KorePattern.ElemVar _) => (pure true) | _ => (pure false))); if __k_sc_3 then (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_result_in (th).syms state)); pure (__k_cmp_4 == (Option.some s))) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+def __kayo_fn_least (hits : (List (Prio × ((Option KorePattern) × Bool)))) : Int :=
+  Id.run ((do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (pure (((0 : Int) : Int) - (1 : Int))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_3).1; let __k_p2_7 := (__k_lv_3).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (let n := (__kayo_fn_prio_value p); (do let __k_if_5 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (n < acc)))); if __k_if_5 then (pure n) else (pure acc))))))))) __k_fi_1) : Id Int)
+def __kayo_checked_least (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes Int :=
+  (do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (KayoLift.kLift (KayoInt.kSub (0 : Int) (1 : Int))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_6 := (__k_lv_3).1; let __k_p2_7 := (__k_lv_3).2; (let p := __k_p1_6; (let __k_p1_8 := (__k_p2_7).1; let __k_p2_9 := (__k_p2_7).2; (do let __k_lv_4 ← (KayoLift.kLift (__kayo_checked_prio_value p)); (let n := __k_lv_4; (do let __k_if_5 ← (if (decide (acc < (0 : Int))) then pure true else (pure (decide (n < acc)))); if __k_if_5 then (pure n) else (pure acc)))))))))) __k_fi_1)
+def __kayo_fn_one_result (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes Bool :=
+  (match hits with | ((_, (s, d)) :: rest) => (do let __k_fl_0 ← (pure rest); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_3).1; let __k_p2_6 := (__k_lv_3).2; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let t := __k_p1_7; (let e := __k_p2_8; (do let __k_sc_4 ← (if acc then (pure (s == t)) else pure false); if __k_sc_4 then (pure (d == e)) else pure false)))))))) __k_fi_1) | [] => (pure true))
+def __kayo_fn_open_priority (hits : (List (Prio × ((Option KorePattern) × Bool)))) : KayoRes (Option String) :=
+  (do let __k_if_0 ← (if (decide ((UInt64.ofNat (hits).length) < (2 : UInt64))) then pure true else (KayoLift.kLift (__kayo_fn_one_result hits))); if __k_if_0 then (pure Option.none) else (do let __k_fl_1 ← (pure hits); let __k_fi_2 ← (pure Option.none); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let p := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (match acc with | (Option.some _) => (pure acc) | Option.none => (match p with | (Prio.Unknown id) => (pure (Option.some id)) | (Prio.Known _) => (pure Option.none))))))))) __k_fi_2))
+def __kayo_fn_outcome (hits : (List (Prio × ((Option KorePattern) × Bool)))) (blocks : Bool) : KayoRes StepOut :=
+  (do let __k_lv_8 ← (if blocks then (pure hits) else (do let __k_fl_0 ← (pure hits); let __k_fi_1 ← (pure ([] : List (Prio × ((Option KorePattern) × Bool)))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_2 ← (pure __fold_el_1); (let __k_p1_4 := (__k_lv_2).1; let __k_p2_5 := (__k_lv_2).2; (let __k_p1_6 := (__k_p2_5).1; let __k_p2_7 := (__k_p2_5).2; (let s := __k_p1_6; (let dead := __k_p2_7; (do let __k_if_3 ← (if dead then pure true else (pure (s != Option.none))); if __k_if_3 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))))))) __k_fi_1)); (let live := __k_lv_8; (match live with | [] => (pure StepOut.Final) | _ => (do let __k_scrut_9 ← (KayoLift.kLift (__kayo_fn_open_priority live)); (match __k_scrut_9 with | (Option.some id) => (pure (StepOut.Halt (KoreEnd.Open [id]))) | Option.none => (do let __k_lv_10 ← (KayoLift.kLift (__kayo_checked_least live)); (let low := __k_lv_10; (do let __k_ca_25 ← (do let __k_fl_11 ← (pure live); let __k_fi_12 ← (pure ([] : List KorePattern)); __k_fl_11.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_14 ← (pure __fold_elem); (let __k_p1_21 := (__k_lv_14).1; let __k_p2_22 := (__k_lv_14).2; (let p := __k_p1_21; (let __k_p1_23 := (__k_p2_22).1; let __k_p2_24 := (__k_p2_22).2; (let s := __k_p1_23; (match s with | (Option.some v) => (do let __k_if_20 ← (do let __k_sc_16 ← (do let __k_cmp_15 ← (KayoLift.kLift (__kayo_checked_prio_value p)); pure (__k_cmp_15 == low)); if __k_sc_16 then (do let __k_nb_19 ← (do let __k_fl_17 ← (pure acc); let __k_fi_18 ← (pure false); __k_fl_17.foldlM (fun a w => (if a then pure true else (pure (w == v)))) __k_fi_18); pure (!__k_nb_19)) else pure false); if __k_if_20 then (pure (acc ++ [v])) else (pure acc)) | Option.none => (pure acc))))))))) __k_fi_12); pure (StepOut.Succ __k_ca_25)))))))))
+@[expose] section
+inductive kayo_loose_rawIn where
+  | call_loose_raw (th : Theory) (p : KorePattern)
+inductive kayo_loose_rawOut where
+  | ret_loose_raw : Bool → kayo_loose_rawOut
+abbrev __kayo_req_loose_raw {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_loose_rawIn kayo_loose_rawOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_loose_raw th p)) fun
+    | .ret_loose_raw v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_loose_raw (th : Theory) (p : KorePattern) : KayoBody kayo_loose_rawIn kayo_loose_rawOut Empty Bool :=
+  (match p with | (KorePattern.App (KoreApp.App f ss ps)) => (do let __k_sc_2 ← (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_loose_raw th x)))) __k_fi_1); if __k_sc_2 then pure true else (if (!(KayoSet.contains (th).total f)) then (let __k_scrut_3 := (__kayo_fn_hook_of th f); (match __k_scrut_3 with | (Option.some key) => (KayoBody.lift (__kayo_fn_held_app th key f ss ps)) | Option.none => (pure false))) else pure false)) | _ => (pure false))
+def kayo_loose_raw_body : kayo_loose_rawIn → KayoBody kayo_loose_rawIn kayo_loose_rawOut Empty kayo_loose_rawOut
+  | .call_loose_raw th p => do let v ← __kayo_body_loose_raw th p; pure (.ret_loose_raw v)
+def kayo_loose_raw_step (r : kayo_loose_rawIn → Outcome kayo_loose_rawOut) (s : kayo_loose_rawIn) := (kayo_loose_raw_body s).run r
+theorem kayo_loose_raw_fuel_mono : FuelMono (runFuel kayo_loose_raw_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_loose_raw_body)
+def __kayo_fn_loose_raw_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_loose_raw_step fuel (.call_loose_raw th p) with
+  | .ret_loose_raw v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_loose_raw := @__kayo_fn_loose_raw_fuel
+def __kayo_fn_loose_raw (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_loose_raw_fuel defaultFuel th p
+end
+def __kayo_fn_drops_raw (th : Theory) (env : Env) (rhs : KorePattern) : Outcome Bool :=
+  ((do let __k_sc_0 ← (if (KayoMap.contains (th).readings UNNAMED) then (pure (!(KayoMap.contains (th).readings HELD))) else pure false); if __k_sc_0 then (do let __k_fl_1 ← (pure ((env).terms).entries); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_4 ← (pure __fold_elem); (let __k_p1_7 := (__k_lv_4).1; let __k_p2_8 := (__k_lv_4).2; (let k := __k_p1_7; (let v := __k_p2_8; (if acc then pure true else (do let __k_sc_6 ← (do let __k_nb_5 ← (KayoBody.lift (__kayo_fn_free_in k rhs)); pure (!__k_nb_5)); if __k_sc_6 then (KayoBody.lift (__kayo_fn_loose_raw th v)) else pure false)))))))) __k_fi_2) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+def __kayo_fn_reads_loose (env : Env) (p : KorePattern) : Outcome Bool :=
+  ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_var_keys p ([] : List String))); (let kept := __k_lv_0; (do let __k_fl_1 ← (pure (env).loose); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun acc k => (if acc then pure true else (do let __k_fl_3 ← (pure kept); let __k_fi_4 ← (pure false); __k_fl_3.foldlM (fun b x => (if b then pure true else (pure (x == k)))) __k_fi_4))) __k_fi_2))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 def __kayo_fn_asking (th : Theory) : Theory :=
   Id.run ((pure ({ th with readings := (KayoMap.insert (th).readings KEYS_ASKED "on") } : Theory)) : Id Theory)
 def __kayo_fn_one_valued_call (th : Theory) (p : KorePattern) : Outcome Bool :=
@@ -1759,7 +2138,7 @@ abbrev __kayo_req_rule_at {ε : Type} (th : Theory) (fuel : Int) (env : Env) (p 
     | .ret_rule_at v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_rule_at (th : Theory) (fuel : Int) (env : Env) (p : Prio) (conds : (List KorePattern)) (rhs : KorePattern) (posts : (List KorePattern)) (written : Bool) : KayoBody kayo_rule_atIn kayo_rule_atOut Empty (Fire × Int) :=
-  (do let __k_if_3 ← (do let __k_fl_0 ← (pure (conds ++ posts)); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc c => (if acc then pure true else (do let __k_arg_2 ← (KayoBody.lift (__kayo_fn_instantiate env c)); KayoBody.lift (__kayo_fn_has_marked __k_arg_2)))) __k_fi_1); if __k_if_3 then (pure ((Fire.Halt (__kayo_fn_unsupported "symbolic")), fuel)) else (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_holds_all th fuel env conds)); (match __k_scrut_4 with | ((Truth.Fails ), fl) => (pure (Fire.Skip, fl)) | ((Truth.Undecided x), fl) => (pure ((Fire.Halt x), fl)) | ((Truth.Holds ), fl) => (do let __k_scrut_5 ← (KayoBody.lift (__kayo_fn_holds_all th fl env posts)); (match __k_scrut_5 with | (verdict, rest) => (do let __k_scrut_16 ← (do let __k_lv_12 ← (do let __k_arg_6 ← (KayoBody.lift (__kayo_fn_instantiate env rhs)); let __k_arg_11 ← (do let __k_fl_7 ← (pure (conds ++ posts)); let __k_fi_8 ← (pure ([] : List KorePattern)); __k_fl_7.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_e_10 ← (KayoBody.lift (__kayo_fn_instantiate env c)); pure (__fold_acc_0 ++ [__k_e_10])))) __k_fi_8); KayoBody.lift (__kayo_fn_with_fresh __k_arg_6 __k_arg_11)); (let made := __k_lv_12; (do let __k_lv_13 ← (KayoBody.lift (__kayo_fn_kept_result th rest made)); (let __k_p1_14 := (__k_lv_13).1; let __k_p2_15 := (__k_lv_13).2; (let v := __k_p1_14; (let more := __k_p2_15; (if (__kayo_fn_key_unread v) then (KayoBody.lift (__kayo_fn_kept_result (__kayo_fn_asking th) more made)) else (pure (v, more))))))))); (match __k_scrut_16 with | ((Ev.Stop x), more) => (pure ((Fire.Halt x), more)) | ((Ev.Val v), more) => (if (__kayo_fn_is_bottom v) then (pure ((Fire.Hit p Option.none), more)) else (match verdict with | (Truth.Holds ) => (pure ((Fire.Hit p (Option.some v)), more)) | (Truth.Fails ) => (if written then (pure ((Fire.Dead p), more)) else (pure ((Fire.Hit p Option.none), more))) | (Truth.Undecided x) => (pure ((Fire.Halt x), more)))))))))))
+  (do let __k_if_3 ← (do let __k_fl_0 ← (pure (conds ++ posts)); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc c => (if acc then pure true else (do let __k_arg_2 ← (KayoBody.lift (__kayo_fn_instantiate env c)); KayoBody.lift (__kayo_fn_has_marked __k_arg_2)))) __k_fi_1); if __k_if_3 then (pure ((Fire.Halt (__kayo_fn_unsupported "symbolic")), fuel)) else (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_holds_all th fuel env conds)); (match __k_scrut_4 with | ((Truth.Fails ), fl) => (pure (Fire.Skip, fl)) | ((Truth.Undecided x), fl) => (do let __k_if_5 ← (KayoBody.lift (__kayo_fn_premise_denied th env conds)); if __k_if_5 then (pure (Fire.Skip, fl)) else (pure ((Fire.Halt x), fl))) | ((Truth.Holds ), fl) => (do let __k_scrut_6 ← (KayoBody.lift (__kayo_fn_holds_all th fl env posts)); (match __k_scrut_6 with | (verdict, rest) => (do let __k_scrut_17 ← (do let __k_lv_13 ← (do let __k_arg_7 ← (KayoBody.lift (__kayo_fn_instantiate env rhs)); let __k_arg_12 ← (do let __k_fl_8 ← (pure (conds ++ posts)); let __k_fi_9 ← (pure ([] : List KorePattern)); __k_fl_8.foldlM (fun __fold_acc_0 __fold_el_1 => (let c := __fold_el_1; (do let __k_e_11 ← (KayoBody.lift (__kayo_fn_instantiate env c)); pure (__fold_acc_0 ++ [__k_e_11])))) __k_fi_9); KayoBody.lift (__kayo_fn_with_fresh __k_arg_7 __k_arg_12)); (let made := __k_lv_13; (do let __k_lv_14 ← (KayoBody.lift (__kayo_fn_kept_result th rest made)); (let __k_p1_15 := (__k_lv_14).1; let __k_p2_16 := (__k_lv_14).2; (let v := __k_p1_15; (let more := __k_p2_16; (if (__kayo_fn_key_unread v) then (KayoBody.lift (__kayo_fn_kept_result (__kayo_fn_asking th) more made)) else (pure (v, more))))))))); (match __k_scrut_17 with | ((Ev.Stop x), more) => (pure ((Fire.Halt x), more)) | ((Ev.Val v), more) => (if (__kayo_fn_is_bottom v) then (pure ((Fire.Hit p Option.none), more)) else (match verdict with | (Truth.Holds ) => (pure ((Fire.Hit p (Option.some v)), more)) | (Truth.Fails ) => (if written then (pure ((Fire.Dead p), more)) else (pure ((Fire.Hit p Option.none), more))) | (Truth.Undecided x) => (pure ((Fire.Halt x), more)))))))))))
 def kayo_rule_at_body : kayo_rule_atIn → KayoBody kayo_rule_atIn kayo_rule_atOut Empty kayo_rule_atOut
   | .call_rule_at th fuel env p conds rhs posts written => do let v ← __kayo_body_rule_at th fuel env p conds rhs posts written; pure (.ret_rule_at v)
 def kayo_rule_at_step (r : kayo_rule_atIn → Outcome kayo_rule_atOut) (s : kayo_rule_atIn) := (kayo_rule_at_body s).run r
@@ -1798,6 +2177,29 @@ abbrev __kayo_worker_try_rule := @__kayo_fn_try_rule_fuel
 def __kayo_fn_try_rule (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule) : Outcome (Fire × Int) := __kayo_fn_try_rule_fuel defaultFuel th fuel state r
 end
 @[expose] section
+inductive kayo_turned_ruleIn where
+  | call_turned_rule (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule)
+inductive kayo_turned_ruleOut where
+  | ret_turned_rule : (Fire × Int) → kayo_turned_ruleOut
+abbrev __kayo_req_turned_rule {ε : Type} (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule) : KayoBody kayo_turned_ruleIn kayo_turned_ruleOut ε (Fire × Int) :=
+  KayoBody.bind (KayoBody.request (.call_turned_rule th fuel state r)) fun
+    | .ret_turned_rule v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_turned_rule (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule) : KayoBody kayo_turned_ruleIn kayo_turned_ruleOut Empty (Fire × Int) :=
+  (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_try_rule th fuel state r)); (match __k_scrut_0 with | ((Fire.Halt x), rest) => (do let __k_scrut_9 ← (do let __k_arg_8 ← (do let __k_fl_1 ← (KayoBody.lift (__kayo_fn_turned_inside th state)); let __k_fi_2 ← (pure ([] : List Fire)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let q := __fold_el_1; (do let __k_e_7 ← (do let __k_lv_4 ← (KayoBody.lift (__kayo_fn_try_rule th fuel q r)); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let f := __k_p1_5; (pure f)))); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_2); pure (__kayo_fn_first_hit __k_arg_8)); (match __k_scrut_9 with | (Option.some f) => (pure (f, rest)) | Option.none => (pure ((Fire.Halt x), rest)))) | got => (pure got)))
+def kayo_turned_rule_body : kayo_turned_ruleIn → KayoBody kayo_turned_ruleIn kayo_turned_ruleOut Empty kayo_turned_ruleOut
+  | .call_turned_rule th fuel state r => do let v ← __kayo_body_turned_rule th fuel state r; pure (.ret_turned_rule v)
+def kayo_turned_rule_step (r : kayo_turned_ruleIn → Outcome kayo_turned_ruleOut) (s : kayo_turned_ruleIn) := (kayo_turned_rule_body s).run r
+theorem kayo_turned_rule_fuel_mono : FuelMono (runFuel kayo_turned_rule_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_turned_rule_body)
+def __kayo_fn_turned_rule_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule) : Outcome (Fire × Int) := do
+  match ← runFuel kayo_turned_rule_step fuel' (.call_turned_rule th fuel state r) with
+  | .ret_turned_rule v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_turned_rule := @__kayo_fn_turned_rule_fuel
+def __kayo_fn_turned_rule (th : Theory) (fuel : Int) (state : KorePattern) (r : Rule) : Outcome (Fire × Int) := __kayo_fn_turned_rule_fuel defaultFuel th fuel state r
+end
+@[expose] section
 inductive kayo_step_needingIn where
   | call_step_needing (th : Theory) (fuel : Int) (state : KorePattern)
 inductive kayo_step_needingOut where
@@ -1807,7 +2209,7 @@ abbrev __kayo_req_step_needing {ε : Type} (th : Theory) (fuel : Int) (state : K
     | .ret_step_needing v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_step_needing (th : Theory) (fuel : Int) (state : KorePattern) : KayoBody kayo_step_needingIn kayo_step_needingOut Empty (StepOut × Int) :=
-  (do let __k_lv_9 ← (do let __k_fl_0 ← (pure (th).rules); let __k_fi_1 ← (pure (([] : List (Prio × ((Option KorePattern) × Bool))), (Option.none, fuel))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let hs := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let stop := __k_p1_7; (let fu := __k_p2_8; (let r := __fold_elem; (match stop with | (Option.some _) => (pure (hs, (stop, fu))) | Option.none => (if (__kayo_fn_guarded_off hs r) then (pure (hs, (stop, fu))) else (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_try_rule th fu state r)); (match __k_scrut_4 with | ((Fire.Skip ), rest) => (pure (hs, (stop, rest))) | ((Fire.Hit p s), rest) => (pure ((hs ++ [(p, (s, false))]), (stop, rest))) | ((Fire.Dead p), rest) => (pure ((hs ++ [(p, (Option.none, true))]), (stop, rest))) | ((Fire.Many xs), rest) => (pure ((hs ++ xs), (stop, rest))) | ((Fire.Halt e), rest) => (pure (hs, ((Option.some e), rest))))))))))))))) __k_fi_1); (let __k_p1_26 := (__k_lv_9).1; let __k_p2_27 := (__k_lv_9).2; (let hits := __k_p1_26; (let __k_p1_28 := (__k_p2_27).1; let __k_p2_29 := (__k_p2_27).2; (let halted := __k_p1_28; (let fl := __k_p2_29; (do let __k_lv_19 ← (do let __k_if_11 ← (do let __k_sc_10 ← (if (hits != ([] : List (Prio × ((Option KorePattern) × Bool)))) then (pure (halted == Option.none)) else pure false); if __k_sc_10 then (KayoBody.lift (__kayo_fn_no_step th state)) else pure false); if __k_if_11 then (do let __k_fl_12 ← (pure hits); let __k_fi_13 ← (pure ([] : List (Prio × ((Option KorePattern) × Bool)))); __k_fl_12.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_14 ← (pure __fold_el_1); (let __k_p1_15 := (__k_lv_14).1; let __k_p2_16 := (__k_lv_14).2; (let p := __k_p1_15; (let __k_p1_17 := (__k_p2_16).1; let __k_p2_18 := (__k_p2_16).2; (let dead := __k_p2_18; (pure (__fold_acc_0 ++ [(p, (Option.none, dead))])))))))) __k_fi_13) else (pure hits)); (let hits := __k_lv_19; (match halted with | (Option.some e) => (pure ((StepOut.Halt e), fl)) | Option.none => (let blocking := (__kayo_fn_reading th "rule-blocks-with-undefined-result"); (if (blocking == (Option.some "applied-blocks")) then (do let __k_t1_21 ← (KayoLift.kLift (__kayo_fn_outcome hits true)); pure (__k_t1_21, fl)) else (if (blocking == (Option.some "undefined-rhs-does-not-block")) then (do let __k_t1_22 ← (KayoLift.kLift (__kayo_fn_outcome hits false)); pure (__k_t1_22, fl)) else (do let __k_lv_23 ← (KayoLift.kLift (__kayo_fn_outcome hits true)); (let a := __k_lv_23; (do let __k_if_25 ← (do let __k_cmp_24 ← (KayoLift.kLift (__kayo_fn_outcome hits false)); pure (a == __k_cmp_24)); if __k_if_25 then (pure (a, fl)) else (pure ((StepOut.Halt (KoreEnd.Open [T03])), fl)))))))))))))))))
+  (do let __k_lv_9 ← (do let __k_fl_0 ← (pure (th).rules); let __k_fi_1 ← (pure (([] : List (Prio × ((Option KorePattern) × Bool))), (Option.none, fuel))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let hs := __k_p1_5; (let __k_p1_7 := (__k_p2_6).1; let __k_p2_8 := (__k_p2_6).2; (let stop := __k_p1_7; (let fu := __k_p2_8; (let r := __fold_elem; (match stop with | (Option.some _) => (pure (hs, (stop, fu))) | Option.none => (if (__kayo_fn_guarded_off hs r) then (pure (hs, (stop, fu))) else (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_turned_rule th fu state r)); (match __k_scrut_4 with | ((Fire.Skip ), rest) => (pure (hs, (stop, rest))) | ((Fire.Hit p s), rest) => (pure ((hs ++ [(p, (s, false))]), (stop, rest))) | ((Fire.Dead p), rest) => (pure ((hs ++ [(p, (Option.none, true))]), (stop, rest))) | ((Fire.Many xs), rest) => (pure ((hs ++ xs), (stop, rest))) | ((Fire.Halt e), rest) => (pure (hs, ((Option.some e), rest))))))))))))))) __k_fi_1); (let __k_p1_26 := (__k_lv_9).1; let __k_p2_27 := (__k_lv_9).2; (let hits := __k_p1_26; (let __k_p1_28 := (__k_p2_27).1; let __k_p2_29 := (__k_p2_27).2; (let halted := __k_p1_28; (let fl := __k_p2_29; (do let __k_lv_19 ← (do let __k_if_11 ← (do let __k_sc_10 ← (if (hits != ([] : List (Prio × ((Option KorePattern) × Bool)))) then (pure (halted == Option.none)) else pure false); if __k_sc_10 then (KayoBody.lift (__kayo_fn_no_step th state)) else pure false); if __k_if_11 then (do let __k_fl_12 ← (pure hits); let __k_fi_13 ← (pure ([] : List (Prio × ((Option KorePattern) × Bool)))); __k_fl_12.foldlM (fun __fold_acc_0 __fold_el_1 => (do let __k_lv_14 ← (pure __fold_el_1); (let __k_p1_15 := (__k_lv_14).1; let __k_p2_16 := (__k_lv_14).2; (let p := __k_p1_15; (let __k_p1_17 := (__k_p2_16).1; let __k_p2_18 := (__k_p2_16).2; (let dead := __k_p2_18; (pure (__fold_acc_0 ++ [(p, (Option.none, dead))])))))))) __k_fi_13) else (pure hits)); (let hits := __k_lv_19; (match halted with | (Option.some e) => (pure ((StepOut.Halt e), fl)) | Option.none => (let blocking := (__kayo_fn_reading th "rule-blocks-with-undefined-result"); (if (blocking == (Option.some "applied-blocks")) then (do let __k_t1_21 ← (KayoLift.kLift (__kayo_fn_outcome hits true)); pure (__k_t1_21, fl)) else (if (blocking == (Option.some "undefined-rhs-does-not-block")) then (do let __k_t1_22 ← (KayoLift.kLift (__kayo_fn_outcome hits false)); pure (__k_t1_22, fl)) else (do let __k_lv_23 ← (KayoLift.kLift (__kayo_fn_outcome hits true)); (let a := __k_lv_23; (do let __k_if_25 ← (do let __k_cmp_24 ← (KayoLift.kLift (__kayo_fn_outcome hits false)); pure (a == __k_cmp_24)); if __k_if_25 then (pure (a, fl)) else (pure ((StepOut.Halt (KoreEnd.Open [T03])), fl)))))))))))))))))
 def kayo_step_needing_body : kayo_step_needingIn → KayoBody kayo_step_needingIn kayo_step_needingOut Empty kayo_step_needingOut
   | .call_step_needing th fuel state => do let v ← __kayo_body_step_needing th fuel state; pure (.ret_step_needing v)
 def kayo_step_needing_step (r : kayo_step_needingIn → Outcome kayo_step_needingOut) (s : kayo_step_needingIn) := (kayo_step_needing_body s).run r
@@ -1843,8 +2245,6 @@ def __kayo_fn_step_fuel (fuel' : Nat) (th : Theory) (fuel : Int) (state : KorePa
 abbrev __kayo_worker_step := @__kayo_fn_step_fuel
 def __kayo_fn_step (th : Theory) (fuel : Int) (state : KorePattern) : Outcome (StepOut × Int) := __kayo_fn_step_fuel defaultFuel th fuel state
 end
-@[expose] def __kayo_fn_has_pat (ps : (List KorePattern)) (p : KorePattern) : Bool :=
-  Id.run ((do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc x => (if acc then pure true else (pure (x == p)))) __k_fi_1) : Id Bool)
 @[expose] section
 inductive kayo_varied_callIn where
   | call_varied_call (th : Theory) (p : KorePattern)
@@ -2289,6 +2689,56 @@ def __kayo_fn_calls_function_m4eval_fuel (fuel : Nat) (th : Theory) (p : KorePat
 abbrev __kayo_worker_calls_function_m4eval := @__kayo_fn_calls_function_m4eval_fuel
 def __kayo_fn_calls_function_m4eval (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_calls_function_m4eval_fuel defaultFuel th p
 end
+def __kayo_fn_counted_still_stops (th : Theory) (start : KorePattern) : Outcome Bool :=
+  ((let counted := ({ th with readings := (KayoMap.insert (th).readings "constructor-term-value-count" "one-value") } : Theory); (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_norm counted MAX_FUEL start)); (match __k_scrut_1 with | ((Ev.Stop _), _) => (pure true) | _ => (pure false)))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_as_written (th : Theory) (start : KorePattern) (e : KoreEnd) : Outcome KoreEnd :=
+  ((do let __k_if_6 ← (do let __k_sc_5 ← (do let __k_sc_3 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (if (e == (__kayo_fn_unsupported "equated-constructor")) then (pure ((th).rules == ([] : List Rule))) else pure false); if __k_sc_0 then (pure ((th).stop == Option.none)) else pure false); if __k_sc_1 then (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_has_vars start)); pure (!__k_nb_2)) else pure false); if __k_sc_3 then (do let __k_nb_4 ← (KayoBody.lift (__kayo_fn_calls_function_m4eval th start)); pure (!__k_nb_4)) else pure false); if __k_sc_5 then (KayoBody.lift (__kayo_fn_counted_still_stops th start)) else pure false); if __k_if_6 then (do let __k_ca_8 ← (do let __k_el_7 ← (KayoBody.lift (__kayo_fn_canon th start)); pure [__k_el_7]); pure (KoreEnd.Finals __k_ca_8)) else (pure e)) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_tied_valuesIn where
+  | call_tied_values (th : Theory) (app : KorePattern)
+inductive kayo_tied_valuesOut where
+  | ret_tied_values : (List KorePattern) → kayo_tied_valuesOut
+abbrev __kayo_req_tied_values {ε : Type} (th : Theory) (app : KorePattern) : KayoBody kayo_tied_valuesIn kayo_tied_valuesOut ε (List KorePattern) :=
+  KayoBody.bind (KayoBody.request (.call_tied_values th app)) fun
+    | .ret_tied_values v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_tied_values (th : Theory) (app : KorePattern) : KayoBody kayo_tied_valuesIn kayo_tied_valuesOut Empty (List KorePattern) :=
+  (let eqs := (KayoMap.getOr (th).eqns (__kayo_fn_app_head app) ([] : List Eqn)); (do let __k_lv_6 ← (do let __k_fl_1 ← (pure eqs); let __k_fi_2 ← (pure ([] : List ((List Prio) × (List KorePattern)))); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let e := __fold_el_1; (do let __k_e_5 ← (do let __k_scrut_4 ← (KayoBody.lift (__kayo_fn_try_eqn th MAX_FUEL app e)); (match __k_scrut_4 with | ((Fire.Hit p (Option.some v)), _) => (pure ([p], [v])) | _ => (pure (([] : List Prio), ([] : List KorePattern))))); pure (__fold_acc_0 ++ [__k_e_5])))) __k_fi_2); (let hits := __k_lv_6; (do let __k_lv_13 ← (do let __k_fl_7 ← (pure hits); let __k_fi_8 ← (pure ([] : List Prio)); __k_fl_7.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_10 ← (pure __fold_elem); (let __k_p1_11 := (__k_lv_10).1; let __k_p2_12 := (__k_lv_10).2; (let ps := __k_p1_11; (pure (acc ++ ps))))))) __k_fi_8); (let marks := __k_lv_13; (do let __k_if_16 ← (if (decide ((UInt64.ofNat (marks).length) > (1 : UInt64))) then (do let __k_fl_14 ← (pure marks); let __k_fi_15 ← (pure false); __k_fl_14.foldlM (fun acc p => (if acc then pure true else (match p with | (Prio.Unknown _) => (pure true) | (Prio.Known _) => (pure false)))) __k_fi_15) else pure false); if __k_if_16 then (do let __k_fl_17 ← (pure hits); let __k_fi_18 ← (pure ([] : List KorePattern)); __k_fl_17.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_20 ← (pure __fold_elem); (let __k_p1_21 := (__k_lv_20).1; let __k_p2_22 := (__k_lv_20).2; (let vs := __k_p2_22; (pure (acc ++ vs))))))) __k_fi_18) else (pure ([] : List KorePattern))))))))
+def kayo_tied_values_body : kayo_tied_valuesIn → KayoBody kayo_tied_valuesIn kayo_tied_valuesOut Empty kayo_tied_valuesOut
+  | .call_tied_values th app => do let v ← __kayo_body_tied_values th app; pure (.ret_tied_values v)
+def kayo_tied_values_step (r : kayo_tied_valuesIn → Outcome kayo_tied_valuesOut) (s : kayo_tied_valuesIn) := (kayo_tied_values_body s).run r
+theorem kayo_tied_values_fuel_mono : FuelMono (runFuel kayo_tied_values_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_tied_values_body)
+def __kayo_fn_tied_values_fuel (fuel : Nat) (th : Theory) (app : KorePattern) : Outcome (List KorePattern) := do
+  match ← runFuel kayo_tied_values_step fuel (.call_tied_values th app) with
+  | .ret_tied_values v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_tied_values := @__kayo_fn_tied_values_fuel
+def __kayo_fn_tied_values (th : Theory) (app : KorePattern) : Outcome (List KorePattern) := __kayo_fn_tied_values_fuel defaultFuel th app
+end
+@[expose] section
+inductive kayo_marked_insideIn where
+  | call_marked_inside (th : Theory) (p : KorePattern)
+inductive kayo_marked_insideOut where
+  | ret_marked_inside : Bool → kayo_marked_insideOut
+abbrev __kayo_req_marked_inside {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_marked_insideIn kayo_marked_insideOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_marked_inside th p)) fun
+    | .ret_marked_inside v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_marked_inside (th : Theory) (p : KorePattern) : KayoBody kayo_marked_insideIn kayo_marked_insideOut Empty Bool :=
+  (match p with | (KorePattern.App (KoreApp.App f _ ps)) => (do let __k_sc_0 ← (if (KayoMap.contains (th).eqns f) then (pure (__kayo_fn_marked_head th f)) else pure false); if __k_sc_0 then pure true else (do let __k_fl_1 ← (pure ps); let __k_fi_2 ← (pure false); __k_fl_1.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_marked_inside th x)))) __k_fi_2)) | _ => (pure false))
+def kayo_marked_inside_body : kayo_marked_insideIn → KayoBody kayo_marked_insideIn kayo_marked_insideOut Empty kayo_marked_insideOut
+  | .call_marked_inside th p => do let v ← __kayo_body_marked_inside th p; pure (.ret_marked_inside v)
+def kayo_marked_inside_step (r : kayo_marked_insideIn → Outcome kayo_marked_insideOut) (s : kayo_marked_insideIn) := (kayo_marked_inside_body s).run r
+theorem kayo_marked_inside_fuel_mono : FuelMono (runFuel kayo_marked_inside_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_marked_inside_body)
+def __kayo_fn_marked_inside_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_marked_inside_step fuel (.call_marked_inside th p) with
+  | .ret_marked_inside v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_marked_inside := @__kayo_fn_marked_inside_fuel
+def __kayo_fn_marked_inside (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_marked_inside_fuel defaultFuel th p
+end
 @[expose] section
 inductive kayo_settled_callsIn where
   | call_settled_calls (th : Theory) (p : KorePattern)
@@ -2312,7 +2762,30 @@ def __kayo_fn_settled_calls_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : 
 abbrev __kayo_worker_settled_calls := @__kayo_fn_settled_calls_fuel
 def __kayo_fn_settled_calls (th : Theory) (p : KorePattern) : Outcome KorePattern := __kayo_fn_settled_calls_fuel defaultFuel th p
 end
+@[expose] section
+inductive kayo_settled_termIn where
+  | call_settled_term (th : Theory) (p : KorePattern)
+inductive kayo_settled_termOut where
+  | ret_settled_term : KorePattern → kayo_settled_termOut
+abbrev __kayo_req_settled_term {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_settled_termIn kayo_settled_termOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_settled_term th p)) fun
+    | .ret_settled_term v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_settled_term (th : Theory) (p : KorePattern) : KayoBody kayo_settled_termIn kayo_settled_termOut Empty KorePattern :=
+  (do let __k_if_4 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (if (th).equated_on then (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_has_vars p)); pure (!__k_nb_0)) else pure false); if __k_sc_1 then (KayoBody.lift (__kayo_fn_mentions_equated th p)) else pure false); if __k_sc_2 then (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_marked_inside th p)); pure (!__k_nb_3)) else pure false); if __k_if_4 then (do let __k_scrut_5 ← (KayoBody.lift (__kayo_fn_norm th MAX_FUEL p)); (match __k_scrut_5 with | ((Ev.Val v), _) => (do let __k_if_7 ← (do let __k_sc_6 ← (KayoBody.lift (__kayo_fn_denotes_one th p)); if __k_sc_6 then (KayoBody.lift (__kayo_fn_denotes_one th v)) else pure false); if __k_if_7 then (pure v) else (pure p)) | ((Ev.Stop _), _) => (pure p))) else (KayoBody.lift (__kayo_fn_settled_calls th p)))
+def kayo_settled_term_body : kayo_settled_termIn → KayoBody kayo_settled_termIn kayo_settled_termOut Empty kayo_settled_termOut
+  | .call_settled_term th p => do let v ← __kayo_body_settled_term th p; pure (.ret_settled_term v)
+def kayo_settled_term_step (r : kayo_settled_termIn → Outcome kayo_settled_termOut) (s : kayo_settled_termIn) := (kayo_settled_term_body s).run r
+theorem kayo_settled_term_fuel_mono : FuelMono (runFuel kayo_settled_term_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_settled_term_body)
+def __kayo_fn_settled_term_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome KorePattern := do
+  match ← runFuel kayo_settled_term_step fuel (.call_settled_term th p) with
+  | .ret_settled_term v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_settled_term := @__kayo_fn_settled_term_fuel
+def __kayo_fn_settled_term (th : Theory) (p : KorePattern) : Outcome KorePattern := __kayo_fn_settled_term_fuel defaultFuel th p
+end
 @[expose] def __kayo_fn_settled_rules (th : Theory) : Outcome Theory :=
-  ((do let __k_if_2 ← (do let __k_fl_0 ← (pure (th).rules); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc r => (if acc then pure true else (match r with | (Rule.Rule _ l _ _ _ _) => (KayoBody.lift (__kayo_fn_calls_function_m4eval th l))))) __k_fi_1); if __k_if_2 then (do let __k_sf_8 ← (do let __k_fl_3 ← (pure (th).rules); let __k_fi_4 ← (pure ([] : List Rule)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let r := __fold_el_1; (do let __k_e_7 ← (match r with | (Rule.Rule p l cs x ps w) => (do let __k_ca_6 ← (KayoBody.lift (__kayo_fn_settled_calls th l)); pure (Rule.Rule p __k_ca_6 cs x ps w))); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_4); pure ({ th with rules := __k_sf_8 } : Theory)) else (pure th)) : KayoBody Unit Unit Empty Theory).run (fun _ => .timeout)
+  ((do let __k_if_2 ← (if (th).equated_on then pure true else (do let __k_fl_0 ← (pure (th).rules); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc r => (if acc then pure true else (match r with | (Rule.Rule _ l _ _ _ _) => (KayoBody.lift (__kayo_fn_calls_function_m4eval th l))))) __k_fi_1)); if __k_if_2 then (do let __k_sf_8 ← (do let __k_fl_3 ← (pure (th).rules); let __k_fi_4 ← (pure ([] : List Rule)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let r := __fold_el_1; (do let __k_e_7 ← (match r with | (Rule.Rule p l cs x ps w) => (do let __k_ca_6 ← (KayoBody.lift (__kayo_fn_settled_term th l)); pure (Rule.Rule p __k_ca_6 cs x ps w))); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_4); pure ({ th with rules := __k_sf_8 } : Theory)) else (pure th)) : KayoBody Unit Unit Empty Theory).run (fun _ => .timeout)
 
 end KayoSpec

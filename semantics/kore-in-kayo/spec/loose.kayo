@@ -1,0 +1,229 @@
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSort};
+import theory::{Eqn, Prio, Theory, direct_children, flatten_and, has_vars, var_key};
+import signature::{result_in};
+import matching::{Env, empty_env, subst_env};
+import values::{one_way_head, same_value, sort_pats};
+import symbolic::{bound_over};
+import premises::{PLACE, flat_conds, names_one, right_chain};
+import endform::{alpha_form};
+
+struct Walk {
+    env: Env,
+    pairs: List<(KorePattern, KorePattern)>,
+    conds: List<KorePattern>,
+}
+
+partial fn walked(th: Theory, w: Walk, l0: KorePattern, t: KorePattern) -> Option<Walk> {
+    let l = subst_env(w.env, l0);
+    match (l, t) {
+        (KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), _) => Option::Some(new Walk { ..w, env: new Env { ..w.env, terms: Map::insert(w.env.terms, var_key(n, s), t) } }),
+        (KorePattern::App(KoreApp::App(f, fs, ls)), KorePattern::App(KoreApp::App(g, gs, ts))) => if l == t {
+            Option::Some(w)
+        } else if f != g || fs != gs || List::len(ls) != List::len(ts) {
+            Option::None
+        } else if Map::contains(th.hooks, f) || Set::contains(th.ovl.lawful, f) {
+            Option::None
+        } else if one_way_head(th, f, fs) {
+            walked_all(th, w, ls, ts)
+        } else {
+            Option::Some(new Walk { ..w, pairs: List::push(w.pairs, (l, t)) })
+        },
+        _ => if !has_vars(l) && same_value(th, l, t) == Option::Some(true) {
+            Option::Some(w)
+        } else {
+            Option::None
+        },
+    }
+}
+
+partial fn walked_all(th: Theory, w: Walk, ls: List<KorePattern>, ts: List<KorePattern>) -> Option<Walk> {
+    match (ls, ts) {
+        ([], []) => Option::Some(w),
+        ([l, lrest @ ..], [t, trest @ ..]) => match walked(th, w, l, t) {
+            Option::Some(v) => walked_all(th, v, lrest, trest),
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn lone(c: KorePattern) -> List<KorePattern> {
+    match c {
+        KorePattern::Top(_) => [],
+        KorePattern::Or(_, [x, KorePattern::Bottom(_)]) => List::fold(flatten_and(x), [], |acc, y| List::concat(acc, lone(y))),
+        _ => [c],
+    }
+}
+
+fn faced(th: Theory, w: Walk, x: KorePattern, y: KorePattern, c: KorePattern) -> Option<Walk> {
+    if !has_vars(y) && names_one(th, y) {
+        walked(th, w, x, y)
+    } else if !has_vars(x) && names_one(th, x) {
+        walked(th, w, y, x)
+    } else {
+        Option::Some(new Walk { ..w, conds: List::push(w.conds, c) })
+    }
+}
+
+fn told_cond(th: Theory, w: Walk, c0: KorePattern) -> Option<Walk> {
+    let c = subst_env(w.env, c0);
+    match c {
+        KorePattern::In(_, _, x, y) => faced(th, w, x, y, c),
+        KorePattern::Equals(_, _, x, y) => if calls(th, x) || calls(th, y) {
+            Option::Some(new Walk { ..w, conds: List::push(w.conds, c) })
+        } else {
+            faced(th, w, x, y, c)
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn calls(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => Set::contains(th.funcs, f) || List::fold(ps, false, |acc, x| acc || calls(th, x)),
+        _ => false,
+    }
+}
+
+partial fn solved(th: Theory, w: Walk) -> Option<Walk> {
+    let next = List::fold(w.conds, Option::Some(new Walk { ..w, conds: [] }), |acc, c| match acc {
+        Option::Some(v) => told_cond(th, v, c),
+        Option::None => Option::None,
+    });
+    match next {
+        Option::Some(v) => if List::len(v.conds) < List::len(w.conds) {
+            solved(th, v)
+        } else {
+            Option::Some(v)
+        },
+        Option::None => Option::None,
+    }
+}
+
+partial fn open_vars(p: KorePattern, acc: List<KoreElemVar>) -> List<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(v) => if List::fold(acc, false, |b, u| b || u == v) {
+            acc
+        } else {
+            List::push(acc, v)
+        },
+        _ => List::fold(direct_children(p), acc, |done, x| open_vars(x, done)),
+    }
+}
+
+fn plain_term(p: KorePattern) -> Bool {
+    List::fold(direct_children(p), true, |acc, x| acc && match x {
+        KorePattern::ElemVar(_) => true,
+        _ => false,
+    }) && List::len(open_vars(p, [])) == List::len(direct_children(p))
+}
+
+fn both(s: KoreSort, p: KorePattern, q: KorePattern) -> KorePattern {
+    KorePattern::Ceil(s, KoreSort::Var(PLACE), KorePattern::And(s, sort_pats([p, q])))
+}
+
+fn at_sort(s: KoreSort, c: KorePattern) -> KorePattern {
+    match c {
+        KorePattern::Equals(a, _, x, y) => KorePattern::Equals(a, s, x, y),
+        KorePattern::In(a, _, x, y) => KorePattern::In(a, s, x, y),
+        _ => c,
+    }
+}
+
+fn some_instance(s: KoreSort, l: KorePattern, t: KorePattern, cs: List<KorePattern>) -> KorePattern {
+    let body = right_chain(s, List::concat([l, t], List::map(cs, |c| at_sort(s, c))));
+    KorePattern::Ceil(s, KoreSort::Var(PLACE), alpha_form(bound_over(s, open_vars(l, []), body)))
+}
+
+fn met(th: Theory, s: KoreSort, l: KorePattern, t: KorePattern) -> Option<List<KorePattern>> {
+    if l == t || same_value(th, l, t) == Option::Some(true) {
+        Option::Some([])
+    } else if names_one(th, l) && names_one(th, t) && same_value(th, l, t) != Option::Some(false) {
+        Option::Some([both(s, l, t)])
+    } else {
+        Option::None
+    }
+}
+
+fn pair_atoms(th: Theory, w: Walk, firsts: List<(KorePattern, KorePattern)>, l: KorePattern, t: KorePattern) -> Option<List<KorePattern>> {
+    match result_in(th.syms, t) {
+        Option::None => Option::None,
+        Option::Some(s) => if !has_vars(l) {
+            met(th, s, l, t)
+        } else if !plain_term(l) {
+            Option::None
+        } else {
+            match List::filter(firsts, |(m, _)| m == l) {
+                [(_, u), ..] => met(th, s, u, t),
+                [] => if w.conds == [] {
+                    Option::Some([])
+                } else if List::fold(open_vars(KorePattern::And(s, w.conds), []), true, |acc, v| acc && List::fold(open_vars(l, []), false, |b, u| b || u == v)) {
+                    Option::Some([some_instance(s, l, t, w.conds)])
+                } else {
+                    Option::None
+                },
+            }
+        },
+    }
+}
+
+fn atoms_of(th: Theory, w: Walk) -> Option<List<KorePattern>> {
+    let pairs = List::map(w.pairs, |(l, t)| (subst_env(w.env, l), t));
+    let open = List::filter(pairs, |(l, _)| has_vars(l));
+    if w.conds != [] && List::len(open) != 1 {
+        Option::None
+    } else {
+        let (_, made) = List::fold(pairs, ([], Option::Some([])), |(seen, acc), (l, t)| (List::push(seen, (l, t)), match (acc, pair_atoms(th, w, seen, l, t)) {
+            (Option::Some(done), Option::Some(more)) => Option::Some(List::concat(done, more)),
+            _ => Option::None,
+        }));
+        made
+    }
+}
+
+pub fn loose_premise(th: Theory, app: KorePattern, e: Eqn) -> Option<(KorePattern, Env)> {
+    let Eqn::Eqn(_, lhs, conds, _, posts) = e;
+    let asked = List::fold(flat_conds(conds), [], |acc, c| List::concat(acc, lone(c)));
+    let begun = match (lhs, app) {
+        (KorePattern::App(KoreApp::App(f, fs, ls)), KorePattern::App(KoreApp::App(g, gs, ts))) => if f == g && fs == gs && posts == [] && List::fold(ts, true, |acc, t| acc && names_one(th, t)) {
+            walked_all(th, new Walk { env: empty_env(), pairs: [], conds: [] }, ls, ts)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    };
+    match begun {
+        Option::None => Option::None,
+        Option::Some(w) => if w.pairs == [] && asked == [] {
+            Option::None
+        } else {
+            match solved(th, new Walk { ..w, conds: asked }) {
+                Option::None => Option::None,
+                Option::Some(v) => if v.pairs == [] {
+                    Option::None
+                } else {
+                    match atoms_of(th, v) {
+                        Option::Some([]) => Option::None,
+                        Option::Some(atoms) => Option::Some((right_chain(KoreSort::Var(PLACE), sort_pats(atoms)), v.env)),
+                        Option::None => Option::None,
+                    }
+                },
+            }
+        },
+    }
+}
+
+partial fn unbound_body(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Exists(_, _, x) => unbound_body(x),
+        _ => p,
+    }
+}
+
+pub fn loose_witness(th: Theory, p: KorePattern) -> Option<KorePattern> {
+    let none = KorePattern::App(KoreApp::App("", [], []));
+    match loose_premise(th, none, Eqn::Eqn(Prio::Known(0), none, [unbound_body(p)], none, [])) {
+        Option::Some((q, _)) => Option::Some(q),
+        Option::None => Option::None,
+    }
+}

@@ -300,6 +300,29 @@ abbrev __kayo_worker_world_hook := @__kayo_fn_world_hook_fuel
 def __kayo_fn_world_hook (th : Theory) (key : String) (f : String) (args : (List KorePattern)) : Outcome JwOut := __kayo_fn_world_hook_fuel defaultFuel th key f args
 end
 @[expose] section
+inductive kayo_settled_valueIn where
+  | call_settled_value (th : Theory) (p : KorePattern)
+inductive kayo_settled_valueOut where
+  | ret_settled_value : Bool → kayo_settled_valueOut
+abbrev __kayo_req_settled_value {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_settled_valueIn kayo_settled_valueOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_settled_value th p)) fun
+    | .ret_settled_value v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_settled_value (th : Theory) (p : KorePattern) : KayoBody kayo_settled_valueIn kayo_settled_valueOut Empty Bool :=
+  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.App (KoreApp.App f _ ps)) => (do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_standing th p)); pure (__k_cmp_0 == (Option.some true))); if __k_sc_1 then pure true else (if (!(KayoMap.contains (th).hooks f)) then (pure (!(KayoSet.contains (th).funcs f))) else pure false)); if __k_sc_2 then (do let __k_fl_3 ← (pure ps); let __k_fi_4 ← (pure true); __k_fl_3.foldlM (fun acc x => (if acc then ((__kayo_req_settled_value th x)) else pure false)) __k_fi_4) else pure false) | _ => (pure false))
+def kayo_settled_value_body : kayo_settled_valueIn → KayoBody kayo_settled_valueIn kayo_settled_valueOut Empty kayo_settled_valueOut
+  | .call_settled_value th p => do let v ← __kayo_body_settled_value th p; pure (.ret_settled_value v)
+def kayo_settled_value_step (r : kayo_settled_valueIn → Outcome kayo_settled_valueOut) (s : kayo_settled_valueIn) := (kayo_settled_value_body s).run r
+theorem kayo_settled_value_fuel_mono : FuelMono (runFuel kayo_settled_value_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_settled_value_body)
+def __kayo_fn_settled_value_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_settled_value_step fuel (.call_settled_value th p) with
+  | .ret_settled_value v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_settled_value := @__kayo_fn_settled_value_fuel
+def __kayo_fn_settled_value (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_settled_value_fuel defaultFuel th p
+end
+@[expose] section
 inductive kayo_holds_residualIn where
   | call_holds_residual (th : Theory) (p : KorePattern)
 inductive kayo_holds_residualOut where
@@ -371,29 +394,6 @@ def __kayo_fn_pairs_meet_fuel (fuel : Nat) (th : Theory) (ps : (List KorePattern
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_pairs_meet := @__kayo_fn_pairs_meet_fuel
 def __kayo_fn_pairs_meet (th : Theory) (ps : (List KorePattern)) (qs : (List KorePattern)) : Outcome Bool := __kayo_fn_pairs_meet_fuel defaultFuel th ps qs
-end
-@[expose] section
-inductive kayo_settled_valueIn where
-  | call_settled_value (th : Theory) (p : KorePattern)
-inductive kayo_settled_valueOut where
-  | ret_settled_value : Bool → kayo_settled_valueOut
-abbrev __kayo_req_settled_value {ε : Type} (th : Theory) (p : KorePattern) : KayoBody kayo_settled_valueIn kayo_settled_valueOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_settled_value th p)) fun
-    | .ret_settled_value v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_settled_value (th : Theory) (p : KorePattern) : KayoBody kayo_settled_valueIn kayo_settled_valueOut Empty Bool :=
-  (match p with | (KorePattern.Dv _ _) => (pure true) | (KorePattern.App (KoreApp.App f _ ps)) => (do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_standing th p)); pure (__k_cmp_0 == (Option.some true))); if __k_sc_1 then pure true else (if (!(KayoMap.contains (th).hooks f)) then (pure (!(KayoSet.contains (th).funcs f))) else pure false)); if __k_sc_2 then (do let __k_fl_3 ← (pure ps); let __k_fi_4 ← (pure true); __k_fl_3.foldlM (fun acc x => (if acc then ((__kayo_req_settled_value th x)) else pure false)) __k_fi_4) else pure false) | _ => (pure false))
-def kayo_settled_value_body : kayo_settled_valueIn → KayoBody kayo_settled_valueIn kayo_settled_valueOut Empty kayo_settled_valueOut
-  | .call_settled_value th p => do let v ← __kayo_body_settled_value th p; pure (.ret_settled_value v)
-def kayo_settled_value_step (r : kayo_settled_valueIn → Outcome kayo_settled_valueOut) (s : kayo_settled_valueIn) := (kayo_settled_value_body s).run r
-theorem kayo_settled_value_fuel_mono : FuelMono (runFuel kayo_settled_value_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_settled_value_body)
-def __kayo_fn_settled_value_fuel (fuel : Nat) (th : Theory) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_settled_value_step fuel (.call_settled_value th p) with
-  | .ret_settled_value v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_settled_value := @__kayo_fn_settled_value_fuel
-def __kayo_fn_settled_value (th : Theory) (p : KorePattern) : Outcome Bool := __kayo_fn_settled_value_fuel defaultFuel th p
 end
 
 end KayoSpec

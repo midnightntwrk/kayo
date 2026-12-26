@@ -1,0 +1,179 @@
+import ast::{KoreApp, KorePattern, KoreSort};
+import theory::{Eqn, Theory, flatten_and, has_vars, prio_value};
+import matching::{Matches, empty_env, match_call};
+import values::{pat_cmp, sort_pats};
+import loose::{loose_premise};
+import premises::{assumed_truth, flat_conds, placed};
+import eval::{Evs, MAX_FUEL, has_pat, instantiate, norm_list, premise_of, sort_hooked, with_members};
+
+fn lesser(a: Option<(Int, KorePattern)>, n: Int, q: KorePattern) -> Option<(Int, KorePattern)> {
+    match a {
+        Option::None => Option::Some((n, q)),
+        Option::Some((m, p)) => if n < m || (n == m && pat_cmp(q, p) < 0) {
+            Option::Some((n, q))
+        } else {
+            a
+        },
+    }
+}
+
+partial fn written_premise(th: Theory, seen: List<KorePattern>, app: KorePattern, e: Eqn) -> Option<(Int, KorePattern)> {
+    let (Eqn::Eqn(p, lhs, conds, rhs, _)) = e;
+    match match_call(th, empty_env(), lhs, app) {
+        Matches::Envs([env]) => if env.doubt || env.loose != [] {
+            Option::None
+        } else {
+            let full = with_members(th, env, conds);
+            match premise_of(th, full, conds) {
+                Option::Some(q) => if assumed_truth(th, q) == Option::None {
+                    Option::Some((prio_value(p), q))
+                } else {
+                    Option::None
+                },
+                Option::None => match List::fold(flat_conds(conds), Option::None, |acc, c| match acc {
+                    Option::Some(_) => acc,
+                    Option::None => stuck_below(th, seen, instantiate(full, c)),
+                }) {
+                    Option::Some(q) => Option::Some((prio_value(p), q)),
+                    Option::None => Option::None,
+                },
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn equation_premise(th: Theory, seen: List<KorePattern>, app: KorePattern, e: Eqn) -> Option<(Int, KorePattern)> {
+    match written_premise(th, seen, app, e) {
+        Option::Some(q) => Option::Some(q),
+        Option::None => match loose_premise(th, app, e) {
+            Option::Some((q, _)) => if assumed_truth(th, q) == Option::None {
+                let (Eqn::Eqn(p, _, _, _, _)) = e;
+                Option::Some((prio_value(p), q))
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        },
+    }
+}
+
+partial fn called(th: Theory, p: KorePattern) -> Option<KorePattern> {
+    match p {
+        KorePattern::App(KoreApp::App(f, ss, ps)) => if !Map::contains(th.eqns, f) || has_vars(p) {
+            Option::None
+        } else {
+            match norm_list(th, MAX_FUEL, ps) {
+                (Evs::Vals(vs), _) => Option::Some(KorePattern::App(KoreApp::App(f, ss, vs))),
+                _ => Option::None,
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn test_side(th: Theory, q: KorePattern) -> Option<(KorePattern, Str)> {
+    match q {
+        KorePattern::Equals(KoreSort::App(s, ss), _, KorePattern::Dv(_, raw), t) => tested(th, KoreSort::App(s, ss), raw, t),
+        KorePattern::Equals(KoreSort::App(s, ss), _, t, KorePattern::Dv(_, raw)) => tested(th, KoreSort::App(s, ss), raw, t),
+        _ => Option::None,
+    }
+}
+
+fn tested(th: Theory, s: KoreSort, raw: Str, t: KorePattern) -> Option<(KorePattern, Str)> {
+    if sort_hooked(th, s, "BOOL.Bool") {
+        Option::Some((t, raw))
+    } else {
+        Option::None
+    }
+}
+
+fn both_ways(th: Theory, qs: List<(Int, KorePattern)>) -> Bool {
+    match qs {
+        [(n, p), (m, q)] => n == m && match (test_side(th, p), test_side(th, q)) {
+            (Option::Some((t, a)), Option::Some((u, b))) => t == u && a != b,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+partial fn two_way_calls(th: Theory, p: KorePattern, acc: List<KorePattern>) -> List<KorePattern> {
+    let inner = List::fold(premise_children(p), acc, |done, x| two_way_calls(th, x, done));
+    match (p, called(th, p)) {
+        (KorePattern::App(KoreApp::App(f, _, _)), Option::Some(app)) => if !has_pat(inner, app) && both_ways(th, List::filter_map(Map::get_or(th.eqns, f, []), |e| equation_premise(th, [app], app, e))) {
+            List::push(inner, app)
+        } else {
+            inner
+        },
+        _ => inner,
+    }
+}
+
+pub fn holding_tests(th: Theory, p: KorePattern) -> Theory {
+    let calls = two_way_calls(th, p, []);
+    if List::len(calls) < 2 {
+        th
+    } else {
+        new Theory { ..th, residuals: List::concat(th.residuals, calls) }
+    }
+}
+
+fn premise_children(p: KorePattern) -> List<KorePattern> {
+    match p {
+        KorePattern::App(KoreApp::App(_, _, ps)) => ps,
+        KorePattern::And(_, xs) => xs,
+        KorePattern::Equals(_, _, x, y) => [x, y],
+        KorePattern::In(_, _, x, y) => [x, y],
+        KorePattern::Ceil(_, _, x) => [x],
+        KorePattern::Not(_, x) => [x],
+        _ => [],
+    }
+}
+
+partial fn first_stuck(th: Theory, seen: List<KorePattern>, ps: List<KorePattern>) -> Option<KorePattern> {
+    List::fold(ps, Option::None, |acc, x| match acc {
+        Option::Some(_) => acc,
+        Option::None => stuck_below(th, seen, x),
+    })
+}
+
+pub fn stuck_premise(th: Theory, p: KorePattern) -> Option<KorePattern> {
+    stuck_below(th, [], p)
+}
+
+partial fn stuck_below(th: Theory, seen: List<KorePattern>, p: KorePattern) -> Option<KorePattern> {
+    match first_stuck(th, seen, premise_children(p)) {
+        Option::Some(q) => Option::Some(q),
+        Option::None => match p {
+            KorePattern::App(KoreApp::App(f, _, _)) => match called(th, p) {
+                Option::None => Option::None,
+                Option::Some(app) => if has_pat(seen, app) || has_pat(th.residuals, app) {
+                    Option::None
+                } else {
+                    match List::fold(Map::get_or(th.eqns, f, []), Option::None, |acc, e| match equation_premise(th, List::push(seen, app), app, e) {
+                        Option::Some((n, q)) => lesser(acc, n, q),
+                        Option::None => acc,
+                    }) {
+                        Option::Some((_, q)) => Option::Some(q),
+                        Option::None => Option::None,
+                    }
+                },
+            },
+            _ => Option::None,
+        },
+    }
+}
+
+fn add_told(p: KorePattern, ps: List<KorePattern>) -> List<KorePattern> {
+    if has_pat(ps, p) {
+        ps
+    } else {
+        sort_pats(List::push(ps, p))
+    }
+}
+
+pub fn parted(ps: List<KorePattern>, s: KoreSort, q: KorePattern) -> (List<KorePattern>, List<KorePattern>) {
+    let here = placed(s, q);
+    (add_told(KorePattern::Not(s, here), ps), List::fold(flatten_and(here), ps, |acc, x| add_told(x, acc)))
+}

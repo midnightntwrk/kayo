@@ -13,6 +13,7 @@ public import Spec.EvalDecls
 public import Spec.FamiliesDecls
 public import Spec.HookViewsDecls
 public import Spec.HooksDecls
+public import Spec.LooseDecls
 public import Spec.MatchingDecls
 public import Spec.MintWidthDecls
 public import Spec.OverloadDecls

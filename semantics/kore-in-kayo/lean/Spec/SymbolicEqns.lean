@@ -22,6 +22,50 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 
+theorem bound_over_zero (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    __kayo_fn_bound_over_fuel 0 s vs p = .timeout := rfl
+
+theorem bound_over_raw_succ (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    runFuel kayo_bound_over_step (__k + 1) (.call_bound_over s vs p) =
+      tagOutcome kayo_bound_overOut.ret_bound_over (KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) kayo_bound_overOut.ret_bound_over
+
+theorem bound_over_succ (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    __kayo_fn_bound_over_fuel (__k + 1) s vs p = KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) := by
+  unfold __kayo_fn_bound_over_fuel
+  rw [bound_over_raw_succ]
+  cases KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) <;> rfl
+
+theorem bound_over_dispatch (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    runFuel kayo_bound_over_step __k (.call_bound_over s vs p) = tagOutcome kayo_bound_overOut.ret_bound_over (__kayo_fn_bound_over_fuel __k s vs p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [bound_over_raw_succ, bound_over_succ]
+
+theorem bound_over_return_tag (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) (__out : kayo_bound_overOut)
+    (__h : runFuel kayo_bound_over_step __k (.call_bound_over s vs p) = .ok __out) :
+    ∃ __v : KorePattern, __out = .ret_bound_over __v ∧ __kayo_fn_bound_over_fuel __k s vs p = .ok __v := by
+  rw [bound_over_dispatch] at __h
+  cases __r : __kayo_fn_bound_over_fuel __k s vs p <;> rw [__r] at __h <;> cases __h
+  exact ⟨_, rfl, rfl⟩
+
+theorem bound_over_request_eval {ε : Type} (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_bound_over (ε := ε) s vs p) (runFuel kayo_bound_over_step __k) =
+      match __kayo_fn_bound_over_fuel __k s vs p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_bound_over KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, bound_over_dispatch]
+  cases __kayo_fn_bound_over_fuel __k s vs p <;> rfl
+
+theorem bound_over_request_run (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
+    KayoProg.run (__kayo_req_bound_over (ε := Empty) s vs p) (runFuel kayo_bound_over_step __k) = __kayo_fn_bound_over_fuel __k s vs p := by
+  unfold KayoProg.run
+  rw [bound_over_request_eval]
+  cases __kayo_fn_bound_over_fuel __k s vs p <;> rfl
+
+
 theorem has_marked_zero (p : KorePattern) :
     __kayo_fn_has_marked_fuel 0 p = .timeout := rfl
 
@@ -66,48 +110,48 @@ theorem has_marked_request_run (__k : Nat) (p : KorePattern) :
   cases __kayo_fn_has_marked_fuel __k p <;> rfl
 
 
-theorem open_vars_zero (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    __kayo_fn_open_vars_fuel 0 p bound acc = .timeout := rfl
+theorem open_vars_m8symbolic_zero (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    __kayo_fn_open_vars_m8symbolic_fuel 0 p bound acc = .timeout := rfl
 
-theorem open_vars_raw_succ (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    runFuel kayo_open_vars_step (__k + 1) (.call_open_vars p bound acc) =
-      tagOutcome kayo_open_varsOut.ret_open_vars (KayoProg.run (__kayo_body_open_vars p bound acc) (runFuel kayo_open_vars_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_open_vars p bound acc) (runFuel kayo_open_vars_step __k) kayo_open_varsOut.ret_open_vars
+theorem open_vars_m8symbolic_raw_succ (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    runFuel kayo_open_vars_m8symbolic_step (__k + 1) (.call_open_vars_m8symbolic p bound acc) =
+      tagOutcome kayo_open_vars_m8symbolicOut.ret_open_vars_m8symbolic (KayoProg.run (__kayo_body_open_vars_m8symbolic p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_open_vars_m8symbolic p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k) kayo_open_vars_m8symbolicOut.ret_open_vars_m8symbolic
 
-theorem open_vars_succ (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    __kayo_fn_open_vars_fuel (__k + 1) p bound acc = KayoProg.run (__kayo_body_open_vars p bound acc) (runFuel kayo_open_vars_step __k) := by
-  unfold __kayo_fn_open_vars_fuel
-  rw [open_vars_raw_succ]
-  cases KayoProg.run (__kayo_body_open_vars p bound acc) (runFuel kayo_open_vars_step __k) <;> rfl
+theorem open_vars_m8symbolic_succ (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    __kayo_fn_open_vars_m8symbolic_fuel (__k + 1) p bound acc = KayoProg.run (__kayo_body_open_vars_m8symbolic p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k) := by
+  unfold __kayo_fn_open_vars_m8symbolic_fuel
+  rw [open_vars_m8symbolic_raw_succ]
+  cases KayoProg.run (__kayo_body_open_vars_m8symbolic p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k) <;> rfl
 
-theorem open_vars_dispatch (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    runFuel kayo_open_vars_step __k (.call_open_vars p bound acc) = tagOutcome kayo_open_varsOut.ret_open_vars (__kayo_fn_open_vars_fuel __k p bound acc) := by
+theorem open_vars_m8symbolic_dispatch (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    runFuel kayo_open_vars_m8symbolic_step __k (.call_open_vars_m8symbolic p bound acc) = tagOutcome kayo_open_vars_m8symbolicOut.ret_open_vars_m8symbolic (__kayo_fn_open_vars_m8symbolic_fuel __k p bound acc) := by
   cases __k with
   | zero => rfl
-  | succ k => rw [open_vars_raw_succ, open_vars_succ]
+  | succ k => rw [open_vars_m8symbolic_raw_succ, open_vars_m8symbolic_succ]
 
-theorem open_vars_return_tag (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) (__out : kayo_open_varsOut)
-    (__h : runFuel kayo_open_vars_step __k (.call_open_vars p bound acc) = .ok __out) :
-    ∃ __v : (List KoreElemVar), __out = .ret_open_vars __v ∧ __kayo_fn_open_vars_fuel __k p bound acc = .ok __v := by
-  rw [open_vars_dispatch] at __h
-  cases __r : __kayo_fn_open_vars_fuel __k p bound acc <;> rw [__r] at __h <;> cases __h
+theorem open_vars_m8symbolic_return_tag (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) (__out : kayo_open_vars_m8symbolicOut)
+    (__h : runFuel kayo_open_vars_m8symbolic_step __k (.call_open_vars_m8symbolic p bound acc) = .ok __out) :
+    ∃ __v : (List KoreElemVar), __out = .ret_open_vars_m8symbolic __v ∧ __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc = .ok __v := by
+  rw [open_vars_m8symbolic_dispatch] at __h
+  cases __r : __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc <;> rw [__r] at __h <;> cases __h
   exact ⟨_, rfl, rfl⟩
 
-theorem open_vars_request_eval {ε : Type} (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    KayoProg.eval (__kayo_req_open_vars (ε := ε) p bound acc) (runFuel kayo_open_vars_step __k) =
-      match __kayo_fn_open_vars_fuel __k p bound acc with
+theorem open_vars_m8symbolic_request_eval {ε : Type} (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    KayoProg.eval (__kayo_req_open_vars_m8symbolic (ε := ε) p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k) =
+      match __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc with
       | .ok __v => .ok (.ok __v)
       | .refused __c => .refused __c
       | .timeout => .timeout := by
-  unfold __kayo_req_open_vars KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, open_vars_dispatch]
-  cases __kayo_fn_open_vars_fuel __k p bound acc <;> rfl
+  unfold __kayo_req_open_vars_m8symbolic KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, open_vars_m8symbolic_dispatch]
+  cases __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc <;> rfl
 
-theorem open_vars_request_run (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
-    KayoProg.run (__kayo_req_open_vars (ε := Empty) p bound acc) (runFuel kayo_open_vars_step __k) = __kayo_fn_open_vars_fuel __k p bound acc := by
+theorem open_vars_m8symbolic_request_run (__k : Nat) (p : KorePattern) (bound : (List String)) (acc : (List KoreElemVar)) :
+    KayoProg.run (__kayo_req_open_vars_m8symbolic (ε := Empty) p bound acc) (runFuel kayo_open_vars_m8symbolic_step __k) = __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc := by
   unfold KayoProg.run
-  rw [open_vars_request_eval]
-  cases __kayo_fn_open_vars_fuel __k p bound acc <;> rfl
+  rw [open_vars_m8symbolic_request_eval]
+  cases __kayo_fn_open_vars_m8symbolic_fuel __k p bound acc <;> rfl
 
 
 theorem unused_mark_zero (p : KorePattern) (k : Int) :
@@ -196,50 +240,6 @@ theorem only_marked_request_run (__k : Nat) (p : KorePattern) :
   unfold KayoProg.run
   rw [only_marked_request_eval]
   cases __kayo_fn_only_marked_fuel __k p <;> rfl
-
-
-theorem bound_over_zero (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    __kayo_fn_bound_over_fuel 0 s vs p = .timeout := rfl
-
-theorem bound_over_raw_succ (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    runFuel kayo_bound_over_step (__k + 1) (.call_bound_over s vs p) =
-      tagOutcome kayo_bound_overOut.ret_bound_over (KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k)) :=
-  KayoProg.run_map_ret (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) kayo_bound_overOut.ret_bound_over
-
-theorem bound_over_succ (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    __kayo_fn_bound_over_fuel (__k + 1) s vs p = KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) := by
-  unfold __kayo_fn_bound_over_fuel
-  rw [bound_over_raw_succ]
-  cases KayoProg.run (__kayo_body_bound_over s vs p) (runFuel kayo_bound_over_step __k) <;> rfl
-
-theorem bound_over_dispatch (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    runFuel kayo_bound_over_step __k (.call_bound_over s vs p) = tagOutcome kayo_bound_overOut.ret_bound_over (__kayo_fn_bound_over_fuel __k s vs p) := by
-  cases __k with
-  | zero => rfl
-  | succ k => rw [bound_over_raw_succ, bound_over_succ]
-
-theorem bound_over_return_tag (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) (__out : kayo_bound_overOut)
-    (__h : runFuel kayo_bound_over_step __k (.call_bound_over s vs p) = .ok __out) :
-    ∃ __v : KorePattern, __out = .ret_bound_over __v ∧ __kayo_fn_bound_over_fuel __k s vs p = .ok __v := by
-  rw [bound_over_dispatch] at __h
-  cases __r : __kayo_fn_bound_over_fuel __k s vs p <;> rw [__r] at __h <;> cases __h
-  exact ⟨_, rfl, rfl⟩
-
-theorem bound_over_request_eval {ε : Type} (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    KayoProg.eval (__kayo_req_bound_over (ε := ε) s vs p) (runFuel kayo_bound_over_step __k) =
-      match __kayo_fn_bound_over_fuel __k s vs p with
-      | .ok __v => .ok (.ok __v)
-      | .refused __c => .refused __c
-      | .timeout => .timeout := by
-  unfold __kayo_req_bound_over KayoBody.bind KayoBody.request
-  rw [KayoProg.eval_request_bind, bound_over_dispatch]
-  cases __kayo_fn_bound_over_fuel __k s vs p <;> rfl
-
-theorem bound_over_request_run (__k : Nat) (s : KoreSort) (vs : (List KoreElemVar)) (p : KorePattern) :
-    KayoProg.run (__kayo_req_bound_over (ε := Empty) s vs p) (runFuel kayo_bound_over_step __k) = __kayo_fn_bound_over_fuel __k s vs p := by
-  unfold KayoProg.run
-  rw [bound_over_request_eval]
-  cases __kayo_fn_bound_over_fuel __k s vs p <;> rfl
 
 
 end KayoSpec

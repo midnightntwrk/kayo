@@ -12,6 +12,7 @@ public import Spec.EvalDecls
 public import Spec.FactsDecls
 public import Spec.HookViewsDecls
 public import Spec.HooksDecls
+public import Spec.LooseDecls
 public import Spec.MatchingDecls
 public import Spec.MintWidthDecls
 public import Spec.OverloadDecls
@@ -33,6 +34,7 @@ namespace KayoSpec
 inductive CnOpen where
   | Side : KorePattern → CnOpen
   | Req : KorePattern → CnOpen
+  | Told : KorePattern → CnOpen
 inductive CnState where
   | At : KorePattern → (List KorePattern) → (List KorePattern) → CnState
 inductive CnVerdict where
@@ -52,5 +54,9 @@ inductive CnWalk where
 structure Fired where
   masks : (List Int)
   unsure : (List String)
+inductive Varied where
+  | Same : Varied
+  | Parts : Varied
+  | Unsettled : Varied
 
 end KayoSpec

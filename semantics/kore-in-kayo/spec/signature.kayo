@@ -93,8 +93,26 @@ pub fn sig_of_module(mods: List<KoreModule>, root: Str) -> Sig {
     Map::get_or(sig_table(mods), root, empty_sig())
 }
 
+fn states_law(a: KoreApp) -> Bool {
+    match a {
+        KoreApp::App(n, [], _) => true,
+        KoreApp::App(n, _, _) => n != "symbol-overload",
+    }
+}
+
+fn stated(s: KoreSentence) -> KoreSentence {
+    match s {
+        KoreSentence::Axiom(ps, body, attrs) => if List::fold(attrs, true, |acc, a| acc && states_law(a)) {
+            s
+        } else {
+            KoreSentence::Axiom(ps, body, List::filter(attrs, |a| states_law(a)))
+        },
+        _ => s,
+    }
+}
+
 pub fn scope_sentences(mods: List<KoreModule>, root: Str) -> List<KoreSentence> {
-    List::fold(scope(mods, root), [], |acc, m| List::concat(acc, module_sentences(m)))
+    List::fold(scope(mods, root), [], |acc, m| List::concat(acc, List::map(module_sentences(m), |s| stated(s))))
 }
 
 pub fn scopes(mods: List<KoreModule>) -> List<(Sig, List<KoreSentence>)> {

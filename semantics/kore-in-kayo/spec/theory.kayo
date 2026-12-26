@@ -119,6 +119,9 @@ pub struct Theory {
     stop: Option<KoreEnd>,
     weighed: Bool,
     anywhere: Anywhere,
+    assumed: List<KorePattern>,
+    residuals: List<KorePattern>,
+    loose: Bool,
 }
 
 pub enum Built {
@@ -692,7 +695,7 @@ pub fn one_value_app(p: KorePattern) -> Option<(Str, List<KoreSort>)> {
     }
 }
 
-fn one_value_names(ss: List<KoreSentence>) -> List<Str> {
+pub fn one_value_names(ss: List<KoreSentence>) -> List<Str> {
     List::filter_map(ss, |s| match s {
         KoreSentence::Axiom(_, p, attrs) => if simplification_attr(attrs) {
             Option::None
@@ -1120,7 +1123,7 @@ pub fn ctors_rigid(th: Theory) -> Bool {
 }
 
 fn read_total(attrs: List<KoreApp>, resolved: Map<Str, Str>) -> Bool {
-    (has_attr(attrs, "functional") && Map::get(resolved, "functional-attribute-meaning") != Option::Some("stated-laws-only")) || (has_attr(attrs, "total") && Map::get(resolved, "total-attribute-meaning") != Option::Some("states-nothing"))
+    (has_attr(attrs, "functional") && Map::get(resolved, "functional-attribute-meaning") != Option::Some("stated-laws-only")) || (has_attr(attrs, "total") && (has_attr(attrs, "function") || Map::get(resolved, "total-attribute-meaning") != Option::Some("states-nothing")))
 }
 
 fn total_table(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Set<Str> {
@@ -1258,7 +1261,7 @@ partial fn heads_side(f: Str, p: KorePattern) -> Bool {
     }
 }
 
-fn injective_table(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Set<Str> {
+pub fn injective_table(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Set<Str> {
     let meaning = Map::get(resolved, "injective-attribute-meaning");
     let inner = Map::get(resolved, "injective-function-symbol-meaning");
     List::fold(ss, Set::empty(), |acc, s| match s {
@@ -1746,11 +1749,44 @@ fn overload_attr(attrs: List<KoreApp>) -> Bool {
     has_attr(attrs, "overload") || has_attr(attrs, "symbol-overload")
 }
 
+fn pointed(funcs: Set<Str>, v: KoreElemVar, cs: List<KorePattern>) -> Bool {
+    match cs {
+        [KorePattern::Equals(_, _, x, y)] => (x == KorePattern::ElemVar(v) && ctor_term(funcs, y) && !has_vars(y)) || (y == KorePattern::ElemVar(v) && ctor_term(funcs, x) && !has_vars(x)),
+        _ => false,
+    }
+}
+
+fn nears(f: Str, r: KorePattern) -> Bool {
+    match r {
+        KorePattern::App(KoreApp::App(g, _, ps)) => g == f || ps == [],
+        _ => false,
+    }
+}
+
+fn point_side(funcs: Set<Str>, l: KorePattern, r: KorePattern, cs: List<KorePattern>) -> Option<Str> {
+    match l {
+        KorePattern::App(KoreApp::App(f, _, [KorePattern::ElemVar(v)])) => if f != "inj" && nears(f, r) && pointed(funcs, v, cs) && subset(var_names(r, []), var_names(l, [])) {
+            Option::Some(f)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
 fn ctor_equality(funcs: Set<Str>, ctors: Set<Str>, resolved: Map<Str, Str>, req: KorePattern, lhs: KorePattern, rhs: KorePattern, attrs: List<KoreApp>) -> Shape {
     let bare = flatten_and(req) == [];
     let prio = priority_of(resolved, "equation-owise-beside-priority", T425, attrs);
-    if !bare || overload_attr(attrs) || !ctor_term(funcs, lhs) || !ctor_term(funcs, rhs) {
+    if overload_attr(attrs) || !ctor_term(funcs, lhs) || !ctor_term(funcs, rhs) {
         Shape::Unread("equated-constructor")
+    } else if !bare {
+        match point_side(funcs, lhs, rhs, flatten_and(req)) {
+            Option::Some(f) => Shape::EqnShape(f, Eqn::Eqn(prio, lhs, flatten_and(req), rhs, [])),
+            Option::None => match point_side(funcs, rhs, lhs, flatten_and(req)) {
+                Option::Some(g) => Shape::EqnShape(g, Eqn::Eqn(prio, rhs, flatten_and(req), lhs, [])),
+                Option::None => Shape::Unread("equated-constructor"),
+            },
+        }
     } else {
         match (lhs, rhs) {
             (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => {
@@ -1786,19 +1822,36 @@ fn reversed_equality(funcs: Set<Str>, l: KorePattern, r: KorePattern) -> Bool {
     }
 }
 
-fn read_ctor_equality(funcs: Set<Str>, ctors: Set<Str>, resolved: Map<Str, Str>, body: KorePattern, attrs: List<KoreApp>) -> Option<Shape> {
+fn plain_side(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::And(_, [x, KorePattern::Top(_)]) => x,
+        KorePattern::And(_, [KorePattern::Top(_), x]) => x,
+        _ => p,
+    }
+}
+
+fn turned(funcs: Set<Str>, body: KorePattern, attrs: List<KoreApp>) -> KorePattern {
     match body {
-        KorePattern::Equals(a, t, l, r) => if reversed_equality(funcs, l, r) && !overload_attr(attrs) {
-            Option::Some(classify(funcs, resolved, KorePattern::Equals(a, t, r, l), attrs))
+        KorePattern::Equals(a, t, l, r) => if reversed_equality(funcs, plain_side(l), r) && !overload_attr(attrs) {
+            KorePattern::Equals(a, t, r, plain_side(l))
         } else {
-            read_ctor_sides(funcs, ctors, resolved, body, attrs)
+            body
         },
-        KorePattern::Implies(s, req, KorePattern::Equals(a, t, l, r)) => if reversed_equality(funcs, l, r) && !overload_attr(attrs) {
-            Option::Some(classify(funcs, resolved, KorePattern::Implies(s, req, KorePattern::Equals(a, t, r, l)), attrs))
+        KorePattern::Implies(s, req, KorePattern::Equals(a, t, l, r)) => if reversed_equality(funcs, plain_side(l), r) && !overload_attr(attrs) {
+            KorePattern::Implies(s, req, KorePattern::Equals(a, t, r, plain_side(l)))
         } else {
-            read_ctor_sides(funcs, ctors, resolved, body, attrs)
+            body
         },
-        _ => Option::None,
+        _ => body,
+    }
+}
+
+fn read_ctor_equality(funcs: Set<Str>, ctors: Set<Str>, resolved: Map<Str, Str>, body: KorePattern, attrs: List<KoreApp>) -> Option<Shape> {
+    let made = turned(funcs, body, attrs);
+    if made != body {
+        Option::Some(classify(funcs, resolved, made, attrs))
+    } else {
+        read_ctor_sides(funcs, ctors, resolved, body, attrs)
     }
 }
 
@@ -3165,12 +3218,49 @@ fn equated_sides(funcs: Set<Str>, body: KorePattern) -> List<Str> {
     }
 }
 
+fn equality_head(body: KorePattern) -> List<Str> {
+    match body {
+        KorePattern::Equals(_, _, l, r) => List::concat(top_name(l), top_name(r)),
+        KorePattern::Implies(_, _, KorePattern::Equals(_, _, l, r)) => List::concat(top_name(l), top_name(r)),
+        _ => [],
+    }
+}
+
+fn top_name(p: KorePattern) -> List<Str> {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => [f],
+        _ => [],
+    }
+}
+
+fn calling_side(funcs: Set<Str>, body: KorePattern) -> Bool {
+    match body {
+        KorePattern::Equals(_, _, _, r) => !ctor_term(funcs, r),
+        KorePattern::Implies(_, _, KorePattern::Equals(_, _, _, r)) => !ctor_term(funcs, r),
+        _ => false,
+    }
+}
+
+fn ranked_head(ss: List<KoreSentence>, body: KorePattern) -> Bool {
+    match equality_head(body) {
+        [f, ..] => List::fold(ss, false, |acc, s| acc || match s {
+            KoreSentence::Axiom(_, p, attrs) => (has_attr(attrs, "priority") || has_attr(attrs, "owise")) && has(equality_head(p), f),
+            _ => false,
+        }),
+        [] => false,
+    }
+}
+
 fn equated_names(funcs: Set<Str>, ss: List<KoreSentence>) -> Set<Str> {
     List::fold(ss, Set::empty(), |acc, s| match s {
         KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) || says_nothing(body) {
             acc
         } else {
-            List::fold(equated_sides(funcs, body), acc, |a, n| Set::insert(a, n))
+            List::fold(equated_sides(funcs, if ranked_head(ss, turned(funcs, body, attrs)) || calling_side(funcs, turned(funcs, body, attrs)) {
+                body
+            } else {
+                turned(funcs, body, attrs)
+            }), acc, |a, n| Set::insert(a, n))
         },
         _ => acc,
     })
@@ -3510,6 +3600,9 @@ fn assemble(
             ovl: no_overloads(),
             stop: stop2,
             anywhere: no_anywhere(),
+            assumed: [],
+            residuals: [],
+            loose: false,
             weighed: weighed_stop(stop2) && List::fold(unread, true, |acc, t| acc && t == EQUATED_CTOR),
         }, ss)
     }

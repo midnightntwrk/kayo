@@ -12,6 +12,7 @@ public import Spec.EvalCanon
 public import Spec.FactsCanon
 public import Spec.HookViewsCanon
 public import Spec.HooksCanon
+public import Spec.LooseCanon
 public import Spec.MatchingCanon
 public import Spec.MintWidthCanon
 public import Spec.OverloadCanon
@@ -34,6 +35,7 @@ def __kayo_canon_CnOpen (x : CnOpen) : String :=
   match x with
   | .Side a0 => "ctor(CnOpen::Side(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .Req a0 => "ctor(CnOpen::Req(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Told a0 => "ctor(CnOpen::Told(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon CnOpen := ⟨__kayo_canon_CnOpen⟩
 instance : Repr CnOpen where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_CnState (x : CnState) : String :=
@@ -69,5 +71,12 @@ def __kayo_canon_Fired (x : Fired) : String :=
   | .mk a0 a1 => "struct(Fired{" ++ String.intercalate ", " [("masks: " ++ (KayoCanon.kCanon a0)), ("unsure: " ++ (KayoCanon.kCanon a1))] ++ "})"
 instance : KayoCanon Fired := ⟨__kayo_canon_Fired⟩
 instance : Repr Fired where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_Varied (x : Varied) : String :=
+  match x with
+  | .Same => "ctor(Varied::Same" ++ String.intercalate ", " [] ++ ")"
+  | .Parts => "ctor(Varied::Parts" ++ String.intercalate ", " [] ++ ")"
+  | .Unsettled => "ctor(Varied::Unsettled" ++ String.intercalate ", " [] ++ ")"
+instance : KayoCanon Varied := ⟨__kayo_canon_Varied⟩
+instance : Repr Varied where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
 end KayoSpec
