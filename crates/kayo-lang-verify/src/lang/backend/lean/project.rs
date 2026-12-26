@@ -286,35 +286,96 @@ pub(crate) fn options() -> &'static str {
         .map_or(prelude::OPTIONS, |(opts, _)| opts)
 }
 
-/// Renders the modules of one library.
-struct Library<'r> {
-    root: &'r SpecRoot,
-    files: Vec<EmittedFile>,
+struct Module<'a> {
+    name: String,
+    public_imports: Vec<String>,
+    opens: String,
+    body: &'a str,
+    expose: bool,
 }
 
-impl Library<'_> {
+fn reduced_imports<'a>(
+    graph: &BTreeMap<&'a str, &'a [String]>,
+    direct: &'a [String],
+) -> Vec<&'a str> {
+    let mut indirect = BTreeSet::new();
+    let mut pending: Vec<_> = direct.iter().map(String::as_str).collect();
+    while let Some(name) = pending.pop() {
+        if let Some(deps) = graph.get(name) {
+            for dep in *deps {
+                if indirect.insert(dep.as_str()) {
+                    pending.push(dep);
+                }
+            }
+        }
+    }
+    direct
+        .iter()
+        .map(String::as_str)
+        .filter(|name| indirect.insert(name))
+        .collect()
+}
+
+/// Only generated public edges participate. External libraries are opaque leaves.
+struct Library<'a> {
+    root: &'a SpecRoot,
+    modules: Vec<Module<'a>>,
+}
+
+impl<'a> Library<'a> {
     fn import(&self, name: &str) -> String {
-        format!("public import {}.{name}\n", self.root.module())
+        format!("{}.{name}", self.root.module())
     }
 
-    /// Add the module `name`, whose `body` refers to the namespaces `opens`.
-    fn add(&mut self, name: &str, imports: &str, opens: &str, body: &str, expose: bool) {
-        let contents = if body.is_empty() {
-            format!("module\n{imports}")
-        } else {
-            let attr = if expose { "@[expose] " } else { "" };
-            let ns = self.root.namespace();
-            format!(
-                "module\n{imports}\n{attr}public section\n{}\nnamespace {ns}\n{opens}{body}\nend {ns}\n",
-                options()
-            )
-        };
-        self.files.push(EmittedFile {
-            path: format!("{}/{name}.lean", self.root.module()),
-            contents,
+    fn add(
+        &mut self,
+        name: &str,
+        imports: Vec<String>,
+        opens: String,
+        body: &'a str,
+        expose: bool,
+    ) {
+        self.modules.push(Module {
+            name: self.import(name),
+            public_imports: imports,
+            opens,
+            body,
+            expose,
         });
     }
 
+    fn render(&self) -> Vec<EmittedFile> {
+        let graph = self
+            .modules
+            .iter()
+            .map(|m| (m.name.as_str(), m.public_imports.as_slice()))
+            .collect();
+        let ns = self.root.namespace();
+        self.modules
+            .iter()
+            .map(|m| {
+                let mut contents = String::with_capacity(m.body.len() + 256);
+                contents.push_str("module\n");
+                for dep in reduced_imports(&graph, &m.public_imports) {
+                    let _ = writeln!(contents, "public import {dep}");
+                }
+                if !m.body.is_empty() {
+                    let attr = if m.expose { "@[expose] " } else { "" };
+                    let _ = writeln!(
+                        contents,
+                        "\n{attr}public section\n{}\nnamespace {ns}\n{}{}\nend {ns}",
+                        options(),
+                        m.opens,
+                        m.body
+                    );
+                }
+                EmittedFile {
+                    path: format!("{}.lean", m.name.replace('.', "/")),
+                    contents,
+                }
+            })
+            .collect()
+    }
 }
 
 /// `open` commands for the namespaces of imported packages.
@@ -337,9 +398,8 @@ impl Project<'_> {
         library: &Library<'_>,
         suffix: &str,
         ids: impl Iterator<Item = &'a str>,
-    ) -> (String, String) {
-        let mut imports = BTreeSet::new();
-        let mut out = String::new();
+    ) -> (Vec<String>, String) {
+        let mut out = Vec::new();
         let mut packages = Vec::new();
         for id in ids {
             if let Some((external, module)) = self.external(id) {
@@ -348,14 +408,11 @@ impl Project<'_> {
                     (module.types, module.name.as_str()),
                 ];
                 for (_, name) in parts.into_iter().filter(|(present, _)| *present) {
-                    let line = format!("public import {}.{name}{suffix}\n", external.root.module());
-                    if imports.insert(line.clone()) {
-                        out.push_str(&line);
-                    }
+                    out.push(format!("{}.{name}{suffix}", external.root.module()));
                     packages.push(external);
                 }
             } else if self.parts.contains_key(id) {
-                out.push_str(&library.import(&format!("{}{suffix}", self.owner(id))));
+                out.push(library.import(&format!("{}{suffix}", self.owner(id))));
             }
         }
         (out, open_commands(packages.into_iter()))
@@ -365,7 +422,7 @@ impl Project<'_> {
         self.external(id).map_or_else(
             || library.import(self.owner(id)),
             |(external, module)| {
-                format!("public import {}.{}\n", external.root.module(), module.name)
+                format!("{}.{}", external.root.module(), module.name)
             },
         )
     }
@@ -376,9 +433,9 @@ impl Project<'_> {
         let root = self.layout.unwrap_or(&inline).root();
         let mut library = Library {
             root,
-            files: Vec::new(),
+            modules: Vec::new(),
         };
-        let mut facade = format!("module\n{}", library.import("Types"));
+        let mut facade = vec![library.import("Types")];
         let mut reachable = BTreeMap::<&str, BTreeSet<&str>>::new();
         reachable.insert("", self.shared_imports.iter().map(String::as_str).collect());
         for m in &core.modules {
@@ -404,27 +461,28 @@ impl Project<'_> {
             for (suffix, body) in TYPE_PARTS.into_iter().zip([&parts.decls, &parts.cmp, &parts.canon])
             {
                 let mut imports = if suffix == "Decls" {
-                    "public import KayoPrelude\n".to_owned()
+                    vec!["KayoPrelude".to_owned()]
                 } else {
-                    library.import(&format!("{name}Decls"))
+                    vec![library.import(&format!("{name}Decls"))]
                 };
                 let (deps, opens) = self.type_imports(&library, suffix, reached(id));
-                imports.push_str(&deps);
-                library.add(&format!("{name}{suffix}"), &imports, &opens, body, true);
+                imports.extend(deps);
+                library.add(&format!("{name}{suffix}"), imports, opens, body, true);
             }
         }
         let own_parts = |library: &Library<'_>, id: &str| {
-            let suffixes = TYPE_PARTS.iter().filter(|_| self.parts.contains_key(id));
-            suffixes.fold(String::new(), |mut out, suffix| {
-                out.push_str(&library.import(&format!("{}{suffix}", self.owner(id))));
-                out
-            })
+            TYPE_PARTS
+                .iter()
+                .filter(|_| self.parts.contains_key(id))
+                .map(|suffix| library.import(&format!("{}{suffix}", self.owner(id))))
+                .collect::<Vec<_>>()
         };
-        let mut shared = format!("public import KayoPrelude\n{}", own_parts(&library, ""));
+        let mut shared = vec!["KayoPrelude".to_owned()];
+        shared.extend(own_parts(&library, ""));
         for id in &self.shared_imports {
-            shared.push_str(&self.module_import(&library, id));
+            shared.push(self.module_import(&library, id));
         }
-        library.add("Types", &shared, &opens(""), &self.shared, true);
+        library.add("Types", shared, opens(""), &self.shared, true);
         for (id, name) in &self.names {
             let mut imports = own_parts(&library, id);
             let body = self.files.get(id).map_or("", String::as_str);
@@ -434,11 +492,11 @@ impl Project<'_> {
                 .find(|m| &m.id == id)
                 .map_or(&[][..], |m| &m.imports[..]);
             if imports.is_empty() || !body.is_empty() || !deps.is_empty() {
-                imports.push_str(&library.import("Types"));
+                imports.push(library.import("Types"));
             }
             for dep in deps {
                 if self.names.contains_key(dep) || self.external(dep).is_some() {
-                    imports.push_str(&self.module_import(&library, dep));
+                    imports.push(self.module_import(&library, dep));
                 }
             }
             let expose = !core
@@ -449,15 +507,17 @@ impl Project<'_> {
                     .pub_decls
                     .iter()
                     .any(|(ns, n)| self.owners.get(*ns, n) == Some(id));
-            library.add(name, &imports, &opens(id), body, expose);
-            facade.push_str(&library.import(name));
+            library.add(name, imports, opens(id), body, expose);
+            facade.push(library.import(name));
         }
-        let mut files = library.files;
-        files.push(EmittedFile {
-            path: format!("{}.lean", root.module()),
-            contents: facade,
+        library.modules.push(Module {
+            name: root.module().to_owned(),
+            public_imports: facade,
+            opens: String::new(),
+            body: "",
+            expose: false,
         });
-        files
+        library.render()
     }
 }
 
@@ -803,6 +863,99 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn public_reduction_preserves_instance_diamonds_order_and_external_leaves() {
+        let deps = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let decls = deps(&["KayoPrelude", "Other.Types"]);
+        let cmp = deps(&["Spec.Decls", "Other.Cmp"]);
+        let canon = deps(&["Spec.Decls", "Other.Canon"]);
+        let owner = deps(&["Spec.Decls", "Spec.Cmp", "Spec.Canon"]);
+        let graph = BTreeMap::from([
+            ("Spec.Decls", decls.as_slice()),
+            ("Spec.Cmp", cmp.as_slice()),
+            ("Spec.Canon", canon.as_slice()),
+            ("Spec.Owner", owner.as_slice()),
+        ]);
+        assert_eq!(reduced_imports(&graph, &owner), ["Spec.Cmp", "Spec.Canon"]);
+        let direct = deps(&[
+            "KayoPrelude",
+            "Other.Main",
+            "Spec.Canon",
+            "Spec.Owner",
+            "Spec.Cmp",
+            "Other.Types",
+            "Other.Main",
+            "Other.Unknown",
+        ]);
+        assert_eq!(
+            reduced_imports(&graph, &direct),
+            ["Other.Main", "Spec.Owner", "Other.Unknown"]
+        );
+    }
+
+    #[test]
+    fn generated_public_imports_preserve_every_modules_closure() {
+        fn closure(graph: &BTreeMap<String, Vec<String>>, name: &str) -> BTreeSet<String> {
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![name];
+            while let Some(next) = pending.pop() {
+                if seen.insert(next.to_owned())
+                    && let Some(children) = graph.get(next)
+                {
+                    pending.extend(children.iter().map(String::as_str));
+                }
+            }
+            seen
+        }
+
+        for package in ["kore-in-kayo", "kayo-lang"] {
+            let dir = root().join("semantics").join(package).join("lean");
+            let mut original = BTreeMap::new();
+            for path in fs::read_dir(dir.join("Spec"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .chain([dir.join("Spec.lean")])
+                .filter(|p| p.extension().is_some_and(|e| e == "lean"))
+            {
+                let name = path
+                    .strip_prefix(&dir)
+                    .unwrap()
+                    .with_extension("")
+                    .to_str()
+                    .unwrap()
+                    .replace('/', ".");
+                let imports = fs::read_to_string(path)
+                    .unwrap()
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("public import ").map(str::to_owned))
+                    .collect::<Vec<_>>();
+                original.insert(name, imports);
+            }
+            let graph = original
+                .iter()
+                .map(|(k, ds)| (k.as_str(), ds.as_slice()))
+                .collect();
+            let reduced = original
+                .iter()
+                .map(|(k, ds)| {
+                    let kept = reduced_imports(&graph, ds)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    (k.clone(), kept)
+                })
+                .collect::<BTreeMap<String, Vec<String>>>();
+            for (name, deps) in &reduced {
+                assert_eq!(closure(&original, name), closure(&reduced, name), "{name}");
+                for dep in deps {
+                    let reachable = closure(&reduced, dep);
+                    assert!(deps.iter().all(|d| d == dep || !reachable.contains(d)));
+                }
+            }
+            assert_eq!(reduced["Spec"], ["Spec.Main"]);
+        }
+    }
+
+    #[test]
     fn family_reservation_handles_both_collision_orders() {
         for (first, second) in [
             ("ast", "ast_cmp"),
@@ -842,7 +995,12 @@ mod tests {
                 .sum::<usize>(),
             1
         );
-        for suffix in ["Decls", "Cmp", "Canon"] {
+        assert!(!base_map["Spec/Ast.lean"].contains("public import Spec.AstDecls"));
+        for suffix in ["Cmp", "Canon"] {
+            assert!(
+                base_map[format!("Spec/Ast{suffix}.lean").as_str()]
+                    .contains("public import Spec.AstDecls")
+            );
             assert!(base_map["Spec/Ast.lean"].contains(&format!("public import Spec.Ast{suffix}")));
         }
         assert!(!base_map["Spec/AstDecls.lean"].contains("instance"));

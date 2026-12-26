@@ -40,7 +40,7 @@ fn error(e: impl Into<String>) -> LangError {
 /// Emission only establishes executable agreement. Higher grades require Lean.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceGrade {
-    /// Symbolic and KORE results agree. CoreEval supplied the same number of rows.
+    /// Symbolic and KORE results agree. `CoreEval` supplied the same number of rows.
     ExecutableAgreement,
     /// The generated trace and encoding theorems compiled.
     CompiledTrace,
@@ -626,6 +626,26 @@ fn check_constructors(def: &Definition) -> Result<usize, LangError> {
     Ok(CONSTRUCTORS.len())
 }
 
+fn trace_definitions(core: &CoreProgram, name: &str, trace: &[Val]) -> Result<String, LangError> {
+    let mut definitions = String::new();
+    for (i, value) in trace.iter().enumerate() {
+        let _ = writeln!(
+            definitions,
+            "def traceRecord{i} : {name}StepRec := {}",
+            literal(core, value)?
+        );
+    }
+    let _ = write!(definitions, "\ndef trace : List {name}StepRec :=\n  [");
+    for i in 0..trace.len() {
+        if i != 0 {
+            definitions.push_str(", ");
+        }
+        let _ = write!(definitions, "traceRecord{i}");
+    }
+    definitions.push(']');
+    Ok(definitions)
+}
+
 fn proofs(
     core: &CoreProgram,
     m: &CoreMachine,
@@ -635,11 +655,7 @@ fn proofs(
 ) -> Result<String, LangError> {
     let name = &m.name;
     let n = trace.len() - 1;
-    let records = trace
-        .iter()
-        .map(|x| literal(core, x))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(",\n   ");
+    let definitions = trace_definitions(core, name, trace)?;
     let types = TypeCtx::from_core(core);
     let mut ctx = LeanEmitCtx::new(core, &types, LeanMonad::Res);
     let test = &core.tests[0];
@@ -676,8 +692,7 @@ def handle (c : {name}Cfg) : Outcome (Option ({name}Cfg × Option {ev})) := do
   let (_, _, k) ← setup
   k c
 
-def trace : List {name}StepRec :=
-  [{records}]
+{definitions}
 
 theorem run_checked : (do
     let (h, t, k) ← setup
@@ -1082,6 +1097,19 @@ fn resolve_kore_lean_for_certify() -> Result<PathBuf, LangError> {
         .map_err(|e| error(format!("canonicalize kore-lean: {e}")))
 }
 
+/// The bridge requires Spec as a local Lake dependency, including its manifest.
+fn spec_files(core: &CoreProgram, prelude: &Path) -> Result<Vec<EmittedFile>, LangError> {
+    let mut files = LeanBackend::emit_modular(core, prelude)?.files;
+    for f in &mut files {
+        f.path = format!("Spec/{}", f.path);
+    }
+    files.push(EmittedFile {
+        path: "Spec/lake-manifest.json".into(),
+        contents: super::v2::prelude_manifest("kayo-spec", prelude, None)?,
+    });
+    Ok(files)
+}
+
 /// Generate a certification package for the first matching test, or supply a closed
 /// `Expr::MachineRun` with concrete initial tapes and optional handler arms.
 ///
@@ -1107,10 +1135,7 @@ pub fn certify(
     let kore_lean = resolve_kore_lean_for_certify()?;
     let prelude = lean.join("kayo-prelude");
     let bridge = lean.join("kayo-bridge");
-    let mut files = LeanBackend::emit_modular(core, &prelude)?.files;
-    for f in &mut files {
-        f.path = format!("Spec/{}", f.path);
-    }
+    let mut files = spec_files(core, &prelude)?;
     let (kore, def) = definition(core)?;
     let enc = Encoders::machine(core, m)?;
     let constructors = check_constructors(&def)?;
@@ -1221,6 +1246,21 @@ mod tests {
         let bundle = certify(&core, "Demo", None).expect("executable agreement");
         assert!(bundle.stationary);
         assert_eq!(bundle.steps, 2);
+        let certificate = &bundle
+            .files
+            .iter()
+            .find(|file| file.path == "Bridge/DemoCertificates.lean")
+            .expect("closed certificate")
+            .contents;
+        assert_eq!(
+            certificate
+                .matches("have part := splitIncluded remaining")
+                .count(),
+            3
+        );
+        assert!(!certificate.contains("simp [ss]"));
+        assert!(certificate.contains(".compute (advance traceRecord1) rfl rfl"));
+        assert!(!certificate.contains("(row "));
         let dir = tempfile::tempdir().unwrap();
         bundle.write(dir.path()).unwrap();
 
@@ -1229,8 +1269,8 @@ mod tests {
                 .expect("run Lake");
             (out.success(), format!("{}{}", out.stdout_lossy(), out.stderr_lossy()))
         };
-        let (ok, log) = lake(&["build"]);
-        assert!(ok, "{log}");
+        let (ok, log) = lake(&["--wfail", "build"]);
+        assert!(ok && !log.contains("warning:"), "{log}");
         let audit = || lake(&["env", "lean", "--run", "tools/AuditBridge.lean"]);
         let (ok, log) = audit();
         assert!(ok && log.contains("ClosedKernelP2 for stationary/trace.kore"), "{log}");

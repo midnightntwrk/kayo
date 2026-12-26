@@ -76,20 +76,28 @@ theorem accepted_valid {text root start : String} {r : Readings} {written x : Re
     cases Except.ok.inj run
     assumption
 
-private def surfaceFrom (input : Except String (Surface.Views Definition))
-    (root start : String) (r : Readings) :
-    Except String SurfaceResult := do
-  let defs ← input
-  if let some stop := Surface.checkDefinition defs.written then return stop.result
-  let d ← defs.normalized
-  if let some entry := Surface.beforeStart defs.written d root then return .refused entry
-  let starts ← Surface.startViews start
-  if let some stop := Surface.checkStart (Signature.ofModule d root) starts.written then
-    return stop.result
-  let p ← starts.normalized
-  return Surface.finish ⟨d, root, p, r, [], .auto⟩
+private abbrev Header := Except String (Sum SurfaceResult (Definition × Signature))
 
-private def checkedFrom (input : Except String (Surface.Views Definition))
+private def header (input : Except String (Surface.Views Definition)) (root : String) :
+    Header := do
+  let defs ← input
+  if let some stop := Surface.checkDefinition defs.written then return .inl stop.result
+  let d ← defs.normalized
+  if let some entry := Surface.beforeStart defs.written d root then return .inl (.refused entry)
+  return .inr (d, Signature.ofModule d root)
+
+private def surfaceFrom (input : Header) (root start : String) (r : Readings) :
+    Except String SurfaceResult := do
+  match ← input with
+  | .inl stop => return stop
+  | .inr (d,sig) =>
+    let starts ← Surface.startViews start
+    if let some stop := Surface.checkStart sig starts.written then
+      return stop.result
+    let p ← starts.normalized
+    return Surface.finish ⟨d, root, p, r, [], .auto⟩
+
+private def checkedFrom (input : Header)
     (text root start : String) (r : Readings) : Except String Reading :=
   fromSurface text <| match surfaceFrom input root start r with
     | .ok result => .ok result
@@ -98,16 +106,40 @@ private def checkedFrom (input : Except String (Surface.Views Definition))
       | some bad => .ok (.refused bad.entry)
       | none => .error reason
 
+structure Reader (text root : String) where
+  run : String → Readings → Except String Reading
+  exactRead : ∀ start r, run start r = read text root start r
+
+def reader {text : String} {test : Definition → Bool}
+    (src : PriorityProjection.Source text test) (root : String) : Reader text root :=
+  let checked := header src.views root
+  ⟨checkedFrom checked text root, by
+    intro start r
+    unfold checked
+    rw [read_eq_checked, src.views_eq]
+    unfold readChecked checkedFrom surfaceRequest surfaceRequestWith surfaceCore header
+    cases Surface.definitionViews text with
+    | error => rfl
+    | ok defs =>
+      simp only [bind, Except.bind]
+      cases Surface.checkDefinition defs.written with
+      | some => rfl
+      | none =>
+        cases defs.normalized with
+        | error => rfl
+        | ok d =>
+          dsimp only
+          cases Surface.beforeStart defs.written d root <;> rfl⟩
+
 def readPrepared {text : String} {test : Definition → Bool}
     (src : PriorityProjection.Source text test)
     (root start : String) (r : Readings) : Except String Reading :=
-  checkedFrom src.views text root start r
+  (reader src root).run start r
 
 theorem readPrepared_eq {text : String} {test : Definition → Bool}
     (src : PriorityProjection.Source text test)
     (root start : String) (r : Readings) :
     readPrepared src root start r = read text root start r := by
-  rw [read_eq_checked, readPrepared, src.views_eq]
-  rfl
+  exact (reader src root).exactRead start r
 
 end KoreLean.Parser.RuleAliases

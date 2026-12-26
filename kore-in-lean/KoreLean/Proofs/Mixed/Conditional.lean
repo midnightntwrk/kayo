@@ -1,17 +1,8 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Rulings.Conditional
 
 namespace KoreLean.MixedModel
 open Builtin Rulings
-
-def safeBranch (d : SymbolDecl) : Bool :=
-  match d.args with
-  | [_,l,r] => decide (l = d.result ∧ r = d.result)
-  | _ => true
-
-def conditionalSafe (sig : Signature) (rs : Readings) : Bool :=
-  rs.any (fun kv => kv.1 == Collections.declaredSort.key &&
-    kv.2 != "hook-carries" && kv.2 != "dedup") ||
-  sig.declarations.all fun d => hookName? d.attrs != some "KEQUAL.ite" || safeBranch d
 
 theorem conditional_safe {sig : Signature} {rs : Readings} {c : Choice} {M : Model}
     (ext : ExtendsReadings c rs) (ok : conditionalSafe sig rs = true) :

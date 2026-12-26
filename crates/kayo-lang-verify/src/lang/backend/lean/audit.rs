@@ -1309,7 +1309,9 @@ fn lakefile_toml_covers_root(src: &str, root: &str) -> bool {
 const PROVENANCE_POLICY: &str = "toolchain-olean-v1";
 const PROVENANCE: &str = include_str!("audit/Provenance.lean");
 
-/// Lean program of [`export_package`], after [`refine::NAME_PARTS_HEADER`], run as
+const EXPORT_IMPORT: &str = "import LeanExport.Basic\n";
+
+/// Lean program of [`export_package`], after [`refine::NAME_PARTS_HEADER`], with JSON arguments
 /// `<search path> <package directory> <dependency directory> <KoreLean library> <audited module>...`.
 ///
 /// It exports the constants of the package with their reference closure in the format of
@@ -1325,7 +1327,7 @@ const PROVENANCE: &str = include_str!("audit/Provenance.lean");
 /// The environment lists every module after its imports, so one pass finds the modules that reach
 /// `KoreLean`.
 const PACKAGE_EXPORT_PROGRAM: &str = r#"
-def main (args : List String) : IO Unit := do
+def kayoExport (trusted : KayoTrusted) (args : List String) : IO Unit := do
   let path :: dir :: fetched :: koreLib :: modules := args
     | throw <| IO.userError "missing arguments"
   let path := System.SearchPath.parse path
@@ -1335,7 +1337,7 @@ def main (args : List String) : IO Unit := do
     file.toString.startsWith (dir.toString ++ System.FilePath.pathSeparator.toString)
   let audited := modules.toArray.map String.toName
   let env ← importModules (audited.map ({ module := · })) {} (loadExts := false)
-  let origins ← kayoCheckOrigins env
+  let origins ← kayoCheckOrigins trusted env
   let auditedSet := Std.HashSet.ofArray audited
   let mut own := path.filter fun lib => inside dir lib && !inside fetched lib
   for m in env.header.moduleNames, origin in origins do
@@ -1388,6 +1390,23 @@ def main (args : List String) : IO Unit := do
     ("foreign_kore_lean", toJson foreignKore),
     ("unselected", toJson unselected)]).compress
   LeanExport.dumpEnv env (some constants.toList)
+
+#eval show CoreM Unit from do
+  let trusted ← kayoTrusted (← getEnv)
+  let some file ← IO.getEnv "KAYO_EXPORT_ARGS"
+    | throwError "missing export argument file"
+  let args ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind (fromJson? (α := List String)))
+  try
+    -- #eval buffers stdout. Write directly to the export pipe in the Linux sandbox.
+    if System.Platform.isWindows then
+      kayoExport trusted args
+    else
+      let pipe ← IO.FS.Handle.mk "/dev/stdout" .write
+      IO.withStdout (IO.FS.Stream.ofHandle pipe) (kayoExport trusted args)
+      pipe.flush
+  catch e =>
+    IO.eprintln (← e.toMessageData.toString)
+    throw e
 "#;
 
 /// First line that [`PACKAGE_EXPORT_PROGRAM`] prints.
@@ -1432,7 +1451,8 @@ fn export_package(
         .suffix(".lean")
         .tempfile()?;
     let source = [
-        "import LeanExport.Basic\n",
+        refine::TRUSTED_IMPORTS,
+        EXPORT_IMPORT,
         refine::NAME_PARTS_HEADER,
         PROVENANCE,
         PACKAGE_EXPORT_PROGRAM,
@@ -1444,16 +1464,24 @@ fn export_package(
     let kore_lean = stage.kore_lean_library()?;
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut args = vec![
-        "--run".to_owned(),
-        text(program.path()),
         stage.lean_path()?.to_owned(),
         text(&stage.tree()),
         text(&stage.fetched()),
         text(&kore_lean),
     ];
     args.extend_from_slice(modules);
+    let mut arguments = tempfile::NamedTempFile::new()?;
+    serde_json::to_writer(&mut arguments, &args)?;
     let spec = stage
-        .exporter("lean", &args, &[program.path(), &kore_lean], Vec::new())?
+        .exporter(
+            "lean",
+            &["-DstderrAsMessages=false".to_owned(), text(program.path())],
+            &[program.path(), arguments.path(), &kore_lean],
+            vec![(
+                "KAYO_EXPORT_ARGS".to_owned(),
+                arguments.path().as_os_str().to_owned(),
+            )],
+        )?
         .env_remove("LEAN_PATH")
         .stderr_mode(kayo_process::StderrMode::Piped);
     let theorems = discover_package_theorems(&stage.original)?;
@@ -1840,7 +1868,18 @@ fn replay_tools(
     if let Some(sandbox) = sandbox {
         add("bwrap", &sandbox.bwrap)?;
     }
-    let probe = blake3::hash([PROVENANCE, PACKAGE_EXPORT_PROGRAM].concat().as_bytes());
+    let probe = blake3::hash(
+        [
+            refine::TRUSTED_IMPORTS,
+            EXPORT_IMPORT,
+            refine::NAME_PARTS_HEADER,
+            PROVENANCE,
+            PACKAGE_EXPORT_PROGRAM,
+            refine::PACKAGE_OWNED_PROBE,
+        ]
+        .concat()
+        .as_bytes(),
+    );
     tools.insert(
         "provenance".to_owned(),
         format!("{TOOLCHAIN}/{PROVENANCE_POLICY}/{probe}"),
@@ -4551,6 +4590,47 @@ def s : String := "implemented_by"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn frontend_owners_match_isolated_standard_imports() {
+        let compare = r#"
+#eval show CoreM Unit from do
+  let trusted ← kayoTrusted (← getEnv)
+  let reference ← importModules #[{module := `Init}, {module := `Std}, {module := `Lean}] {}
+    (loadExts := false)
+  unless trusted.env.header.moduleNames.filter trusted.modules.contains == reference.header.moduleNames do
+    throwError "different standard module closure"
+  for m in trusted.env.header.moduleNames, data in trusted.env.header.moduleData do
+    for c in data.constNames ++ data.extraConstNames do
+      let owner (env : Environment) := (env.getModuleIdxFor? c).map (env.header.moduleNames[·]!)
+      unless (owner trusted.env).filter trusted.modules.contains == owner reference do
+        throwError "different owner for {c} in {m}"
+  IO.println "owners matched"
+"#;
+        let out = kayo_process::ProcessSpec::new(toolchain_bin().unwrap().join("lean"))
+            .env_remove("LEAN_PATH")
+            .arg("-DwarningAsError=true")
+            .arg("--stdin")
+            .stdin_bytes(
+                [
+                    refine::TRUSTED_IMPORTS,
+                    EXPORT_IMPORT,
+                    refine::NAME_PARTS_HEADER,
+                    PROVENANCE,
+                    compare,
+                ]
+                .concat(),
+            )
+            .run()
+            .unwrap();
+        assert!(
+            out.success(),
+            "{}{}",
+            out.stdout_lossy(),
+            out.stderr_lossy()
+        );
+        assert_eq!(out.stdout_lossy().trim(), "owners matched");
     }
 
     #[test]

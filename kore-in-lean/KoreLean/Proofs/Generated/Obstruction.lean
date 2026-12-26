@@ -5,13 +5,6 @@ namespace KoreLean.GeneratedModel
 variable {sig : Signature} {s : KSort} {M : Model} {c : Choice}
   {x : Request} {std : Standard} {f : Operation}
 
-/-- The token base of finite generation depends on the sort keyword,
-    independently of which builtin domain graphs are present. -/
-def noHookedSorts (sig : Signature) : Bool :=
-  sig.sentences.all fun
-    | .sortDecl d => !d.hooked
-    | _ => true
-
 theorem no_token_base (absent : noHookedSorts sig = true) (v : M.Val) :
     ¬ tokenBase sig M s v := by
   rintro ⟨_, mem, d, rfl, hooked, _⟩
@@ -46,10 +39,6 @@ theorem required_seed (clear : unopposed sig = true) (absent : noHookedSorts sig
   obtain ⟨v, hv⟩ := sorted.nonempty _ checked
   exact seed_of_generated clear absent (laws.finite f (.of_clear clear ctor) meaning generation (.inl clear) v hv)
 
-def finiteReading (rs : Readings) : Bool :=
-  decide ((Point.constructorMeaning.key, "constructors-for-sort") ∈ rs ∧
-    (Point.finiteTerms.key, "generated") ∈ rs)
-
 theorem model_seed (model : P3 std x) (reading : finiteReading x.readings = true)
     (clear : unopposed x.signature = true) (absent : noHookedSorts x.signature = true)
     (ctor : isConstructor x.signature f) (checked : x.signature.sortOK [] f.result = true) :
@@ -66,19 +55,6 @@ theorem ctor_of_empty {d : SymbolDecl} (mem : d ∈ sig.declarations)
   refine ⟨d, ⟨mem, ?_, rfl, rfl⟩, mark⟩
   change ([] : List KSort).length = d.params.length
   simp [params]
-
-/-- Look for one result sort on which finite generation is required.
-    An unrelated sort without any constructor is not such a witness. -/
-def missingResult (sig : Signature) : Bool :=
-  let known := productive sig
-  sig.declarations.any fun d =>
-    decide (d.params = [] ∧ bare d.attrs "constructor" = true ∧
-      sig.sortOK [] (d.operation []).result = true ∧ (d.operation []).result ∉ known)
-
-def seedConflict (x : Request) : Bool :=
-  decide (finiteReading x.readings = true ∧ unopposed x.signature = true ∧
-    noHookedSorts x.signature = true ∧ monomorphic x.signature = true ∧
-    missingResult x.signature = true)
 
 /-- The inconsistency holds for any extra laws or hook backend. The
     check makes no assertion about which diagnostic to display. -/

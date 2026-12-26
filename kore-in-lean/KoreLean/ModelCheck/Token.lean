@@ -1,4 +1,4 @@
-import KoreLean.Proofs.Generated.Finite
+import KoreLean.ModelCheck.Generated
 
 namespace KoreLean.TokenModel
 
@@ -12,12 +12,15 @@ def noSortHooks (sig : Signature) : Bool :=
 
 /-- The free term algebra contains elements outside the constructor
     images. If coverage is required this particular test abstains. -/
-def supports (ps : Registry.Table) (x : Request) : Bool :=
-  let ctor := Registry.completion ps x.readings Point.constructorMeaning.key
-  decide (noSortHooks x.signature = true ∧ unopposed x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true ∧ P1.refusal x = none ∧
-    (SingletonModel.noConstructors x.signature = true ∨
+def supportsWith (ps : Registry.Table) (c : ModelCheck.Checks) : Bool :=
+  let ctor := Registry.completion ps c.readings Point.constructorMeaning.key
+  decide (noSortHooks c.signature.get = true ∧ c.clear.get = true ∧
+    c.staticRules.get = true ∧ c.refusal.get = none ∧
+    (SingletonModel.noConstructors c.signature.get = true ∨
      (ctor ≠ "constructors-for-sort" ∧ ctor ≠ "constructors-unless-equated")))
+
+def supports (ps : Registry.Table) (x : Request) : Bool :=
+  supportsWith ps (.ofRequest x)
 
 def model? (ps : Registry.Table) (x : Request) : Option Bool :=
   if supports ps x then some (Registry.satisfiable ps x.readings) else none

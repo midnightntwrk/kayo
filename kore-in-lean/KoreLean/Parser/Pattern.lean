@@ -240,7 +240,7 @@ def readArguments (name : String) (n : Nat) (p : P Pat) : P (List Pat) := do
   unless argumentShape name (← get) do throw s!"malformed arguments of '{name}'"
   bracket (n+1) "(" ")" p
 
-private def variableName (name : String) : String × Bool :=
+def variableName (name : String) : String × Bool :=
   match name.toList with
   | '@' :: cs => (String.ofList cs, true)
   | _ => (name, false)
@@ -406,9 +406,14 @@ theorem token_sim : Sim token nextToken := by
     exact ⟨rfl, Nat.succ_le_of_lt (Array.getElem?_eq_some_iff.mp h).choose, trivial⟩
   · contradiction
 
+@[inline] private def isWord (t : FastToken) (s : String) : Bool :=
+  match t.erase with
+  | .word w => w == s
+  | .literal _ => false
+
 @[inline] def look (s : String) : Read Bool := fun b i =>
   .ok (match b.items[i]? with
-    | some t => match t.erase with | .word w => w == s | _ => false
+    | some t => isWord t s
     | _ => false) i
 
 theorem look_sim (s : String) : Sim (look s) (atWord s) := by
@@ -424,7 +429,7 @@ theorem look_sim (s : String) : Sim (look s) (atWord s) := by
 
 @[inline] def want (s : String) : Read Unit := fun b i =>
   match b.items[i]? with
-  | some t => if t.erase == .word s then .ok () (i+1) else .fail
+  | some t => if isWord t s then .ok () (i+1) else .fail
   | none => .fail
 
 theorem want_sim (s : String) : Sim (want s) (expect s) := by
@@ -437,6 +442,7 @@ theorem want_sim (s : String) : Sim (want s) (expect s) := by
       cases ok
       rw [cons_eq h]
       refine ⟨?_, Nat.succ_le_of_lt (Array.getElem?_eq_some_iff.mp h).choose, trivial⟩
+      unfold isWord at yes
       cases ht : t.erase with
       | literal => rw [ht] at yes; contradiction
       | word w =>
@@ -573,10 +579,10 @@ private theorem shape_prefix (w : String) (ts : List Token) :
     split <;> try rfl
     all_goals split <;> first | rfl | (split <;> grind)
 
-@[inline] private def shape (w : String) (b : TokenBuffer) (i : Nat) : Bool :=
+@[inline] def shape (w : String) (b : TokenBuffer) (i : Nat) : Bool :=
   if w.front? == some '\\' then argumentShape w (few b i 3) else true
 
-private theorem shape_eq (w : String) (b : TokenBuffer) (i : Nat) :
+theorem shape_eq (w : String) (b : TokenBuffer) (i : Nat) :
     shape w b i = argumentShape w (remaining b i) := by
   unfold shape
   split

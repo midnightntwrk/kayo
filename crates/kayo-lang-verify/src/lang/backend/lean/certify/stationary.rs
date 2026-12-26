@@ -77,6 +77,7 @@ pub(super) fn lower(
         .clone()
         .flat_map(|(_, params, _)| params.iter().copied())
         .collect::<BTreeSet<_>>();
+    let prefix = sorts.len() + symbols.clone().count();
     for sort in sorts {
         let _ = writeln!(driver.source, "sort {sort}{{}} []");
         let _ = writeln!(driver.sentences, "  .sortDecl ⟨\"{sort}\", [], false, []⟩,");
@@ -101,14 +102,22 @@ pub(super) fn lower(
             sorts.join(", ")
         );
     }
-    let mut list = "LblLNil{}()".to_owned();
-    let mut rhs = "listNil".to_owned();
+    let _ = writeln!(
+        driver.nodes,
+        "    have remaining : ss.drop {prefix} ⊆ target.signature.sentences := by rw [decls]; exact List.drop_subset _ _"
+    );
+    let mut list = String::with_capacity(32 * rows.len());
+    let mut rhs = String::with_capacity(40 * rows.len());
     for (i, p) in rows.iter().enumerate() {
         driver.row(i, p)?;
+        let _ = write!(list, "LblLCons{{}}(LblRow{i}{{}}(),");
+        let _ = write!(rhs, "listCons (ctor \"LblRow{i}\" []) (");
     }
-    for i in (0..rows.len()).rev() {
-        list = format!("LblLCons{{}}(LblRow{i}{{}}(),{list})");
-        rhs = format!("listCons (ctor \"LblRow{i}\" []) ({rhs})");
+    list.push_str("LblLNil{}()");
+    rhs.push_str("listNil");
+    for _ in rows {
+        list.push(')');
+        rhs.push(')');
     }
     let _ = writeln!(
         driver.source,
@@ -133,32 +142,28 @@ impl Driver {
         let op = if i == 0 {
             "first".to_owned()
         } else {
-            format!("(advance (row {}))", i - 1)
+            format!("(advance traceRecord{})", i - 1)
         };
         let _ = writeln!(
             self.nodes,
-            r#"    have node{i} : EqReason (Structural.deployed priority) target (ctor "LblRow{i}" []) (toKore (row {i})) :=
-      .trans (.alias (s := v) (rhs := rhs{i}) (by rw [decls]; simp [ss]))
+            r#"    have part := splitIncluded remaining
+    have remaining := part.2
+    have node{i} : EqReason (Structural.deployed priority) target (ctor "LblRow{i}" []) (toKore traceRecord{i}) :=
+      .trans (.alias (s := v) (rhs := rhs{i}) part.1)
         (.compute {op} rfl rfl)"#
         );
         Ok(())
     }
 
-    pub fn certificate(&self, name: &str) -> String {
+    fn checked_request(&self) -> String {
         let spelling = lean_str_lit(&self.source);
         let defs = &self.definitions;
         let sentences = &self.sentences;
-        let nodes = &self.nodes;
-        let count = self.rows + 1;
-        let unfold = (0..self.rows)
-            .map(|i| format!("rhs{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let chain = (0..self.rows)
-            .rev()
-            .fold("(.refl listNil)".to_owned(), |tail, i| {
-                format!("(.cons node{i} {tail})")
-            });
+        let extra_rounds = self.rows - 1;
+        let mut unfold = String::new();
+        for i in 0..self.rows {
+            let _ = write!(unfold, ", rhs{i}");
+        }
         format!(
             r#"
 open KoreLean.Parser KoreLean.Proofs.SourceProof
@@ -196,7 +201,7 @@ theorem valid : P1.Answerable req := by
   unfold req at sc
   simp only [req, List.map_cons, List.map_nil, List.all_cons, List.all_nil, sc,
     Signature.axioms, Signature.sentences_ofSentences]
-  simp only [ss, v, entry, mainRhs, valList, listCons, listNil, {unfold}, ctor, List.all_cons, List.all_nil,
+  simp only [ss, v, entry, mainRhs, valList, listCons, listNil{unfold}, ctor, List.all_cons, List.all_nil,
     P1.declSorts, Sentence.params, P1.patterns, P1.namesOK, P1.patternOK, Pat.every,
     Pat.fold, Pat.foldList, P1.nodeOK, Pat.localSorts, Signature.sortOK, KSort.fold,
     KSort.foldList, Std.HashMap.contains_eq_isSome_getElem?, P1.argumentsOK, List.zip, List.zipWith,
@@ -206,12 +211,21 @@ theorem valid : P1.Answerable req := by
   simp only [P1.Passes, List.forall_mem_append, List.forall_mem_cons, List.not_mem_nil,
     false_implies, implies_true, and_true]
   repeat' first | rfl | constructor
+
+theorem staysEmpty {{ds : P1.Dependencies}} {{n : Nat}} (h : P1.survivors ds n = []) (k : Nat) :
+    P1.survivors ds (n + k) = [] := by
+  induction k with
+  | zero => exact h
+  | succ k ih =>
+    rw [Nat.add_succ, P1.survivors, ih]
+    simp
+
 theorem readOK : RuleAliases.read body "KAYO-SPEC" initial strictReadings =
     .ok (.accepted req req) := by
   have accept := accepted readBody readEntry valid (by rfl) (by rfl) (by rfl)
   rw [RuleAliases.read, show surfaceRequest body "KAYO-SPEC" initial strictReadings = _ from accept]
   have clear : P1.survivors (P1.aliasDependencies ss) (P1.aliasDependencies ss).length = [] := by
-    change P1.survivors (P1.aliasDependencies ss) {count} = _
+    apply staysEmpty (ds := P1.aliasDependencies ss) (n := 2) _ {extra_rounds}
     simp only [P1.survivors, survivorLookup]
     rfl
   have acyclic : Alias.acyclic ss = true := by simp only [Alias.acyclic, clear]; rfl
@@ -233,7 +247,24 @@ theorem readOK : RuleAliases.read body "KAYO-SPEC" initial strictReadings =
   simp only [elabOK]
   rfl
 
-def target := {{ req with evalMode := .cbv }}
+"#
+        )
+    }
+
+    pub fn certificate(&self, name: &str) -> String {
+        let mut out = self.checked_request();
+        let nodes = &self.nodes;
+        let mut chain = String::with_capacity(20 * self.rows);
+        for i in 0..self.rows {
+            let _ = write!(chain, "(.cons node{i} ");
+        }
+        chain.push_str("(.refl listNil)");
+        for _ in 0..self.rows {
+            chain.push(')');
+        }
+        let _ = write!(
+            out,
+            r#"def target := {{ req with evalMode := .cbv }}
 
 def first : Option {name}StepRec :=
   match setup with
@@ -244,6 +275,10 @@ def advance (r : {name}StepRec) : Option {name}StepRec :=
   match {name}_step_fn hooks ⟨r.tapes, r.state⟩ with
   | .ok (c, ev) => some ⟨c.tapes, c.state, ev⟩
   | _ => none
+
+theorem splitIncluded {{x : Sentence}} {{xs all : List Sentence}} (h : x :: xs ⊆ all) :
+    x ∈ all ∧ xs ⊆ all :=
+  ⟨h (.head _), fun _ hx => h (.tail _ hx)⟩
 
 end Stationary
 
@@ -271,12 +306,13 @@ theorem p2_closed (priority : Choice → Formula → Option Nat) :
       change req.signature.sentences = _
       rw [sigEq, Signature.sentences_ofSentences]
 {nodes}    have proof : EqReason (Structural.deployed priority) target entry (valList (encodeList toKore trace)) :=
-      .trans (.alias (s := v) (rhs := mainRhs) (by rw [decls]; simp [ss, entry]))
+      .trans (.alias (s := v) (rhs := mainRhs) (splitIncluded remaining).1)
         (.list {chain})
     rw [← trace_encodes]
     exact proof.sound
 
 "#
-        )
+        );
+        out
     }
 }

@@ -66,6 +66,173 @@ theorem unique_of_distinct (index : KeyIndex cmp) (xs : Rows Pat) (seen : Std.Ha
 
 end KeyIndex
 
+/-- A bucket is an ordered subsequence. A missing key declines the whole
+    index, so no unclassified row can hide an inconclusive comparison. -/
+structure KeyBuckets {cmp : Pat → Pat → Option Bool} (i : KeyIndex cmp) (xs : Rows Pat) where
+  table : Std.HashMap String (Rows Pat)
+  covered : ∀ r ∈ xs, ∃ k, i.key r.1 = some k
+  valid : ∀ k, table.getD k [] = xs.filter (fun r => i.key r.1 == some k)
+
+namespace KeyBuckets
+
+variable {cmp : Pat → Pat → Option Bool} {i : KeyIndex cmp} {xs : Rows Pat}
+
+def empty (i : KeyIndex cmp) : KeyBuckets i [] :=
+  ⟨{}, by simp, by simp⟩
+
+def push (b : KeyBuckets i xs) (r : Pat × Pat) (k : String) (h : i.key r.1 = some k) :
+    KeyBuckets i (r :: xs) where
+  table := b.table.insert k (r :: b.table.getD k [])
+  covered := List.forall_mem_cons.mpr ⟨⟨_,h⟩, b.covered⟩
+  valid := by
+    intro y
+    rw [Std.HashMap.getD_insert, List.filter_cons, h, b.valid, b.valid]
+    split <;> simp_all
+
+def build (i : KeyIndex cmp) : (xs : Rows Pat) → Option (KeyBuckets i xs)
+  | [] => some (empty i)
+  | r :: xs => do
+    let b ← build i xs
+    match h : i.key r.1 with
+    | none => none
+    | some k => some (b.push r k h)
+
+private theorem filter_eq {p : Pat} {k : String} (h : i.key p = some k)
+    (total : ∀ r ∈ xs, ∃ y, i.key r.1 = some y) :
+    find cmp p (xs.filter (fun r => i.key r.1 == some k)) = find cmp p xs := by
+  induction xs with
+  | nil => rfl
+  | cons r xs ih =>
+    obtain ⟨q,v⟩ := r
+    obtain ⟨⟨y,hy⟩,tail⟩ := List.forall_mem_cons.mp total
+    change i.key q = some y at hy
+    by_cases eq : k = y
+    · subst y
+      simp [hy, find, ih tail]
+    · simp [hy, Ne.symm eq, find, i.apart p q k y h hy eq, ih tail]
+
+theorem find_bucket_eq (b : KeyBuckets i xs) {p : Pat} {k : String} (h : i.key p = some k) :
+    find cmp p (b.table.getD k []) = find cmp p xs := by
+  rw [b.valid]
+  exact filter_eq h b.covered
+
+def query (b : KeyBuckets i xs) (p : Pat) :=
+  match i.key p with
+  | none => find cmp p xs
+  | some k => find cmp p (b.table.getD k [])
+
+theorem query_eq (b : KeyBuckets i xs) (p : Pat) : b.query p = find cmp p xs := by
+  unfold query
+  split
+  · rfl
+  · exact b.find_bucket_eq (by assumption)
+
+variable {α : Type}
+
+/-- Keep the full suffix in the index even when the result drops a duplicate. -/
+def scan (i : KeyIndex cmp) (step : Pat × Pat → Option (Option Pat) → α → α) (z : α) :
+    (xs : Rows Pat) → Option (KeyBuckets i xs × α)
+  | [] => some (empty i, z)
+  | r :: xs => do
+    let (b, acc) ← scan i step z xs
+    match h : i.key r.1 with
+    | none => none
+    | some k =>
+      let hit := find cmp r.1 (b.table.getD k [])
+      some (b.push r k h, step r hit acc)
+
+theorem scan_eq (step : Pat × Pat → Option (Option Pat) → α → α) (z : α)
+    (spec : Rows Pat → α) (nil : spec [] = z)
+    (cons : ∀ r rs, spec (r :: rs) = step r (find cmp r.1 rs) (spec rs))
+    {out : KeyBuckets i xs × α} (ok : scan i step z xs = some out) : out.2 = spec xs := by
+  induction xs with
+  | nil => cases ok; exact nil.symm
+  | cons r rs ih =>
+    rw [scan] at ok
+    obtain ⟨⟨b,acc⟩,tail,eq⟩ := CheckedCall.bind_some ok
+    dsimp only at eq
+    split at eq
+    · contradiction
+    next k h =>
+      cases eq
+      simp only [cons, b.find_bucket_eq h, ← ih tail]
+
+def fold (index : Indexer cmp) (step : Pat × Pat → Option (Option Pat) → α → α)
+    (z : α) (spec : Rows Pat → α) (xs : Rows Pat) : α :=
+  match xs with
+  | (p,_) :: _ :: _ =>
+    match index p with
+    | some idx =>
+      match scan idx step z xs with
+      | some out => out.2
+      | none => spec xs
+    | none => spec xs
+  | _ => spec xs
+
+theorem fold_eq (index : Indexer cmp) (step : Pat × Pat → Option (Option Pat) → α → α)
+    (z : α) (spec : Rows Pat → α) (nil : spec [] = z)
+    (cons : ∀ r rs, spec (r :: rs) = step r (find cmp r.1 rs) (spec rs)) :
+    fold index step z spec = spec := by
+  funext xs
+  unfold fold
+  split
+  · split
+    · split
+      · exact scan_eq step z spec nil cons (by assumption)
+      · rfl
+    · rfl
+  · rfl
+
+def uniqueStep (_ : Pat × Pat) (hit : Option (Option Pat)) (tail : Option Bool) :=
+  match hit with
+  | none => none
+  | some (some _) => some false
+  | some none => tail
+
+def uniqueIndexed (index : Indexer cmp) := fold index uniqueStep (some true) (unique cmp)
+
+theorem uniqueIndexed_eq (index : Indexer cmp) : uniqueIndexed index = unique cmp :=
+  fold_eq _ _ _ _ rfl (fun ⟨_,_⟩ _ => by rw [unique]; rfl)
+
+/-- A one-off lookup can skip certified misses without allocating a table. -/
+def probe (i : KeyIndex cmp) (p : Pat) (x : String) (q : Pat) :=
+  match i.key q with
+  | some y => if x = y then cmp p q else some false
+  | none => cmp p q
+
+def findOne (index : Indexer cmp) (p : Pat) (xs : Rows Pat) :=
+  match index p with
+  | some idx =>
+    match idx.key p with
+    | some x => find (fun _ => probe idx p x) p xs
+    | none => find cmp p xs
+  | none => find cmp p xs
+
+theorem findOne_eq (index : Indexer cmp) : findOne index = find cmp := by
+  funext p xs
+  unfold findOne
+  split
+  next idx _ =>
+    split
+    next x hp =>
+      have eq : probe idx p x = cmp p := by
+        funext q
+        unfold probe
+        split
+        next y hq =>
+          split
+          · rfl
+          next ne => exact (idx.apart p q x y hp hq ne).symm
+        · rfl
+      rw [eq]
+      induction xs with
+      | nil => rfl
+      | cons r xs ih => simp only [find, ih]
+    · rfl
+  · rfl
+
+end KeyBuckets
+
 variable {M : Model} {ρ : Valuation M} {k : Kind} {r : Roles}
   {accept : Pat → Bool} {cmp : Pat → Pat → Option Bool}
 

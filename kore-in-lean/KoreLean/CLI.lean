@@ -144,24 +144,34 @@ private theorem host_eq (x : Request) (cache : Builtin.Equality.Cache)
   rw [h, Backend.runtimeCompiler_eq, Backend.runtimePlugin_eq]
   rfl
 
-private def sharedOps {text root : String} (src : PriorityProjection.Source text (Gaps.project root))
+structure Prepared (text root : String) where
+  source : PriorityProjection.Source text (Gaps.project root)
+  reader : RuleAliases.Reader text root
+
+def prepareDefinition (text root : String) (limit : Option Nat) : Prepared text root :=
+  let src := if limit == some 0 || limit == some 1 || !text.contains "\\rewrites" then
+      PriorityProjection.ordinary text (Gaps.project root)
+    else PriorityProjection.prepare text (Gaps.project root)
+  ⟨src, RuleAliases.reader src root⟩
+
+private def sharedOps {text root : String} (input : Prepared text root)
     (initial : String) (rs : Readings) (mode : EvalMode) (written y : Request)
-    (h : RuleAliases.readPrepared src root initial rs = .ok (.accepted written y)) (n : Nat) : Ops :=
+    (h : input.reader.run initial rs = .ok (.accepted written y)) (n : Nat) : Ops :=
   let x := { y with evalMode := mode }
-  have ok := (RuleAliases.readPrepared_eq src root initial rs).symm.trans h
+  have ok := (input.reader.exactRead initial rs).symm.trans h
   let cache := Builtin.Equality.prepare x.signature x.readings
   have valid := RuleAliases.accepted_valid ok
   let s := Session.make Backend.runtimeCompiler x valid
     (Backend.runtimePlugin x cache).host (host_eq x cache (by unfold cache; rfl))
-  let p := Gaps.prepare src initial rs mode ok
+  let p := Gaps.prepare input.source initial rs mode ok
   { before := Structural.beforeSearchValid s
     earlyReplay := Structural.replayValid s
     search := fun _ => s.search (Structural.detectorPrepared s p cache) n
     finish := s.finish n }
 
-private theorem sharedOps_eq {text root : String} (src : PriorityProjection.Source text (Gaps.project root))
+private theorem sharedOps_eq {text root : String} (input : Prepared text root)
     (initial : String) (rs : Readings) (mode : EvalMode) :
-    sharedOps src initial rs mode =
+    sharedOps input initial rs mode =
       fun _ y _ n =>
         let x := { y with evalMode := mode }
         standardOps text initial x n (fun d => concludeValid d Backend.runtimeCompiler x n) := by
@@ -172,13 +182,22 @@ private theorem sharedOps_eq {text root : String} (src : PriorityProjection.Sour
   congr 1
   · funext e; exact Structural.replayValid_eq _ e
 
+def evaluatePrepared {text root : String} (input : Prepared text root) (initial : String)
+    (rs : Readings) (limit : Option Nat) (replay : Bool) (mode : EvalMode) :
+    Result × Option Request :=
+  evaluateCore text root initial rs limit replay mode (input.reader.run initial rs)
+    (sharedOps input initial rs mode)
+
+theorem evaluatePrepared_eq {text root : String} (input : Prepared text root) (initial : String)
+    (rs : Readings) (limit : Option Nat) (replay : Bool) (mode : EvalMode) :
+    evaluatePrepared input initial rs limit replay mode =
+      evaluateWithRequest text root initial rs limit replay mode := by
+  unfold evaluatePrepared evaluateWithRequest
+  rw [sharedOps_eq, input.reader.exactRead]
+
 private def fastPair (text root initial : String) (rs : Readings) (limit : Option Nat)
     (replay : Bool) (mode : EvalMode) : Result × Option Request :=
-  let src := if limit == some 0 || limit == some 1 || !text.contains "\\rewrites" then
-      PriorityProjection.ordinary text (Gaps.project root)
-    else PriorityProjection.prepare text (Gaps.project root)
-  evaluateCore text root initial rs limit replay mode (RuleAliases.readPrepared src root initial rs)
-    (sharedOps src initial rs mode)
+  evaluatePrepared (prepareDefinition text root limit) initial rs limit replay mode
 
 private def fastEval (text root initial : String) (rs : Readings) (limit : Option Nat)
     (replay : Bool) (mode : EvalMode) :=
@@ -186,10 +205,7 @@ private def fastEval (text root initial : String) (rs : Readings) (limit : Optio
 
 @[csimp] private theorem eq_fastPair : @evaluateWithRequest = @fastPair := by
   funext text root initial rs limit replay mode
-  unfold fastPair evaluateWithRequest
-  dsimp only
-  rw [sharedOps_eq]
-  rw [RuleAliases.readPrepared_eq]
+  exact (evaluatePrepared_eq (prepareDefinition text root limit) initial rs limit replay mode).symm
 
 @[csimp] private theorem eq_fastEval : @evaluate = @fastEval := by
   funext text root initial rs limit replay mode

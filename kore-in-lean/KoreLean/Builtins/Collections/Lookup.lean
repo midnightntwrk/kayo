@@ -7,7 +7,7 @@ variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Cal
 def lookup (u : Runtime) (c : Call) (s t : KSort) (p q : Pat) : Result :=
   if t = item ∧ c.op.result = item ∧ u.accept q = true then
     u.withRows .map s p fun xs =>
-      match find u.cmp q xs with
+      match KeyBuckets.findOne u.index q xs with
       | none => .unknown
       | some none => .undefined
       | some (some v) => .value v
@@ -26,6 +26,7 @@ theorem lookup_correct (b : Basis u choice M ρ c) {s t : KSort} {p q : Pat}
     subst s
     have named := named_for b.checked types out hk
     have key : Value M ρ q (b.atoms.value q) := b.atoms.exactValue q accepted
+    rw [KeyBuckets.findOne_eq]
     cases test : find u.cmp q xs with
     | none => exact True.intro
     | some hit =>
