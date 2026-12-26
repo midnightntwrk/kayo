@@ -9,12 +9,12 @@ description = "kayo-lang sibling backends (Native, Symbolic KORE, Lean 4, Toolin
 
 [features]
 default = []
-wasm-hooks = ["kayo-lang-eval/wasm-hooks", "kayo-hooks/wasm-components", "kayo-symbolic/wasm-hooks"]
+wasm-hooks = ["kayo-lang-eval/wasm-hooks", "kayo-hooks/wasm-components", "kayo-hooks/pooling-allocator", "kayo-symbolic/wasm-hooks"]
 
 [dependencies]
 blake3 = { workspace = true }
 kayo-budget = { workspace = true }
-kayo-cas-core = { workspace = true }
+kayo-cas-core = { workspace = true, features = ["store"] }
 kayo-hooks = { workspace = true, features = ["wit-validate"] }
 kayo-kore = { workspace = true }
 kayo-lang-core = { workspace = true }
@@ -27,11 +27,14 @@ kayo-symbolic = { workspace = true }
 kayo-telemetry = { workspace = true }
 kayo-verify = { workspace = true }
 postcard = { workspace = true }
+rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+smallvec = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
+zstd = { workspace = true }
 
 [lints]
 workspace = true

@@ -4,11 +4,17 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Component, Path};
 use std::sync::Arc;
 
+use kayo_cas_core::fs::decode_bounded;
+use kayo_cas_core::store::CasStore;
 use kayo_cas_core::v2::EdgeSet;
+use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest};
 use kayo_hooks::tape::{HookCassette, TapeMismatch};
 use kayo_hooks::{SharedHookTape, WasmHookRuntime};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
@@ -85,6 +91,488 @@ impl ReplayAction {
     }
 }
 
+/// Maximum serialized byte size of a [`ReplaySpecSnapshot`] accepted on CAS load or zstd decode.
+pub const MAX_SPEC_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Summary of one crash/reboot incarnation epoch recorded alongside replay metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayCrashEpoch {
+    /// Zero-based incarnation index (`0` = initial boot, `1` = after first crash, ...).
+    pub incarnation: u64,
+    /// Global trace step index at which this incarnation starts.
+    pub start_step: u64,
+    /// Hardware faults `(tape_name, fault_itf_json)` applied at reboot (empty for incarnation `0`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<(String, Value)>,
+}
+
+/// Structural O(|decls|) declaration-level diff between a recorded specification snapshot
+/// and the current [`CoreProgram`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeclDigestDiff {
+    /// Declarations present in the current spec that were absent in the recorded snapshot.
+    pub added: Vec<String>,
+    /// Declarations present in the recorded snapshot that were removed in the current spec.
+    pub removed: Vec<String>,
+    /// Declarations present in both whose canonical digest changed.
+    pub changed: Vec<String>,
+}
+
+impl DeclDigestDiff {
+    /// Returns `true` if no declaration was added, removed, or changed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
+impl fmt::Display for DeclDigestDiff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "added=[{}], removed=[{}], changed=[{}]",
+            self.added.join(", "),
+            self.removed.join(", "),
+            self.changed.join(", "),
+        )
+    }
+}
+
+const fn decl_namespace_label(ns: DeclNamespace) -> &'static str {
+    match ns {
+        DeclNamespace::Constant => "const",
+        DeclNamespace::Value => "fn",
+        DeclNamespace::Type => "type",
+        DeclNamespace::Effect => "effect",
+        DeclNamespace::Abi => "abi",
+        DeclNamespace::Mapping => "mapping",
+        DeclNamespace::Grammar => "grammar",
+        DeclNamespace::Machine => "machine",
+        DeclNamespace::Law => "law",
+        DeclNamespace::LawGroup => "law_group",
+        DeclNamespace::Refinement => "refinement",
+        DeclNamespace::Relation => "relation",
+        DeclNamespace::Query => "query",
+        DeclNamespace::Tapes => "tapes",
+        DeclNamespace::Tokens => "tokens",
+    }
+}
+
+/// Collects canonical per-declaration digests (`"<ns>::<name>"` -> BLAKE3 hex) for every
+/// executable declaration in `core` in O(|decls|) time.
+///
+/// Matches [`machine_exec_digest`] semantics: `effect` and `abi` declarations use their
+/// interface digest (ignoring laws), while functions, machines, types, constants, grammars,
+/// and mappings use their semantic digest.
+#[must_use]
+pub fn collect_def_digests(core: &CoreProgram) -> BTreeMap<String, String> {
+    let table = core.digest_table();
+    let mut out = BTreeMap::new();
+    for ((ns, name), def) in &table.defs {
+        if is_non_exec_namespace(*ns) {
+            continue;
+        }
+        let digest = if is_interface_only_namespace(*ns) {
+            def.interface.to_string()
+        } else {
+            def.semantic.to_string()
+        };
+        out.insert(format!("{}::{name}", decl_namespace_label(*ns)), digest);
+    }
+    out
+}
+
+/// Computes an O(|decls|) structural diff between two declaration digest maps.
+#[must_use]
+pub fn diff_def_digests(
+    recorded: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> DeclDigestDiff {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+
+    for (name, rec_digest) in recorded {
+        match current.get(name) {
+            None => removed.push(name.clone()),
+            Some(cur_digest) if cur_digest != rec_digest => changed.push(name.clone()),
+            Some(_) => {}
+        }
+    }
+    for name in current.keys() {
+        if !recorded.contains_key(name) {
+            added.push(name.clone());
+        }
+    }
+    DeclDigestDiff {
+        added,
+        removed,
+        changed,
+    }
+}
+
+/// Content-addressed snapshot of the specification sources and declaration digests used to
+/// record a trace, stored in CAS under [`ArtifactKind::ElaboratedCore`] (tag 16) for
+/// zero-checkout replay and O(|decls|) stale-digest diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaySpecSnapshot {
+    /// Workspace-relative path of the entry `.kayo` file.
+    pub entry_rel: String,
+    /// Map from workspace-relative `.kayo` paths to their exact UTF-8 source text.
+    pub files: BTreeMap<String, String>,
+    /// Optional `kayo.toml` manifest text if the spec belongs to a manifest project.
+    pub manifest_toml: Option<String>,
+    /// Executable-only BLAKE3 hex digest from [`machine_exec_digest`].
+    pub machine_exec_digest: String,
+    /// Per-declaration digests (`"<ns>::<name>"` -> BLAKE3 hex) from [`collect_def_digests`].
+    pub def_digests: BTreeMap<String, String>,
+}
+
+fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() || rel.contains('\0') || rel.contains('\\') {
+        return Err(format!("invalid snapshot relative path `{rel}`"));
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return Err(format!("snapshot path `{rel}` must be relative"));
+    }
+    let mut saw_normal = false;
+    for comp in path.components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "snapshot path `{rel}` escapes temporary snapshot root"
+                ));
+            }
+        }
+    }
+    if !saw_normal {
+        return Err(format!("snapshot path `{rel}` has no filename component"));
+    }
+    Ok(())
+}
+
+impl ReplaySpecSnapshot {
+    /// Builds a [`ReplaySpecSnapshot`] from a single in-memory `.kayo` source string and its
+    /// elaborated [`CoreProgram`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] if `machine` is not declared in `core`.
+    pub fn from_source(
+        entry_rel: impl Into<String>,
+        source: impl Into<String>,
+        core: &CoreProgram,
+        machine: &str,
+    ) -> Result<Self, LangError> {
+        let entry_rel = entry_rel.into();
+        let exec_digest = machine_exec_digest(core, machine)?;
+        let mut files = BTreeMap::new();
+        files.insert(entry_rel.clone(), source.into());
+        Ok(Self {
+            entry_rel,
+            files,
+            manifest_toml: None,
+            machine_exec_digest: exec_digest,
+            def_digests: collect_def_digests(core),
+        })
+    }
+
+    /// Builds a [`ReplaySpecSnapshot`] from a `.kayo` file, `kayo.toml` manifest, or project
+    /// directory alongside its elaborated [`CoreProgram`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LangError`] if `machine` is not declared in `core` or any source file cannot be
+    /// read.
+    pub fn from_path(
+        input: &Path,
+        core: &CoreProgram,
+        machine: &str,
+    ) -> Result<Self, LangError> {
+        let exec_digest = machine_exec_digest(core, machine)?;
+        let (root_dir, entry_path, manifest_toml) = if (input.is_dir()
+            && input.join("kayo.toml").is_file())
+            || input.file_name().is_some_and(|n| n == "kayo.toml")
+        {
+            let manifest = super::manifest::KayoManifest::load(input)?;
+            let manifest_file = manifest.root_dir.join("kayo.toml");
+            let manifest_text = std::fs::read_to_string(&manifest_file).map_err(|e| {
+                LangError::Io {
+                    context: manifest_file.display().to_string(),
+                    detail: e.to_string(),
+                }
+            })?;
+            let entry = manifest.entry_path();
+            (manifest.root_dir, entry, Some(manifest_text))
+        } else {
+            let entry = if input.is_dir() {
+                input.join("main.kayo")
+            } else {
+                input.to_path_buf()
+            };
+            let root = entry
+                .parent()
+                .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+            let maybe_manifest = root.join("kayo.toml");
+            let manifest_text = if maybe_manifest.is_file() {
+                Some(std::fs::read_to_string(&maybe_manifest).map_err(|e| {
+                    LangError::Io {
+                        context: maybe_manifest.display().to_string(),
+                        detail: e.to_string(),
+                    }
+                })?)
+            } else {
+                None
+            };
+            (root, entry, manifest_text)
+        };
+
+        let entry_rel = entry_path
+            .strip_prefix(&root_dir)
+            .ok()
+            .and_then(|p| p.to_str())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                entry_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "main.kayo".to_owned());
+
+        let mut files = BTreeMap::new();
+        let entry_text = std::fs::read_to_string(&entry_path).map_err(|e| LangError::Io {
+            context: entry_path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        files.insert(entry_rel.clone(), entry_text);
+
+        let entry_dir = entry_path.parent().unwrap_or(&root_dir);
+        for module in &core.modules {
+            if module.rel_path.is_empty() || module.rel_path.starts_with('<') {
+                continue;
+            }
+            let candidates = [
+                root_dir.join(&module.rel_path),
+                entry_dir.join(&module.rel_path),
+            ];
+            for cand in candidates {
+                if cand.is_file()
+                    && let Ok(rel_path) = cand.strip_prefix(&root_dir)
+                    && let Some(rel_str) = rel_path.to_str()
+                    && validate_safe_rel_path(rel_str).is_ok()
+                {
+                    let text = std::fs::read_to_string(&cand).map_err(|e| LangError::Io {
+                        context: cand.display().to_string(),
+                        detail: e.to_string(),
+                    })?;
+                    files.insert(rel_str.to_owned(), text);
+                    break;
+                }
+            }
+        }
+
+        Ok(Self {
+            entry_rel,
+            files,
+            manifest_toml,
+            machine_exec_digest: exec_digest,
+            def_digests: collect_def_digests(core),
+        })
+    }
+
+    /// Computes an O(|decls|) structural diff between this recorded snapshot and `current`.
+    #[must_use]
+    pub fn diff_against(&self, current: &CoreProgram) -> DeclDigestDiff {
+        diff_def_digests(&self.def_digests, &collect_def_digests(current))
+    }
+
+    /// Encodes this snapshot as a zstd-L3 compressed postcard blob.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails, exceeds [`MAX_SPEC_SNAPSHOT_BYTES`], or
+    /// compression fails.
+    pub fn encode_zstd_bounded(&self) -> Result<Vec<u8>, String> {
+        let raw = postcard::to_allocvec(self)
+            .map_err(|e| format!("failed to serialize ReplaySpecSnapshot: {e}"))?;
+        if raw.len() > MAX_SPEC_SNAPSHOT_BYTES {
+            return Err(format!(
+                "ReplaySpecSnapshot payload {} bytes exceeds {} byte cap",
+                raw.len(),
+                MAX_SPEC_SNAPSHOT_BYTES
+            ));
+        }
+        zstd::encode_all(raw.as_slice(), 3)
+            .map_err(|e| format!("failed to zstd-compress ReplaySpecSnapshot: {e}"))
+    }
+
+    /// Decodes a zstd-compressed [`ReplaySpecSnapshot`] strictly via [`decode_bounded`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on corrupt zstd, decompression exceeding [`MAX_SPEC_SNAPSHOT_BYTES`],
+    /// or malformed postcard encoding.
+    pub fn decode_zstd_bounded(compressed: &[u8]) -> Result<Self, String> {
+        let raw = decode_bounded(compressed, MAX_SPEC_SNAPSHOT_BYTES)
+            .map_err(|e| format!("failed to bounded-decode ReplaySpecSnapshot: {e}"))?;
+        postcard::from_bytes(&raw)
+            .map_err(|e| format!("failed to deserialize ReplaySpecSnapshot: {e}"))
+    }
+
+    /// Durably stores this snapshot in `store` under [`ArtifactKind::ElaboratedCore`] (tag 16,
+    /// `schema = 1`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails, exceeds [`MAX_SPEC_SNAPSHOT_BYTES`], or CAS
+    /// persistence fails.
+    pub fn store_in_cas(&self, store: &CasStore) -> Result<ContentDigest, String> {
+        let payload = postcard::to_allocvec(self)
+            .map_err(|e| format!("failed to serialize ReplaySpecSnapshot: {e}"))?;
+        if payload.len() > MAX_SPEC_SNAPSHOT_BYTES {
+            return Err(format!(
+                "ReplaySpecSnapshot payload {} bytes exceeds {} byte cap",
+                payload.len(),
+                MAX_SPEC_SNAPSHOT_BYTES
+            ));
+        }
+        store
+            .put_blob_durable_with_refs(
+                ArtifactKind::ElaboratedCore,
+                CAS_BLOB_SCHEMA_VERSION,
+                &[],
+                &payload,
+            )
+            .map_err(|e| format!("failed to store ReplaySpecSnapshot in CAS: {e}"))
+    }
+
+    /// Loads and verifies a [`ReplaySpecSnapshot`] from `store` by `digest`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on CAS I/O failure, unexpected [`ArtifactKind`], oversized payload, or
+    /// postcard deserialization error.
+    pub fn load_from_cas(
+        store: &CasStore,
+        digest: &ContentDigest,
+    ) -> Result<Option<Self>, String> {
+        let Some((kind, payload)) = store
+            .get_blob(digest)
+            .map_err(|e| format!("failed to load ReplaySpecSnapshot {digest} from CAS: {e}"))?
+        else {
+            return Ok(None);
+        };
+        if kind != ArtifactKind::ElaboratedCore {
+            return Err(format!(
+                "CAS blob {digest} has kind {kind:?}, expected ElaboratedCore"
+            ));
+        }
+        if payload.len() > MAX_SPEC_SNAPSHOT_BYTES {
+            return Err(format!(
+                "CAS ReplaySpecSnapshot {digest} payload {} bytes exceeds {} byte cap",
+                payload.len(),
+                MAX_SPEC_SNAPSHOT_BYTES
+            ));
+        }
+        let snapshot: Self = postcard::from_bytes(&payload)
+            .map_err(|e| format!("failed to decode ReplaySpecSnapshot {digest}: {e}"))?;
+        Ok(Some(snapshot))
+    }
+}
+
+/// Re-elaborates a [`CoreProgram`] from `snapshot` in an isolated temporary directory without
+/// requiring a repository checkout, verifying that `snapshot.machine_exec_digest` matches on
+/// reload.
+///
+/// # Errors
+///
+/// Returns an error if any path is unsafe, writing or elaboration fails, or no machine in the
+/// elaborated program reproduces `snapshot.machine_exec_digest`.
+pub fn elaborate_from_snapshot(snapshot: &ReplaySpecSnapshot) -> Result<CoreProgram, String> {
+    elaborate_from_snapshot_for_machine(snapshot, None)
+}
+
+/// Same as [`elaborate_from_snapshot`], additionally pinning verification to a specific `machine`
+/// name when provided.
+///
+/// # Errors
+///
+/// Returns an error on unsafe paths, I/O/elaboration failure, unknown machine, or digest
+/// mismatch.
+pub fn elaborate_from_snapshot_for_machine(
+    snapshot: &ReplaySpecSnapshot,
+    machine: Option<&str>,
+) -> Result<CoreProgram, String> {
+    validate_safe_rel_path(&snapshot.entry_rel)?;
+    for rel in snapshot.files.keys() {
+        validate_safe_rel_path(rel)?;
+    }
+    if !snapshot.files.contains_key(&snapshot.entry_rel) {
+        return Err(format!(
+            "snapshot entry `{}` not present in snapshot files",
+            snapshot.entry_rel
+        ));
+    }
+
+    let tmp = tempfile::tempdir()
+        .map_err(|e| format!("failed to create temporary directory for snapshot: {e}"))?;
+    let root = tmp.path();
+
+    if let Some(manifest) = &snapshot.manifest_toml {
+        std::fs::write(root.join("kayo.toml"), manifest)
+            .map_err(|e| format!("failed to write snapshot kayo.toml: {e}"))?;
+    }
+    for (rel, contents) in &snapshot.files {
+        let dest = root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create snapshot parent dir for `{rel}`: {e}"))?;
+        }
+        std::fs::write(&dest, contents)
+            .map_err(|e| format!("failed to write snapshot file `{rel}`: {e}"))?;
+    }
+
+    let entry_path = root.join(&snapshot.entry_rel);
+    let (_, core) = super::load_and_elaborate_with_overrides_confined(
+        &entry_path,
+        &BTreeMap::new(),
+        Some(root),
+    )
+    .map_err(|e| format!("failed to elaborate snapshot `{}`: {e}", snapshot.entry_rel))?;
+
+    if let Some(m) = machine {
+        let reloaded = machine_exec_digest(&core, m)
+            .map_err(|e| format!("failed to compute exec digest for machine `{m}`: {e}"))?;
+        if reloaded != snapshot.machine_exec_digest {
+            return Err(format!(
+                "snapshot digest mismatch for machine `{m}`: expected `{}`, reloaded `{reloaded}`",
+                snapshot.machine_exec_digest
+            ));
+        }
+    } else {
+        let mut matched = false;
+        for m in &core.machines {
+            if let Ok(d) = machine_exec_digest(&core, &m.name)
+                && d == snapshot.machine_exec_digest
+            {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(format!(
+                "snapshot digest mismatch: no machine in reloaded spec matches `{}`",
+                snapshot.machine_exec_digest
+            ));
+        }
+    }
+    Ok(core)
+}
+
 /// Replay metadata embedded under `#meta.kayo.replay` in an ADR-015 ITF trace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayItfMeta {
@@ -102,6 +590,14 @@ pub struct ReplayItfMeta {
     pub actions: Vec<ReplayAction>,
     /// Optional recorded Wasm hook cassettes keyed by hook name.
     pub hooks_cassette: BTreeMap<String, HookCassette>,
+    /// Optional content digest of the source workspace that produced the trace.
+    pub source_digest: Option<String>,
+    /// Optional CAS digest of the [`ReplaySpecSnapshot`] blob (`ArtifactKind::ElaboratedCore`).
+    pub spec_snapshot_digest: Option<String>,
+    /// Optional crash-incarnation epoch boundaries recorded with this replay.
+    pub crash_epochs: Vec<ReplayCrashEpoch>,
+    /// Optional per-declaration digests embedded for offline O(|decls|) stale-digest diffs.
+    pub def_digests: BTreeMap<String, String>,
 }
 
 impl ReplayItfMeta {
@@ -131,7 +627,39 @@ impl ReplayItfMeta {
             limits,
             actions,
             hooks_cassette,
+            source_digest: None,
+            spec_snapshot_digest: None,
+            crash_epochs: Vec::new(),
+            def_digests: BTreeMap::new(),
         })
+    }
+
+    /// Attaches a source workspace digest to this replay metadata.
+    #[must_use]
+    pub fn with_source_digest(mut self, digest: impl Into<String>) -> Self {
+        self.source_digest = Some(digest.into());
+        self
+    }
+
+    /// Attaches the CAS digest of a stored [`ReplaySpecSnapshot`] to this replay metadata.
+    #[must_use]
+    pub fn with_spec_snapshot_digest(mut self, digest: impl Into<String>) -> Self {
+        self.spec_snapshot_digest = Some(digest.into());
+        self
+    }
+
+    /// Attaches crash/reboot epoch boundaries to this replay metadata.
+    #[must_use]
+    pub fn with_crash_epochs(mut self, epochs: Vec<ReplayCrashEpoch>) -> Self {
+        self.crash_epochs = epochs;
+        self
+    }
+
+    /// Attaches per-declaration digests for O(|decls|) stale-digest diagnostics.
+    #[must_use]
+    pub fn with_def_digests(mut self, def_digests: BTreeMap<String, String>) -> Self {
+        self.def_digests = def_digests;
+        self
     }
 
     /// Extracts every recorded [`HookCassette`] from `hooks` (for hooks recorded under
@@ -173,7 +701,8 @@ pub enum ReplayError {
     },
     /// Executable-only machine digest differs from the current specification.
     #[error(
-        "stale replay digest for machine `{machine}`: recorded `{recorded}`, current `{current}`"
+        "stale replay digest for machine `{machine}`: recorded `{recorded}`, current `{current}`{}",
+        format_stale_diff(diff.as_deref())
     )]
     StaleDigest {
         /// Machine name.
@@ -182,6 +711,9 @@ pub enum ReplayError {
         recorded: String,
         /// Executable-only digest computed for the current specification.
         current: String,
+        /// Optional O(|decls|) declaration-level diff when a snapshot or `def_digests` is
+        /// available.
+        diff: Option<Box<DeclDigestDiff>>,
     },
     /// Recorded `init_state` is invalid for the target machine.
     #[error("invalid init_state `{state}` for machine `{machine}`: {detail}")]
@@ -288,6 +820,13 @@ impl ReplayError {
 impl From<LangError> for ReplayError {
     fn from(err: LangError) -> Self {
         Self::Lang(Box::new(err))
+    }
+}
+
+fn format_stale_diff(diff: Option<&DeclDigestDiff>) -> String {
+    match diff {
+        Some(d) if !d.is_empty() => format!(" ({d})"),
+        _ => String::new(),
     }
 }
 
@@ -655,6 +1194,18 @@ fn encode_replay_meta(replay: &ReplayItfMeta) -> Value {
             .map(|(hook, cassette)| (hook.clone(), Value::String(lowercase_hex(&cassette.encode()))))
             .collect();
         obj.insert("hooks_cassette".to_owned(), Value::Object(cassettes));
+    }
+    if let Some(src_digest) = &replay.source_digest {
+        obj.insert("source_digest".to_owned(), json!(src_digest));
+    }
+    if let Some(snap_digest) = &replay.spec_snapshot_digest {
+        obj.insert("spec_snapshot_digest".to_owned(), json!(snap_digest));
+    }
+    if !replay.crash_epochs.is_empty() {
+        obj.insert("crash_epochs".to_owned(), json!(replay.crash_epochs));
+    }
+    if !replay.def_digests.is_empty() {
+        obj.insert("def_digests".to_owned(), json!(replay.def_digests));
     }
     Value::Object(obj)
 }
@@ -1036,6 +1587,32 @@ pub fn replay_itf_trace(
     itf: &Value,
     wasm_hooks: Option<&WasmHooks>,
 ) -> Result<MachineTraceRecorder, ReplayError> {
+    replay_itf_trace_with_snapshot(core, itf, wasm_hooks, None)
+}
+
+fn extract_inline_def_digests(replay: &Map<String, Value>) -> Option<BTreeMap<String, String>> {
+    let obj = replay.get("def_digests")?.as_object()?;
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            out.insert(k.clone(), s.to_owned());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Same as [`replay_itf_trace`], supplying an optional [`ReplaySpecSnapshot`] so that
+/// [`ReplayError::StaleDigest`] reports an O(|decls|) structural [`DeclDigestDiff`].
+///
+/// # Errors
+///
+/// Same as [`replay_itf_trace`].
+pub fn replay_itf_trace_with_snapshot(
+    core: &CoreProgram,
+    itf: &Value,
+    wasm_hooks: Option<&WasmHooks>,
+    snapshot: Option<&ReplaySpecSnapshot>,
+) -> Result<MachineTraceRecorder, ReplayError> {
     if itf["#meta"]["format"].as_str() != Some("ITF") {
         return Err(ReplayError::Malformed(
             "expected `#meta.format == \"ITF\"`".to_owned(),
@@ -1070,10 +1647,18 @@ pub fn replay_itf_trace(
     })?;
     let current_digest = machine_exec_digest(core, &machine.name)?;
     if current_digest != recorded_digest {
+        let diff = snapshot
+            .map(|snap| snap.diff_against(core))
+            .or_else(|| {
+                extract_inline_def_digests(replay)
+                    .map(|rec| diff_def_digests(&rec, &collect_def_digests(core)))
+            })
+            .map(Box::new);
         return Err(ReplayError::StaleDigest {
             machine: machine.name.clone(),
             recorded: recorded_digest.to_owned(),
             current: current_digest,
+            diff,
         });
     }
 
@@ -1543,5 +2128,174 @@ mod tests {
         let replay_hooks: WasmHooks = BTreeMap::from([("Sensor".to_owned(), Arc::new(untaped_rt))]);
         let replayed = replay_itf_trace(&core, &itf, Some(&replay_hooks)).expect("cassette replay");
         assert_eq!(replayed, recorded);
+    }
+
+    #[test]
+    fn spec_snapshot_cas_roundtrip_and_zero_checkout_elaboration() {
+        let core = elaborate_spec(SPEC_WITH_HELPER).expect("elaborate base");
+        let snapshot =
+            ReplaySpecSnapshot::from_source("counter.kayo", SPEC_WITH_HELPER, &core, "Counter")
+                .expect("build snapshot");
+        assert_eq!(snapshot.entry_rel, "counter.kayo");
+        assert_eq!(
+            snapshot.machine_exec_digest,
+            machine_exec_digest(&core, "Counter").expect("digest")
+        );
+        assert!(snapshot.def_digests.contains_key("fn::bump"));
+        assert!(snapshot.def_digests.contains_key("machine::Counter"));
+        assert!(snapshot.def_digests.contains_key("effect::Oracle"));
+
+        let cas_dir = tempfile::tempdir().expect("temp cas");
+        let store = CasStore::open(cas_dir.path()).expect("open cas");
+        let digest = snapshot.store_in_cas(&store).expect("store snapshot");
+        let (kind, _) = store
+            .get_blob(&digest)
+            .expect("get blob")
+            .expect("present");
+        assert_eq!(kind, ArtifactKind::ElaboratedCore);
+        assert_eq!(kind.domain_tag(), 16);
+
+        let loaded = ReplaySpecSnapshot::load_from_cas(&store, &digest)
+            .expect("load snapshot")
+            .expect("snapshot exists");
+        assert_eq!(loaded, snapshot);
+
+        let zstd_bytes = snapshot.encode_zstd_bounded().expect("zstd encode");
+        assert_eq!(
+            ReplaySpecSnapshot::decode_zstd_bounded(&zstd_bytes).expect("zstd decode"),
+            snapshot
+        );
+        assert!(ReplaySpecSnapshot::decode_zstd_bounded(b"not-zstd").is_err());
+
+        let reloaded_core = elaborate_from_snapshot(&loaded).expect("zero-checkout elaborate");
+        assert_eq!(
+            machine_exec_digest(&reloaded_core, "Counter").expect("reloaded digest"),
+            snapshot.machine_exec_digest
+        );
+
+        let mut bad_digest_snap = loaded.clone();
+        bad_digest_snap.machine_exec_digest = "0".repeat(64);
+        assert!(elaborate_from_snapshot(&bad_digest_snap).is_err());
+
+        let mut traversal_snap = loaded;
+        traversal_snap.entry_rel = "../escape.kayo".to_owned();
+        assert!(elaborate_from_snapshot(&traversal_snap).is_err());
+    }
+
+    #[test]
+    fn spec_snapshot_multi_file_workspace_roundtrip() {
+        let dir = tempfile::tempdir().expect("temp workspace");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"snap-demo\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n",
+        )
+        .expect("write manifest");
+        std::fs::write(
+            dir.path().join("helper.kayo"),
+            "pub fn inc(v: U8) -> U8 { v + 1 }\n",
+        )
+        .expect("write helper");
+        std::fs::write(
+            dir.path().join("main.kayo"),
+            "import helper::{inc};\nmachine M { tapes { x: U8, } rule step() { x: v => inc(v), } }\n",
+        )
+        .expect("write main");
+
+        let proj = super::super::project::load_project(dir.path()).expect("load project");
+        let snap = ReplaySpecSnapshot::from_path(dir.path(), &proj.core, "M")
+            .expect("snapshot from workspace");
+        assert!(snap.manifest_toml.is_some());
+        assert!(snap.files.contains_key("main.kayo"));
+        assert!(snap.files.contains_key("helper.kayo"));
+
+        let reloaded = elaborate_from_snapshot_for_machine(&snap, Some("M"))
+            .expect("zero-checkout multi-file elaborate");
+        assert_eq!(
+            machine_exec_digest(&reloaded, "M").expect("digest"),
+            snap.machine_exec_digest
+        );
+    }
+
+    #[test]
+    fn stale_digest_reports_structural_decl_diff_and_meta_builders_roundtrip() {
+        let v1_src = "
+            struct OldCfg { limit: U8 }
+            fn bump(v: U8) -> U8 { v + 1 }
+            machine M {
+                tapes { x: U8, }
+                rule tick() { x: v => bump(v), }
+            }
+        ";
+        let v2_src = "
+            struct NewCfg { cap: U8 }
+            fn bump(v: U8) -> U8 { v + 2 }
+            fn extra(v: U8) -> U8 { v }
+            machine M {
+                tapes { x: U8, }
+                rule tick() { x: v => bump(v), }
+            }
+        ";
+        let v1_core = elaborate_spec(v1_src).expect("v1");
+        let v2_core = elaborate_spec(v2_src).expect("v2");
+        let snap = ReplaySpecSnapshot::from_source("m.kayo", v1_src, &v1_core, "M").expect("snap");
+
+        let actions = vec![ReplayAction::invoke("tick", vec![])];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let recorded = MachineTraceRecorder::record(
+            &v1_core,
+            "M",
+            BTreeMap::from([("x".to_owned(), u8v(0))]),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &v1_core,
+            "M",
+            BTreeMap::from([("x".to_owned(), u8v(0))]),
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta")
+        .with_source_digest("abcd1234")
+        .with_spec_snapshot_digest("deadbeef")
+        .with_crash_epochs(vec![ReplayCrashEpoch {
+            incarnation: 0,
+            start_step: 0,
+            faults: Vec::new(),
+        }])
+        .with_def_digests(snap.def_digests.clone());
+        let itf = export_replay_itf_json(&recorded, &meta);
+        assert_eq!(itf["#meta"]["kayo"]["replay"]["source_digest"], "abcd1234");
+        assert_eq!(
+            itf["#meta"]["kayo"]["replay"]["spec_snapshot_digest"],
+            "deadbeef"
+        );
+        assert_eq!(
+            itf["#meta"]["kayo"]["replay"]["crash_epochs"][0]["incarnation"],
+            0
+        );
+
+        let err = replay_itf_trace_with_snapshot(&v2_core, &itf, None, Some(&snap))
+            .expect_err("stale digest expected");
+        match err {
+            ReplayError::StaleDigest { diff: Some(d), .. } => {
+                assert!(d.added.contains(&"fn::extra".to_owned()), "{d:?}");
+                assert!(d.added.contains(&"type::NewCfg".to_owned()), "{d:?}");
+                assert!(d.removed.contains(&"type::OldCfg".to_owned()), "{d:?}");
+                assert!(d.changed.contains(&"fn::bump".to_owned()), "{d:?}");
+            }
+            other => panic!("expected StaleDigest with diff, got {other:?}"),
+        }
+
+        // Also verify inline def_digests works without passing an explicit snapshot.
+        let err_inline = replay_itf_trace(&v2_core, &itf, None).expect_err("stale inline");
+        assert!(matches!(
+            err_inline,
+            ReplayError::StaleDigest { diff: Some(_), .. }
+        ));
     }
 }

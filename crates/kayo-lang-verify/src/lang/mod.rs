@@ -19,13 +19,17 @@ pub mod ide_verify;
 pub mod ide_wasm;
 pub mod itf_export;
 pub mod itf_replay;
+pub mod kayotrc;
 mod native_runner;
 pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;
+pub mod slicing;
+pub mod step_driver_wasm;
 pub mod tool_judges;
 pub mod tool_provider;
 pub mod tool_verify;
+pub mod trace_engine;
 
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;
