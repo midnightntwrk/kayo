@@ -1409,6 +1409,10 @@ pub enum ObservationSelection {
 
 impl ObservationSelection {
     /// The lowerer retains the selection while the CLI report takes a list of explicit names.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Clone is derived. The legacy CLI report still requires a Vec at this call site."
+    )]
     #[must_use]
     pub fn clone<T: From<Self>>(&self) -> T {
         Clone::clone(self).into()
