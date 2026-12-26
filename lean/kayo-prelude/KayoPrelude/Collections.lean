@@ -1,6 +1,7 @@
 module
 
 public import KayoPrelude.Arithmetic
+public import Std.Data.HashSet.Lemmas
 
 @[expose] public section
 namespace KayoSpec
@@ -153,6 +154,69 @@ def KayoSet.insert {α : Type} [BEq α] [KayoKeyOrd α] (s : KayoSet α) (x : α
 
 def KayoSet.contains {α : Type} [BEq α] (s : KayoSet α) (x : α) : Bool :=
   s.elems.any (fun y => y == x)
+
+namespace KayoSet
+
+def addSeen (state : KayoSet String × Bool) (x : String) : KayoSet String × Bool :=
+  if state.1.contains x then (state.1, false) else (state.1.insert x, state.2)
+
+def allUniqueStrings (xs : List String) : Bool :=
+  (xs.foldl addSeen (empty, true)).2
+
+theorem contains_insert (s : KayoSet String) (x y : String) :
+    (s.insert x).contains y = (x == y || s.contains y) := by
+  unfold contains insert
+  induction s.elems with
+  | nil => rfl
+  | cons z zs ih =>
+    simp only [insert.go, List.any_cons] at *
+    split
+    · rename_i h
+      rw [beq_iff_eq] at h
+      subst z
+      simp
+    split
+    · rfl
+    · rw [List.any_cons, ih, Bool.or_left_comm]
+
+-- Standalone emission strips imports. Keep the fold there and specialize when Std is loaded.
+section
+local macro "withHashSet " cmds:command* "endHashSet" : command => do
+  if ← Lean.Macro.hasDecl `Std.HashSet.contains_insert then
+    return ⟨Lean.mkNullNode (cmds.map (·.raw))⟩
+  return ⟨Lean.mkNullNode #[]⟩
+
+withHashSet
+def uniqueGo : Std.HashSet String → List String → Bool
+  | _, [] => true
+  | seen, x :: xs =>
+    if seen.contains x then false else uniqueGo (seen.insert x) xs
+
+theorem unique_aux (xs : List String) (s : KayoSet String) (t : Std.HashSet String)
+    (ok : Bool) (h : ∀ x, s.contains x = t.contains x) :
+    (xs.foldl addSeen (s, ok)).2 = (ok && uniqueGo t xs) := by
+  induction xs generalizing s t ok with
+  | nil => simp [uniqueGo]
+  | cons x xs ih =>
+    simp only [List.foldl_cons, addSeen, uniqueGo, h]
+    split
+    · simp [ih s t false h]
+    · have hi : ∀ y, (s.insert x).contains y = (t.insert x).contains y := by
+        intro y
+        rw [contains_insert, Std.HashSet.contains_insert, h]
+      exact ih _ _ ok hi
+
+def allUniqueStringsFast (xs : List String) : Bool := uniqueGo ∅ xs
+
+@[csimp] theorem allUniqueStrings_eq_fast : allUniqueStrings = allUniqueStringsFast := by
+  funext xs
+  have h : ∀ x, (empty : KayoSet String).contains x = (∅ : Std.HashSet String).contains x :=
+    fun x => by rw [Std.HashSet.contains_empty]; rfl
+  simp [allUniqueStrings, allUniqueStringsFast, unique_aux xs empty ∅ true h]
+endHashSet
+end
+
+end KayoSet
 
 def KayoSet.len {α : Type} (s : KayoSet α) : UInt64 := UInt64.ofNat s.elems.length
 

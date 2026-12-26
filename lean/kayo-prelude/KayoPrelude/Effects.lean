@@ -98,6 +98,55 @@ instance : LawfulMonad KayoRes := LawfulMonad.mk' KayoRes
   (pure_bind := fun _ _ => rfl)
   (bind_assoc := fun x _ _ => by cases x <;> rfl)
 
+instance : LawfulMonad KayoOpt := LawfulMonad.mk' KayoOpt
+  (id_map := fun x => by cases x <;> rfl)
+  (pure_bind := fun _ _ => rfl)
+  (bind_assoc := fun x _ _ => by cases x <;> rfl)
+
+instance {ε : Type} : LawfulMonad (KayoErr ε) := LawfulMonad.mk' (KayoErr ε)
+  (id_map := fun x => by cases x <;> rfl)
+  (pure_bind := fun _ _ => rfl)
+  (bind_assoc := fun x _ _ => by cases x <;> rfl)
+
+section
+variable {α β : Type} {m : Type → Type} [Monad m]
+
+def kayoFilterMapGather [LawfulMonad m] (xs : List α) (f : α → m (Option β)) : m (List β) :=
+  xs.foldlM (fun acc x => do
+    match ← f x with
+    | none => pure acc
+    | some y => pure (acc ++ [y])) []
+
+def kayoFilterMapGatherFast [LawfulMonad m] (xs : List α) (f : α → m (Option β)) : m (List β) :=
+  xs.filterMapM f
+
+variable [LawfulMonad m]
+
+theorem gatherAux (xs : List α) (f : α → m (Option β)) (acc : List β) :
+    xs.foldlM (fun a x => do
+      match ← f x with
+      | none => pure a
+      | some y => pure (a ++ [y])) acc =
+    (fun ys => acc ++ ys) <$> xs.filterMapM f := by
+  induction xs generalizing acc with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.foldlM_cons, List.filterMapM_cons, bind_assoc, map_bind]
+    congr 1
+    funext z
+    cases z <;> simp [ih, Functor.map_map]
+
+theorem kayoFilterMapGather_eq (xs : List α) (f : α → m (Option β)) :
+    kayoFilterMapGather xs f = xs.filterMapM f := by
+  simp [kayoFilterMapGather, gatherAux]
+
+@[csimp] theorem kayoFilterMapGather_eq_fast :
+    @kayoFilterMapGather = @kayoFilterMapGatherFast := by
+  funext α β m inst law xs f
+  exact kayoFilterMapGather_eq xs f
+
+end
+
 @[simp] theorem KayoRes.pure_eq_ok {α : Type} (a : α) : (pure a : KayoRes α) = .ok a := rfl
 @[simp] theorem KayoRes.ok_bind {α β : Type} (a : α) (f : α → KayoRes β) : (KayoRes.ok a >>= f) = f a := rfl
 @[simp] theorem KayoRes.refused_bind {α β : Type} (c : String) (f : α → KayoRes β) :
@@ -179,6 +228,11 @@ def Outcome.bind {α β : Type} : Outcome α → (α → Outcome β) → Outcome
 instance : Monad Outcome where
   pure := .ok
   bind := Outcome.bind
+
+instance : LawfulMonad Outcome := LawfulMonad.mk' Outcome
+  (id_map := fun x => by cases x <;> rfl)
+  (pure_bind := fun _ _ => rfl)
+  (bind_assoc := fun x _ _ => by cases x <;> rfl)
 
 instance : KayoLift Outcome where
   kLift
