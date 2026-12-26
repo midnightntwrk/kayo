@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "0f1da5d052fe2624ad504bd0bb0eb14a3868f2aad72d6411139dc4572dd348ab",
+  "definition_kore_sha256": "a65716162176665fa9c959654633946c5193cd78cdfabfaf94c0269340daaf68",
+  "exec_wall_s": 1.658,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 3.179,
+  "main_module": "IMP",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(\n    Lbl'-LT-'k'-GT-'{}(dotk{}()),\n    Lbl'-LT-'env'-GT-'{}(\n        /* InternalMap: */ Lbl'Unds'Map'Unds'{}(\n            /* concrete element: */ Lbl'UndsPipe'-'-GT-Unds'{}(\n                /* Inj: */ inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"n\")),\n                /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"0\"))\n            ),\n        Lbl'Unds'Map'Unds'{}(\n            /* concrete element: */ Lbl'UndsPipe'-'-GT-Unds'{}(\n                /* Inj: */ inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"x\")),\n                /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"2\"))\n            ),\n            /* concrete element: */ Lbl'UndsPipe'-'-GT-Unds'{}(\n                /* Inj: */ inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"s\")),\n                /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"1\"))\n            )\n        ))\n    ),\n    Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n)\n",
+  "output_pretty": "<generatedTop>\n  <k>\n    .K\n  </k>\n  <env>\n    n |-> 0\n    s |-> 1\n    x |-> 2\n  </env>\n</generatedTop>\n",
+  "peak_rss_mb": 662.42,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:40:05Z",
+  "wall_s": 4.91
+}

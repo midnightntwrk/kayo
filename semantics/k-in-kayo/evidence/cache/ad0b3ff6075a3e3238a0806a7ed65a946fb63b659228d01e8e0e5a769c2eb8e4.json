@@ -1,0 +1,18 @@
+{
+  "backend": "llvm",
+  "cache_key": "ad0b3ff6075a3e3238a0806a7ed65a946fb63b659228d01e8e0e5a769c2eb8e4",
+  "definition_kore_sha256": "d904adfdf6ba085f48a37b0765acd4da2ed8e745015af9251ee18773c0e461e1",
+  "exec_wall_s": 0.703,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 3.026,
+  "main_module": "OWISE-PRIO",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortRes{}, SortKItem{}}(Lblout'LParUndsCommUndsRParUnds'OWISE-PRIO'Unds'Res'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"1\"),\\dv{SortInt{}}(\"2\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))\n",
+  "output_pretty": "<k>\n  out ( 1 , 2 ) ~> .K\n</k>\n",
+  "peak_rss_mb": 358.65,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:23Z",
+  "wall_s": 3.803
+}

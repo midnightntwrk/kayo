@@ -418,23 +418,5 @@ pub grammar OuterK: OuterKLex <-> OuterKDoc {
     format {
         blank_line OuterKDoc::Def.items, OuterKDoc::Request.items;
         line OuterMod::Module.ss;
-
-        in OuterSort, OuterOptSortParams, OuterSortOrNamedTail, OuterFirstWordTail, OuterNonCallWordTail {
-            tight_before "{";
-            tight_inside "{" "}";
-        }
-        in OuterOptAttrs {
-            tight_inside "[" "]";
-        }
-        in OuterAttrValOpt, OuterFirstWordTail::Func, OuterAssocBlockTail::FuncProd {
-            tight_before "(";
-            tight_inside "(" ")";
-        }
-        in OuterSortOrNamedTail::Named, OuterFirstWordTail::Named, OuterNonCallWordTail::Named {
-            tight_around ":";
-        }
-        in OuterAssocBlockTail::WithAssoc, OuterPrioBlock::NonAssoc {
-            tight_before ":";
-        }
     }
 }

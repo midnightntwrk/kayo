@@ -130,7 +130,14 @@ pub enum KTerm {
     Ite(Str, KTerm, KTerm, KTerm),
     Cast(Str, KTerm),
     Proj(Str, KTerm),
+    As(KTerm, Str, Str),
+    Fun(Str, List<(KTerm, KTerm)>, KTerm),
     Hole,
+}
+
+pub enum KastNode {
+    Apply(Str, List<KastNode>),
+    Token(Str, Str),
 }
 
 pub enum KRuleRole {

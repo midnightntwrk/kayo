@@ -6,16 +6,20 @@ eval = "eval_k_direct"
 [domain.core]
 tags = ["core"]
 
+[domain.single]
+shape = "single"
+
+[domain.modules]
+shape = "modules"
+
 [[subject]]
 kind = "core-eval"
 role = "spec"
-domain = "core"
 jobs = 4
 
 [[subject]]
 kind = "native"
 role = "spec"
-domain = "core"
 
 [[subject]]
 kind = "expected"
@@ -25,14 +29,14 @@ role = "oracle"
 call_fuel = 2_000_000
 call_depth = 512
 machine_steps = 500_000
-time_ms = 30000
+time_ms = 3000
 
 [[projection]]
 name = "direct"
 kind = "end"
 eval = "eval_k_direct"
 compare = ["result"]
-domain = "core"
+domain = { shape = "single" }
 budget = { call_fuel = 2_000_000 }
 
 [[projection]]
@@ -40,7 +44,7 @@ name = "via-kore"
 kind = "end"
 eval = "eval_k_via_kore"
 compare = ["result"]
-domain = "core"
+domain = { shape = "single" }
 budget = { call_fuel = 15_000_000 }
 
 [[projection]]
@@ -49,7 +53,7 @@ kind = "check"
 eval = "emit_kore_source"
 compare = ["result"]
 subjects = ["core-eval", "native"]
-domain = "core"
+domain = { shape = "single" }
 budget = { call_fuel = 2_000_000 }
 
 [[projection]]
@@ -58,8 +62,16 @@ kind = "check"
 eval = "check_k_source"
 compare = ["result"]
 subjects = ["core-eval", "native"]
-domain = "core"
+domain = { shape = "single" }
 budget = { call_fuel = 1_000_000 }
+
+[[projection]]
+name = "modules"
+kind = "check"
+eval = "eval_k_modules"
+compare = ["result"]
+domain = { shape = "modules" }
+budget = { call_fuel = 15_000_000 }
 
 [[projection]]
 name = "fmt"
@@ -69,7 +81,7 @@ domain = "core"
 
 [[check]]
 name = "direct-equiv-via-kore"
-domain = "core"
+domain = { shape = "single" }
 relation = "equal"
 projections = ["direct", "via-kore"]
 
@@ -79,11 +91,35 @@ grammar_class = "lr1"
 allowed_effects = []
 laws = "all_proved"
 require_fmt = true
+require_fmt_completeness = true
 require_signed_off = false
 fail_on_bounds_warnings = false
 
 [mutations]
-domain = "core"
+domain = "all"
+
+[coverage]
+domain = "all"
+depth = 1
+fn_branches = "advisory"
+guard_mcdc = "advisory"
+non_vacuous = "advisory"
+
+[coverage.syntax_paths]
+depth = 2
+scope = ["OuterK"]
+
+[coverage.grammar_slots]
+depth = 2
+scope = ["OuterK"]
+
+[coverage.grammar_negatives]
+depth = 2
+scope = ["OuterK"]
+
+[coverage.lexer_boundaries]
+depth = 2
+scope = ["OuterK"]
 
 [[case]]
 id = "01-pure-def"
@@ -242,6 +278,270 @@ tags = ["core"]
 expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"14\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
 
 [[case]]
+id = "26-fun-and-as"
+file = "corpus/core/26-fun-and-as.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres{}(\\dv{SortInt{}}(\"6\"),\\dv{SortInt{}}(\"1\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "27-fun-named-equiv"
+file = "corpus/core/27-fun-named-equiv.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres{}(\\dv{SortInt{}}(\"6\"),\\dv{SortInt{}}(\"1\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "28-bench-imp-calc"
+file = "corpus/core/28-bench-imp-calc.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(dotk{}()),Lbl'-LT-'env'-GT-'{}(Lbl'Unds'Map'Unds'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{},SortKItem{}}(\\dv{SortId{}}(\"n\")),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"0\"))),Lbl'Unds'Map'Unds'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{},SortKItem{}}(\\dv{SortId{}}(\"s\")),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"1\"))),Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{},SortKItem{}}(\\dv{SortId{}}(\"x\")),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"2\")))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "29-bench-map-build"
+file = "corpus/core/29-bench-map-build.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"-4\")),dotk{}())),Lbl'-LT-'m'-GT-'{}(Lbl'Stop'Map{}()),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "30-bench-shared-branch"
+file = "corpus/core/30-bench-shared-branch.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortState{},SortKItem{}}(Lblend'Unds'SHARED-BRANCH'Unds'State{}()),dotk{}())),Lbl'-LT-'s'-GT-'{}(Lblpair'LParUndsCommUndsRParUnds'SHARED-BRANCH'Unds'Tree'Unds'Tree'Unds'Tree{}(Lblpair'LParUndsCommUndsRParUnds'SHARED-BRANCH'Unds'Tree'Unds'Tree'Unds'Tree{}(Lblleaf'Unds'SHARED-BRANCH'Unds'Tree{}(),Lblleaf'Unds'SHARED-BRANCH'Unds'Tree{}()),Lblpair'LParUndsCommUndsRParUnds'SHARED-BRANCH'Unds'Tree'Unds'Tree'Unds'Tree{}(Lblleaf'Unds'SHARED-BRANCH'Unds'Tree{}(),Lblleaf'Unds'SHARED-BRANCH'Unds'Tree{}()))),Lbl'-LT-'output'-GT-'{}(LblListItem{}(inj{SortString{},SortKItem{}}(\\dv{SortString{}}(\"done\")))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "31-bench-fn-symbol"
+file = "corpus/core/31-bench-fn-symbol.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"3\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "32-bench-owise-fn"
+file = "corpus/core/32-bench-owise-fn.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortRes{},SortKItem{}}(Lblout'LParUndsCommUndsRParUnds'OWISE-FUNCTIONS'Unds'Res'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"1\"),\\dv{SortInt{}}(\"2\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "33-bench-append-empty"
+file = "corpus/core/33-bench-append-empty.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"42\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "34-multi-cell-threads"
+file = "corpus/core/34-multi-cell-threads.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'threads'-GT-'{}(LblThreadCellMapItem{}(inj{SortThreadCell{},SortKItem{}}(Lbl'-LT-'thread'-GT-'{}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'MULTI-THREADS'Unds'Act{}()),dotk{}())))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "35-middle-frame-list"
+file = "corpus/core/35-middle-frame-list.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'MID-LIST'Unds'Act{}()),dotk{}())),Lbl'-LT-'items'-GT-'{}(Lbl'Unds'List'Unds'{}(LblListItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"1\"))),Lbl'Unds'List'Unds'{}(LblListItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"20\"))),LblListItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"3\"))))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "36-literate-k"
+file = "corpus/literate/36-literate-k.md"
+tags = ["literate"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'LIT-EQ'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "36-literate-k-plain"
+file = "corpus/core/36-literate-k-plain.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'LIT-EQ'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "37-outerk-grammar-full"
+file = "corpus/core/37-outerk-grammar-full.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortString{},SortKItem{}}(\\dv{SortString{}}(\"hi!\")),dotk{}())),Lbl'-LT-'env'-GT-'{}(Lbl'Stop'Map{}()),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "38-outerk-mode-kore"
+file = "corpus/core/38-outerk-mode-kore.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'MODE-KORE'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "39-outerk-mode-emit"
+file = "corpus/core/39-outerk-mode-emit.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'MODE-EMIT'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "40-outerk-mode-parse"
+file = "corpus/core/40-outerk-mode-parse.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'MODE-PARSE'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "41-fmt-trivia-full"
+file = "corpus/core/41-fmt-trivia-full.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortA{},SortKItem{}}(Lbla'Unds'FMT-A'Unds'A{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "42-fmt-eof-comment"
+file = "corpus/core/42-fmt-eof-comment.k"
+tags = ["core"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "43-fmt-on-eof"
+file = "corpus/core/43-fmt-on-eof.k"
+tags = ["core"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "44-fmt-empty"
+file = "corpus/core/44-fmt-empty.k"
+tags = ["core"]
+expect = "refused:k:empty-definition"
+
+[[case]]
+id = "45-prop-split-mod"
+file = "corpus/core/45-prop-split-mod.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"6\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "46-prop-merged-mod"
+file = "corpus/core/46-prop-merged-mod.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"6\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "47-prop-alpha-1"
+file = "corpus/core/47-prop-alpha-1.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"7\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "48-prop-alpha-2"
+file = "corpus/core/48-prop-alpha-2.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"7\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "49-prop-explicit-dots"
+file = "corpus/core/49-prop-explicit-dots.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'DOTS-EQ'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "50-prop-implicit-dots"
+file = "corpus/core/50-prop-implicit-dots.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'DOTS-EQ'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "51-prop-strict-auto"
+file = "corpus/core/51-prop-strict-auto.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"5\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "52-prop-manual-heat-cool"
+file = "corpus/core/52-prop-manual-heat-cool.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"5\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "53-prop-userlist"
+file = "corpus/core/53-prop-userlist.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"6\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "54-prop-manual-list"
+file = "corpus/core/54-prop-manual-list.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"6\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "55-prop-prio-mul-gt-add"
+file = "corpus/core/55-prop-prio-mul-gt-add.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"14\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "56-prop-prio-add-gt-mul"
+file = "corpus/core/56-prop-prio-add-gt-mul.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"20\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "57-prop-import-public"
+file = "corpus/core/57-prop-import-public.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortTok{},SortKItem{}}(Lblb'Unds'VIS-BASE'Unds'Tok{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "58-prop-import-private"
+file = "corpus/core/58-prop-import-private.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortTok{},SortKItem{}}(Lbla'Unds'VIS-MID'Unds'Tok{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "59-prop-owise-fallback"
+file = "corpus/core/59-prop-owise-fallback.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"1\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "60-prop-higher-prio-override"
+file = "corpus/core/60-prop-higher-prio-override.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"99\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "61-prop-profile-concrete"
+file = "corpus/core/61-prop-profile-concrete.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortMsg{},SortKItem{}}(LblfromConcrete'Unds'PROF-CONCRETE'Unds'Msg{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "62-fmt-dirty-complete"
+file = "corpus/core/62-fmt-dirty-complete.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortTok{},SortKItem{}}(Lblb'Unds'FMT-DIRTY'Unds'Tok{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "62-fmt-dirty-complete-canonical"
+file = "corpus/core/62-fmt-dirty-complete-canonical.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortTok{},SortKItem{}}(Lblb'Unds'FMT-DIRTY'Unds'Tok{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "63-escapes-backtick-tokens"
+file = "corpus/core/63-escapes-backtick-tokens.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres'LParUndsCommUndsCommUndsCommUndsCommUndsCommUndsRParUnds'ESC-BT'Unds'Exp'Unds'String'Unds'Int'Unds'KItem'Unds'KItem'Unds'Int'Unds'Bool{}(\\dv{SortString{}}(\"aA\\\\u00e9\\\\U0001F600\"),\\dv{SortInt{}}(\"7\"),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"10\")),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"5\")),\\dv{SortInt{}}(\"65\"),\\dv{SortBool{}}(\"true\"))),dotk{}())),Lbl'-LT-'seen'-GT-'{}(LblSetItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"2\")))),Lbl'-LT-'buf'-GT-'{}(Lbl'Unds'List'Unds'{}(LblListItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"0\"))),LblListItem{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"9\"))))),Lbl'-LT-'opt'-GT-'{}(dotk{}()),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "64-default-config-overload"
+file = "corpus/core/64-default-config-overload.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortSub{},SortKItem{}}(Lblb'Unds'OV-A'Unds'Sub{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "65-map-remove-synonym"
+file = "corpus/core/65-map-remove-synonym.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblpair'LParUndsCommUndsRParUnds'MAP-REM-SYN'Unds'Exp'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"0\"),\\dv{SortInt{}}(\"6\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "66-fallback-int-token"
+file = "corpus/core/66-fallback-int-token.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lbldone'LParUndsCommUndsCommUndsCommUndsRParUnds'FB-INT'Unds'Exp'Unds'Int'Unds'Bool'Unds'String'Unds'Id{}(\\dv{SortInt{}}(\"42\"),\\dv{SortBool{}}(\"true\"),\\dv{SortString{}}(\"ok\"),\\dv{SortId{}}(\"foo\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "67-ctrl-string-hooks"
+file = "corpus/core/67-ctrl-string-hooks.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblout'LParUndsRParUnds'CTRL-STR'Unds'Exp'Unds'String{}(\\dv{SortString{}}(\"\\t\\n\\ra\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
 id = "refuse-01-duplicate-module"
 file = "corpus/core/refuse-01-duplicate-module.k"
 tags = ["core"]
@@ -307,6 +607,53 @@ file = "corpus/core/refuse-11-lexical-cycle.k"
 tags = ["core"]
 expect = "refused:k:lexical-cycle: A"
 
+[[case]]
+id = "mod-01-imp-multi"
+files = [
+    "corpus/modules/imp-multi/expr.k",
+    "corpus/modules/imp-multi/calc.k",
+    "corpus/modules/imp-multi/imp.k",
+]
+tags = ["modules"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "mod-02-pub-priv"
+files = [
+    "corpus/modules/pub-priv/base.k",
+    "corpus/modules/pub-priv/mid.k",
+    "corpus/modules/pub-priv/top.k",
+]
+tags = ["modules"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "mod-03-priv-import"
+files = [
+    "corpus/modules/priv-import/secret.k",
+    "corpus/modules/priv-import/wrap.k",
+    "corpus/modules/priv-import/client.k",
+]
+tags = ["modules"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "mod-04-missing-req"
+files = [
+    "corpus/modules/missing-req/bad.k",
+]
+tags = ["modules"]
+expect = "refused:k:missing-require-file"
+
+[[case]]
+id = "mod-05-literate-multi"
+files = [
+    "corpus/modules/literate-multi/base.md",
+    "corpus/modules/literate-multi/main.k",
+]
+tags = ["modules"]
+expect = "ok:valid-def"
+
 [[property]]
 name = "arith-direct-vs-macro-equiv"
 description = "Macro desugaring produces the same final configuration as direct arithmetic"
@@ -315,11 +662,95 @@ relation = "equivalent_outputs"
 cases = ["04-int-arith", "25-equiv-arith-macro"]
 
 [[property]]
+name = "fun-vs-named-function-equiv"
+description = "Inline #fun pattern-matching lambda produces the same final configuration as an explicit named [function]"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["26-fun-and-as", "27-fun-named-equiv"]
+
+[[property]]
+name = "literate-md-vs-plain-k-equiv"
+description = "Literate Markdown K file evaluates identically to the plain K file"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["36-literate-k", "36-literate-k-plain"]
+
+[[property]]
+name = "split-vs-merged-module-equiv"
+description = "Splitting syntax and rules across two modules evaluates identically to a single merged module"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["45-prop-split-mod", "46-prop-merged-mod"]
+
+[[property]]
+name = "alpha-renaming-rule-vars-equiv"
+description = "Alpha-renaming rule variables preserves final evaluation output"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["47-prop-alpha-1", "48-prop-alpha-2"]
+
+[[property]]
+name = "explicit-vs-implicit-cell-dots-equiv"
+description = "Explicit <k> ... </k> cell framing evaluates identically to implicit cell completion"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["49-prop-explicit-dots", "50-prop-implicit-dots"]
+
+[[property]]
+name = "strict-attr-vs-manual-heat-cool-equiv"
+description = "Declarative [strict] evaluates identically to explicit heating and cooling rules"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["51-prop-strict-auto", "52-prop-manual-heat-cool"]
+
+[[property]]
+name = "userlist-vs-manual-cons-nil-equiv"
+description = "Built-in List{Int, \",\"} evaluates identically to a manual right-recursive cons/nil list"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["53-prop-userlist", "54-prop-manual-list"]
+
+[[property]]
+name = "context-hole-vs-alias-equiv"
+description = "Direct context with HOLE evaluates identically to context alias"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["08-context-hole", "09-context-alias"]
+
+[[property]]
 name = "assoc-left-vs-right-distinct"
 description = "Left and right associativity on subtraction yield distinct results (5 vs 9)"
 projection = "direct"
 relation = "distinct_outputs"
 cases = ["20-assoc-left", "21-assoc-right"]
+
+[[property]]
+name = "inverted-priorities-distinct"
+description = "Inverting multiplication vs addition precedence yields distinct results (14 vs 20)"
+projection = "direct"
+relation = "distinct_outputs"
+cases = ["55-prop-prio-mul-gt-add", "56-prop-prio-add-gt-mul"]
+
+[[property]]
+name = "public-vs-private-import-distinct"
+description = "Public vs private transitive import visibility produces distinct execution results"
+projection = "direct"
+relation = "distinct_outputs"
+cases = ["57-prop-import-public", "58-prop-import-private"]
+
+[[property]]
+name = "owise-vs-higher-prio-distinct"
+description = "Overriding an [owise] rule with a higher-priority rule produces distinct output"
+projection = "direct"
+relation = "distinct_outputs"
+cases = ["59-prop-owise-fallback", "60-prop-higher-prio-override"]
+
+[[property]]
+name = "profile-haskell-vs-concrete-distinct"
+description = "Haskell and Concrete backend profiles select distinct [symbolic]/[concrete] rules"
+projection = "direct"
+relation = "distinct_outputs"
+cases = ["03-profile-haskell", "61-prop-profile-concrete"]
 
 [[property]]
 name = "fmt-canonical-fixed-point"
@@ -342,56 +773,337 @@ projection = "direct"
 relation = "equivalent_outputs"
 cases = ["24-fmt-messy", "24-fmt-canonical"]
 
-[[obligation]]
-id = "outer-syntax-modules-and-profiles"
-category = "Outer K & Modules"
-description = "Handles sorts, subsorts, parametric MInt{8}, priorities, associativity, user lists, lexical macros, #Layout, private imports, and Concrete vs Haskell profiles"
-cases = ["01-pure-def", "02-pure-syntax-rich", "03-profile-haskell", "20-assoc-left", "21-assoc-right"]
+[[property]]
+name = "fmt-dirty-complete-fixed-point"
+description = "Canonical full-feature K file is a formatting fixed point"
+projection = "fmt"
+relation = "fixed_point"
+cases = ["62-fmt-dirty-complete-canonical"]
+
+[[property]]
+name = "fmt-dirty-complete-converges"
+description = "Dirty full-feature K file with fmt-off in steerable list formats byte-for-byte to its canonical partner"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["62-fmt-dirty-complete", "62-fmt-dirty-complete-canonical"]
+
+[[property]]
+name = "fmt-dirty-complete-preserves-semantics"
+description = "Dirty and canonical full-feature K files evaluate identically"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["62-fmt-dirty-complete", "62-fmt-dirty-complete-canonical"]
+
+[[fmt_pattern]]
+id = "fmt-pat:comment-before-module"
+grammar = "OuterK"
+description = "Own-line comment directly before `module`"
+token = { text = "module", leading = ["own_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:comment-after-endmodule"
+grammar = "OuterK"
+description = "Trailing line comment directly after `endmodule`"
+node = "OuterMod::Module"
+direct = true
+token = { text = "endmodule", trailing = ["trailing_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:trailing-comment-after-import"
+grammar = "OuterK"
+description = "Trailing line comment after an `imports` sentence"
+node = "OuterSentence::Import"
+token = { trailing = ["trailing_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:comment-before-syntax"
+grammar = "OuterK"
+description = "Own-line comment directly before a `syntax` declaration"
+token = { text = "syntax", leading = ["own_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:multiline-block-comment-before-syntax"
+grammar = "OuterK"
+description = "Multi-line block comment before a `syntax` declaration"
+token = { text = "syntax", leading = ["multi_line_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:singleline-block-comment-before-syntax"
+grammar = "OuterK"
+description = "Single-line block comment on its own line before a `syntax` declaration"
+token = { text = "syntax", leading = ["newline_block_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:inline-block-comment-in-pgm"
+grammar = "OuterK"
+description = "Inline block comment inside a `#run` program block"
+prev_token = { text = "{", trailing = ["inline_block_comment"] }
+token = { text = "a" }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-off-before-module"
+grammar = "OuterK"
+description = "`// kayo-fmt: off` directive preceding a `module`"
+token = { text = "module", leading = ["fmt_off_own_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-on-before-module"
+grammar = "OuterK"
+description = "`// kayo-fmt: on` directive preceding a `module`"
+token = { text = "module", leading = ["fmt_on_own_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-off-before-syntax"
+grammar = "OuterK"
+description = "`// kayo-fmt: off` directive preceding a `syntax` sentence"
+token = { text = "syntax", leading = ["fmt_off_own_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-on-before-syntax"
+grammar = "OuterK"
+description = "`// kayo-fmt: on` directive preceding a `syntax` sentence"
+token = { text = "syntax", leading = ["fmt_on_own_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-on-before-comment"
+grammar = "OuterK"
+description = "`// kayo-fmt: on` directive immediately before a comment"
+token = { text = "syntax", leading = ["fmt_on_before_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:fmt-off-trailing"
+grammar = "OuterK"
+description = "Trailing `// kayo-fmt: off` directive on a `syntax` sentence"
+node = "OuterSentence::Syntax"
+token = { trailing = ["fmt_off_trailing"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:blank-line-between-sentences"
+grammar = "OuterK"
+description = "Blank line preserved before a `syntax` sentence"
+token = { text = "syntax", leading = ["blank_line"] }
 
 [[obligation]]
-id = "strictness-and-evaluation-contexts"
-category = "Strictness & Contexts"
-description = "Evaluates [strict], [strict(N)], [seqstrict], context with HOLE and requires, and context alias identically in direct and via-kore"
-cases = ["04-int-arith", "05-bool-and-ite", "06-strict-positions", "07-seqstrict", "08-context-hole", "09-context-alias", "22-context-requires"]
+id = "ob-01-outer-pure-def"
+category = "01. Outer K Syntax"
+description = "Parses and validates pure module definitions with sorts, subsorts, and productions"
+cases = ["01-pure-def", "02-pure-syntax-rich"]
 
 [[obligation]]
-id = "configurations-cells-and-ellipses"
-category = "Configurations & Cells"
-description = "Completes nested cells, $PGM and $ENV configuration variables, KSeq/Map/List/Set ellipses, and local rewrites"
-cases = ["10-config-cells-env", "11-config-list-set"]
+id = "ob-02-outer-all-productions"
+category = "01. Outer K Syntax"
+description = "Exercises parametric sorts, named items, tuple items, regex terminals, attributes, priority/assoc sentences, claims, and all #run modes"
+cases = ["37-outerk-grammar-full", "38-outerk-mode-kore", "39-outerk-mode-emit", "40-outerk-mode-parse"]
 
 [[obligation]]
-id = "functions-macros-and-nondeterminism"
-category = "Functions, Macros & Branching"
-description = "Evaluates [function], [priority], [owise], requires/ensures, [simplification], [anywhere], [macro], [macro-rec], [alias], and nondeterministic branching"
-cases = ["12-fn-priority-owise", "13-simplification-anywhere", "14-macro-and-alias", "19-nondet-branch", "23-macro-rec", "25-equiv-arith-macro"]
+id = "ob-03-literate-markdown"
+category = "01. Outer K Syntax"
+description = "Extracts fenced ```k code blocks from literate Markdown files identically to plain .k"
+cases = ["36-literate-k", "36-literate-k-plain"]
 
 [[obligation]]
-id = "builtin-hooks"
-category = "Builtin Hooks"
-description = "Evaluates INT, BOOL, KEQUAL, STRING, LIST, MAP, SET, BYTES, MINT, FLOAT, and JSON hooks with exact parity"
-cases = ["04-int-arith", "05-bool-and-ite", "15-hooks-string", "16-hooks-list-map-set", "17-hooks-bytes-mint", "18-hooks-float-json"]
+id = "ob-04-module-imports-visibility"
+category = "02. Module System"
+description = "Resolves split modules, public vs private transitive imports, and module merging"
+cases = ["45-prop-split-mod", "46-prop-merged-mod", "57-prop-import-public", "58-prop-import-private"]
 
 [[obligation]]
-id = "outerk-formatter"
-category = "Formatter"
-description = "OuterK grammar formats messy K files idempotently while preserving comments and semantics"
-cases = ["24-fmt-messy", "24-fmt-canonical"]
+id = "ob-05-multifile-requires"
+category = "02. Module System"
+description = "Resolves multi-file requires chains across .k and literate .md files and refuses missing required files"
+cases = ["mod-01-imp-multi", "mod-02-pub-priv", "mod-03-priv-import", "mod-04-missing-req", "mod-05-literate-multi"]
 
 [[obligation]]
-id = "fail-closed-refusals"
-category = "Fail-Closed Refusals"
-description = "Refuses malformed definitions, cycles, conflicts, ambiguities, parse errors, sort mismatches, and multiple configurations deterministically"
+id = "ob-06-backend-profiles"
+category = "02. Module System"
+description = "Filters [concrete] and [symbolic]/[haskell] rules according to the selected backend profile"
+cases = ["03-profile-haskell", "61-prop-profile-concrete"]
+
+[[obligation]]
+id = "ob-07-assoc-left-right"
+category = "03. Disambiguation"
+description = "Enforces left and right associativity disambiguation on binary operators"
+cases = ["20-assoc-left", "21-assoc-right"]
+
+[[obligation]]
+id = "ob-08-priority-groups"
+category = "03. Disambiguation"
+description = "Enforces syntax priority groups and > precedence declarations"
+cases = ["55-prop-prio-mul-gt-add", "56-prop-prio-add-gt-mul"]
+
+[[obligation]]
+id = "ob-09-dangling-else-avoid"
+category = "03. Disambiguation"
+description = "Disambiguates dangling-else statements with [avoid], group(...), and right: juxtaposition"
+cases = ["28-bench-imp-calc"]
+
+[[obligation]]
+id = "ob-10-user-lists"
+category = "03. Disambiguation"
+description = "Parses and evaluates List{Sort, sep} user lists equivalently to manual cons/nil lists"
+cases = ["53-prop-userlist", "54-prop-manual-list"]
+
+[[obligation]]
+id = "ob-11-strict-positions"
+category = "04. Strictness & Contexts"
+description = "Generates heating/cooling rules for [strict] and [strict(N)] matching manual heating/cooling"
+cases = ["06-strict-positions", "51-prop-strict-auto", "52-prop-manual-heat-cool"]
+
+[[obligation]]
+id = "ob-12-seqstrict-order"
+category = "04. Strictness & Contexts"
+description = "Evaluates [seqstrict] arguments strictly left-to-right preserving side-effect order"
+cases = ["07-seqstrict"]
+
+[[obligation]]
+id = "ob-13-context-hole"
+category = "04. Strictness & Contexts"
+description = "Lowers explicit context rules with HOLE and side conditions (requires)"
+cases = ["08-context-hole", "22-context-requires"]
+
+[[obligation]]
+id = "ob-14-context-alias"
+category = "04. Strictness & Contexts"
+description = "Expands context alias declarations equivalently to direct contexts"
+cases = ["09-context-alias"]
+
+[[obligation]]
+id = "ob-15-config-nested-cells"
+category = "05. Configurations & Cells"
+description = "Builds nested cell configurations, $PGM/$ENV variables, and implicit/explicit ... cell completion"
+cases = ["10-config-cells-env", "49-prop-explicit-dots", "50-prop-implicit-dots"]
+
+[[obligation]]
+id = "ob-16-config-collections"
+category = "05. Configurations & Cells"
+description = "Handles List/Set/Map cell contents, stream cells, and middle-frame list ellipses"
+cases = ["11-config-list-set", "35-middle-frame-list"]
+
+[[obligation]]
+id = "ob-17-multiplicity-star-cells"
+category = "05. Configurations & Cells"
+description = "Supports multiplicity=\"*\" dynamic cell collections with type=\"Map\" in both direct and via-kore"
+cases = ["34-multi-cell-threads"]
+
+[[obligation]]
+id = "ob-18-functions-priority-owise"
+category = "06. Functions & Equations"
+description = "Evaluates [function], [priority(N)], [owise], and requires/ensures clauses with exact ordering"
+cases = ["12-fn-priority-owise", "32-bench-owise-fn", "59-prop-owise-fallback", "60-prop-higher-prio-override"]
+
+[[obligation]]
+id = "ob-19-simplification-anywhere"
+category = "06. Functions & Equations"
+description = "Applies [simplification] and [anywhere] equations inside subterms"
+cases = ["13-simplification-anywhere"]
+
+[[obligation]]
+id = "ob-20-macros-and-aliases"
+category = "06. Functions & Equations"
+description = "Expands [macro], [macro-rec], and [alias] rules prior to execution"
+cases = ["14-macro-and-alias", "23-macro-rec", "25-equiv-arith-macro"]
+
+[[obligation]]
+id = "ob-21-fun-lambdas"
+category = "06. Functions & Equations"
+description = "Evaluates multi-clause #fun(P1 => B1 | P2 => B2)(Arg) lambdas equivalently to named functions"
+cases = ["26-fun-and-as", "27-fun-named-equiv"]
+
+[[obligation]]
+id = "ob-22-as-patterns"
+category = "06. Functions & Equations"
+description = "Matches and binds #as patterns (P #as X:Sort) in both direct evaluation and KORE lowering"
+cases = ["26-fun-and-as"]
+
+[[obligation]]
+id = "ob-23-alpha-invariance"
+category = "06. Functions & Equations"
+description = "Rule evaluation is invariant under alpha-renaming of rule variables"
+cases = ["47-prop-alpha-1", "48-prop-alpha-2"]
+
+[[obligation]]
+id = "ob-24-nondeterministic-branching"
+category = "07. Rewriting Semantics"
+description = "Explores all nondeterministic rewrite branches and collects canonical sorted final states"
+cases = ["19-nondet-branch"]
+
+[[obligation]]
+id = "ob-25-hooks-int-bool-ite"
+category = "08. Builtin Hooks"
+description = "Evaluates INT, BOOL, and KEQUAL (#if #then #else #fi) hooks identically in direct and via-kore"
+cases = ["04-int-arith", "05-bool-and-ite"]
+
+[[obligation]]
+id = "ob-26-hooks-string"
+category = "08. Builtin Hooks"
+description = "Evaluates STRING concatenation, length, substring, control escapes, and Int2String hooks"
+cases = ["15-hooks-string", "67-ctrl-string-hooks"]
+
+[[obligation]]
+id = "ob-27-hooks-collections"
+category = "08. Builtin Hooks"
+description = "Evaluates LIST, MAP, and SET hooks including bracket lookup/update, Map:remove, and polymorphic size"
+cases = ["16-hooks-list-map-set", "29-bench-map-build", "65-map-remove-synonym"]
+
+[[obligation]]
+id = "ob-28-hooks-bytes-mint"
+category = "08. Builtin Hooks"
+description = "Evaluates BYTES and parametric MINT{W} hooks with exact bitwidth semantics"
+cases = ["17-hooks-bytes-mint"]
+
+[[obligation]]
+id = "ob-29-hooks-float-json"
+category = "08. Builtin Hooks"
+description = "Evaluates IEEE-754 FLOAT and JSON hooks identically across backends"
+cases = ["18-hooks-float-json"]
+
+[[obligation]]
+id = "ob-30-benchmarks-k-ref"
+category = "09. Benchmark Parity"
+description = "Matches all 6 kayo-benchmarks/kernels/k-ref benchmarks (imp/calc/expr, map-build, shared-branch, fn, owise-functions, append)"
+cases = [
+    "28-bench-imp-calc",
+    "29-bench-map-build",
+    "30-bench-shared-branch",
+    "31-bench-fn-symbol",
+    "32-bench-owise-fn",
+    "33-bench-append-empty",
+]
+
+[[obligation]]
+id = "ob-31-outerk-formatter-and-trivia"
+category = "10. Formatter"
+description = "Formats OuterK idempotently across messy layouts, comments, block comments, fmt-off/on directives, hazards, and empty inputs"
+cases = ["24-fmt-messy", "24-fmt-canonical", "41-fmt-trivia-full", "42-fmt-eof-comment", "43-fmt-on-eof", "44-fmt-empty", "62-fmt-dirty-complete", "62-fmt-dirty-complete-canonical"]
+
+[[obligation]]
+id = "ob-34-escapes-backticks-and-default-config"
+category = "12. Escapes, Backticks & Default Config"
+description = "Evaluates hex/unicode string escapes, backtick label calls, #token literals, fallback builtin tokens, self-closing cells, custom #Layout, default configuration, and production merging"
+cases = ["63-escapes-backtick-tokens", "64-default-config-overload", "66-fallback-int-token"]
+
+[[obligation]]
+id = "ob-32-refusals-modules-and-sorts"
+category = "11. Fail-Closed Refusals"
+description = "Refuses duplicate modules, missing modules, late imports, subsort cycles, sort synonym cycles, and lexical cycles"
 cases = [
     "refuse-01-duplicate-module",
     "refuse-02-missing-module",
     "refuse-03-import-after-sentence",
     "refuse-04-subsort-cycle",
     "refuse-05-sort-synonym-cycle",
+    "refuse-11-lexical-cycle",
+]
+
+[[obligation]]
+id = "ob-33-refusals-syntax-and-rules"
+category = "11. Fail-Closed Refusals"
+description = "Refuses conflicting symbol/klabel, ambiguous parses, parse errors, variable sort mismatches, multiple configurations, and empty definitions"
+cases = [
     "refuse-06-conflicting-symbol-klabel",
     "refuse-07-ambiguous-parse",
     "refuse-08-parse-error",
     "refuse-09-var-sort-mismatch",
     "refuse-10-multiple-configurations",
-    "refuse-11-lexical-cycle",
+    "44-fmt-empty",
 ]

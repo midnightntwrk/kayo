@@ -244,10 +244,6 @@ pub fn encode_attr_key(s: Str) -> Str {
     }
 }
 
-pub partial fn kore_sort_from_ref(r: KSortRef) -> KoreSort {
-    KoreSort::App(encode_sort_name(r.name), List::map(r.params, |p| kore_sort_from_ref(p)))
-}
-
 #[decreases(stop - i)]
 fn encode_str_lit_body(s: Str, i: U64, stop: U64, acc: Str) -> Str {
     if i >= stop {

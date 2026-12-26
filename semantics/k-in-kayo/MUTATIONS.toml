@@ -7,6 +7,46 @@ misunderstanding = "an `imports` sentence may appear after a non-import sentence
   replace = "            OuterSentence::Import(vis, mod_name) => if false {\n                Result::Err(\"k:import-after-sentence\")"
 
 [[mutation]]
+id = "k-outer-literate-md-ignored"
+misunderstanding = "literate Markdown ```k code blocks are not extracted before outer parsing"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "pub fn maybe_extract_literate_k(src: Str) -> Str {\n    let n = Str::len(src);\n    let ranges = collect_k_ranges(src, 0, n, Option::None, []);"
+  replace = "pub fn maybe_extract_literate_k(src: Str) -> Str {\n    let n = Str::len(src);\n    let ranges: List<(U64, U64)> = [];"
+
+[[mutation]]
+id = "k-outer-private-import-treated-public"
+misunderstanding = "`imports private M` is lowered as a public import"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "                    OuterImportVis::Private => false,"
+  replace = "                    OuterImportVis::Private => true,"
+
+[[mutation]]
+id = "k-outer-haskell-profile-ignored"
+misunderstanding = "`#haskell` profile directive on `#run` falls back to Concrete"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "                OuterProfileOpt::Haskell => KBackendProfile::Haskell,"
+  replace = "                OuterProfileOpt::Haskell => KBackendProfile::Concrete,"
+
+[[mutation]]
+id = "k-outer-requires-dropped"
+misunderstanding = "`requires` directives at top level are silently dropped"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "            Result::Ok(p) => lower_top_items(rest, List::push(reqs, p), mods),"
+  replace = "            Result::Ok(_) => lower_top_items(rest, reqs, mods),"
+
+[[mutation]]
+id = "k-outer-claim-treated-as-rule"
+misunderstanding = "`claim` sentences are lowered as executable `rule` bubbles"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "                List::push(acc, lower_bubble(KBubbleKind::Claim, toks)),"
+  replace = "                List::push(acc, lower_bubble(KBubbleKind::Rule, toks)),"
+
+[[mutation]]
 id = "k-duplicate-module-accepted"
 misunderstanding = "two modules with the same name silently overwrite rather than refusing with `k:duplicate-module`"
   [[mutation.edit]]
@@ -37,6 +77,22 @@ misunderstanding = "cyclic sort synonyms return the current sort instead of refu
   file = "sort_dag.kayo"
   find = "    if Set::contains(seen, cur) {\n        Result::Err(\"k:sort-synonym-cycle: \" ++ cur)"
   replace = "    if Set::contains(seen, cur) {\n        Result::Ok(cur)"
+
+[[mutation]]
+id = "k-sort-subsort-reflexive-false"
+misunderstanding = "a sort is not considered a subsort of itself in `is_subsort`"
+  [[mutation.edit]]
+  file = "sort_dag.kayo"
+  find = "pub fn is_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {\n    let csub = canonical_lookup(dag, sub);\n    let csup = canonical_lookup(dag, sup);\n    if csub == csup {\n        true"
+  replace = "pub fn is_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {\n    let csub = canonical_lookup(dag, sub);\n    let csup = canonical_lookup(dag, sup);\n    if csub == csup {\n        false"
+
+[[mutation]]
+id = "k-sort-synonym-not-followed"
+misunderstanding = "sort synonym declarations are not recorded in the sort DAG"
+  [[mutation.edit]]
+  file = "sort_dag.kayo"
+  find = "        synonyms: Map::insert(d1.synonyms, alias, target),"
+  replace = "        synonyms: d1.synonyms,"
 
 [[mutation]]
 id = "k-conflicting-symbol-klabel-accepted"
@@ -79,6 +135,70 @@ misunderstanding = "`right` associativity does not forbid right-associative left
   replace = "pub fn assoc_forbids_right(assoc: KAssoc) -> Bool {\n    match assoc {\n        KAssoc::Right => false,"
 
 [[mutation]]
+id = "k-private-import-leaked-transitively"
+misunderstanding = "private imports are re-exported transitively across intermediate modules"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "                        Result::Ok((q, vis)) => if !should_export_import(is_root, imp.is_public, cur_priv) {"
+  replace = "                        Result::Ok((q, vis)) => if false {"
+
+[[mutation]]
+id = "k-avoid-attr-dropped"
+misunderstanding = "the `[avoid]` disambiguation attribute on productions is ignored"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "            let is_avoid = has_kattr(prod.attrs, \"avoid\");"
+  replace = "            let is_avoid = false;"
+
+[[mutation]]
+id = "k-bracket-attr-dropped"
+misunderstanding = "the `[bracket]` attribute on grouping productions is ignored"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "            let is_bracket = has_kattr(prod.attrs, \"bracket\");"
+  replace = "            let is_bracket = false;"
+
+[[mutation]]
+id = "k-function-attr-dropped"
+misunderstanding = "the `[function]` attribute on productions is ignored"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "            let is_function = has_kattr(prod.attrs, \"function\") || is_some_str(hook);"
+  replace = "            let is_function = is_some_str(hook);"
+
+[[mutation]]
+id = "k-lex-as-token-missing"
+misunderstanding = "`#as` is not tokenized as a rule keyword by the inner lexer"
+  [[mutation.edit]]
+  file = "inner_lex.kayo"
+  find = "        \"#as\",\n        \"#fun\","
+  replace = "        \"#fun\","
+
+[[mutation]]
+id = "k-lex-fun-token-missing"
+misunderstanding = "`#fun` is not tokenized as a rule keyword by the inner lexer"
+  [[mutation.edit]]
+  file = "inner_lex.kayo"
+  find = "        \"#as\",\n        \"#fun\",\n        \"|\","
+  replace = "        \"#as\",\n        \"|\","
+
+[[mutation]]
+id = "k-lex-longest-match-broken"
+misunderstanding = "inner literal lexing prefers shorter matches instead of longest match"
+  [[mutation.edit]]
+  file = "inner_lex.kayo"
+  find = "            if rlen > acc.best_len {\n                new LitMatchAcc { best_len: rlen, best_prec: r.prec, kinds: [r.kind] }"
+  replace = "            if acc.best_len == 0 {\n                new LitMatchAcc { best_len: rlen, best_prec: r.prec, kinds: [r.kind] }"
+
+[[mutation]]
+id = "k-lex-custom-layout-ignored"
+misunderstanding = "custom `syntax #Layout` regexes are ignored during inner lexing"
+  [[mutation.edit]]
+  file = "inner_lex.kayo"
+  find = "        custom_layout: custom_layout,\n        use_default_layout: use_default,"
+  replace = "        custom_layout: [],\n        use_default_layout: true,"
+
+[[mutation]]
 id = "k-ambiguous-parse-reported-as-parse-error"
 misunderstanding = "ambiguous inner parses report `k:parse-error` instead of `k:ambiguous-parse`"
   [[mutation.edit]]
@@ -95,20 +215,92 @@ misunderstanding = "conflicting explicit sort annotations on the same variable i
   replace = "                        Result::Ok(m)"
 
 [[mutation]]
-id = "k-multiple-configurations-allowed"
-misunderstanding = "a second `configuration` declaration silently replaces the first instead of refusing `k:multiple-configurations`"
-  [[mutation.edit]]
-  file = "main.kayo"
-  find = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Err(\"k:multiple-configurations\"),"
-  replace = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Ok((Option::Some(body), rbubbles)),"
-
-[[mutation]]
 id = "k-owise-attr-ignored"
 misunderstanding = "the `[owise]` attribute on rules is ignored (treated as default priority 50)"
   [[mutation.edit]]
   file = "inner_parse.kayo"
   find = "    let owise = has_attr(attrs, \"owise\");"
   replace = "    let owise = false;"
+
+[[mutation]]
+id = "k-poly-size-always-list"
+misunderstanding = "polymorphic `size(C)` always lowers to `sizeList` even on a `Map`"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "                        if s == \"Map\" {\n                            KTerm::App(\"sizeMap\", [], [core])"
+  replace = "                        if s == \"Map\" {\n                            KTerm::App(\"sizeList\", [], [core])"
+
+[[mutation]]
+id = "k-poly-lookup-always-map"
+misunderstanding = "polymorphic bracket indexing `C[I]` always lowers to `Map:lookup` even on a `List`"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "                        if s == \"List\" {\n                            KTerm::App(\"List:get\", [], [c0, c1])"
+  replace = "                        if false {\n                            KTerm::App(\"List:get\", [], [c0, c1])"
+
+[[mutation]]
+id = "k-context-alias-role-dropped"
+misunderstanding = "`context alias` declarations are misclassified as regular rewrite rules"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "        KBubbleKind::ContextAlias => KRuleRole::ContextAlias,"
+  replace = "        KBubbleKind::ContextAlias => KRuleRole::Rewrite,"
+
+[[mutation]]
+id = "k-backtick-arg-k-inj-kept"
+misunderstanding = "backtick function calls retain outer `K` injections on their arguments"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "                    let args1 = List::map(args, |a| match a {\n                        KTerm::Inj(_, \"K\", inner) => inner,\n                        _ => a,\n                    });"
+  replace = "                    let args1 = args;"
+
+[[mutation]]
+id = "k-hook-int-family-disabled"
+misunderstanding = "`INT` and `BOOL` scalar hooks are left unevaluated in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "            Option::Some(hvals) => match int_family(hook, hvals) {\n                Option::Some(ans) => settle_answer(ret_sort, ans),"
+  replace = "            Option::Some(hvals) => match int_family(hook, hvals) {\n                Option::Some(_) => HookEval::Stuck,"
+
+[[mutation]]
+id = "k-hook-text-family-disabled"
+misunderstanding = "`STRING` scalar hooks are left unevaluated in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "                Option::None => match text_family(hook, hvals) {\n                    Option::Some(ans) => settle_answer(ret_sort, ans),"
+  replace = "                Option::None => match text_family(hook, hvals) {\n                    Option::Some(_) => HookEval::Stuck,"
+
+[[mutation]]
+id = "k-hook-bytes-family-disabled"
+misunderstanding = "`BYTES` scalar hooks are left unevaluated in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "                    Option::None => match bytes_family(hook, hvals) {\n                        Option::Some(ans) => settle_answer(ret_sort, ans),"
+  replace = "                    Option::None => match bytes_family(hook, hvals) {\n                        Option::Some(_) => HookEval::Stuck,"
+
+[[mutation]]
+id = "k-hook-list-negative-index-disabled"
+misunderstanding = "negative indices in `List:get` do not index from the end of the list"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "fn resolve_list_index(len: Int, idx: Int) -> Option<U64> {\n    let actual = if idx < 0 {\n        len + idx"
+  replace = "fn resolve_list_index(len: Int, idx: Int) -> Option<U64> {\n    let actual = if false {\n        len + idx"
+
+[[mutation]]
+id = "k-hook-map-remove-keeps-key"
+misunderstanding = "`Map:remove` leaves the target key in the map instead of deleting it"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "    } else if hook == \"MAP.remove\" {\n        match args {\n            [m, k] => match map_entries_ground(m) {\n                Option::Some(es) => HookEval::Value(build_map(env, map_remove_key(env, es, k))),"
+  replace = "    } else if hook == \"MAP.remove\" {\n        match args {\n            [m, _] => match map_entries_ground(m) {\n                Option::Some(es) => HookEval::Value(build_map(env, es)),"
+
+[[mutation]]
+id = "k-hook-userlist-nil-sort-missing"
+misunderstanding = "synthesized `.List{\"sep\"}` nil terms infer sort `KItem` instead of their declared user list sort"
+  [[mutation.edit]]
+  file = "direct_hooks.kayo"
+  find = "fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {\n    if !Str::starts_with(lbl, \".List{\\\"\") {"
+  replace = "fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {\n    if true {"
 
 [[mutation]]
 id = "k-direct-requires-cond-ignored"
@@ -159,12 +351,68 @@ misunderstanding = "`#if #then #else #fi` returns the `else` branch when the con
   replace = "                    KTerm::Dv(\"Bool\", \"true\") => eval_k_functions_fuel(env, func_rules, el, fuel - 1),\n                    KTerm::Dv(\"Bool\", \"false\") => eval_k_functions_fuel(env, func_rules, th, fuel - 1),"
 
 [[mutation]]
+id = "k-direct-fun-skips-clauses"
+misunderstanding = "`#fun` clauses are never tried in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "        [(pat, body), rest @ ..] => match match_kterm_all(env, pat, arg_val) {\n            [csub, ..] => Option::Some(eval_k_functions_fuel(env, func_rules, subst_kterm(env, csub, body), fuel)),"
+  replace = "        [(pat, body), rest @ ..] => match match_kterm_all(env, pat, arg_val) {\n            [_, ..] => Option::None,"
+
+[[mutation]]
+id = "k-direct-as-does-not-bind"
+misunderstanding = "`#as` patterns match the inner pattern without binding the alias variable in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "        KTerm::As(inner_p, vname, vsort) => {\n            let ms = match_kterm_all_in(env, inner_p, subj, sub);\n            List::fold(ms, [], |acc, s1| take_capped(List::concat(acc, bind_var(env, s1, vname, vsort, subj)), MATCH_CAP))\n        },"
+  replace = "        KTerm::As(inner_p, _, _) => match_kterm_all_in(env, inner_p, subj, sub),"
+
+[[mutation]]
+id = "k-direct-multi-cell-bag-not-wrapped"
+misunderstanding = "multiplicity `*` cell bags are not wrapped in their bag item constructor when rendering direct results"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "            let pats = List::map(ts, |t| kterm_to_kore(env, wrap_top_multi_cells(env, config, t)));"
+  replace = "            let pats = List::map(ts, |t| kterm_to_kore(env, t));"
+
+[[mutation]]
+id = "k-kore-generated-counter-omitted"
+misunderstanding = "`generatedCounter` cell is omitted from `generatedTop` in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "    let has_int = Set::contains(env.sort_dag.sort_set, \"Int\");"
+  replace = "    let has_int = false;"
+
+[[mutation]]
 id = "k-kore-k-cell-sort-not-k"
 misunderstanding = "the `<k>` leaf cell infers its `$PGM` sort instead of `K` during KORE lowering"
   [[mutation.edit]]
   file = "kore_lower_config.kayo"
   find = "partial fn infer_leaf_content_sort(dag: SortDag, cell: KConfigCell) -> Str {\n    if cell.name == \"k\" {\n        \"K\""
   replace = "partial fn infer_leaf_content_sort(dag: SortDag, cell: KConfigCell) -> Str {\n    if false {\n        \"K\""
+
+[[mutation]]
+id = "k-kore-config-cell-type-map-ignored"
+misunderstanding = "`type=\"Map\"` attribute on multiplicity `*` cells is ignored (treated as Bag)"
+  [[mutation.edit]]
+  file = "kore_lower_config.kayo"
+  find = "            Option::Some(\"Map\") => Option::Some(base ++ \"Map\"),"
+  replace = "            Option::Some(\"Map\") => Option::Some(base ++ \"Bag\"),"
+
+[[mutation]]
+id = "k-kore-config-leaf-ctor-sort-ignored"
+misunderstanding = "leaf cells initialized with a user constructor default to `K` instead of the constructor sort"
+  [[mutation.edit]]
+  file = "kore_lower_config.kayo"
+  find = "partial fn infer_leaf_content_sort_env(env: ResolvedEnv, cell: KConfigCell) -> Str {\n    let base = infer_leaf_content_sort(env.sort_dag, cell);\n    if cell.name == \"k\" || base != \"K\" {"
+  replace = "partial fn infer_leaf_content_sort_env(env: ResolvedEnv, cell: KConfigCell) -> Str {\n    let base = infer_leaf_content_sort(env.sort_dag, cell);\n    if true {"
+
+[[mutation]]
+id = "k-kore-config-pgm-var-dropped"
+misunderstanding = "`$PGM` configuration variable binding is dropped from the start configuration map"
+  [[mutation.edit]]
+  file = "kore_lower_config.kayo"
+  find = "    let m0 = Map::insert(Map::insert(Map::empty(), \"$PGM\", pgm), \"PGM\", pgm);"
+  replace = "    let m0 = Map::empty();"
 
 [[mutation]]
 id = "k-kore-anywhere-head-kept-constructor"
@@ -183,9 +431,85 @@ misunderstanding = "`[macro-rec]` rules are excluded from macro expansion in KOR
   replace = "fn is_macro_role(role: KRuleRole) -> Bool {\n    match role {\n        KRuleRole::Macro => true,\n        KRuleRole::MacroRec => false,"
 
 [[mutation]]
-id = "k-kore-generated-counter-omitted"
-misunderstanding = "`generatedCounter` cell is omitted from `generatedTop` in direct evaluation"
+id = "k-kore-seqstrict-earlier-conds-omitted"
+misunderstanding = "`[seqstrict]` heating axioms omit `isKResult` guards on earlier arguments in KORE lowering"
   [[mutation.edit]]
-  file = "direct_eval.kayo"
-  find = "    let has_int = Set::contains(env.sort_dag.sort_set, \"Int\");"
-  replace = "    let has_int = false;"
+  file = "kore_lower.kayo"
+  find = "                        let earlier_conds = if p.is_seqstrict {"
+  replace = "                        let earlier_conds = if false {"
+
+[[mutation]]
+id = "k-kore-owise-ignored"
+misunderstanding = "`[owise]` rules are lowered identically to default-priority rules in KORE (no `owise` attribute and no competing-equation negation)"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "    let a1 = if is_owise {\n        List::push(a0, kore_attr0(\"owise\"))"
+  replace = "    let a1 = if is_owise {\n        a0"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "        let antecedent = if eq.is_owise {\n            let comps = Map::get_or(comps_by_head, eq.head_sym, []);"
+  replace = "        let antecedent = if false {\n            let comps = Map::get_or(comps_by_head, eq.head_sym, []);"
+
+[[mutation]]
+id = "k-kore-as-drops-var-conjunct"
+misunderstanding = "`#as` patterns lower only the inner pattern without conjoining the alias variable in KORE"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "                    let var_pat = kore_var(encode_variable_name(name), encode_k_sort(target_sort));\n                    Result::Ok((KorePattern::And(encode_k_sort(target_sort), [p_aligned, var_pat]), target_sort, wc1))"
+  replace = "                    let _ = encode_variable_name(name);\n                    Result::Ok((p_aligned, target_sort, wc1))"
+
+[[mutation]]
+id = "k-kore-context-role-ignored"
+misunderstanding = "`context` and `context alias` rules are dropped during KORE lowering"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "    let ctx_rules = List::filter(rules, |r| match r.role {\n        KRuleRole::Context => true,\n        KRuleRole::ContextAlias => true,"
+  replace = "    let ctx_rules = List::filter(rules, |r| match r.role {\n        KRuleRole::Context => false,\n        KRuleRole::ContextAlias => false,"
+
+[[mutation]]
+id = "k-emit-sort-prefix-dropped"
+misunderstanding = "KORE sort names omit the mandatory `Sort` prefix"
+  [[mutation.edit]]
+  file = "kore_emit.kayo"
+  find = "pub fn encode_sort_name(s: Str) -> Str {\n    \"Sort\" ++ encode_kore_ident(s)\n}"
+  replace = "pub fn encode_sort_name(s: Str) -> Str {\n    encode_kore_ident(s)\n}"
+
+[[mutation]]
+id = "k-emit-symbol-prefix-dropped"
+misunderstanding = "KORE symbol names omit the mandatory `Lbl` prefix"
+  [[mutation.edit]]
+  file = "kore_emit.kayo"
+  find = "pub fn encode_symbol_name(s: Str) -> Str {\n    \"Lbl\" ++ encode_kore_ident(s)\n}"
+  replace = "pub fn encode_symbol_name(s: Str) -> Str {\n    encode_kore_ident(s)\n}"
+
+[[mutation]]
+id = "k-emit-mnemonic-lt-broken"
+misunderstanding = "`<` in KORE identifiers is not escaped to `-LT-`"
+  [[mutation.edit]]
+  file = "kore_emit.kayo"
+  find = "        60 => Option::Some(\"-LT-\"),"
+  replace = "        60 => Option::Some(\"-GT-\"),"
+
+[[mutation]]
+id = "k-multiple-configurations-allowed"
+misunderstanding = "a second `configuration` declaration silently replaces the first instead of refusing `k:multiple-configurations`"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Err(\"k:multiple-configurations\"),"
+  replace = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Ok((Option::Some(body), rbubbles)),"
+
+[[mutation]]
+id = "k-main-missing-require-accepted"
+misunderstanding = "missing multi-file `requires` targets are silently accepted instead of refusing `k:missing-require-file`"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "                if found {\n                    Result::Ok(true)\n                } else {\n                    Result::Err(\"k:missing-require-file\")\n                }"
+  replace = "                if true {\n                    Result::Ok(true)\n                } else {\n                    Result::Err(\"k:missing-require-file\")\n                }"
+
+[[mutation]]
+id = "k-main-builtin-domains-require-rejected"
+misunderstanding = "builtin `requires \"domains.k\"` is not recognized as a builtin require path"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "        || path == \"domains.k\""
+  replace = "        || path == \"domains-disabled.k\""

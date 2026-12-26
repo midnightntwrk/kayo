@@ -1169,24 +1169,6 @@ pub fn prod_prec(p: KResolvedProd) -> Int {
     }
 }
 
-pub fn prod_priority_attr(p: KResolvedProd) -> Option<Int> {
-    match kattr_value(p.attrs, "priority") {
-        Option::Some(v) => parse_int_str(v),
-        Option::None => Option::None,
-    }
-}
-
-pub fn prod_groups(p: KResolvedProd) -> List<Str> {
-    List::fold(p.attrs, [], |acc, a| if a.key == "group" {
-        match a.value {
-            Option::Some(v) => List::concat(acc, split_csv(v)),
-            Option::None => acc,
-        }
-    } else {
-        acc
-    })
-}
-
 fn resolve_assoc(attrs: List<KAttr>, block_assoc: KAssoc) -> KAssoc {
     List::fold(attrs, block_assoc, |acc, a| if a.key == "non-assoc" {
         KAssoc::NonAssoc
@@ -1736,22 +1718,6 @@ fn compute_assoc_pairs(prods: List<KResolvedProd>, groups: List<AssocGroup>) -> 
         };
         (l3, r3)
     })))
-}
-
-pub fn is_priority_forbidden(env: ResolvedEnv, parent_id: Int, child_id: Int) -> Bool {
-    list_has_pair(env.priority_pairs, parent_id, child_id)
-}
-
-pub fn is_left_assoc_forbidden(env: ResolvedEnv, parent_id: Int, child_id: Int) -> Bool {
-    list_has_pair(env.left_assoc_pairs, parent_id, child_id)
-}
-
-pub fn is_right_assoc_forbidden(env: ResolvedEnv, parent_id: Int, child_id: Int) -> Bool {
-    list_has_pair(env.right_assoc_pairs, parent_id, child_id)
-}
-
-pub fn productions_for_label(env: ResolvedEnv, label: Str) -> List<Int> {
-    Map::get_or(env.productions_by_label, label, [])
 }
 
 pub fn resolve_modules(files: List<KFile>, main_module: Str, syntax_module: Option<Str>, profile: KBackendProfile) -> Result<ResolvedEnv, Str> {

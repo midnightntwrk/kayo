@@ -56,6 +56,11 @@ pub enum ProdOrigin {
     BacktickArgsCons,
     HashToken(Str),
     Ite(Str),
+    AsPat(Str, Bool),
+    FunExpr(Str),
+    FunClause,
+    FunClausesSingle,
+    FunClausesCons,
     Rewrite(Str),
     KSeq,
     DotK,
@@ -63,6 +68,7 @@ pub enum ProdOrigin {
     CellSelfClose,
     CellEmpty(Bool, Bool),
     CellWrap(Bool, Bool, Int),
+    CellWrapDirect(Bool, Bool, Int),
     CellSeqSingle,
     CellSeqCons,
     CellInnerTerm,
@@ -83,6 +89,7 @@ pub struct InnerGrammar {
     hash_token_kind_by_sort: Map<Str, Int>,
     backtick_kind_by_sort: Map<Str, Int>,
     backtick_generic_kind: Int,
+    cell_open_kind_by_cell: Map<Str, Int>,
     next_nt: Int,
     next_prod_id: Int,
     next_tok_kind: Int,
@@ -100,6 +107,7 @@ struct BuildAcc {
     hash_token_kind_by_sort: Map<Str, Int>,
     backtick_kind_by_sort: Map<Str, Int>,
     backtick_generic_kind: Int,
+    cell_open_kind_by_cell: Map<Str, Int>,
     hook_tier_prods: Map<Int, List<Int>>,
     tight_prods: List<(Int, Int, Int)>,
     rw_prod_by_nt: Map<Int, Int>,
@@ -356,6 +364,7 @@ fn empty_build_acc(next_tok_kind: Int) -> BuildAcc {
         hash_token_kind_by_sort: Map::empty(),
         backtick_kind_by_sort: Map::empty(),
         backtick_generic_kind: -1,
+        cell_open_kind_by_cell: Map::empty(),
         hook_tier_prods: Map::empty(),
         tight_prods: [],
         rw_prod_by_nt: Map::empty(),
@@ -543,9 +552,9 @@ fn compile_user_list_into(
                 rc_rhs,
                 0,
                 false,
-                true,
                 false,
-                5000,
+                false,
+                20,
                 ProdOrigin::UserListCons(list_sort, elem_sort, cons_label, 0, rc_tail),
                 true,
             );
@@ -797,6 +806,299 @@ fn add_subsort_prods(acc: BuildAcc, dag: SortDag) -> BuildAcc {
     })
 }
 
+fn add_hook_tier_prod(acc: BuildAcc, tier: Int, pid: Int) -> BuildAcc {
+    let cur = Map::get_or(acc.hook_tier_prods, tier, []);
+    new BuildAcc { ..acc, hook_tier_prods: Map::insert(acc.hook_tier_prods, tier, List::push(cur, pid)) }
+}
+
+fn has_hook_in_env(env: ResolvedEnv, hk: Str) -> Bool {
+    List::fold(env.productions, false, |acc, p| acc || p.hook == Option::Some(hk))
+}
+
+fn add_hook_alt_prods(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, is_rule: Bool) -> BuildAcc {
+    let has_map_upd = has_hook_in_env(env, "MAP.update");
+    let has_map_rem = has_hook_in_env(env, "MAP.remove");
+    let has_map_lkp = has_hook_in_env(env, "MAP.lookup");
+    let has_map_sz = has_hook_in_env(env, "MAP.size");
+    let has_list_upd = has_hook_in_env(env, "LIST.update");
+    let has_list_get = has_hook_in_env(env, "LIST.get");
+    let has_list_sz = has_hook_in_env(env, "LIST.size");
+    let has_list_in = has_hook_in_env(env, "LIST.in");
+    let has_set_sz = has_hook_in_env(env, "SET.size");
+    let has_set_in = has_hook_in_env(env, "SET.in");
+    let a1 = match (lexer_literal_kind(lex, "["), lexer_literal_kind(lex, "<-"), lexer_literal_kind(lex, "]")) {
+        (Option::Some(lb), Option::Some(lar), Option::Some(rb)) => {
+            let b0 = if has_map_upd {
+                let (c1, map_nt) = ensure_nt(acc, "Map");
+                let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                let (c3, pid) = add_prod(
+                    c2,
+                    map_nt,
+                    [SymKind::NonTerm(map_nt), SymKind::Term(lb), SymKind::NonTerm(ki_nt), SymKind::Term(lar), SymKind::NonTerm(ki_nt), SymKind::Term(rb)],
+                    1,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("Map", "Map:update", [], [0, 2, 4]),
+                    true,
+                );
+                add_hook_tier_prod(c3, 19, pid)
+            } else {
+                acc
+            };
+            let b1 = if has_map_rem {
+                match lexer_literal_kind(lex, "undef") {
+                    Option::Some(uk) => {
+                        let (c1, map_nt) = ensure_nt(b0, "Map");
+                        let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                        let (c3, pid) = add_prod(
+                            c2,
+                            map_nt,
+                            [SymKind::NonTerm(map_nt), SymKind::Term(lb), SymKind::NonTerm(ki_nt), SymKind::Term(lar), SymKind::Term(uk), SymKind::Term(rb)],
+                            1,
+                            false,
+                            false,
+                            false,
+                            0,
+                            ProdOrigin::UserProd("Map", "Map:remove", [], [0, 2]),
+                            true,
+                        );
+                        add_hook_tier_prod(c3, 19, pid)
+                    },
+                    Option::None => b0,
+                }
+            } else {
+                b0
+            };
+            if has_list_upd {
+                let (c1, list_nt) = ensure_nt(b1, "List");
+                let (c2, int_nt) = ensure_nt(c1, "Int");
+                let (c3, ki_nt) = ensure_nt(c2, "KItem");
+                let (c4, pid) = add_prod(
+                    c3,
+                    list_nt,
+                    [SymKind::NonTerm(list_nt), SymKind::Term(lb), SymKind::NonTerm(int_nt), SymKind::Term(lar), SymKind::NonTerm(ki_nt), SymKind::Term(rb)],
+                    1,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("List", "List:set", [], [0, 2, 4]),
+                    true,
+                );
+                add_hook_tier_prod(c4, 19, pid)
+            } else {
+                b1
+            }
+        },
+        _ => acc,
+    };
+    let a2 = match (lexer_literal_kind(lex, "["), lexer_literal_kind(lex, "]")) {
+        (Option::Some(lb), Option::Some(rb)) => if is_rule && has_map_lkp && has_list_get {
+            let (c1, k_nt) = ensure_nt(a1, "K");
+            let (c2, ki_nt) = ensure_nt(c1, "KItem");
+            let (c3, pid) = add_prod(
+                c2,
+                ki_nt,
+                [SymKind::NonTerm(k_nt), SymKind::Term(lb), SymKind::NonTerm(k_nt), SymKind::Term(rb)],
+                1,
+                false,
+                false,
+                false,
+                5000,
+                ProdOrigin::UserProd("KItem", "$poly_lookup", [], [0, 2]),
+                true,
+            );
+            add_hook_tier_prod(c3, 19, pid)
+        } else {
+            let b0 = if has_map_lkp {
+                let (c1, map_nt) = ensure_nt(a1, "Map");
+                let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                let (c3, pid) = add_prod(
+                    c2,
+                    ki_nt,
+                    [SymKind::NonTerm(map_nt), SymKind::Term(lb), SymKind::NonTerm(ki_nt), SymKind::Term(rb)],
+                    1,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("KItem", "Map:lookup", [], [0, 2]),
+                    true,
+                );
+                add_hook_tier_prod(c3, 19, pid)
+            } else {
+                a1
+            };
+            if has_list_get {
+                let (c1, list_nt) = ensure_nt(b0, "List");
+                let (c2, int_nt) = ensure_nt(c1, "Int");
+                let (c3, ki_nt) = ensure_nt(c2, "KItem");
+                let (c4, pid) = add_prod(
+                    c3,
+                    ki_nt,
+                    [SymKind::NonTerm(list_nt), SymKind::Term(lb), SymKind::NonTerm(int_nt), SymKind::Term(rb)],
+                    1,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("KItem", "List:get", [], [0, 2]),
+                    true,
+                );
+                add_hook_tier_prod(c4, 19, pid)
+            } else {
+                b0
+            }
+        },
+        _ => a1,
+    };
+    let a3 = match (lexer_literal_kind(lex, "size"), lexer_literal_kind(lex, "("), lexer_literal_kind(lex, ")")) {
+        (Option::Some(sz), Option::Some(lp), Option::Some(rp)) => if has_map_sz || has_list_sz || has_set_sz {
+            if is_rule {
+                let (c1, int_nt) = ensure_nt(a2, "Int");
+                let (c2, k_nt) = ensure_nt(c1, "K");
+                let (c3, _) = add_prod(
+                    c2,
+                    int_nt,
+                    [SymKind::Term(sz), SymKind::Term(lp), SymKind::NonTerm(k_nt), SymKind::Term(rp)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    5000,
+                    ProdOrigin::UserProd("Int", "$poly_size", [], [2]),
+                    false,
+                );
+                c3
+            } else {
+                let b0 = if has_map_sz {
+                    let (c1, int_nt) = ensure_nt(a2, "Int");
+                    let (c2, map_nt) = ensure_nt(c1, "Map");
+                    let (c3, _) = add_prod(
+                        c2,
+                        int_nt,
+                        [SymKind::Term(sz), SymKind::Term(lp), SymKind::NonTerm(map_nt), SymKind::Term(rp)],
+                        0,
+                        false,
+                        false,
+                        false,
+                        0,
+                        ProdOrigin::UserProd("Int", "sizeMap", [], [2]),
+                        false,
+                    );
+                    c3
+                } else {
+                    a2
+                };
+                let b1 = if has_list_sz {
+                    let (c1, int_nt) = ensure_nt(b0, "Int");
+                    let (c2, list_nt) = ensure_nt(c1, "List");
+                    let (c3, _) = add_prod(
+                        c2,
+                        int_nt,
+                        [SymKind::Term(sz), SymKind::Term(lp), SymKind::NonTerm(list_nt), SymKind::Term(rp)],
+                        0,
+                        false,
+                        false,
+                        false,
+                        0,
+                        ProdOrigin::UserProd("Int", "sizeList", [], [2]),
+                        false,
+                    );
+                    c3
+                } else {
+                    b0
+                };
+                if has_set_sz {
+                    let (c1, int_nt) = ensure_nt(b1, "Int");
+                    let (c2, set_nt) = ensure_nt(c1, "Set");
+                    let (c3, _) = add_prod(
+                        c2,
+                        int_nt,
+                        [SymKind::Term(sz), SymKind::Term(lp), SymKind::NonTerm(set_nt), SymKind::Term(rp)],
+                        0,
+                        false,
+                        false,
+                        false,
+                        0,
+                        ProdOrigin::UserProd("Int", "sizeSet", [], [2]),
+                        false,
+                    );
+                    c3
+                } else {
+                    b1
+                }
+            }
+        } else {
+            a2
+        },
+        _ => a2,
+    };
+    match lexer_literal_kind(lex, "in") {
+        Option::Some(ink) => if is_rule && has_set_in && has_list_in {
+            let (c1, bool_nt) = ensure_nt(a3, "Bool");
+            let (c2, k_nt) = ensure_nt(c1, "K");
+            let (c3, pid) = add_prod(
+                c2,
+                bool_nt,
+                [SymKind::NonTerm(k_nt), SymKind::Term(ink), SymKind::NonTerm(k_nt)],
+                3,
+                false,
+                false,
+                false,
+                5000,
+                ProdOrigin::UserProd("Bool", "$poly_in", [], [0, 2]),
+                true,
+            );
+            add_hook_tier_prod(c3, 6, pid)
+        } else {
+            let b0 = if has_set_in {
+                let (c1, bool_nt) = ensure_nt(a3, "Bool");
+                let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                let (c3, set_nt) = ensure_nt(c2, "Set");
+                let (c4, pid) = add_prod(
+                    c3,
+                    bool_nt,
+                    [SymKind::NonTerm(ki_nt), SymKind::Term(ink), SymKind::NonTerm(set_nt)],
+                    3,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("Bool", "Set:in", [], [0, 2]),
+                    true,
+                );
+                add_hook_tier_prod(c4, 6, pid)
+            } else {
+                a3
+            };
+            if has_list_in {
+                let (c1, bool_nt) = ensure_nt(b0, "Bool");
+                let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                let (c3, list_nt) = ensure_nt(c2, "List");
+                let (c4, pid) = add_prod(
+                    c3,
+                    bool_nt,
+                    [SymKind::NonTerm(ki_nt), SymKind::Term(ink), SymKind::NonTerm(list_nt)],
+                    3,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("Bool", "List:in", [], [0, 2]),
+                    true,
+                );
+                add_hook_tier_prod(c4, 6, pid)
+            } else {
+                b0
+            }
+        },
+        Option::None => a3,
+    }
+}
+
 fn add_hook_tier_priorities(acc: BuildAcc) -> BuildAcc {
     let edges_by_pid = List::fold(acc.prods, Map::empty(), |m, p| {
         let (ln, rn) = edge_nts(p.rhs);
@@ -804,8 +1106,8 @@ fn add_hook_tier_priorities(acc: BuildAcc) -> BuildAcc {
     });
     let arith_tiers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     let p1 = add_tier_chain(acc.prio_reject, acc.hook_tier_prods, edges_by_pid, arith_tiers);
-    let p2 = add_tier_chain(p1, acc.hook_tier_prods, edges_by_pid, [20, 21]);
-    let same_left = [2, 3, 4, 5, 8, 9, 10, 21];
+    let p2 = add_tier_chain(p1, acc.hook_tier_prods, edges_by_pid, [19, 20, 21]);
+    let same_left = [2, 3, 4, 5, 8, 9, 10, 19, 21];
     let r1 = List::fold(same_left, acc.right_reject, |rr, t| {
         let ps = Map::get_or(acc.hook_tier_prods, t, []);
         List::fold(ps, rr, |r2, p1_id| {
@@ -876,7 +1178,8 @@ fn build_base_acc(env: ResolvedEnv, lex: InnerLexer, is_rule: Bool) -> Result<Bu
         Result::Ok(cur) => compile_env_prod(cur, lex, env, p, is_rule),
     })?;
     let acc3 = add_builtin_fallback_prods(acc2, lex, env);
-    let acc4 = add_hook_tier_priorities(acc3);
+    let acc3b = add_hook_alt_prods(acc3, lex, env, is_rule);
+    let acc4 = add_hook_tier_priorities(acc3b);
     let prio1 = map_env_pairs(env.priority_pairs, acc4.env_prod_to_earley, acc4.prio_reject);
     let left_rej1 = map_env_pairs(env.right_assoc_pairs, acc4.env_prod_to_earley, acc4.left_reject);
     let right_rej1 = map_env_pairs(env.left_assoc_pairs, acc4.env_prod_to_earley, acc4.right_reject);
@@ -895,7 +1198,19 @@ pub fn build_program_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerG
     };
     let lex = build_inner_lexer(env, false)?;
     let acc0 = build_base_acc(env, lex, false)?;
-    let (acc1, start_nt) = ensure_nt(acc0, canon_start);
+    let (acc1a, start_nt) = ensure_nt(acc0, canon_start);
+    let acc1 = if canon_start == "K" || canon_start == "KItem" {
+        let visible = List::filter(env.sort_dag.sorts, |s| !is_internal_sort(s) && s != canon_start);
+        List::fold(visible, acc1a, |cur, s| if is_subsort(env.sort_dag, s, canon_start) {
+            cur
+        } else {
+            let (c1, s_nt) = ensure_nt(cur, s);
+            let (c2, _) = add_prod(c1, start_nt, [SymKind::NonTerm(s_nt)], 0, false, false, false, 1000, ProdOrigin::Subsort(s, canon_start), true);
+            c2
+        })
+    } else {
+        acc1a
+    };
     let g = new Grammar {
         start: start_nt,
         prods: acc1.prods,
@@ -914,6 +1229,7 @@ pub fn build_program_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerG
         hash_token_kind_by_sort: acc1.hash_token_kind_by_sort,
         backtick_kind_by_sort: acc1.backtick_kind_by_sort,
         backtick_generic_kind: acc1.backtick_generic_kind,
+        cell_open_kind_by_cell: acc1.cell_open_kind_by_cell,
         next_nt: acc1.next_nt,
         next_prod_id: acc1.next_prod_id,
         next_tok_kind: acc1.next_tok_kind,
@@ -927,7 +1243,7 @@ fn require_lit(lex: InnerLexer, s: Str) -> Result<Int, Str> {
     }
 }
 
-fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Result<BuildAcc, Str> {
+fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, cell_sorts: Map<Str, Str>) -> Result<BuildAcc, Str> {
     let visible0 = List::filter(env.sort_dag.sorts, |s| !is_internal_sort(s));
     let has_k_in_dag = Set::contains(env.sort_dag.sort_set, "K");
     let has_bool = Set::contains(env.sort_dag.sort_set, "Bool");
@@ -960,6 +1276,9 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
     let kw_then = require_lit(lex, "#then")?;
     let kw_else = require_lit(lex, "#else")?;
     let kw_fi = require_lit(lex, "#fi")?;
+    let kw_as = require_lit(lex, "#as")?;
+    let kw_fun = require_lit(lex, "#fun")?;
+    let bar_tok = require_lit(lex, "|")?;
     let dots_tok = require_lit(lex, "...")?;
 
     let a2 = if !Map::contains(env.productions_by_label, "#EmptyK") {
@@ -1017,9 +1336,36 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
 
     let (a13, cell_term_nt) = ensure_nt(a12, "$KCellTerm");
     let (a14, rule_root_nt) = ensure_nt(a13, "$KRuleRoot");
+    let (a14a, fun_clause_nt) = ensure_nt(a14, "$KFunClause");
+    let (a14b, fun_clauses_nt) = ensure_nt(a14a, "$KFunClauses");
+    let (a14c, fun_clause_pid) = add_prod(
+        a14b,
+        fun_clause_nt,
+        [SymKind::NonTerm(k_nt), SymKind::Term(arrow), SymKind::NonTerm(k_nt)],
+        0,
+        false,
+        false,
+        false,
+        0,
+        ProdOrigin::FunClause,
+        false,
+    );
+    let (a14d, _) = add_prod(a14c, fun_clauses_nt, [SymKind::NonTerm(fun_clause_nt)], 0, false, false, false, 0, ProdOrigin::FunClausesSingle, false);
+    let (a14e, _) = add_prod(
+        a14d,
+        fun_clauses_nt,
+        [SymKind::NonTerm(fun_clause_nt), SymKind::Term(bar_tok), SymKind::NonTerm(fun_clauses_nt)],
+        0,
+        false,
+        false,
+        false,
+        0,
+        ProdOrigin::FunClausesCons,
+        false,
+    );
 
     let paren_sorts = paren_bracket_sorts_in_env(env.productions);
-    let a_sorts = List::fold(all_sorts, ok_str(a14), |res, s| match res {
+    let a_sorts = List::fold(all_sorts, ok_str(a14e), |res, s| match res {
         Result::Err(e) => Result::Err(e),
         Result::Ok(cur) => {
             let (c0, s_nt) = ensure_nt(cur, s);
@@ -1030,8 +1376,10 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
             };
             let var_cost = if s == "K" {
                 100000
+            } else if s == "KItem" {
+                100010
             } else {
-                100050
+                101500 - sub_depth * 5
             };
             let hole_cost = if s == "K" {
                 0
@@ -1145,8 +1493,64 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
                 Option::None => c12,
             };
             let (c14, _) = add_prod(c13, s_nt, [SymKind::Term(hole_tok)], 0, false, false, false, hole_cost, ProdOrigin::Hole(s), false);
-            let (c15, rw_pid) = add_prod(
+            let (c14a, _) = add_prod(
                 c14,
+                s_nt,
+                [SymKind::NonTerm(s_nt), SymKind::Term(kw_as), SymKind::Term(lex.var_name_kind)],
+                1,
+                false,
+                false,
+                false,
+                1,
+                ProdOrigin::AsPat(s, false),
+                true,
+            );
+            let (c14b, _) = add_prod(
+                c14a,
+                s_nt,
+                [SymKind::NonTerm(s_nt), SymKind::Term(kw_as), SymKind::Term(lex.var_name_kind), SymKind::Term(col1)],
+                1,
+                false,
+                false,
+                false,
+                0,
+                ProdOrigin::AsPat(s, true),
+                true,
+            );
+            let (c14c, _) = add_prod(
+                c14b,
+                s_nt,
+                [SymKind::NonTerm(s_nt), SymKind::Term(kw_as), SymKind::Term(lex.var_name_kind), SymKind::Term(col2)],
+                1,
+                false,
+                false,
+                false,
+                0,
+                ProdOrigin::AsPat(s, true),
+                true,
+            );
+            let (c14d, _) = add_prod(
+                c14c,
+                s_nt,
+                [
+                    SymKind::Term(kw_fun),
+                    SymKind::Term(lparen),
+                    SymKind::NonTerm(fun_clauses_nt),
+                    SymKind::Term(rparen),
+                    SymKind::Term(lparen),
+                    SymKind::NonTerm(k_nt),
+                    SymKind::Term(rparen),
+                ],
+                0,
+                false,
+                false,
+                false,
+                sub_depth,
+                ProdOrigin::FunExpr(s),
+                false,
+            );
+            let (c15, rw_pid) = add_prod(
+                c14d,
                 s_nt,
                 [SymKind::NonTerm(s_nt), SymKind::Term(arrow), SymKind::NonTerm(s_nt)],
                 3,
@@ -1295,14 +1699,105 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
         false,
     );
 
-    let prio1 = List::fold(b16.tight_prods, b16.prio_reject, |pr, (pid, l_nt, r_nt)| {
+    let b16a = List::fold(Map::entries(cell_sorts), b16, |cur, (cname, csort)| {
+        let canon_cs = match resolve_synonym(env.sort_dag, csort) {
+            Result::Ok(c) => c,
+            Result::Err(_) => csort,
+        };
+        match Map::get(cur.sort_to_nt, canon_cs) {
+            Option::None => cur,
+            Option::Some(cs_nt) => {
+                let ck = cur.next_tok_kind;
+                let x0 = new BuildAcc {
+                    ..cur,
+                    cell_open_kind_by_cell: Map::insert(cur.cell_open_kind_by_cell, cname, ck),
+                    next_tok_kind: ck + 1,
+                };
+                let (x1, _) = add_prod(
+                    x0,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellEmpty(false, false),
+                    false,
+                );
+                let (x2, _) = add_prod(
+                    x1,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::Term(dots_tok), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellEmpty(true, true),
+                    false,
+                );
+                let (x3, _) = add_prod(
+                    x2,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::NonTerm(cs_nt), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellWrapDirect(false, false, 1),
+                    false,
+                );
+                let (x4, _) = add_prod(
+                    x3,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::Term(dots_tok), SymKind::NonTerm(cs_nt), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellWrapDirect(true, false, 2),
+                    false,
+                );
+                let (x5, _) = add_prod(
+                    x4,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::NonTerm(cs_nt), SymKind::Term(dots_tok), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellWrapDirect(false, true, 1),
+                    false,
+                );
+                let (x6, _) = add_prod(
+                    x5,
+                    cell_nt,
+                    [SymKind::Term(ck), SymKind::Term(dots_tok), SymKind::NonTerm(cs_nt), SymKind::Term(dots_tok), SymKind::Term(lex.cell_close_kind)],
+                    0,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::CellWrapDirect(true, true, 2),
+                    false,
+                );
+                x6
+            },
+        }
+    });
+
+    let prio1 = List::fold(b16a.tight_prods, b16a.prio_reject, |pr, (pid, l_nt, r_nt)| {
         let pr1 = if l_nt >= 0 {
-            let p_rw = match Map::get(b16.rw_prod_by_nt, l_nt) {
+            let p_rw = match Map::get(b16a.rw_prod_by_nt, l_nt) {
                 Option::Some(rpid) => List::push(pr, (pid, rpid)),
                 Option::None => pr,
             };
-            if l_nt == k_nt && b16.kseq_prod_id > 0 {
-                List::push(p_rw, (pid, b16.kseq_prod_id))
+            if l_nt == k_nt && b16a.kseq_prod_id > 0 {
+                List::push(p_rw, (pid, b16a.kseq_prod_id))
             } else {
                 p_rw
             }
@@ -1310,12 +1805,12 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
             pr
         };
         if r_nt >= 0 && r_nt != l_nt {
-            let p_rw = match Map::get(b16.rw_prod_by_nt, r_nt) {
+            let p_rw = match Map::get(b16a.rw_prod_by_nt, r_nt) {
                 Option::Some(rpid) => List::push(pr1, (pid, rpid)),
                 Option::None => pr1,
             };
-            if r_nt == k_nt && b16.kseq_prod_id > 0 {
-                List::push(p_rw, (pid, b16.kseq_prod_id))
+            if r_nt == k_nt && b16a.kseq_prod_id > 0 {
+                List::push(p_rw, (pid, b16a.kseq_prod_id))
             } else {
                 p_rw
             }
@@ -1323,18 +1818,22 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv) -> Resu
             pr1
         }
     });
-    let prio2 = if b16.kseq_prod_id > 0 {
-        match Map::get(b16.rw_prod_by_nt, k_nt) {
-            Option::Some(k_rw) => List::push(prio1, (b16.kseq_prod_id, k_rw)),
+    let prio2 = if b16a.kseq_prod_id > 0 {
+        match Map::get(b16a.rw_prod_by_nt, k_nt) {
+            Option::Some(k_rw) => List::push(prio1, (b16a.kseq_prod_id, k_rw)),
             Option::None => prio1,
         }
     } else {
         prio1
     };
-    Result::Ok(new BuildAcc { ..b16, prio_reject: prio2 })
+    let prio3 = match Map::get(b16a.rw_prod_by_nt, k_nt) {
+        Option::Some(k_rw) => List::push(prio2, (fun_clause_pid, k_rw)),
+        Option::None => prio2,
+    };
+    Result::Ok(new BuildAcc { ..b16a, prio_reject: prio3 })
 }
 
-pub fn build_rule_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerGrammar, Str> {
+pub fn build_rule_grammar_with_cells(env: ResolvedEnv, start_sort: Str, cell_sorts: Map<Str, Str>) -> Result<InnerGrammar, Str> {
     let canon_start = if start_sort == "$KRuleRoot" {
         "$KRuleRoot"
     } else {
@@ -1345,7 +1844,7 @@ pub fn build_rule_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerGram
     };
     let lex = build_inner_lexer(env, true)?;
     let acc0 = build_base_acc(env, lex, true)?;
-    let acc1 = add_rule_extensions(acc0, lex, env)?;
+    let acc1 = add_rule_extensions(acc0, lex, env, cell_sorts)?;
     let (acc2, start_nt) = ensure_nt(acc1, canon_start);
     let g = new Grammar {
         start: start_nt,
@@ -1365,10 +1864,15 @@ pub fn build_rule_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerGram
         hash_token_kind_by_sort: acc2.hash_token_kind_by_sort,
         backtick_kind_by_sort: acc2.backtick_kind_by_sort,
         backtick_generic_kind: acc2.backtick_generic_kind,
+        cell_open_kind_by_cell: acc2.cell_open_kind_by_cell,
         next_nt: acc2.next_nt,
         next_prod_id: acc2.next_prod_id,
         next_tok_kind: acc2.next_tok_kind,
     })
+}
+
+pub fn build_rule_grammar(env: ResolvedEnv, start_sort: Str) -> Result<InnerGrammar, Str> {
+    build_rule_grammar_with_cells(env, start_sort, Map::empty())
 }
 
 fn with_start_sort(ig: InnerGrammar, dag: SortDag, start_sort: Str) -> Result<InnerGrammar, Str> {
@@ -1524,6 +2028,12 @@ fn rewrite_single_rule_tok(ig: InnerGrammar, env: ResolvedEnv, mt: LexMultiToken
             ks => ks,
         };
         List::push(acc, new LexMultiToken { ..mt, kinds: final_kinds })
+    } else if list_has_int(mt.kinds, ig.lexer.cell_open_kind) {
+        let cname = strip_cell_open_tag(mt.text);
+        match Map::get(ig.cell_open_kind_by_cell, cname) {
+            Option::Some(ck) => List::push(acc, new LexMultiToken { ..mt, kinds: [ck] }),
+            Option::None => List::push(acc, mt),
+        }
     } else {
         List::push(acc, mt)
     }
@@ -1673,7 +2183,7 @@ partial fn compute_reachable_nts(by_lhs: Map<Int, List<Prod>>, queue: List<Int>,
 
 fn build_generic_rule_tok_set(lex: InnerLexer) -> Set<Int> {
     let s0 = Set::insert(Set::insert(Set::empty(), lex.var_name_kind), lex.config_var_kind);
-    let names = ["(", ")", "=>", "HOLE", "#if", "#then", "#else", "#fi"];
+    let names = ["(", ")", "=>", "HOLE", "#if", "#then", "#else", "#fi", "#as", "#fun", "|"];
     List::fold(names, s0, |acc, nm| match lexer_literal_kind(lex, nm) {
         Option::Some(k) => Set::insert(acc, k),
         Option::None => acc,
@@ -1709,6 +2219,9 @@ fn is_structural_helper_origin(orig: ProdOrigin) -> Bool {
         ProdOrigin::BacktickArgsSingle => true,
         ProdOrigin::BacktickArgsCons => true,
         ProdOrigin::BacktickArgsEmpty => true,
+        ProdOrigin::FunClause => true,
+        ProdOrigin::FunClausesSingle => true,
+        ProdOrigin::FunClausesCons => true,
         _ => false,
     }
 }
@@ -1770,8 +2283,19 @@ fn prune_grammar_for_tokens(ig: InnerGrammar, g: Grammar, origins: Map<Int, Prod
         } else {
             seed1
         };
+        let has_fun = match lexer_literal_kind(ig.lexer, "#fun") {
+            Option::Some(k) => Set::contains(tok_set, k),
+            Option::None => false,
+        };
+        let fun_clauses_nt = Map::get_or(ig.sort_to_nt, "$KFunClauses", -1);
+        let fun_clause_nt = Map::get_or(ig.sort_to_nt, "$KFunClause", -1);
+        let seed2b = if has_fun && fun_clauses_nt >= 0 && fun_clause_nt >= 0 {
+            Set::insert(Set::insert(seed2, fun_clauses_nt), fun_clause_nt)
+        } else {
+            seed2
+        };
         let generic_toks = build_generic_rule_tok_set(ig.lexer);
-        let seed3 = List::fold(prods0, seed2, |st, p| if prod_is_anchored(generic_toks, p) {
+        let seed3 = List::fold(prods0, seed2b, |st, p| if prod_is_anchored(generic_toks, p) {
             add_prod_nts(st, p)
         } else {
             st
@@ -1855,6 +2379,7 @@ fn adapt_multi_tokens(ig: InnerGrammar, mtoks: List<LexMultiToken>) -> (Grammar,
 struct LowerCtx {
     origins: Map<Int, ProdOrigin>,
     toks: List<Token>,
+    dag: SortDag,
 }
 
 struct VarUse {
@@ -1982,6 +2507,49 @@ partial fn lower_cell_inner(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) 
     }
 }
 
+partial fn lower_fun_clause(ctx: LowerCtx, tree: ParseTree, outer_vars: List<VarUse>) -> Result<((KTerm, KTerm), List<VarUse>), Str> {
+    match tree {
+        ParseTree::Leaf(_, _) => Result::Err("k:parse-error: unexpected leaf in #fun clause"),
+        ParseTree::Node(pid, _, _, children) => match Map::get(ctx.origins, pid) {
+            Option::Some(ProdOrigin::FunClause) => {
+                let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
+                let (raw_p, _, p_vars) = lower_tree(ctx, c0, [])?;
+                let (raw_b, _, b_vars) = lower_tree(ctx, c2, [])?;
+                let bound_names = List::fold(p_vars, Set::empty(), |st, u| Set::insert(st, u.name));
+                let local_b_vars = List::filter(b_vars, |u| Set::contains(bound_names, u.name));
+                let free_b_vars = List::filter(b_vars, |u| !Set::contains(bound_names, u.name));
+                let local_resolved = resolve_var_sorts(List::concat(p_vars, local_b_vars), ctx.dag)?;
+                let p_uni = apply_var_sorts(raw_p, local_resolved, ctx.dag);
+                let b_uni = apply_var_sorts(raw_b, local_resolved, ctx.dag);
+                Result::Ok(((p_uni, b_uni), List::concat(outer_vars, free_b_vars)))
+            },
+            _ => Result::Err("k:parse-error: unexpected node in #fun clause"),
+        },
+    }
+}
+
+partial fn lower_fun_clauses(ctx: LowerCtx, tree: ParseTree, outer_vars: List<VarUse>) -> Result<(List<(KTerm, KTerm)>, List<VarUse>), Str> {
+    match tree {
+        ParseTree::Leaf(_, _) => Result::Err("k:parse-error: unexpected leaf in #fun clauses"),
+        ParseTree::Node(pid, _, _, children) => match Map::get(ctx.origins, pid) {
+            Option::Some(ProdOrigin::FunClausesSingle) => {
+                let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                let (cl, v1) = lower_fun_clause(ctx, c0, outer_vars)?;
+                Result::Ok(([cl], v1))
+            },
+            Option::Some(ProdOrigin::FunClausesCons) => {
+                let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
+                let (cl, v1) = lower_fun_clause(ctx, c0, outer_vars)?;
+                let (rest, v2) = lower_fun_clauses(ctx, c2, v1)?;
+                Result::Ok((List::concat([cl], rest), v2))
+            },
+            _ => Result::Err("k:parse-error: unexpected node in #fun clauses"),
+        },
+    }
+}
+
 fn wrap_cells_top(cells: List<KTerm>) -> KTerm {
     match cells {
         [single] => single,
@@ -2087,7 +2655,11 @@ partial fn lower_tree(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) -> Res
                     let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
                     let lbl = unescape_backtick_label(leaf_text(ctx.toks, c0));
                     let (args, v1) = lower_arg_list(ctx, c2, vars)?;
-                    Result::Ok((KTerm::App(lbl, [], args), sort_name, v1))
+                    let args1 = List::map(args, |a| match a {
+                        KTerm::Inj(_, "K", inner) => inner,
+                        _ => a,
+                    });
+                    Result::Ok((KTerm::App(lbl, [], args1), sort_name, v1))
                 },
                 ProdOrigin::HashToken(sort_name) => {
                     let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
@@ -2102,6 +2674,25 @@ partial fn lower_tree(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) -> Res
                     let (tt, _, v2) = lower_tree(ctx, c3, v1)?;
                     let (te, _, v3) = lower_tree(ctx, c5, v2)?;
                     Result::Ok((KTerm::Ite(sort_name, tc, tt, te), sort_name, v3))
+                },
+                ProdOrigin::AsPat(sort_name, is_explicit) => {
+                    let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                    let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
+                    let (tp, _, v1) = lower_tree(ctx, c0, vars)?;
+                    let vname = leaf_text(ctx.toks, c2);
+                    let v2 = if vname == "_" {
+                        v1
+                    } else {
+                        List::push(v1, new VarUse { name: vname, sort: sort_name, is_explicit: is_explicit })
+                    };
+                    Result::Ok((KTerm::As(tp, vname, sort_name), sort_name, v2))
+                },
+                ProdOrigin::FunExpr(sort_name) => {
+                    let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
+                    let c5 = List::get_or(children, 5, ParseTree::Leaf(-1, 0));
+                    let (clauses, v1) = lower_fun_clauses(ctx, c2, vars)?;
+                    let (arg, _, v2) = lower_tree(ctx, c5, v1)?;
+                    Result::Ok((KTerm::Fun(sort_name, clauses, arg), sort_name, v2))
                 },
                 ProdOrigin::Rewrite(sort_name) => {
                     let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
@@ -2150,6 +2741,20 @@ partial fn lower_tree(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) -> Res
                         Result::Ok((KTerm::Cell(open_tag, items, ol, or), "K", v1))
                     }
                 },
+                ProdOrigin::CellWrapDirect(ol, or, body_idx) => {
+                    let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                    let last_idx = List::len(children) - 1;
+                    let cl = List::get_or(children, last_idx, ParseTree::Leaf(-1, 0));
+                    let open_tag = strip_cell_open_tag(leaf_text(ctx.toks, c0));
+                    let close_tag = strip_cell_close_tag(leaf_text(ctx.toks, cl));
+                    if open_tag != close_tag {
+                        Result::Err("k:parse-error: mismatched cell tags <" ++ open_tag ++ "> and </" ++ close_tag ++ ">")
+                    } else {
+                        let cb = List::get_or(children, Int::to_u64(body_idx), ParseTree::Leaf(-1, 0));
+                        let (t0, _, v1) = lower_tree(ctx, cb, vars)?;
+                        Result::Ok((KTerm::Cell(open_tag, [t0], ol, or), "K", v1))
+                    }
+                },
                 ProdOrigin::RuleRootTerm(sort_name) => {
                     let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
                     let (t, _, v1) = lower_tree(ctx, c0, vars)?;
@@ -2183,7 +2788,7 @@ fn parse_with_grammar(ig: InnerGrammar, env: ResolvedEnv, src: Str) -> Result<(K
         DisambigResult::NoParse(col) => Result::Err("k:parse-error: no parse at token " ++ Int::to_str(col)),
         DisambigResult::Ambiguous(n) => Result::Err("k:ambiguous-parse: " ++ Int::to_str(n) ++ " parses"),
         DisambigResult::Unique(tree) => {
-            let ctx = new LowerCtx { origins: origins, toks: toks };
+            let ctx = new LowerCtx { origins: origins, toks: toks, dag: env.sort_dag };
             lower_tree(ctx, tree, [])
         },
     }
@@ -2295,7 +2900,240 @@ partial fn apply_var_sorts(term: KTerm, resolved: Map<Str, Str>, dag: SortDag) -
         KTerm::Ite(s, c, t, e) => KTerm::Ite(s, apply_var_sorts(c, resolved, dag), apply_var_sorts(t, resolved, dag), apply_var_sorts(e, resolved, dag)),
         KTerm::Cast(s, inner) => KTerm::Cast(s, apply_var_sorts(inner, resolved, dag)),
         KTerm::Proj(s, inner) => KTerm::Proj(s, apply_var_sorts(inner, resolved, dag)),
+        KTerm::As(pat, name, old_sort) => {
+            let pat1 = apply_var_sorts(pat, resolved, dag);
+            let new_sort = if name == "_" {
+                old_sort
+            } else {
+                Map::get_or(resolved, name, old_sort)
+            };
+            KTerm::As(pat1, name, new_sort)
+        },
+        KTerm::Fun(s, clauses, arg) => {
+            let clauses1 = List::map(clauses, |(p, b)| {
+                let bound = collect_pat_var_names(p, Set::empty());
+                let outer_only = List::fold(Map::entries(resolved), Map::empty(), |m, (k, v)| if Set::contains(bound, k) {
+                    m
+                } else {
+                    Map::insert(m, k, v)
+                });
+                (p, apply_var_sorts(b, outer_only, dag))
+            });
+            KTerm::Fun(s, clauses1, apply_var_sorts(arg, resolved, dag))
+        },
         KTerm::Hole => KTerm::Hole,
+    }
+}
+
+partial fn collect_pat_var_names(t: KTerm, acc: Set<Str>) -> Set<Str> {
+    match t {
+        KTerm::Var(n, _) => if n == "_" {
+            acc
+        } else {
+            Set::insert(acc, n)
+        },
+        KTerm::As(p, n, _) => {
+            let a1 = collect_pat_var_names(p, acc);
+            if n == "_" {
+                a1
+            } else {
+                Set::insert(a1, n)
+            }
+        },
+        KTerm::App(_, _, args) => List::fold(args, acc, |st, a| collect_pat_var_names(a, st)),
+        KTerm::Inj(_, _, inner) => collect_pat_var_names(inner, acc),
+        KTerm::KSeq(a, b) => collect_pat_var_names(b, collect_pat_var_names(a, acc)),
+        KTerm::Cell(_, items, _, _) => List::fold(items, acc, |st, a| collect_pat_var_names(a, st)),
+        KTerm::Cast(_, inner) => collect_pat_var_names(inner, acc),
+        KTerm::Proj(_, inner) => collect_pat_var_names(inner, acc),
+        _ => acc,
+    }
+}
+
+partial fn strip_term_injs(t: KTerm) -> KTerm {
+    match t {
+        KTerm::Inj(_, _, inner) => strip_term_injs(inner),
+        other => other,
+    }
+}
+
+partial fn quick_term_sort(env: ResolvedEnv, t: KTerm) -> Str {
+    match strip_term_injs(t) {
+        KTerm::Var(_, s) => s,
+        KTerm::Dv(s, _) => s,
+        KTerm::As(p, _, s) => if Str::len(s) > 0 {
+            s
+        } else {
+            quick_term_sort(env, p)
+        },
+        KTerm::Ite(s, _, _, _) => s,
+        KTerm::Fun(s, _, _) => s,
+        KTerm::Cast(s, _) => s,
+        KTerm::Proj(s, _) => s,
+        KTerm::App(lbl, _, args) => if lbl == ".Map" || lbl == "_|->_" || lbl == "_Map_" || lbl == "Map:update" || lbl == "Map:remove" || lbl == "updateMap" || lbl == "removeAll" {
+            "Map"
+        } else if lbl == ".List" || lbl == "ListItem" || lbl == "_List_" || lbl == "List:set" || lbl == "List:range" || lbl == "makeList" || lbl == "updateList" || lbl == "fillList" || lbl == "keys_list" || lbl == "values" {
+            "List"
+        } else if lbl == ".Set" || lbl == "SetItem" || lbl == "_Set_" || lbl == "_|Set_" || lbl == "_&Set_" || lbl == "_-Set_" || lbl == "keys" {
+            "Set"
+        } else {
+            let ids = Map::get_or(env.productions_by_label, lbl, []);
+            match ids {
+                [first_id, ..] => {
+                    let idx = Int::to_u64(first_id);
+                    if idx < List::len(env.productions) {
+                        let dummy = new KResolvedProd {
+                            id: -1,
+                            module_name: "",
+                            sort: "K",
+                            label: Option::None,
+                            items: [],
+                            assoc: KAssoc::None,
+                            attrs: [],
+                            is_subsort: false,
+                            is_bracket: false,
+                            is_token: false,
+                            is_function: false,
+                            is_total: false,
+                            is_prefer: false,
+                            is_avoid: false,
+                            is_only_label: false,
+                            hook: Option::None,
+                            strict_positions: [],
+                            is_seqstrict: false,
+                        };
+                        let p = List::get_or(env.productions, idx, dummy);
+                        p.sort
+                    } else {
+                        "K"
+                    }
+                },
+                [] => "K",
+            }
+        },
+        _ => "K",
+    }
+}
+
+partial fn resolve_poly_builtins(env: ResolvedEnv, t: KTerm) -> KTerm {
+    match t {
+        KTerm::App(lbl, ps, args) => {
+            let args1 = List::map(args, |a| resolve_poly_builtins(env, a));
+            if lbl == "$poly_size" {
+                match args1 {
+                    [a0] => {
+                        let core = strip_term_injs(a0);
+                        let s = quick_term_sort(env, core);
+                        if s == "Map" {
+                            KTerm::App("sizeMap", [], [core])
+                        } else if s == "List" {
+                            KTerm::App("sizeList", [], [core])
+                        } else if s == "Set" {
+                            KTerm::App("sizeSet", [], [core])
+                        } else {
+                            KTerm::App("sizeMap", [], [core])
+                        }
+                    },
+                    _ => KTerm::App(lbl, ps, args1),
+                }
+            } else if lbl == "$poly_lookup" {
+                match args1 {
+                    [a0, a1] => {
+                        let c0 = strip_term_injs(a0);
+                        let c1 = strip_term_injs(a1);
+                        let s = quick_term_sort(env, c0);
+                        if s == "List" {
+                            KTerm::App("List:get", [], [c0, c1])
+                        } else {
+                            KTerm::App("Map:lookup", [], [c0, c1])
+                        }
+                    },
+                    _ => KTerm::App(lbl, ps, args1),
+                }
+            } else if lbl == "$poly_in" {
+                match args1 {
+                    [a0, a1] => {
+                        let c0 = strip_term_injs(a0);
+                        let c1 = strip_term_injs(a1);
+                        let s = quick_term_sort(env, c1);
+                        if s == "List" {
+                            KTerm::App("List:in", [], [c0, c1])
+                        } else {
+                            KTerm::App("Set:in", [], [c0, c1])
+                        }
+                    },
+                    _ => KTerm::App(lbl, ps, args1),
+                }
+            } else {
+                KTerm::App(lbl, ps, args1)
+            }
+        },
+        KTerm::Inj(sub, sup, inner) => mk_inj(sub, sup, resolve_poly_builtins(env, inner)),
+        KTerm::KSeq(a, b) => KTerm::KSeq(resolve_poly_builtins(env, a), resolve_poly_builtins(env, b)),
+        KTerm::Cell(name, items, ol, or) => KTerm::Cell(name, List::map(items, |it| resolve_poly_builtins(env, it)), ol, or),
+        KTerm::Rewrite(l, r) => {
+            let l1 = resolve_poly_builtins(env, l);
+            let r1 = resolve_poly_builtins(env, r);
+            match l1 {
+                KTerm::Inj(ls, sup, l_in) => if sup == "K" || sup == "KItem" {
+                    let r_core = strip_term_injs(r1);
+                    let rs = quick_term_sort(env, r_core);
+                    if rs != "K" && rs != "KItem" && (rs == ls || is_subsort(env.sort_dag, rs, ls)) {
+                        let r_aligned = if rs == ls {
+                            r_core
+                        } else {
+                            mk_inj(rs, ls, r_core)
+                        };
+                        KTerm::Rewrite(l_in, r_aligned)
+                    } else {
+                        KTerm::Rewrite(l1, r1)
+                    }
+                } else {
+                    KTerm::Rewrite(l1, r1)
+                },
+                _ => KTerm::Rewrite(l1, r1),
+            }
+        },
+        KTerm::Ite(s, c, tb, eb) => {
+            let c1 = resolve_poly_builtins(env, c);
+            let tb1 = resolve_poly_builtins(env, tb);
+            let eb1 = resolve_poly_builtins(env, eb);
+            if s == "K" || s == "KItem" {
+                let ts = quick_term_sort(env, tb1);
+                let es = quick_term_sort(env, eb1);
+                if ts != "K" && ts != "KItem" && ts == es {
+                    KTerm::Ite(ts, c1, strip_term_injs(tb1), strip_term_injs(eb1))
+                } else {
+                    KTerm::Ite(s, c1, tb1, eb1)
+                }
+            } else {
+                KTerm::Ite(s, c1, tb1, eb1)
+            }
+        },
+        KTerm::Cast(s, inner) => KTerm::Cast(s, resolve_poly_builtins(env, inner)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, resolve_poly_builtins(env, inner)),
+        KTerm::As(p, n, s) => KTerm::As(resolve_poly_builtins(env, p), n, s),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (resolve_poly_builtins(env, p), resolve_poly_builtins(env, b))), resolve_poly_builtins(env, arg)),
+        other => other,
+    }
+}
+
+pub partial fn collect_leaf_cell_sorts(env: ResolvedEnv, cell: KConfigCell, acc: Map<Str, Str>) -> Map<Str, Str> {
+    match cell.kind {
+        KCellKind::Container => List::fold(cell.children, acc, |m, ch| collect_leaf_cell_sorts(env, ch, m)),
+        KCellKind::Leaf => if cell.name == "k" {
+            acc
+        } else {
+            let s = match cell.init_expr {
+                Option::Some(expr) => quick_term_sort(env, expr),
+                Option::None => "K",
+            };
+            if s == "K" || s == "" {
+                acc
+            } else {
+                Map::insert(acc, cell.name, s)
+            }
+        },
     }
 }
 
@@ -2309,6 +3147,8 @@ partial fn has_rewrite_node(term: KTerm) -> Bool {
         KTerm::Ite(_, c, t, e) => has_rewrite_node(c) || has_rewrite_node(t) || has_rewrite_node(e),
         KTerm::Cast(_, inner) => has_rewrite_node(inner),
         KTerm::Proj(_, inner) => has_rewrite_node(inner),
+        KTerm::As(p, _, _) => has_rewrite_node(p),
+        KTerm::Fun(_, clauses, arg) => has_rewrite_node(arg) || List::fold(clauses, false, |acc, (p, b)| acc || has_rewrite_node(p) || has_rewrite_node(b)),
         _ => false,
     }
 }
@@ -2340,6 +3180,17 @@ partial fn check_no_nested_rewrite(term: KTerm) -> Result<Bool, Str> {
         },
         KTerm::Cast(_, inner) => check_no_nested_rewrite(inner),
         KTerm::Proj(_, inner) => check_no_nested_rewrite(inner),
+        KTerm::As(p, _, _) => check_no_nested_rewrite(p),
+        KTerm::Fun(_, clauses, arg) => {
+            let _ = check_no_nested_rewrite(arg)?;
+            List::fold(clauses, ok_str(true), |res, (p, b)| match res {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(_) => {
+                    let _ = check_no_nested_rewrite(p)?;
+                    check_no_nested_rewrite(b)
+                },
+            })
+        },
         _ => Result::Ok(true),
     }
 }
@@ -2358,6 +3209,12 @@ partial fn extract_side(term: KTerm, take_lhs: Bool) -> KTerm {
         KTerm::Ite(s, c, t, e) => KTerm::Ite(s, extract_side(c, take_lhs), extract_side(t, take_lhs), extract_side(e, take_lhs)),
         KTerm::Cast(s, inner) => KTerm::Cast(s, extract_side(inner, take_lhs)),
         KTerm::Proj(s, inner) => KTerm::Proj(s, extract_side(inner, take_lhs)),
+        KTerm::As(p, n, s) => if take_lhs {
+            KTerm::As(extract_side(p, true), n, s)
+        } else {
+            extract_side(p, false)
+        },
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (extract_side(p, take_lhs), extract_side(b, take_lhs))), extract_side(arg, take_lhs)),
         other => other,
     }
 }
@@ -2441,15 +3298,15 @@ pub fn parse_rule_bubble_with_grammar(
         },
     };
     let resolved_vars = resolve_var_sorts(vars2, env.sort_dag)?;
-    let unified_body = apply_var_sorts(raw_body, resolved_vars, env.sort_dag);
+    let unified_body = resolve_poly_builtins(env, apply_var_sorts(raw_body, resolved_vars, env.sort_dag));
     let lhs = extract_side(unified_body, true);
     let rhs = extract_side(unified_body, false);
     let req_cond = match raw_req_opt {
-        Option::Some(rt) => Option::Some(apply_var_sorts(rt, resolved_vars, env.sort_dag)),
+        Option::Some(rt) => Option::Some(resolve_poly_builtins(env, apply_var_sorts(rt, resolved_vars, env.sort_dag))),
         Option::None => Option::None,
     };
     let ens_cond = match raw_ens_opt {
-        Option::Some(et) => Option::Some(apply_var_sorts(et, resolved_vars, env.sort_dag)),
+        Option::Some(et) => Option::Some(resolve_poly_builtins(env, apply_var_sorts(et, resolved_vars, env.sort_dag))),
         Option::None => Option::None,
     };
     let role = classify_rule_role(env, kind, lhs, attrs);
@@ -2486,20 +3343,6 @@ pub fn parse_rule_bubble_with_grammar(
         non_executable: non_executable,
         attrs: attrs,
     })
-}
-
-pub fn parse_rule_bubble(
-    env: ResolvedEnv,
-    module_name: Str,
-    kind: KBubbleKind,
-    label: Option<Str>,
-    body: Str,
-    req: Option<Str>,
-    ens: Option<Str>,
-    attrs: List<KAttr>,
-) -> Result<KRule, Str> {
-    let ig_root = build_rule_grammar(env, "$KRuleRoot")?;
-    parse_rule_bubble_with_grammar(ig_root, env, module_name, kind, label, body, req, ens, attrs)
 }
 
 #[decreases(len - i)]

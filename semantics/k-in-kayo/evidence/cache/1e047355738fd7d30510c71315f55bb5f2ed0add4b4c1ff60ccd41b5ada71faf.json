@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "1e047355738fd7d30510c71315f55bb5f2ed0add4b4c1ff60ccd41b5ada71faf",
+  "definition_kore_sha256": "433eb76cab82e67c5e828ad4ce9d45f1c9f9e3c7913aa2cffc2046e5aa7550ae",
+  "exec_wall_s": 0.896,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.42,
+  "main_module": "STRICT-ND",
+  "mode": "run",
+  "output_kore": "\\or{SortGeneratedTopCell{}}(\n    Lbl'-LT-'generatedTop'-GT-'{}(\n        Lbl'-LT-'T'-GT-'{}(\n            Lbl'-LT-'k'-GT-'{}(\n                kseq{}(\n                    /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                        \\dv{SortInt{}}(\"12\")\n                    ),\n                    dotk{}()\n                )\n            ),\n            Lbl'-LT-'log'-GT-'{}(\n                /* InternalList: */ Lbl'Unds'List'Unds'{}(\n                    LblListItem{}(\n                        /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                            \\dv{SortInt{}}(\"1\")\n                        )\n                    ),\n                    LblListItem{}(\n                        /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                            \\dv{SortInt{}}(\"2\")\n                        )\n                    )\n                )\n            )\n        ),\n        Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n    ),\n    Lbl'-LT-'generatedTop'-GT-'{}(\n        Lbl'-LT-'T'-GT-'{}(\n            Lbl'-LT-'k'-GT-'{}(\n                kseq{}(\n                    /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                        \\dv{SortInt{}}(\"12\")\n                    ),\n                    dotk{}()\n                )\n            ),\n            Lbl'-LT-'log'-GT-'{}(\n                /* InternalList: */ Lbl'Unds'List'Unds'{}(\n                    LblListItem{}(\n                        /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                            \\dv{SortInt{}}(\"2\")\n                        )\n                    ),\n                    LblListItem{}(\n                        /* Inj: */ inj{SortInt{}, SortKItem{}}(\n                            \\dv{SortInt{}}(\"1\")\n                        )\n                    )\n                )\n            )\n        ),\n        Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n    )\n)\n",
+  "output_pretty": "  <T>\n    <k>\n      12 ~> .K\n    </k>\n    <log>\n      ListItem ( 1 )\n      ListItem ( 2 )\n    </log>\n  </T>\n#Or\n  <T>\n    <k>\n      12 ~> .K\n    </k>\n    <log>\n      ListItem ( 2 )\n      ListItem ( 1 )\n    </log>\n  </T>\n",
+  "peak_rss_mb": 555.22,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:48Z",
+  "wall_s": 3.387
+}

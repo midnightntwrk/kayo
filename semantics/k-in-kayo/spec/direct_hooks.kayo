@@ -173,6 +173,48 @@ fn builtin_label_sort(lbl: Str) -> Option<Str> {
     }
 }
 
+fn cap_cell_sort(name: Str) -> Str {
+    let n = Str::len(name);
+    if n == 0 {
+        "Cell"
+    } else {
+        let b = match Str::byte_at(name, 0) {
+            Option::Some(x) => U8::to_int(x),
+            Option::None => 0,
+        };
+        let head = if b >= 97 && b <= 122 {
+            Str::slice(ASCII_PRINTABLE, Int::to_u64(b - 64), Int::to_u64(b - 63))
+        } else {
+            Str::slice(name, 0, 1)
+        };
+        head ++ Str::slice(name, 1, n) ++ "Cell"
+    }
+}
+
+fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {
+    if !Str::starts_with(lbl, ".List{\"") {
+        Option::None
+    } else {
+        List::fold(env.productions, Option::None, |acc, p| match acc {
+            Option::Some(_) => acc,
+            Option::None => match p.items {
+                [KSyntaxItem::UserList(_, sep, _)] => {
+                    let cons_lbl = match p.label {
+                        Option::Some(l) => l,
+                        Option::None => "_" ++ sep ++ "_",
+                    };
+                    if ".List{\"" ++ cons_lbl ++ "\"}" == lbl {
+                        Option::Some(canonical_sort(env, p.sort))
+                    } else {
+                        Option::None
+                    }
+                },
+                _ => Option::None,
+            },
+        })
+    }
+}
+
 pub partial fn infer_sort(env: ResolvedEnv, t: KTerm) -> Str {
     match t {
         KTerm::Var(_, s) => canonical_sort(env, s),
@@ -184,7 +226,17 @@ pub partial fn infer_sort(env: ResolvedEnv, t: KTerm) -> Str {
         KTerm::Ite(s, _, _, _) => canonical_sort(env, s),
         KTerm::Cast(s, _) => canonical_sort(env, s),
         KTerm::Proj(s, _) => canonical_sort(env, s),
-        KTerm::Cell(name, _, _, _) => name ++ "Cell",
+        KTerm::As(p, _, s) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            infer_sort(env, p)
+        },
+        KTerm::Fun(s, _, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "K"
+        },
+        KTerm::Cell(name, _, _, _) => cap_cell_sort(name),
         KTerm::Rewrite(l, _) => infer_sort(env, l),
         KTerm::App(lbl, _, args) => if Str::starts_with(lbl, "project:") {
             match Str::strip_prefix(lbl, "project:") {
@@ -198,17 +250,20 @@ pub partial fn infer_sort(env: ResolvedEnv, t: KTerm) -> Str {
                 Option::Some(p) => canonical_sort(env, p.sort),
                 Option::None => match builtin_label_sort(lbl) {
                     Option::Some(bs) => bs,
-                    Option::None => if Str::starts_with(lbl, "is") {
-                        match Str::strip_prefix(lbl, "is") {
-                            Option::Some(s) => if Set::contains(env.sort_dag.sort_set, s) {
-                                "Bool"
-                            } else {
-                                "KItem"
-                            },
-                            Option::None => "KItem",
-                        }
-                    } else {
-                        "KItem"
+                    Option::None => match lookup_userlist_nil_sort(env, lbl) {
+                        Option::Some(us) => us,
+                        Option::None => if Str::starts_with(lbl, "is") {
+                            match Str::strip_prefix(lbl, "is") {
+                                Option::Some(s) => if Set::contains(env.sort_dag.sort_set, s) {
+                                    "Bool"
+                                } else {
+                                    "KItem"
+                                },
+                                Option::None => "KItem",
+                            }
+                        } else {
+                            "KItem"
+                        },
                     },
                 },
             }
@@ -439,6 +494,11 @@ pub partial fn fast_term_key(t: KTerm) -> Str {
         KTerm::Ite(_, c, th, el) => "I(" ++ fast_term_key(c) ++ "," ++ fast_term_key(th) ++ "," ++ fast_term_key(el) ++ ")",
         KTerm::Cast(s, inner) => "T(" ++ s ++ ":" ++ fast_term_key(inner) ++ ")",
         KTerm::Proj(s, inner) => "P(" ++ s ++ ":" ++ fast_term_key(inner) ++ ")",
+        KTerm::As(p, n, s) => "AS(" ++ fast_term_key(p) ++ "#" ++ n ++ ":" ++ s ++ ")",
+        KTerm::Fun(s, clauses, arg) => {
+            let cs = List::fold(clauses, "", |acc, (p, b)| acc ++ "|" ++ fast_term_key(p) ++ "=>" ++ fast_term_key(b));
+            "F(" ++ s ++ ":" ++ cs ++ ")(" ++ fast_term_key(arg) ++ ")"
+        },
         KTerm::Rewrite(l, r) => "R(" ++ fast_term_key(l) ++ "=>" ++ fast_term_key(r) ++ ")",
     }
 }
@@ -622,8 +682,12 @@ partial fn encode_kseq_items_kore(env: ResolvedEnv, items: List<KTerm>) -> KoreP
     match items {
         [] => kore_dotk(),
         [x, rest @ ..] => {
-            let enc = kterm_to_kore(env, x);
-            let kitem_enc = maybe_inject_kore(env, x, "KItem", enc);
+            let item = match x {
+                KTerm::Inj(_, "K", inner) => inner,
+                _ => x,
+            };
+            let enc = kterm_to_kore(env, item);
+            let kitem_enc = maybe_inject_kore(env, item, "KItem", enc);
             kore_kseq(kitem_enc, encode_kseq_items_kore(env, rest))
         },
     }
@@ -633,8 +697,16 @@ partial fn encode_args_with_sorts(env: ResolvedEnv, expected: List<Str>, args: L
     match (expected, args) {
         ([], []) => [],
         ([es, er @ ..], [a, ar @ ..]) => {
-            let enc = kterm_to_kore(env, a);
-            let wrapped = maybe_inject_kore(env, a, es, enc);
+            let item = if es != "K" {
+                match a {
+                    KTerm::Inj(_, "K", inner) => inner,
+                    _ => a,
+                }
+            } else {
+                a
+            };
+            let enc = kterm_to_kore(env, item);
+            let wrapped = maybe_inject_kore(env, item, es, enc);
             List::concat([wrapped], encode_args_with_sorts(env, er, ar))
         },
         (_, [a, ar @ ..]) => List::concat([kterm_to_kore(env, a)], encode_args_with_sorts(env, [], ar)),
@@ -648,6 +720,8 @@ fn expected_arg_sorts_for(env: ResolvedEnv, lbl: Str, arity: U64) -> List<Str> {
     } else if lbl == "SetItem" && arity == 1 {
         ["KItem"]
     } else if lbl == "ListItem" && arity == 1 {
+        ["KItem"]
+    } else if arity == 1 && (Str::ends_with(lbl, "CellBagItem") || Str::ends_with(lbl, "CellMapItem") || Str::ends_with(lbl, "CellSetItem") || Str::ends_with(lbl, "CellListItem")) {
         ["KItem"]
     } else {
         match lookup_prod(env, lbl, arity) {
@@ -711,6 +785,8 @@ pub partial fn kterm_to_kore(env: ResolvedEnv, t: KTerm) -> KorePattern {
         ),
         KTerm::Cast(_, inner) => kterm_to_kore(env, inner),
         KTerm::Proj(_, inner) => kterm_to_kore(env, strip_inj(inner)),
+        KTerm::As(p, _, _) => kterm_to_kore(env, p),
+        KTerm::Fun(_, _, arg) => kterm_to_kore(env, arg),
         KTerm::Hole => kore_app("HOLE", [], []),
     }
 }

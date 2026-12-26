@@ -1,5 +1,7 @@
 import outer_syntax::{OuterK};
+pub import k_ast::{KastNode};
 import k_ast::{
+    KAssoc,
     KAttr,
     KBackendProfile,
     KBubbleKind,
@@ -7,17 +9,29 @@ import k_ast::{
     KFile,
     KModule,
     KRequest,
+    KResolvedProd,
     KRule,
     KRunMode,
     KSentence,
+    KSyntaxItem,
     KTerm,
     ok_str,
 };
-import outer_parse::{maybe_extract_literate_k, parse_k_source, parse_outer_k};
+import outer_parse::{maybe_extract_literate_k, parse_k_source, parse_outer_k, scan_rule_bubbles};
 import module_resolve::{ResolvedEnv, resolve_modules};
-import inner_parse::{build_rule_grammar, parse_config_bubble, parse_program_term, parse_rule_bubble_with_grammar};
-import direct_eval::{render_direct_end, run_direct_eval};
-import kore_lower::{emit_k_as_kore_text, lower_k_to_kore_request_text};
+import sort_dag::{canonical_sort_name, resolve_synonym};
+import inner_lex::{InnerLexer, build_inner_lexer};
+import inner_parse::{
+    build_program_grammar,
+    build_rule_grammar_with_cells,
+    collect_leaf_cell_sorts,
+    parse_config_bubble,
+    parse_program_term,
+    parse_rule_bubble_with_grammar,
+};
+import direct_eval::{render_direct_end_with_config, run_direct_eval};
+import kore_emit::{print_kore_doc};
+import kore_lower::{emit_k_as_kore_text, lower_k_to_kore_doc, lower_k_to_kore_request_text};
 import kore::main::{check_kore_source, eval_kore_source};
 
 const DEFAULT_DIRECT_STEP_FUEL: Int = 256;
@@ -56,6 +70,8 @@ partial fn collect_config_var_sorts_term(t: KTerm, acc: Map<Str, Str>) -> Map<St
         KTerm::Ite(_, c, th, el) => collect_config_var_sorts_term(el, collect_config_var_sorts_term(th, collect_config_var_sorts_term(c, acc))),
         KTerm::Cast(_, inner) => collect_config_var_sorts_term(inner, acc),
         KTerm::Proj(_, inner) => collect_config_var_sorts_term(inner, acc),
+        KTerm::As(p, _, _) => collect_config_var_sorts_term(p, acc),
+        KTerm::Fun(_, clauses, arg) => List::fold(clauses, collect_config_var_sorts_term(arg, acc), |m, (p, b)| collect_config_var_sorts_term(b, collect_config_var_sorts_term(p, m))),
         _ => acc,
     }
 }
@@ -107,12 +123,17 @@ fn extract_config_and_rule_bubbles(
 
 fn parse_all_rule_bubbles(
     env: ResolvedEnv,
+    config: Option<KConfigCell>,
     rbubbles: List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)>,
 ) -> Result<List<KRule>, Str> {
     match rbubbles {
         [] => Result::Ok([]),
         _ => {
-            let ig_root = build_rule_grammar(env, "$KRuleRoot")?;
+            let cell_sorts = match config {
+                Option::Some(c) => collect_leaf_cell_sorts(env, c, Map::empty()),
+                Option::None => Map::empty(),
+            };
+            let ig_root = build_rule_grammar_with_cells(env, "$KRuleRoot", cell_sorts)?;
             List::fold(rbubbles, ok_str([]), |acc, (mname, kind, lbl, body, req, ens, attrs)| match acc {
                 Result::Err(e) => Result::Err(e),
                 Result::Ok(rs) => match parse_rule_bubble_with_grammar(ig_root, env, mname, kind, lbl, body, req, ens, attrs) {
@@ -148,7 +169,7 @@ fn prepare_from_parsed(req: KRequest, is_request: Bool) -> Result<PreparedK, Str
         Option::None => Option::None,
         Option::Some(body) => Option::Some(parse_config_bubble(env, body)?),
     };
-    let rules = parse_all_rule_bubbles(env, rbubbles)?;
+    let rules = parse_all_rule_bubbles(env, config, rbubbles)?;
     let var_sorts = config_var_sorts(config);
     let pgm = match req.pgm {
         Option::None => if is_request {
@@ -196,7 +217,7 @@ pub fn eval_k_direct(src: Str) -> Result<Str, Str> {
             Option::None => KTerm::DotK,
         };
         let end = run_direct_eval(prep.env, prep.config, prep.rules, pgm, prep.config_vars, DEFAULT_DIRECT_STEP_FUEL);
-        render_direct_end(prep.env, end)
+        render_direct_end_with_config(prep.env, prep.config, end)
     }
 }
 
@@ -254,8 +275,24 @@ fn is_builtin_require_path(path: Str) -> Bool {
         || path == "float.md"
 }
 
+fn strip_k_ext(p: Str) -> Str {
+    match Str::strip_suffix(p, ".k") {
+        Option::Some(s) => s,
+        Option::None => match Str::strip_suffix(p, ".md") {
+            Option::Some(s) => s,
+            Option::None => p,
+        },
+    }
+}
+
 fn path_matches_require(file_path: Str, req_path: Str) -> Bool {
-    file_path == req_path || Str::ends_with(file_path, "/" ++ req_path)
+    let req_stem = strip_k_ext(req_path);
+    let file_stem = strip_k_ext(file_path);
+    file_path == req_path
+        || Str::ends_with(file_path, "/" ++ req_path)
+        || file_stem == req_stem
+        || Str::ends_with(file_stem, "/" ++ req_stem)
+        || Str::ends_with(req_stem, "/" ++ file_stem)
 }
 
 fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
@@ -277,12 +314,24 @@ fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
     })
 }
 
-fn last_module_across_files(kfiles: List<KFile>) -> Option<Str> {
-    List::fold(kfiles, Option::None, |acc, f| List::fold(f.modules, acc, |_, m| Option::Some(m.name)))
+fn is_required_by_any(cand_path: Str, kfiles: List<KFile>) -> Bool {
+    List::fold(kfiles, false, |acc, f| acc || List::fold(f.req_files, false, |a2, rp| a2 || path_matches_require(cand_path, rp)))
 }
 
-pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
-    let parsed_res = List::fold(files, ok_str([]), |acc, (path, src)| match acc {
+fn last_module_across_files(kfiles: List<KFile>) -> Option<Str> {
+    let root_pick = List::fold(kfiles, Option::None, |acc, f| if !is_required_by_any(f.path, kfiles) {
+        List::fold(f.modules, acc, |_, m| Option::Some(m.name))
+    } else {
+        acc
+    });
+    match root_pick {
+        Option::Some(m) => Option::Some(m),
+        Option::None => List::fold(kfiles, Option::None, |acc, f| List::fold(f.modules, acc, |_, m| Option::Some(m.name))),
+    }
+}
+
+fn parse_k_file_pairs(files: List<(Str, Str)>) -> Result<List<KFile>, Str> {
+    List::fold(files, ok_str([]), |acc, (path, src)| match acc {
         Result::Err(e) => Result::Err(e),
         Result::Ok(xs) => {
             let cleaned = maybe_extract_literate_k(src);
@@ -291,8 +340,11 @@ pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
                 Result::Ok(kf) => Result::Ok(List::push(xs, new KFile { ..kf, path: path })),
             }
         },
-    });
-    let kfiles = parsed_res?;
+    })
+}
+
+pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
+    let kfiles = parse_k_file_pairs(files)?;
     let _ = check_requires_resolved(kfiles)?;
     match last_module_across_files(kfiles) {
         Option::None => Result::Err("k:empty-definition"),
@@ -314,6 +366,169 @@ pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
             }
         },
     }
+}
+
+pub fn extract_requires(src: Str) -> Result<List<Str>, Str> {
+    let cleaned = maybe_extract_literate_k(src);
+    let kf = parse_outer_k(cleaned)?;
+    Result::Ok(kf.req_files)
+}
+
+pub fn compile_k_sources(
+    files: List<(Str, Str)>,
+    main_module: Str,
+    syntax_module: Option<Str>,
+    is_haskell: Bool,
+) -> Result<Str, Str> {
+    let kfiles = parse_k_file_pairs(files)?;
+    let profile = if is_haskell {
+        KBackendProfile::Haskell
+    } else {
+        KBackendProfile::Concrete
+    };
+    let req = new KRequest {
+        main_module: main_module,
+        syntax_module: syntax_module,
+        profile: profile,
+        mode: KRunMode::EmitKore,
+        pgm: Option::None,
+        config_vars: [],
+        files: kfiles,
+    };
+    let prep = prepare_from_parsed(req, false)?;
+    let doc = lower_k_to_kore_doc(prep.env, prep.config, prep.rules, profile)?;
+    Result::Ok(print_kore_doc(doc))
+}
+
+pub fn scan_rule_bubbles_src(src: Str) -> Result<List<(Int, Str, KBubbleKind, Option<Str>, Int, Int)>, Str> {
+    scan_rule_bubbles(maybe_extract_literate_k(src))
+}
+
+fn fp_assoc(a: KAssoc) -> Str {
+    match a {
+        KAssoc::None => "N",
+        KAssoc::Left => "L",
+        KAssoc::Right => "R",
+        KAssoc::NonAssoc => "X",
+    }
+}
+
+fn fp_item(it: KSyntaxItem) -> Str {
+    match it {
+        KSyntaxItem::Terminal(t) => "T(" ++ t ++ ")",
+        KSyntaxItem::Regex(r) => "R(" ++ r ++ ")",
+        KSyntaxItem::NonTerminal(nm, sr) => {
+            let nstr = match nm {
+                Option::Some(n) => n ++ ":",
+                Option::None => "",
+            };
+            "N(" ++ nstr ++ canonical_sort_name(sr) ++ ")"
+        },
+        KSyntaxItem::UserList(sr, sep, ne) => {
+            let tag = if ne {
+                "UL+"
+            } else {
+                "UL*"
+            };
+            tag ++ "(" ++ canonical_sort_name(sr) ++ "," ++ sep ++ ")"
+        },
+    }
+}
+
+fn fp_attr(a: KAttr) -> Str {
+    match a.value {
+        Option::Some(v) => a.key ++ "=" ++ v,
+        Option::None => a.key,
+    }
+}
+
+fn fp_bool(b: Bool) -> Str {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+fn fp_prod(p: KResolvedProd) -> Str {
+    let lbl = match p.label {
+        Option::Some(l) => l,
+        Option::None => "",
+    };
+    let hk = match p.hook {
+        Option::Some(h) => h,
+        Option::None => "",
+    };
+    let items = List::fold(p.items, "", |acc, it| acc ++ fp_item(it) ++ ";");
+    let attrs = List::fold(p.attrs, "", |acc, a| acc ++ fp_attr(a) ++ ";");
+    let sp = List::fold(p.strict_positions, "", |acc, n| acc ++ Int::to_str(n) ++ ",");
+    let flags = fp_bool(p.is_subsort) ++ fp_bool(p.is_bracket) ++ fp_bool(p.is_token) ++ fp_bool(p.is_function) ++ fp_bool(p.is_total) ++ fp_bool(p.is_prefer) ++ fp_bool(p.is_avoid) ++ fp_bool(p.is_only_label) ++ fp_bool(p.is_seqstrict);
+    Int::to_str(p.id) ++ "|" ++ p.sort ++ "|" ++ lbl ++ "|" ++ fp_assoc(p.assoc) ++ "|" ++ flags ++ "|" ++ hk ++ "|" ++ sp ++ "|" ++ items ++ "|" ++ attrs
+}
+
+fn fp_pairs(ps: List<(Int, Int)>) -> Str {
+    List::fold(ps, "", |acc, (a, b)| acc ++ Int::to_str(a) ++ ">" ++ Int::to_str(b) ++ ";")
+}
+
+fn fp_lexer(lex: InnerLexer) -> Str {
+    let lits = List::fold(Map::entries(lex.lit_kind_map), "", |acc, (t, k)| acc ++ t ++ ":" ++ Int::to_str(k) ++ ";");
+    let rxs = List::fold(lex.regexes, "", |acc, r| acc ++ r.pattern ++ ":" ++ Int::to_str(r.prec) ++ ";");
+    "L(" ++ fp_bool(lex.use_default_layout) ++ "|" ++ lits ++ "|" ++ rxs ++ ")"
+}
+
+pub fn syntax_grammar_fingerprint(files: List<(Str, Str)>, module: Str) -> Result<Str, Str> {
+    match parse_k_file_pairs(files) {
+        Result::Err(e) => Result::Err("syntax-fallback-unavailable:" ++ e),
+        Result::Ok(kfiles) => match resolve_modules(kfiles, module, Option::Some(module), KBackendProfile::Concrete) {
+            Result::Err(e) => Result::Err("syntax-fallback-unavailable:" ++ e),
+            Result::Ok(env) => match build_inner_lexer(env, false) {
+                Result::Err(e) => Result::Err("syntax-fallback-unavailable:" ++ e),
+                Result::Ok(lex) => match build_program_grammar(env, "K") {
+                    Result::Err(e) => Result::Err("syntax-fallback-unavailable:" ++ e),
+                    Result::Ok(_) => {
+                        let layout = List::fold(env.custom_layout, "", |acc, r| acc ++ r ++ ";");
+                        let subs = List::fold(env.sort_dag.direct_edges, "", |acc, (a, b)| acc ++ a ++ "<" ++ b ++ ";");
+                        let prods = List::fold(env.productions, "", |acc, p| acc ++ fp_prod(p) ++ "\n");
+                        Result::Ok(
+                            "KFP1\nMOD:" ++ module ++ "\nLAY:" ++ layout ++ "\nLEX:" ++ fp_lexer(lex) ++ "\nSUB:" ++ subs ++ "\nPRI:" ++ fp_pairs(env.priority_pairs) ++ "\nLASSOC:" ++ fp_pairs(env.left_assoc_pairs) ++ "\nRASSOC:" ++ fp_pairs(env.right_assoc_pairs) ++ "\nPRODS:\n" ++ prods,
+                        )
+                    },
+                },
+            },
+        },
+    }
+}
+
+partial fn kterm_to_kast(env: ResolvedEnv, t: KTerm) -> KastNode {
+    match t {
+        KTerm::Inj(_, _, inner) => kterm_to_kast(env, inner),
+        KTerm::Cast(_, inner) => kterm_to_kast(env, inner),
+        KTerm::Dv(sort, val) => {
+            let cs = match resolve_synonym(env.sort_dag, sort) {
+                Result::Ok(c) => c,
+                Result::Err(_) => sort,
+            };
+            KastNode::Token(cs, val)
+        },
+        KTerm::App(lbl, _, args) => KastNode::Apply(lbl, List::map(args, |a| kterm_to_kast(env, a))),
+        KTerm::KSeq(a, b) => KastNode::Apply("#KSequence", [kterm_to_kast(env, a), kterm_to_kast(env, b)]),
+        KTerm::DotK => KastNode::Apply("#EmptyK", []),
+        KTerm::Var(name, sort) => KastNode::Token(sort, name),
+        KTerm::Cell(name, items, _, _) => KastNode::Apply("<" ++ name ++ ">", List::map(items, |it| kterm_to_kast(env, it))),
+        KTerm::Rewrite(l, r) => KastNode::Apply("#KRewrite", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
+        KTerm::Ite(_, c, th, el) => KastNode::Apply("#if_#then_#else_#fi", [kterm_to_kast(env, c), kterm_to_kast(env, th), kterm_to_kast(env, el)]),
+        KTerm::Proj(s, inner) => KastNode::Apply("project:" ++ s, [kterm_to_kast(env, inner)]),
+        KTerm::As(p, _, _) => kterm_to_kast(env, p),
+        KTerm::Fun(_, _, arg) => kterm_to_kast(env, arg),
+        KTerm::Hole => KastNode::Apply("HOLE", []),
+    }
+}
+
+pub fn parse_syntax_to_kast(files: List<(Str, Str)>, module: Str, start_sort: Str, text: Str) -> Result<KastNode, Str> {
+    let kfiles = parse_k_file_pairs(files)?;
+    let env = resolve_modules(kfiles, module, Option::Some(module), KBackendProfile::Concrete)?;
+    let term = parse_program_term(env, start_sort, text)?;
+    Result::Ok(kterm_to_kast(env, term))
 }
 
 test check_pure_def {
@@ -369,5 +584,52 @@ test literate_markdown_check {
 test multi_file_requires_refusal {
     let bad = ("bad.k", "requires \"missing.k\"\nmodule BAD\n  syntax X ::= \"x\"\nendmodule\n");
     assert(eval_k_modules([bad]) == Result::Err("k:missing-require-file"));
+    true
+}
+
+test fun_and_as_direct {
+    let src = "#run FUN-AS #direct { pair(a) }\nmodule FUN-AS\n  syntax Tok ::= \"a\" | \"b\" | \"c\"\n  syntax Exp ::= pair(Tok) | box(Tok, Exp) | res(Tok, Tok)\n  configuration <k> $PGM:Exp </k>\n  rule pair(T:Tok) => box(#fun(a => b | X:Tok => X)(T), pair(c))\n  rule box(V:Tok, pair(c) #as P:Exp) => res(V, #fun(pair(Z:Tok) => Z | _ => a)(P))\nendmodule\n";
+    let d = eval_k_direct(src);
+    assert(d == Result::Ok("finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres'LParUndsCommUndsRParUnds'FUN-AS'Unds'Exp'Unds'Tok'Unds'Tok{}(Lblb'Unds'FUN-AS'Unds'Tok{}(),Lblc'Unds'FUN-AS'Unds'Tok{}())),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"));
+    true
+}
+
+test kfrontend_requires_and_bubbles {
+    let src = "requires \"base.k\"\nmodule S-SYN\n  imports INT-SYNTAX\n  syntax E ::= Int | \"(\" E \")\" [bracket] | E \"+\" E [left, symbol(add)]\nendmodule\nmodule S\n  imports S-SYN\n  configuration <k> $PGM:E </k>\n  rule [r1]: 0 + X:Int => X\nendmodule\n";
+    assert(extract_requires(src) == Result::Ok(["base.k"]));
+    let bubbles = scan_rule_bubbles_src(src);
+    let bubbles_ok = match bubbles {
+        Result::Ok(bs) => List::len(bs) == 2,
+        Result::Err(_) => false,
+    };
+    assert(bubbles_ok);
+    true
+}
+
+test kfrontend_compile_sources {
+    let src = "module S-SYN\n  syntax E ::= \"a\" | \"b\"\nendmodule\nmodule S\n  imports S-SYN\n  configuration <k> $PGM:E </k>\n  rule a => b\nendmodule\n";
+    let compiled = compile_k_sources([("s.k", src)], "S", Option::Some("S-SYN"), false);
+    let comp_ok = match compiled {
+        Result::Ok(txt) => Str::len(txt) > 0,
+        Result::Err(_) => false,
+    };
+    assert(comp_ok);
+    true
+}
+
+test kfrontend_fingerprint_and_kast {
+    let src = "module S-SYN\n  imports INT-SYNTAX\n  syntax E ::= Int | \"(\" E \")\" [bracket] | E \"+\" E [left, symbol(add)]\nendmodule\n";
+    let files = [("s.k", src)];
+    let fp1 = syntax_grammar_fingerprint(files, "S-SYN");
+    let fp2 = syntax_grammar_fingerprint(files, "S-SYN");
+    assert(fp1 == fp2);
+    let bad_fp = syntax_grammar_fingerprint(files, "NO-SUCH-MOD");
+    let bad_fp_ok = match bad_fp {
+        Result::Err(msg) => Str::starts_with(msg, "syntax-fallback-unavailable:"),
+        Result::Ok(_) => false,
+    };
+    assert(bad_fp_ok);
+    let kast = parse_syntax_to_kast(files, "S-SYN", "E", "(1 + 2)");
+    assert(kast == Result::Ok(KastNode::Apply("add", [KastNode::Token("Int", "1"), KastNode::Token("Int", "2")])));
     true
 }

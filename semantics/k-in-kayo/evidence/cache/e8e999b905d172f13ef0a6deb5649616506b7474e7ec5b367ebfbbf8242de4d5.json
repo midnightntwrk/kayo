@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "e8e999b905d172f13ef0a6deb5649616506b7474e7ec5b367ebfbbf8242de4d5",
+  "definition_kore_sha256": null,
+  "exec_wall_s": 0.0,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 1.828,
+  "main_module": "FUN-AS",
+  "mode": "run",
+  "output_kore": null,
+  "output_pretty": null,
+  "peak_rss_mb": 379.07,
+  "status": "kompile-err",
+  "stderr_tail": "[Error] Inner Parser: Scanner error: unexpected character sequence '|'.\n\tSource(/tmp/tmpvk8a0pe1/fun_and_as.k)\n\tLocation(7,59,7,60)\n\t7 |\t  rule unpack(pair(Z:Int) #as P:Exp) => #fun(pair(0) => 1 | pair(W:Int) =>\nW +Int 10 | _ => 99)(P) +Int Z\n\t  .\t                                                          ^\n[Error] Inner Parser: Scanner error: unexpected character sequence '|'.\n\tSource(/tmp/tmpvk8a0pe1/fun_and_as.k)\n\tLocation(8,40,8,41)\n\t8 |\t  rule pair(N:Int) => box(#fun(0 => 10 | 1 => 20 | X:Int => X +Int N)(N),\npair(0)) requires N >Int 0\n\t  .\t                                       ^\n[Error] Compiler: Had 2 parsing errors.\n[Warning] Compiler: Could not find main syntax module with name FUN-AS-SYNTAX\nin definition.  Use --syntax-module to specify one. Using FUN-AS as default.",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:25Z",
+  "wall_s": 1.828
+}

@@ -1,0 +1,18 @@
+{
+  "backend": "llvm",
+  "cache_key": "eea099ed4d94e0e05094990f00737f648327042010c047e8e1d19a9009b77a58",
+  "definition_kore_sha256": "4d918a37cd43c0cfa381132e23f75ef896e7237d301049a8f7b52c5595c2de79",
+  "exec_wall_s": 0.765,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.826,
+  "main_module": "STRICT-ND",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"12\")),dotk{}())),Lbl'-LT-'log'-GT-'{}(\\left-assoc{}(Lbl'Unds'List'Unds'{}(LblListItem{}(inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"1\"))),LblListItem{}(inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"2\"))))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))\n",
+  "output_pretty": "<T>\n  <k>\n    12 ~> .K\n  </k>\n  <log>\n    ListItem ( 1 )\n    ListItem ( 2 )\n  </log>\n</T>\n",
+  "peak_rss_mb": 407.83,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:52Z",
+  "wall_s": 3.667
+}

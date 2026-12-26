@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "5a67aa98e89d638f1c1f0ce5a16616ea60019653914582e61a48db4bb10f58d4",
+  "definition_kore_sha256": null,
+  "exec_wall_s": 0.0,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.46,
+  "main_module": "ANYWHERE-TEST",
+  "mode": "run",
+  "output_kore": null,
+  "output_pretty": null,
+  "peak_rss_mb": 332.61,
+  "status": "kompile-err",
+  "stderr_tail": "[Error] Compiler: anywhere is not supported by the haskell backend.\n\tSource(/tmp/tmpvk8a0pe1/anywhere_rule.k)\n\tLocation(6,8,6,22)\n\t6 |\t  rule z + X:Int => X [anywhere]\n\t  .\t       ^~~~~~~~~~~~~~\n[Error] Compiler: Had 1 structural errors.\n[Warning] Compiler: Could not find main syntax module with name\nANYWHERE-TEST-SYNTAX in definition.  Use --syntax-module to specify one. Using\nANYWHERE-TEST as default.",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:11Z",
+  "wall_s": 2.46
+}

@@ -383,12 +383,6 @@ pub fn is_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {
     }
 }
 
-pub fn is_strict_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {
-    let csub = canonical_lookup(dag, sub);
-    let csup = canonical_lookup(dag, sup);
-    csub != csup && is_subsort(dag, csub, csup)
-}
-
 pub fn least_upper_bounds(dag: SortDag, a: Str, b: Str) -> List<Str> {
     let ca = canonical_lookup(dag, a);
     let cb = canonical_lookup(dag, b);

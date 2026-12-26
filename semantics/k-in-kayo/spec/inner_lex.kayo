@@ -384,6 +384,25 @@ fn add_literal_list(lex: InnerLexer, lits: List<Str>) -> InnerLexer {
     })
 }
 
+fn register_hook_alt_lits(lex: InnerLexer, env: ResolvedEnv) -> InnerLexer {
+    List::fold(env.productions, lex, |acc, p| match p.hook {
+        Option::Some(hk) => if hk == "MAP.update" || hk == "LIST.update" {
+            add_literal_list(acc, ["[", "<-", "]"])
+        } else if hk == "MAP.remove" {
+            add_literal_list(acc, ["[", "<-", "undef", "]"])
+        } else if hk == "MAP.lookup" || hk == "LIST.get" {
+            add_literal_list(acc, ["[", "]"])
+        } else if hk == "MAP.size" || hk == "LIST.size" || hk == "SET.size" {
+            add_literal_list(acc, ["size", "(", ")"])
+        } else if hk == "SET.in" || hk == "LIST.in" {
+            add_literal_list(acc, ["in"])
+        } else {
+            acc
+        },
+        Option::None => acc,
+    })
+}
+
 fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer, Str> {
     let base_lits = [
         "=>",
@@ -395,6 +414,9 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
         "#then",
         "#else",
         "#fi",
+        "#as",
+        "#fun",
+        "|",
         "#token",
         ":",
         "::",
@@ -475,10 +497,11 @@ pub fn build_inner_lexer(env: ResolvedEnv, is_rule: Bool) -> Result<InnerLexer, 
         },
     })?;
     let after_builtins = register_builtin_fallback_tokens(after_prods, env)?;
+    let after_hook_alts = register_hook_alt_lits(after_builtins, env);
     if is_rule {
-        register_rule_tokens(after_builtins, env)
+        register_rule_tokens(after_hook_alts, env)
     } else {
-        Result::Ok(after_builtins)
+        Result::Ok(after_hook_alts)
     }
 }
 
@@ -746,14 +769,4 @@ partial fn lex_multi_loop(lexer: InnerLexer, src: Str, pos: U64, len: U64, acc: 
 
 pub fn lex_inner_multi(lexer: InnerLexer, src: Str) -> Result<List<LexMultiToken>, Str> {
     lex_multi_loop(lexer, src, 0, Str::len(src), [])
-}
-
-pub fn lex_inner(lexer: InnerLexer, src: Str) -> Result<List<Token>, Str> {
-    let mtoks = lex_inner_multi(lexer, src)?;
-    Result::Ok(List::map(mtoks, |mt| new Token {
-        kind: List::get_or(mt.kinds, 0, -1),
-        text: mt.text,
-        start: mt.start,
-        end: mt.end,
-    }))
 }

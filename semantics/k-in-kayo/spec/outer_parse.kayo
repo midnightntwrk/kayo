@@ -1828,47 +1828,6 @@ fn last_module_name(mods: List<KModule>) -> Option<Str> {
     List::fold(mods, Option::None, |_, m| Option::Some(m.name))
 }
 
-pub fn parse_k_request(src: Str) -> Result<KRequest, Str> {
-    match OuterK_parse_str(src) {
-        Option::None => Result::Err("k:outer-parse-error"),
-        Option::Some(OuterKDoc::Def(_)) => Result::Err("k:expected-request-doc"),
-        Option::Some(OuterKDoc::Request(mod_name, mode_ast, prof_ast, binds_ast, pgm_ast, items)) => if !is_module_name(mod_name) {
-            Result::Err("k:invalid-module-name")
-        } else {
-            let mode = match mode_ast {
-                OuterRunMode::Direct => KRunMode::Direct,
-                OuterRunMode::ViaKore => KRunMode::ViaKore,
-                OuterRunMode::EmitKore => KRunMode::EmitKore,
-                OuterRunMode::ParseOnly => KRunMode::ParseOnly,
-            };
-            let init_profile = match prof_ast {
-                OuterProfileOpt::Haskell => KBackendProfile::Haskell,
-                _ => KBackendProfile::Concrete,
-            };
-            let binds = match binds_ast {
-                OuterBindingsOpt::None => [],
-                OuterBindingsOpt::Some(bs) => bs,
-            };
-            match (lower_req_pgm(pgm_ast), lower_top_items(items, [], [])) {
-                (Result::Err(e), _) => Result::Err(e),
-                (_, Result::Err(e)) => Result::Err(e),
-                (Result::Ok(init_pgm), Result::Ok(file)) => match apply_req_bindings(binds, Option::None, init_profile, init_pgm, []) {
-                    Result::Err(e) => Result::Err(e),
-                    Result::Ok((syn_mod, profile, pgm, cfg_vars)) => Result::Ok(new KRequest {
-                        main_module: mod_name,
-                        syntax_module: syn_mod,
-                        profile: profile,
-                        mode: mode,
-                        pgm: pgm,
-                        config_vars: cfg_vars,
-                        files: [file],
-                    }),
-                },
-            }
-        },
-    }
-}
-
 fn word_at_boundary(s: Str, i: U64, end: U64, word: Str) -> Bool {
     let wlen = Str::len(word);
     starts_with_at(s, i, end, word) && is_word_boundary_byte(s, i + wlen, end)
