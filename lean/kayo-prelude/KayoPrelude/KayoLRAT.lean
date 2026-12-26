@@ -66,6 +66,58 @@ def checkProof (db : Cnf) : Proof → Bool
     else
       false
 
+private theorem nthClause_eq_getElem? (db : Cnf) (i : Nat) :
+    nthClause db i = db[i]? := by
+  induction db generalizing i with
+  | nil => simp [nthClause]
+  | cons c db ih => cases i <;> simp [nthClause, ih]
+
+theorem nthClause_toList (db : Array Clause) (i : Nat) :
+    nthClause db.toList i = db[i]? := by
+  rw [nthClause_eq_getElem?, Array.getElem?_toList]
+
+private def checkRupHintsArray (db : @& Array Clause) (falsified : List Lit) : List Nat → Bool
+  | [] => false
+  | idx :: rest =>
+    match db[idx]? with
+    | none => false
+    | some c =>
+      match reduceClause falsified c with
+      | none => true
+      | some (some u) => checkRupHintsArray db (negLit u :: falsified) rest
+      | some none => false
+
+private theorem checkRupHintsArray_eq (db : Array Clause) (falsified : List Lit) (hints : List Nat) :
+    checkRupHintsArray db falsified hints = checkRupHints db.toList falsified hints := by
+  induction hints generalizing falsified with
+  | nil => rfl
+  | cons i rest ih =>
+    simp only [checkRupHintsArray, checkRupHints, nthClause_toList, ih]
+
+private def checkProofArray (db : Array Clause) : Proof → Bool
+  | [] => false
+  | ([], hints) :: _ => checkRupHintsArray db [] hints
+  | (c, hints) :: rest =>
+    if checkRupHintsArray db c hints then
+      checkProofArray (db.push c) rest
+    else
+      false
+
+private theorem checkProofArray_eq (db : Array Clause) (prf : Proof) :
+    checkProofArray db prf = checkProof db.toList prf := by
+  induction prf generalizing db with
+  | nil => rfl
+  | cons step rest ih =>
+    rcases step with ⟨c, hints⟩
+    cases c <;> simp only [checkProofArray, checkProof, checkRupHintsArray_eq, ih, Array.toList_push]
+
+@[no_expose] def checkProofFast (db : Cnf) (prf : Proof) : Bool :=
+  checkProofArray db.toArray prf
+
+@[csimp] theorem checkProof_eq_fast : checkProof = checkProofFast := by
+  funext db prf
+  simp [checkProofFast, checkProofArray_eq]
+
 theorem litEq_sound {a b : Lit} (h : litEq a b = true) : a = b := by
   rcases a with ⟨va, pa⟩
   rcases b with ⟨vb, pb⟩

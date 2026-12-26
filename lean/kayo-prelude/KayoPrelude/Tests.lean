@@ -159,6 +159,11 @@ end Countdown
 example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
     (.refused "halt" : KayoRes (Option Nat)) := rfl
 
+#guard kayoTemporalScanEndpoints [1, 2, 3] (fun a b =>
+  if a == 2 then .ok (some b) else .ok none) == .ok (some 3)
+#guard kayoTemporalScanEndpoints [1, 2, 3] (fun _ _ => .refused "halt") ==
+  (.refused "halt" : KayoRes (Option Nat))
+
 /-- info: "timeout" -/
 #guard_msgs in
 #reduce kayoFormatOutcome (.timeout : Outcome Nat)
@@ -217,5 +222,18 @@ example : kayoTemporalScan [1, 2, 3] (fun _ _ _ => .refused "halt") =
 /-- info: true -/
 #guard_msgs in
 #reduce kayoStrSlice "北a" 0 3 == "北" && kayoStrSlice "北a" 1 3 == ""
+
+#guard kayoStrByteAt "" 0 == none
+#guard kayoStrByteAt (String.ofList ['a', Char.ofNat 0]) 1 == some 0
+#guard ([0, 1, 2, 3] : List UInt64).map (kayoStrByteAt "北") ==
+  [some 0xE5, some 0x8C, some 0x97, none]
+#guard kayoStrByteAt "北" 0xFFFFFFFFFFFFFFFF == none
+#guard (KayoBytes.fromList ([255] ++ List.replicate 31 0 ++ [13])).toU256Be == 13
+#guard kayoCtz 0#0 == 0#0 && kayoCtz 0#8 == 8#8 && kayoCtz 0x80#8 == 7#8
+#guard kayoPopcnt 0#0 == 0#0 && kayoPopcnt 0x83#8 == 3#8
+#guard (KayoF32.fromBits 0x80000000).ieeeLe (KayoF32.fromBits 0)
+#guard !(KayoF32.nan.ieeeLe KayoF32.nan)
+#guard (KayoF64.fromBits 0).ieeeLe (KayoF64.fromBits 0x8000000000000000)
+#guard !((KayoF64.fromBits 0).ieeeLe KayoF64.nan)
 
 end KayoSpec.Tests
