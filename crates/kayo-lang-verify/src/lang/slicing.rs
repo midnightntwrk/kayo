@@ -2635,7 +2635,6 @@ fn decode_spec_snapshot(
 #[expect(clippy::too_many_lines, reason = "exhaustive formatting over CoreExpr variants")]
 pub fn pretty_expr(expr: &Expr) -> String {
     match expr {
-        Expr::Unconstrained(_) => "_".to_owned(),
         Expr::Unit(_) => "()".to_owned(),
         Expr::Int(n, _) => n.to_string(),
         Expr::BigInt(s, _) => s.clone(),
