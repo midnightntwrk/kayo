@@ -50,8 +50,14 @@ use kayo_lang_verify::lang::funnel_v2::{
     BlameTarget, DiffObservation, FailureKind, GateFailure, GateId, GateResult, OracleRow,
     OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
 };
+use kayo_lang_verify::lang::itf_export::itf_value;
 use kayo_lang_verify::lang::itf_replay::{ReplayAction, ReplayItfMeta, export_replay_itf_json};
-use serde::Serialize;
+use kayo_lang_verify::lang::slicing::{
+    self, ConjunctResult, DualSliceResult, LockstepEntry, SpecStateSnapshot, ThinSliceOptions,
+    WhyNotRuleResult, WhyNotRuleVerdict,
+};
+use kayo_lang_verify::lang::trace_engine::TraceEngine;
+use serde::{Deserialize, Serialize};
 
 use crate::CliError;
 use crate::adequacy_cmd::{
@@ -142,6 +148,10 @@ pub struct RefineArgs {
     /// Write the ADR-015 ITF+Replay JSON for the first `D0` refinement divergence to this path.
     #[arg(long, value_name = "PATH")]
     pub write_divergence_itf: Option<PathBuf>,
+    /// Print a detailed lockstep post-mortem (last good spec states, failing `map` conjuncts,
+    /// thin-slice blame on diverging impl dims, and `why_not_rule` hints) for `D0` divergences.
+    #[arg(long)]
+    pub debug_divergence: bool,
 }
 
 /// Evaluated subject.
@@ -998,6 +1008,71 @@ impl Default for FrontierConfig {
     }
 }
 
+/// Maximum spec candidate states recorded in a [`DivergencePostMortem`] or [`LockstepEntry`].
+const MAX_POST_MORTEM_CANDIDATES: usize = 16;
+
+/// Why a candidate specification state failed to match the diverging implementation step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeadCandidateReason {
+    /// One or more top-level `&&` conjuncts of the refinement `map` evaluated to `false`.
+    MapConjunctsFailed {
+        /// Individual conjunct evaluations from [`slicing::eval_conjuncts`].
+        conjuncts: Vec<ConjunctResult>,
+    },
+    /// The refinement `map` held, but observed events or return values disagreed.
+    ObservedMismatch {
+        /// Observed implementation events/returns (ITF JSON).
+        impl_observed: Vec<serde_json::Value>,
+        /// Observed specification events/returns (ITF JSON).
+        spec_observed: Vec<serde_json::Value>,
+    },
+    /// Specification could not fire the matching transition (stuck or refused).
+    SpecStuckOrRefused {
+        /// Rule or transition label that could not fire on the spec side.
+        attempted_rule: String,
+        /// Specification refusal detail, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<String>,
+        /// Optional `why_not_rule` diagnosis explaining why the spec transition was disabled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why_not: Option<Box<WhyNotRuleResult>>,
+    },
+    /// Implementation refused the step while the specification candidate did not match that refusal.
+    ImplRefused {
+        /// Rule or label refused by the implementation.
+        attempted_rule: String,
+        /// Implementation refusal detail.
+        impl_refusal: String,
+    },
+}
+
+/// Diagnostic record for one candidate specification state that died at divergence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadSpecCandidate {
+    /// Candidate specification state snapshot.
+    pub spec_state: SpecStateSnapshot,
+    /// Number of spec steps taken from the last-good frontier (`0` if stuck before stepping).
+    pub spec_steps: usize,
+    /// Exact reason this candidate failed to match the diverging implementation step.
+    pub reason: DeadCandidateReason,
+}
+
+/// Lockstep post-mortem attached to [`RefinementDivergence`] when `D0` frontier search diverges.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DivergencePostMortem {
+    /// Specification machine name.
+    pub spec_machine: String,
+    /// Refinement `map` function name.
+    pub map_fn: String,
+    /// Surviving spec frontier states from the last matching step before divergence.
+    pub last_good_spec_states: Vec<SpecStateSnapshot>,
+    /// Per-candidate explanation of why every candidate spec state died at divergence.
+    pub dead_spec_candidates: Vec<DeadSpecCandidate>,
+    /// Step-by-step Impl <-> Spec frontier alignment entries up to and including divergence.
+    pub lockstep: Vec<LockstepEntry>,
+}
+
 /// Concrete counterexample captured when `D0` frontier search returns [`FrontierVerdict::Diverged`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefinementDivergence {
@@ -1031,6 +1106,9 @@ pub struct RefinementDivergence {
     pub expected_end: TraceEnd,
     /// Normative execution limits matching the recorded divergence.
     pub limits: NormativeLimits,
+    /// Lockstep divergence post-mortem (surviving prior spec frontier, dead candidate reasons,
+    /// and Impl <-> Spec lockstep entries).
+    pub post_mortem: Option<DivergencePostMortem>,
 }
 
 /// Four-valued verdict of bounded `D0` multi-step spec frontier search.
@@ -1136,13 +1214,24 @@ fn annotate_divergence_itf_meta(
             "step": divergence.step,
             "mismatched_field": divergence.mismatched_field,
         });
-        if used_exact_resume_steps
-            && let Some(obj) = ref_obj.as_object_mut()
-        {
-            obj.insert(
-                "resume_steps".to_owned(),
-                serde_json::json!(divergence.resume_steps),
-            );
+        if let Some(obj) = ref_obj.as_object_mut() {
+            if used_exact_resume_steps {
+                obj.insert(
+                    "resume_steps".to_owned(),
+                    serde_json::json!(divergence.resume_steps),
+                );
+            }
+            if let Some(pm) = &divergence.post_mortem {
+                obj.insert("lockstep".to_owned(), serde_json::json!(pm.lockstep));
+                obj.insert(
+                    "last_good_spec_states".to_owned(),
+                    serde_json::json!(pm.last_good_spec_states),
+                );
+                obj.insert(
+                    "dead_spec_candidates".to_owned(),
+                    serde_json::json!(pm.dead_spec_candidates),
+                );
+            }
         }
         kayo.insert("refinement".to_owned(), ref_obj);
     }
@@ -1297,6 +1386,7 @@ struct FinalizeContext<'a, 'b> {
     is_call: bool,
     reachability: Reachability,
     ref_spec: &'b (Node<'a>, usize, usize),
+    spec_cands: &'b [(Node<'a>, usize, usize)],
     budget_hit: Option<String>,
     fallback_imp: Option<Node<'a>>,
 }
@@ -1451,6 +1541,53 @@ fn init_state_of(machine: &CoreMachine, c: &Reached<'_>) -> Option<String> {
     match c.steps.first() {
         Some(Val::Step(step)) => step.state.variant_path().map(|(_, name)| name.to_owned()),
         _ => None,
+    }
+}
+
+fn snapshot_reached(machine: &CoreMachine, c: &Reached<'_>) -> SpecStateSnapshot {
+    let state = c.typestate();
+    let state_value = (!machine.states.is_empty()).then(|| itf_value(c.session.state()));
+    let tapes = c
+        .session
+        .tapes()
+        .iter()
+        .map(|(k, v)| (k.clone(), itf_value(v)))
+        .collect();
+    let script = c.config.script.iter().map(|(r, _)| r.clone()).collect();
+    SpecStateSnapshot {
+        state,
+        state_value,
+        tapes,
+        script,
+    }
+}
+
+fn snapshot_spec_frontier(machine: &CoreMachine, specs: &[Node<'_>]) -> Vec<SpecStateSnapshot> {
+    specs
+        .iter()
+        .take(MAX_POST_MORTEM_CANDIDATES)
+        .map(|s| snapshot_reached(machine, s))
+        .collect()
+}
+
+fn initial_lockstep_entry(
+    imp: &Reached<'_>,
+    spec_machine: &CoreMachine,
+    specs: &[Node<'_>],
+) -> LockstepEntry {
+    let impl_rule = imp
+        .config
+        .script
+        .last()
+        .map_or_else(|| "kayo::init".to_owned(), |(r, _)| r.clone());
+    LockstepEntry {
+        impl_step: imp.config.script.len(),
+        impl_rule,
+        impl_state: imp.typestate(),
+        matched: true,
+        spec_frontier_size: specs.len(),
+        spec_frontier: snapshot_spec_frontier(spec_machine, specs),
+        note: Some("initial related frontier".to_owned()),
     }
 }
 
@@ -1725,6 +1862,7 @@ impl<'a> Stutter<'a> {
         out
     }
 
+    #[expect(clippy::too_many_arguments, reason = "constructs full RefinementDivergence with post-mortem")]
     fn build_divergence(
         &self,
         failing_imp: &Node<'a>,
@@ -1733,6 +1871,7 @@ impl<'a> Stutter<'a> {
         reachability: Reachability,
         witness: String,
         expected_end: TraceEnd,
+        post_mortem: DivergencePostMortem,
     ) -> RefinementDivergence {
         let mut actions: Vec<ReplayAction> = Vec::new();
         let mut resume_steps: Vec<Option<usize>> = Vec::new();
@@ -1796,7 +1935,88 @@ impl<'a> Stutter<'a> {
             expected_final_state: failing_imp.session.state().clone(),
             expected_end,
             limits,
+            post_mortem: Some(post_mortem),
         }
+    }
+
+    fn build_post_mortem(
+        &self,
+        entry: &FrontierEntry<'a>,
+        failing_imp: &Node<'a>,
+        diverging_rule: &str,
+        mismatched_field: &str,
+        refused_call: Option<&Call>,
+        dead_spec_candidates: Vec<DeadSpecCandidate>,
+    ) -> DivergencePostMortem {
+        let last_good_spec_states = snapshot_spec_frontier(self.spec.machine, &entry.specs);
+        let mut lockstep = entry.lockstep.clone();
+        let impl_step = failing_imp.config.script.len() + usize::from(refused_call.is_some());
+        lockstep.push(LockstepEntry {
+            impl_step,
+            impl_rule: diverging_rule.to_owned(),
+            impl_state: failing_imp.typestate(),
+            matched: false,
+            spec_frontier_size: 0,
+            spec_frontier: Vec::new(),
+            note: Some(format!("diverged: {mismatched_field}")),
+        });
+        DivergencePostMortem {
+            spec_machine: self.spec.machine.name.clone(),
+            map_fn: self.map.name.clone(),
+            last_good_spec_states,
+            dead_spec_candidates,
+            lockstep,
+        }
+    }
+
+    fn diagnose_dead_map_candidates(
+        &self,
+        entry: &FrontierEntry<'a>,
+        failing_imp: &Node<'a>,
+        spec_cands: &[(Node<'a>, usize, usize)],
+        returns: bool,
+    ) -> Vec<DeadSpecCandidate> {
+        let imp_obs = self.imp.observed(
+            failing_imp,
+            entry.imp.config.script.len(),
+            returns,
+            &self.events,
+        );
+        let Some([i_param, s_param]) = self.map.params.get(0..2) else {
+            return Vec::new();
+        };
+        let Some(imp_arg) = failing_imp.map_argument(self.imp.machine, &i_param.ty) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (s_cand, spec_steps, origin_len) in spec_cands.iter().take(MAX_POST_MORTEM_CANDIDATES) {
+            let spec_state = snapshot_reached(self.spec.machine, s_cand);
+            let Some(spec_arg) = s_cand.map_argument(self.spec.machine, &s_param.ty) else {
+                continue;
+            };
+            let conjuncts = slicing::eval_conjuncts(
+                self.core.program(),
+                &self.map.name,
+                &imp_arg,
+                &spec_arg,
+            )
+            .unwrap_or_default();
+            let reason = if !conjuncts.is_empty() && conjuncts.iter().all(|c| c.passed) {
+                let spec_obs = self.spec.observed(s_cand, *origin_len, returns, &self.events);
+                DeadCandidateReason::ObservedMismatch {
+                    impl_observed: imp_obs.iter().map(itf_value).collect(),
+                    spec_observed: spec_obs.iter().map(itf_value).collect(),
+                }
+            } else {
+                DeadCandidateReason::MapConjunctsFailed { conjuncts }
+            };
+            out.push(DeadSpecCandidate {
+                spec_state,
+                spec_steps: *spec_steps,
+                reason,
+            });
+        }
+        out
     }
 
     fn record_observation(
@@ -1853,6 +2073,7 @@ impl<'a> Stutter<'a> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "handles matched frontier advance, undecided/budget stops, and divergence post-mortem")]
     fn finalize_match_outcome(
         &self,
         run: &mut StutterRun,
@@ -1877,11 +2098,31 @@ impl<'a> Stutter<'a> {
             }
             run.compared.extend(matched.shown_events);
             self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &ok_val, &ok_val);
+            let mut lockstep = ctx.entry.lockstep.clone();
+            let impl_rule = matched
+                .imp
+                .config
+                .script
+                .last()
+                .map_or_else(|| ctx.name.to_owned(), |(r, _)| r.clone());
+            lockstep.push(LockstepEntry {
+                impl_step: matched.imp.config.script.len(),
+                impl_rule,
+                impl_state: matched.imp.typestate(),
+                matched: true,
+                spec_frontier_size: matched.specs.len(),
+                spec_frontier: snapshot_spec_frontier(self.spec.machine, &matched.specs),
+                note: Some(format!(
+                    "{} impl stutter, {} spec step(s)",
+                    matched.impl_steps, matched.spec_steps
+                )),
+            });
             return Some(FrontierEntry {
                 imp: matched.imp,
                 specs: matched.specs,
                 depth: ctx.entry.depth + 1,
                 frontier_truncated: ctx.entry.frontier_truncated || matched.truncated,
+                lockstep,
             });
         }
         let want_obs = self
@@ -1928,6 +2169,25 @@ impl<'a> Stutter<'a> {
         let witness =
             self.record_observation(run, ctx.entry, ctx.name, ctx.reachability, &want, &have);
         if run.first_divergence.is_none() {
+            let dead = self.diagnose_dead_map_candidates(
+                ctx.entry,
+                &failing_imp,
+                ctx.spec_cands,
+                ctx.returns,
+            );
+            let diverging_rule = failing_imp
+                .config
+                .script
+                .last()
+                .map_or_else(|| ctx.name.to_owned(), |(r, _)| r.clone());
+            let post_mortem = self.build_post_mortem(
+                ctx.entry,
+                &failing_imp,
+                &diverging_rule,
+                &mismatched_field,
+                None,
+                dead,
+            );
             run.first_divergence = Some(self.build_divergence(
                 &failing_imp,
                 None,
@@ -1935,6 +2195,7 @@ impl<'a> Stutter<'a> {
                 ctx.reachability,
                 witness,
                 TraceEnd::Ok,
+                post_mortem,
             ));
         }
         None
@@ -1975,7 +2236,7 @@ impl<'a> Stutter<'a> {
             }
         };
         if spec_cands.ok_states.is_empty() {
-            self.handle_empty_spec_call(run, entry, name, &i0, spec_cands, reachability);
+            self.handle_empty_spec_call(run, entry, call, &i0, spec_cands, reachability);
             return None;
         }
         let res = self.match_frontier(
@@ -1996,6 +2257,7 @@ impl<'a> Stutter<'a> {
                 is_call: true,
                 reachability,
                 ref_spec: &spec_cands.ok_states[0],
+                spec_cands: &spec_cands.ok_states,
                 budget_hit: spec_cands.budget_hit,
                 fallback_imp: None,
             },
@@ -2036,13 +2298,52 @@ impl<'a> Stutter<'a> {
         };
         let witness = self.record_observation(run, entry, name, reachability, &want, imp_refused);
         if run.first_divergence.is_none() {
+            let mismatched_field = format!("refusal({name})");
+            let dead: Vec<DeadSpecCandidate> = if spec_cands.ok_states.is_empty() {
+                entry
+                    .specs
+                    .iter()
+                    .take(MAX_POST_MORTEM_CANDIDATES)
+                    .map(|s| DeadSpecCandidate {
+                        spec_state: snapshot_reached(self.spec.machine, s),
+                        spec_steps: 0,
+                        reason: DeadCandidateReason::ImplRefused {
+                            attempted_rule: name.to_owned(),
+                            impl_refusal: format!("{imp_refused:?}"),
+                        },
+                    })
+                    .collect()
+            } else {
+                spec_cands
+                    .ok_states
+                    .iter()
+                    .take(MAX_POST_MORTEM_CANDIDATES)
+                    .map(|(s, steps, _)| DeadSpecCandidate {
+                        spec_state: snapshot_reached(self.spec.machine, s),
+                        spec_steps: *steps,
+                        reason: DeadCandidateReason::ImplRefused {
+                            attempted_rule: name.to_owned(),
+                            impl_refusal: format!("{imp_refused:?}"),
+                        },
+                    })
+                    .collect()
+            };
+            let post_mortem = self.build_post_mortem(
+                entry,
+                &entry.imp,
+                name,
+                &mismatched_field,
+                Some(call),
+                dead,
+            );
             run.first_divergence = Some(self.build_divergence(
                 &entry.imp,
                 Some(call),
-                format!("refusal({name})"),
+                mismatched_field,
                 reachability,
                 witness,
                 TraceEnd::from(imp_refused.clone()),
+                post_mortem,
             ));
         }
     }
@@ -2051,11 +2352,12 @@ impl<'a> Stutter<'a> {
         &self,
         run: &mut StutterRun,
         entry: &FrontierEntry<'a>,
-        name: &str,
+        call: &Call,
         i0: &Node<'a>,
         spec_cands: SpecCandidates<'a>,
         reachability: Reachability,
     ) {
+        let name = call.0.as_str();
         if let Some(reason) = spec_cands.budget_hit.or_else(|| {
             entry
                 .frontier_truncated
@@ -2075,13 +2377,50 @@ impl<'a> Stutter<'a> {
         let have = seen_outcome(true, Vec::new());
         let witness = self.record_observation(run, entry, name, reachability, &want, &have);
         if run.first_divergence.is_none() {
+            let mismatched_field = format!("refusal({name})");
+            let refusal_str = spec_cands.refusals.first().map(|r| format!("{r:?}"));
+            let dead: Vec<DeadSpecCandidate> = entry
+                .specs
+                .iter()
+                .take(MAX_POST_MORTEM_CANDIDATES)
+                .map(|s| {
+                    let why_not = slicing::why_not_rule_on_state(
+                        self.core.program(),
+                        &self.spec.machine.name,
+                        s.session.tapes(),
+                        s.session.state(),
+                        name,
+                        Some(&call.1),
+                    )
+                    .ok()
+                    .map(Box::new);
+                    DeadSpecCandidate {
+                        spec_state: snapshot_reached(self.spec.machine, s),
+                        spec_steps: 0,
+                        reason: DeadCandidateReason::SpecStuckOrRefused {
+                            attempted_rule: name.to_owned(),
+                            refusal: refusal_str.clone(),
+                            why_not,
+                        },
+                    }
+                })
+                .collect();
+            let post_mortem = self.build_post_mortem(
+                entry,
+                i0,
+                name,
+                &mismatched_field,
+                None,
+                dead,
+            );
             run.first_divergence = Some(self.build_divergence(
                 i0,
                 None,
-                format!("refusal({name})"),
+                mismatched_field,
                 reachability,
                 witness,
                 TraceEnd::Ok,
+                post_mortem,
             ));
         }
     }
@@ -2090,7 +2429,7 @@ impl<'a> Stutter<'a> {
         &self,
         run: &mut StutterRun,
         entry: &FrontierEntry<'a>,
-        refused_rule: String,
+        refused_rule: &str,
         imp_refused: EvalOutcome,
         reachability: Reachability,
     ) {
@@ -2130,14 +2469,37 @@ impl<'a> Stutter<'a> {
             &imp_refused,
         );
         if run.first_divergence.is_none() {
-            let refused_call = (refused_rule, Vec::new());
+            let refused_call = (refused_rule.to_owned(), Vec::new());
+            let mismatched_field = "automatic refusal".to_owned();
+            let dead: Vec<DeadSpecCandidate> = spec_cands
+                .ok_states
+                .iter()
+                .take(MAX_POST_MORTEM_CANDIDATES)
+                .map(|(s, steps, _)| DeadSpecCandidate {
+                    spec_state: snapshot_reached(self.spec.machine, s),
+                    spec_steps: *steps,
+                    reason: DeadCandidateReason::ImplRefused {
+                        attempted_rule: refused_rule.to_owned(),
+                        impl_refusal: format!("{imp_refused:?}"),
+                    },
+                })
+                .collect();
+            let post_mortem = self.build_post_mortem(
+                entry,
+                &entry.imp,
+                refused_rule,
+                &mismatched_field,
+                Some(&refused_call),
+                dead,
+            );
             run.first_divergence = Some(self.build_divergence(
                 &entry.imp,
                 Some(&refused_call),
-                "automatic refusal".to_owned(),
+                mismatched_field,
                 reachability,
                 witness,
                 TraceEnd::from(imp_refused),
+                post_mortem,
             ));
         }
     }
@@ -2167,7 +2529,7 @@ impl<'a> Stutter<'a> {
                 return None;
             }
             Err((refused_rule, imp_refused @ EvalOutcome::Refused(_))) => {
-                self.handle_automatic_refusal(run, entry, refused_rule, imp_refused, reachability);
+                self.handle_automatic_refusal(run, entry, &refused_rule, imp_refused, reachability);
                 return None;
             }
             Err((_, other)) => {
@@ -2215,6 +2577,7 @@ impl<'a> Stutter<'a> {
                 is_call: false,
                 reachability,
                 ref_spec,
+                spec_cands: &spec_cands.ok_states,
                 budget_hit: spec_cands.budget_hit,
                 fallback_imp: Some(i1),
             },
@@ -2310,11 +2673,13 @@ impl<'a> Stutter<'a> {
                 }
             }
             if !specs.is_empty() {
+                let lockstep = vec![initial_lockstep_entry(&imp, self.spec.machine, &specs)];
                 out.push(FrontierEntry {
                     imp,
                     specs,
                     depth: 0,
                     frontier_truncated: truncated,
+                    lockstep,
                 });
             }
         }
@@ -2362,11 +2727,16 @@ impl<'a> Stutter<'a> {
                     .filter(|spec| self.related(&imp, spec));
                 let nearest = partners.next();
                 let farthest = partners.next_back();
-                out.extend(nearest.into_iter().chain(farthest).map(|spec| FrontierEntry {
-                    imp: Rc::clone(&imp),
-                    specs: vec![spec],
-                    depth: 0,
-                    frontier_truncated: false,
+                out.extend(nearest.into_iter().chain(farthest).map(|spec| {
+                    let specs = vec![spec];
+                    let lockstep = vec![initial_lockstep_entry(&imp, self.spec.machine, &specs)];
+                    FrontierEntry {
+                        imp: Rc::clone(&imp),
+                        specs,
+                        depth: 0,
+                        frontier_truncated: false,
+                        lockstep,
+                    }
                 }));
             }
             by_start.push(out);
@@ -2381,6 +2751,7 @@ struct FrontierEntry<'a> {
     specs: Vec<Node<'a>>,
     depth: usize,
     frontier_truncated: bool,
+    lockstep: Vec<LockstepEntry>,
 }
 
 /// Related frontiers to check, balanced by the typestates of both sides.
@@ -3129,6 +3500,29 @@ impl PlausibleView {
     }
 }
 
+/// Rich lockstep post-mortem view produced for `--debug-divergence`.
+#[derive(Clone, Debug, Serialize)]
+pub struct DivergenceDebugView {
+    /// Refinement name.
+    pub refinement: String,
+    /// Implementation machine name.
+    pub impl_machine: String,
+    /// Specification machine name.
+    pub spec_machine: String,
+    /// Step index where divergence occurred.
+    pub step: usize,
+    /// Mismatched field or refusal summary.
+    pub mismatched_field: String,
+    /// Recorded D0 lockstep post-mortem.
+    pub post_mortem: DivergencePostMortem,
+    /// Optional dual-slice analysis linking failing `map` conjuncts to backward Impl thin slices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_slice: Option<DualSliceResult>,
+    /// `why_not_rule` hints for disabled spec rules at the last-good spec frontier state.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dead_spec_why_not: Vec<WhyNotRuleResult>,
+}
+
 /// `kayo refine` report.
 #[derive(Clone, Debug, Serialize)]
 pub struct RefineReport {
@@ -3160,6 +3554,9 @@ pub struct RefineReport {
     /// ADR-015 ITF+Replay traces emitted for `D0` refinement divergences.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub divergence_itf: Vec<serde_json::Value>,
+    /// Rich lockstep post-mortem analyses for `D0` divergences (populated with `--debug-divergence`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub divergence_debug: Vec<DivergenceDebugView>,
 }
 
 fn package_view(pkg: &LoadedPackage, roots: &[DeclKey], pins: &[PinView]) -> Result<PackageView, CliError> {
@@ -3622,6 +4019,305 @@ fn export_and_write_divergences(
     Ok(divergence_itf)
 }
 
+fn build_divergence_debug_views(
+    subject: &Subject,
+    divergence_itf: &[serde_json::Value],
+) -> Vec<DivergenceDebugView> {
+    let Some(pkg) = &subject.package else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    for (idx, div) in subject.divergences.iter().enumerate() {
+        let Some(pm) = div.post_mortem.clone() else {
+            continue;
+        };
+        let dual_slice = divergence_itf.get(idx).and_then(|itf| {
+            let mut engine = TraceEngine::from_itf_json(itf.clone()).ok()?;
+            let total = usize::try_from(engine.total_steps()).unwrap_or(0);
+            if total == 0 {
+                return None;
+            }
+            let target_step = div.step.min(total - 1);
+            let spec_cands: Vec<SpecStateSnapshot> = pm
+                .dead_spec_candidates
+                .iter()
+                .filter(|c| matches!(c.reason, DeadCandidateReason::MapConjunctsFailed { .. }))
+                .map(|c| c.spec_state.clone())
+                .collect();
+            slicing::dual_slice(
+                &mut engine,
+                &pkg.core,
+                &div.refinement,
+                target_step,
+                &pm.lockstep,
+                &spec_cands,
+                &ThinSliceOptions::default(),
+            )
+            .ok()
+        });
+        let mut dead_spec_why_not: Vec<WhyNotRuleResult> = pm
+            .dead_spec_candidates
+            .iter()
+            .filter_map(|c| match &c.reason {
+                DeadCandidateReason::SpecStuckOrRefused {
+                    why_not: Some(w), ..
+                } => Some((**w).clone()),
+                _ => None,
+            })
+            .collect();
+        // If no stuck call why_not was already captured, inspect disabled autonomous rules on the
+        // first last-good spec frontier state for actionable hints.
+        if dead_spec_why_not.is_empty()
+            && let Some(last_spec) = pm.last_good_spec_states.first()
+            && let Some(spec_machine) = pkg.core.machines.iter().find(|m| m.name == pm.spec_machine)
+            && let Some((tapes, state)) = decode_spec_snapshot_vals(&pkg.core, spec_machine, last_spec)
+        {
+            for rule in spec_machine.rules.iter().filter(|r| !is_input_rule(r)) {
+                if let Ok(res) = slicing::why_not_rule_on_state(
+                    &pkg.core,
+                    &spec_machine.name,
+                    &tapes,
+                    &state,
+                    &rule.name,
+                    None,
+                ) && !matches!(res.verdict, WhyNotRuleVerdict::RuleEnabled)
+                {
+                    dead_spec_why_not.push(res);
+                }
+            }
+        }
+        views.push(DivergenceDebugView {
+            refinement: div.refinement.clone(),
+            impl_machine: div.impl_machine.clone(),
+            spec_machine: pm.spec_machine.clone(),
+            step: div.step,
+            mismatched_field: div.mismatched_field.clone(),
+            post_mortem: pm,
+            dual_slice,
+            dead_spec_why_not,
+        });
+    }
+    views
+}
+
+fn decode_spec_snapshot_vals(
+    core: &CoreProgram,
+    machine: &CoreMachine,
+    snap: &SpecStateSnapshot,
+) -> Option<(BTreeMap<String, Val>, Val)> {
+    let mut tapes = BTreeMap::new();
+    for tape in &machine.tapes {
+        let raw = snap.tapes.get(&tape.name)?;
+        let val = kayo_lang_verify::lang::itf_replay::decode_itf_value(core, &tape.ty, raw).ok()?;
+        tapes.insert(tape.name.clone(), val);
+    }
+    let state = if machine.states.is_empty() {
+        Val::Unit
+    } else {
+        let fallback = serde_json::json!({ "tag": snap.state, "value": { "#tup": [] } });
+        let raw_st = snap.state_value.as_ref().unwrap_or(&fallback);
+        kayo_lang_verify::lang::itf_replay::decode_itf_variant(
+            core,
+            &machine.name,
+            &machine.states,
+            (&[], &[]),
+            raw_st,
+        )
+        .ok()?
+    };
+    Some((tapes, state))
+}
+
+fn render_divergence_debug(view: &DivergenceDebugView, out: &mut String) {
+    let _ = writeln!(
+        out,
+        "  divergence post-mortem {} ({} => {}) at step {} [{}]:",
+        view.refinement, view.impl_machine, view.spec_machine, view.step, view.mismatched_field
+    );
+    let _ = writeln!(
+        out,
+        "    last good spec frontier ({} state(s)):",
+        view.post_mortem.last_good_spec_states.len()
+    );
+    for (idx, st) in view.post_mortem.last_good_spec_states.iter().enumerate() {
+        let tag = if st.state.is_empty() {
+            "stateless"
+        } else {
+            st.state.as_str()
+        };
+        let _ = writeln!(
+            out,
+            "      spec[{idx}] state={tag} tapes={} script={:?}",
+            serde_json::to_string(&st.tapes).unwrap_or_default(),
+            st.script
+        );
+    }
+    if !view.post_mortem.lockstep.is_empty() {
+        let _ = writeln!(
+            out,
+            "    lockstep alignment ({} step(s)):",
+            view.post_mortem.lockstep.len()
+        );
+        for entry in &view.post_mortem.lockstep {
+            let status = if entry.matched { "MATCH" } else { "DIVERGE" };
+            let note = entry.note.as_deref().unwrap_or("");
+            let _ = writeln!(
+                out,
+                "      step {:<3} [{status}] impl_rule={} spec_frontier={} {note}",
+                entry.impl_step, entry.impl_rule, entry.spec_frontier_size
+            );
+        }
+    }
+    if !view.post_mortem.dead_spec_candidates.is_empty() {
+        render_dead_spec_candidates(
+            &view.post_mortem.map_fn,
+            &view.post_mortem.dead_spec_candidates,
+            out,
+        );
+    }
+    if let Some(dual) = &view.dual_slice
+        && !dual.impl_blame_slices.is_empty()
+    {
+        let _ = writeln!(out, "    thin-slice blame on diverging impl dims:");
+        for blame in &dual.impl_blame_slices {
+            let _ = writeln!(
+                out,
+                "      dim `{}` (from failing conjunct #{}: {}):",
+                blame.dim, blame.conjunct_index, blame.conjunct_expr
+            );
+            for node in &blame.slice.nodes {
+                let before = node
+                    .before_value
+                    .as_ref()
+                    .map_or_else(|| "<init>".to_owned(), ToString::to_string);
+                let after = node
+                    .after_value
+                    .as_ref()
+                    .map_or_else(|| "null".to_owned(), ToString::to_string);
+                let _ = writeln!(
+                    out,
+                    "        step {} [{}] {}: {} -> {} (prod_deps={:?})",
+                    node.step, node.rule, node.dim, before, after, node.prod_deps
+                );
+            }
+        }
+    }
+    if !view.dead_spec_why_not.is_empty() {
+        let _ = writeln!(out, "    why-not-rule hints for dead spec transitions:");
+        for wn in &view.dead_spec_why_not {
+            render_why_not_hint(wn, out);
+        }
+    }
+}
+
+fn render_dead_spec_candidates(
+    map_fn: &str,
+    candidates: &[DeadSpecCandidate],
+    out: &mut String,
+) {
+    let _ = writeln!(out, "    dead spec candidates ({}):", candidates.len());
+    for (idx, cand) in candidates.iter().enumerate() {
+        let tapes_str = serde_json::to_string(&cand.spec_state.tapes).unwrap_or_default();
+        match &cand.reason {
+            DeadCandidateReason::MapConjunctsFailed { conjuncts } => {
+                let _ = writeln!(
+                    out,
+                    "      cand[{idx}] (+{} spec step(s), tapes={tapes_str}): map `{map_fn}` failed:",
+                    cand.spec_steps
+                );
+                for c in conjuncts {
+                    let mark = if c.passed { "PASS" } else { "FAIL" };
+                    let _ = writeln!(out, "        [{mark}] #{}: {}", c.conjunct_index, c.expr);
+                }
+            }
+            DeadCandidateReason::ObservedMismatch {
+                impl_observed,
+                spec_observed,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "      cand[{idx}] (+{} spec step(s), tapes={tapes_str}): observed mismatch impl={} spec={}",
+                    cand.spec_steps,
+                    serde_json::to_string(impl_observed).unwrap_or_default(),
+                    serde_json::to_string(spec_observed).unwrap_or_default(),
+                );
+            }
+            DeadCandidateReason::SpecStuckOrRefused {
+                attempted_rule,
+                refusal,
+                why_not,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "      cand[{idx}] (tapes={tapes_str}): spec stuck/refused on `{attempted_rule}` ({})",
+                    refusal.as_deref().unwrap_or("stuck")
+                );
+                if let Some(wn) = why_not {
+                    render_why_not_hint(wn, out);
+                }
+            }
+            DeadCandidateReason::ImplRefused {
+                attempted_rule,
+                impl_refusal,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "      cand[{idx}] (+{} spec step(s), tapes={tapes_str}): impl refused `{attempted_rule}` ({impl_refusal})",
+                    cand.spec_steps
+                );
+            }
+        }
+    }
+}
+
+fn render_why_not_hint(wn: &WhyNotRuleResult, out: &mut String) {
+    match &wn.verdict {
+        WhyNotRuleVerdict::StateMismatch {
+            expected_state,
+            actual_state,
+        } => {
+            let _ = writeln!(
+                out,
+                "        why_not {}::{}: state mismatch (expected {expected_state}, actual {actual_state})",
+                wn.machine, wn.rule_name
+            );
+        }
+        WhyNotRuleVerdict::TapePatternMismatch {
+            tape,
+            expected_pattern,
+            actual_value,
+        } => {
+            let _ = writeln!(
+                out,
+                "        why_not {}::{}: tape `{tape}` pattern mismatch (expected {expected_pattern}, actual {actual_value})",
+                wn.machine, wn.rule_name
+            );
+        }
+        WhyNotRuleVerdict::GuardFalse {
+            conjunct_index,
+            expr,
+            actual_bindings,
+            ..
+        } => {
+            let _ = writeln!(
+                out,
+                "        why_not {}::{}: guard conjunct #{conjunct_index} false (`{expr}`) with bindings {}",
+                wn.machine,
+                wn.rule_name,
+                serde_json::to_string(actual_bindings).unwrap_or_default()
+            );
+        }
+        other => {
+            let _ = writeln!(
+                out,
+                "        why_not {}::{}: {other:?}",
+                wn.machine, wn.rule_name
+            );
+        }
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "top-level refine report assembly across plausible, D0, and Lean stages")]
 fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
     if args.verify_lean && args.emit_lean.is_none() {
         return Err(CliError::InvalidArgument(
@@ -3651,6 +4347,7 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
             premises: Vec::new(),
             adequacy: Vec::new(),
             divergence_itf: Vec::new(),
+            divergence_debug: Vec::new(),
         });
     }
     let subject = evaluate_with_spec_steps(
@@ -3668,6 +4365,11 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
     };
     let divergence_itf =
         export_and_write_divergences(&subject, args.write_divergence_itf.as_deref())?;
+    let divergence_debug = if args.debug_divergence {
+        build_divergence_debug_views(&subject, &divergence_itf)
+    } else {
+        Vec::new()
+    };
     let lean = match (&subject.package, &args.emit_lean) {
         (Some(pkg), Some(dir)) => {
             let name = args
@@ -3716,6 +4418,7 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         premises,
         adequacy: subject.adequacy,
         divergence_itf,
+        divergence_debug,
     })
 }
 
@@ -3901,6 +4604,9 @@ pub fn run(args: &RefineArgs, json_output: bool) -> Result<(bool, String), CliEr
             p.status,
             p.via.as_ref().map(|v| format!(" via {v}")).unwrap_or_default()
         );
+    }
+    for dbg in &report.divergence_debug {
+        render_divergence_debug(dbg, &mut out);
     }
     Ok((ok, out))
 }
@@ -5236,6 +5942,181 @@ test i0 { Impl::init({ n: 0 }) }
         assert!(
             evidence.contains("unexercised impl input rules: hack"),
             "gate evidence MUST mention unexercised input rule `hack`: {evidence}"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "end-to-end post-mortem, ITF lockstep, and --debug-divergence test")]
+    fn d0_divergence_captures_post_mortem_lockstep_itf_and_debug_divergence_output() {
+        let src = r"
+pub abi BankAbi {
+    rule deposit(amt: U64);
+    rule close();
+}
+pub machine Spec : BankAbi {
+    tapes { bal: U64, open: Bool }
+    rule deposit(amt: U64) {
+        bal: b => U64::wrapping_add(b, amt),
+    } where {
+        requires open && amt > 0;
+    }
+    rule close() {
+        open: true => false,
+    }
+}
+pub machine BuggyImpl : BankAbi {
+    tapes { bal: U64, fee: U64, open: Bool }
+    rule deposit(amt: U64) {
+        bal: b => U64::wrapping_add(U64::wrapping_add(b, amt), fee),
+        fee: f => f,
+    } where {
+        requires open && amt > 0;
+    }
+    rule close() {
+        open: true => false,
+    }
+}
+fn agree(i: Trace<BuggyImpl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.open == s.last.tapes.open && i.last.tapes.bal == s.last.tapes.bal
+}
+refinement BankRefines : BuggyImpl => Spec {
+    map = agree;
+    observes = { deposit, close };
+}
+test s0 { Spec::init({ bal: 10, open: true }) }
+test i0 { BuggyImpl::init({ bal: 10, fee: 1, open: true }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate bank spec");
+        let outcome = d0_frontier_search(&core, "BankRefines", FrontierConfig::default());
+        let FrontierVerdict::Diverged(div) = outcome.verdict else {
+            panic!("expected Diverged, got {:?}", outcome.verdict);
+        };
+        let pm = div
+            .post_mortem
+            .as_ref()
+            .expect("post_mortem must be populated on divergence");
+        assert_eq!(pm.spec_machine, "Spec");
+        assert_eq!(pm.map_fn, "agree");
+        assert!(
+            !pm.last_good_spec_states.is_empty(),
+            "last_good_spec_states must capture surviving spec frontier before divergence"
+        );
+        assert!(
+            pm.lockstep.len() >= 2,
+            "lockstep must include matching prefix and diverging step: {:?}",
+            pm.lockstep
+        );
+        assert!(pm.lockstep[0].matched);
+        assert!(!pm.lockstep.last().expect("last").matched);
+
+        // Verify failing map conjunct #1 (`bal == bal`) was pinpointed while conjunct #0 (`open == open`) passed!
+        let map_fail = pm
+            .dead_spec_candidates
+            .iter()
+            .find_map(|c| match &c.reason {
+                DeadCandidateReason::MapConjunctsFailed { conjuncts } => Some(conjuncts),
+                _ => None,
+            })
+            .expect("dead candidate must report MapConjunctsFailed");
+        assert_eq!(map_fail.len(), 2);
+        assert!(map_fail[0].passed, "conjunct 0 (`open`) should pass: {map_fail:?}");
+        assert!(!map_fail[1].passed, "conjunct 1 (`bal`) should fail: {map_fail:?}");
+
+        // Verify `#meta.kayo.refinement.lockstep` is emitted into exported ITF JSON.
+        let itf = export_refinement_divergence_itf(&core, &div).expect("export itf");
+        let lockstep_json = &itf["#meta"]["kayo"]["refinement"]["lockstep"];
+        assert!(
+            lockstep_json.as_array().is_some_and(|a| a.len() >= 2),
+            "exported ITF must contain `#meta.kayo.refinement.lockstep`: {itf:#}"
+        );
+        assert!(
+            itf["#meta"]["kayo"]["refinement"]["last_good_spec_states"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "exported ITF must contain `last_good_spec_states`: {itf:#}"
+        );
+
+        // Verify `--debug-divergence` CLI text and JSON output.
+        let (ok_text, text_out) = refine(src, &["--debug-divergence"], false);
+        assert!(!ok_text, "buggy refinement must be rejected");
+        assert!(
+            text_out.contains("divergence post-mortem BankRefines"),
+            "missing post-mortem header:\n{text_out}"
+        );
+        assert!(
+            text_out.contains("last good spec frontier"),
+            "missing last good spec frontier:\n{text_out}"
+        );
+        assert!(
+            text_out.contains("[PASS] #0:") && text_out.contains("[FAIL] #1:"),
+            "missing conjunct breakdown:\n{text_out}"
+        );
+        assert!(
+            text_out.contains("thin-slice blame on diverging impl dims:")
+                && text_out.contains("dim `bal`"),
+            "missing thin-slice blame on `bal`:\n{text_out}"
+        );
+
+        let (ok_json, json_out) = refine(src, &["--debug-divergence"], true);
+        assert!(!ok_json);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("parse json");
+        assert!(
+            parsed["divergence_debug"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "JSON report with --debug-divergence must populate `divergence_debug`: {json_out}"
+        );
+    }
+
+    #[test]
+    fn d0_divergence_stuck_spec_reports_why_not_rule_hint() {
+        let src = r"
+pub abi GateAbi { rule go(); }
+pub machine Spec : GateAbi {
+    tapes { ready: Bool, x: U64 }
+    rule go() { x: v => v + 1 } where { requires ready && v < 10; }
+}
+pub machine Impl : GateAbi {
+    tapes { ready: Bool, x: U64 }
+    rule go() { x: v => v + 1 } where { requires v < 10; }
+}
+fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+    i.last.tapes.ready == s.last.tapes.ready && i.last.tapes.x == s.last.tapes.x
+}
+refinement GateRefines : Impl => Spec { map = agree; observes = { go }; }
+test s0 { Spec::init({ ready: false, x: 0 }) }
+test i0 { Impl::init({ ready: false, x: 0 }) }
+";
+        let core = kayo_dsl::lang::elaborate_spec(src).expect("elaborate gate spec");
+        let outcome = d0_frontier_search(&core, "GateRefines", FrontierConfig::default());
+        let FrontierVerdict::Diverged(div) = outcome.verdict else {
+            panic!("expected Diverged, got {:?}", outcome.verdict);
+        };
+        let pm = div.post_mortem.as_ref().expect("post_mortem");
+        let why_not = pm
+            .dead_spec_candidates
+            .iter()
+            .find_map(|c| match &c.reason {
+                DeadCandidateReason::SpecStuckOrRefused {
+                    why_not: Some(w), ..
+                } => Some(w.as_ref()),
+                _ => None,
+            })
+            .expect("stuck spec candidate must include why_not_rule hint");
+        assert!(
+            matches!(
+                &why_not.verdict,
+                WhyNotRuleVerdict::GuardFalse { conjunct_index: 0, .. }
+            ),
+            "expected GuardFalse on conjunct 0 (`ready`), got {:?}",
+            why_not.verdict
+        );
+
+        let (ok, text_out) = refine(src, &["--debug-divergence"], false);
+        assert!(!ok);
+        assert!(
+            text_out.contains("why_not Spec::go: guard conjunct #0 false"),
+            "missing why_not_rule hint in --debug-divergence output:\n{text_out}"
         );
     }
 }
