@@ -3,7 +3,7 @@
 `kore-in-kayo` specifies the KORE language in the Kayo DSL.
 It is verified by `kayo hillclimb` and is placed beside [`semantics/kayo-lang/`](../kayo-lang/).
 It holds one bidirectional `LR(1)` grammar, the static validity checks (P1), the evaluator (P2), and the refuter of theories without a model (P3).
-Its corpus holds 870 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
+Its corpus holds 859 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
 The cases were imported once.
 Each case is a self-contained `.kore` file.
 The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
@@ -20,7 +20,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 127 types and 3,085 functions. |
+| `spec/kayo.toml` | Package manifest: 127 types and 3,097 functions. |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
@@ -31,7 +31,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
 | `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
 | `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 84 laws, and 37 self-tests. |
-| `hillclimb.toml` | Gate manifest: 870 curated cases, three `[[corpus]]` entries, 220 obligations (204 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
+| `hillclimb.toml` | Gate manifest: 859 curated cases, three `[[corpus]]` entries, 220 obligations (204 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
 | `MUTATIONS.toml` | 412 misreadings of KORE. The cases of the domain `core` must kill each of them. |
 | `corpus/smoke/` | Files of the curated cases. |
 | `corpus/regression/{flow,flow-explicit,legacy}/` | Files of the imported cases, each directory with an `expectations.toml` index. |
@@ -46,7 +46,7 @@ It has no oracle: its result states that two legs agree, not that the answer is 
 
 ```toml
 [core]
-cases = 870
+cases = 859
 owner = "[[case]] entries with the tag `core`"
 call_fuel = 300_000
 subjects = ["core-eval", "native"]
@@ -127,7 +127,7 @@ The gate also rejects any self-test that returns `bool(false)` or refuses, even 
 ```sh
 ./target/release/kayo hillclimb semantics/kore-in-kayo --gate
 ```
-The command grades all 6,639 cases on `native`, the 870 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
+The command grades all 6,628 cases on `native`, the 859 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
 It also runs the self-tests, laws, mutations, coverage and formatter checks.
 `--html FILE` writes the report.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
@@ -163,29 +163,29 @@ The results were measured on 2026-12-26.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,489 / 6,639 | 97.7% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,478 / 6,628 | 97.7% |
 | Canonical Kayo Legs (5) | 5 / 5 | 100% |
-| fmt:grammar:Kore | 870 / 870 | 100% |
-| static-check:core-eval | 870 / 870 | 100% |
+| fmt:grammar:Kore | 859 / 859 | 100% |
+| static-check:core-eval | 859 / 859 | 100% |
 | static-check:kore-lean | 6 / 6 | 100% |
 | static-check:lean | 62 / 62 | 100% |
-| static-check:native | 870 / 870 | 100% |
+| static-check:native | 859 / 859 | 100% |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 185 / 185 | 100% |
-| Rule & Step Obligations (dynamic hits) | 3,085 / 3,085 | 100% |
+| Rule & Step Obligations (dynamic hits) | 3,097 / 3,097 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
 | Declared Obligations (hillclimb.toml) | 220 / 220 | 100% |
 | Spec Misunderstandings (MUTATIONS.toml) | 412 / 412 | 100% |
-| Mutant Kills (surface/core=4, grammar=4) | 7 / 8 | 87.5% |
+| Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 407 / 407 | 100% |
-| Lean Proof Package [Lean 4] | 981 / 981 | 100% |
+| Lean Proof Package [Lean 4] | 987 / 987 | 100% |
 | Explicit Laws [Z3] | 84 / 84 | 100% |
-| Fuel Monotonicity [Lean 4] | 521 / 521 | 100% |
+| Fuel Monotonicity [Lean 4] | 518 / 518 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
-| Human Sign-Off (REVIEW.toml) | 0 / 907 | 0.0% |
+| Human Sign-Off (REVIEW.toml) | 0 / 896 | 0.0% |
 | Spec Property Assertions | 3 / 3 | 100% |
-| Semantic Coverage (depth=1) | 15,968 / 18,652 | 85.6% |
+| Semantic Coverage (depth=1) | 15,907 / 18,211 | 87.3% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
 | Digest & Blast-Radius Invariants | 12 / 12 | 100% |
@@ -194,7 +194,8 @@ The results were measured on 2026-12-26.
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
 - **Subject checks.** The remaining 150 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
-- **Pruning.** `--prune` with all mutations lists no curated case: each of the 870 adds an obligation.
+- **Pruning.** `--prune` with all mutations lists no curated case: each of the 859 adds an obligation (`zero_marginal = 0`).
+- **Remaining 150 gaps.** No case is waived or wrong; the 150 remaining `Gap` rows are honest specification boundaries (`undecided-match` 61, `equated-constructor` 19, `overload-unclean` 9, `held-dv` 8, `undecided-condition` 6, `coll-match`/`reading:rewrite-free-set-variable`/`residual-dropped`/`parametric-rule` 4 each, plus small hook/depth tails including 288-depth `nesting` in `c9524` against `call_depth = 512`, and the unresolved control disagreement `c5180` vs `c10915`).
 - **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
 - **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
 - **Declared properties.** All 407 properties hold. None is waived, none is `XPass`, and none fails.
