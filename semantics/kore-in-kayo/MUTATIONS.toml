@@ -303,15 +303,15 @@ id = "float-pow-negative-base-fraction-read"
 misunderstanding = "`FLOAT.pow` of a negative base to a non-integral exponent has a settled value rather than resting on an unread point"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "qneg_p(qa) && gd != 1,"
-  replace = "false,"
+  find = "ma != 0 && gd != 1"
+  replace = "false"
 
 [[mutation]]
 id = "float-t146-rem-tie-quotient-odd"
 misunderstanding = "the nearest integer to an exact half rounds up rather than to even, so `FLOAT.rem` ties pick the odd quotient (`t146`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "    if qeq(qabs(qsub(q, qi(n))), qhalf()) && n % 2 != 0 {"
+  find = "    if qeq(qabs(qsub(a, q(n, 1))), q(1, 2)) && n % 2 != 0 {"
   replace = "    if false {"
 
 [[mutation]]
@@ -623,16 +623,16 @@ id = "float-lt-includes-equal"
 misunderstanding = "`<Float` holds at two equal floats"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "} else if key == \"FLOAT.lt\" {\n        num_below(x, y)\n"
-  replace = "} else if key == \"FLOAT.lt\" {\n        num_below(x, y) || num_same(x, y)\n"
+  find = "        (Option::Some(c), \"FLOAT.lt\") => c < 0,\n"
+  replace = "        (Option::Some(c), \"FLOAT.lt\") => c <= 0,\n"
 
 [[mutation]]
 id = "float-unnamed-nan-compares-true"
 misunderstanding = "a comparison whose first operand is a NaN no sentence names is true"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "[FD::S(Spread::AnyNan(_, _)), b] => if is_compare(key) && data_format(b) != Option::None {\n            Option::Some(FD::B(false))"
-  replace = "[FD::S(Spread::AnyNan(_, _)), b] => if is_compare(key) && data_format(b) != Option::None {\n            Option::Some(FD::B(true))"
+  find = "                    FD::S(Spread::AnyNan(_, _)) => Option::Some(FD::B(false)),"
+  replace = "                    FD::S(Spread::AnyNan(_, _)) => Option::Some(FD::B(true)),"
 
 [[mutation]]
 id = "float-negative-zero-printed-positive"
@@ -647,24 +647,24 @@ id = "float-rem-zero-sign-positive"
 misunderstanding = "an exact zero remainder is positive under the reading `dividend-sign`"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "got(fzero(fp_p(x), fp_e(x), s))"
-  replace = "got(fzero(fp_p(x), fp_e(x), false))"
+  find = "(\"dividend-sign\", FD::F(fzero(p, e, s)))"
+  replace = "(\"dividend-sign\", FD::F(fzero(p, e, false)))"
 
 [[mutation]]
 id = "float-round-zero-sign-dropped"
 misunderstanding = "`roundFloat` at negative zero is positive zero under `round-keeps-zero`"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "rd_is(rs, \"float-round-zero-sign\", \"round-keeps-zero\") {\n                got(fzero(p, e, b))"
-  replace = "rd_is(rs, \"float-round-zero-sign\", \"round-keeps-zero\") {\n                got(fzero(p, e, false))"
+  find = "(\"round-keeps-zero\", FD::F(fzero(p, e, b)))"
+  replace = "(\"round-keeps-zero\", FD::F(fzero(p, e, false)))"
 
 [[mutation]]
 id = "float-float2int-floors"
 misunderstanding = "`Float2Int` rounds towards minus infinity, not to the nearest integer"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "                let s = qadd(q, qhalf());\n                let n = qfloor(s);\n                if qlt(qi(n), s) && qlt(s, qi(n + 1)) {"
-  replace = "                let s = qadd(q, qhalf());\n                let n = qfloor(q);\n                if qlt(qi(n), s) && qlt(s, qi(n + 2)) {"
+  find = "                let s = qadd(v, q(1, 2));\n                let n = qfloor(s);\n                when_fd(qlt(q(n, 1), s) && qlt(s, q(n + 1, 1)), FD::I(n))"
+  replace = "                let s = qadd(v, q(1, 2));\n                let n = qfloor(v);\n                when_fd(qlt(q(n, 1), s) && qlt(s, q(n + 2, 1)), FD::I(n))"
 
 [[mutation]]
 id = "mint-srem-floors"
@@ -2494,7 +2494,7 @@ id = "unit-power-of-nan-unnamed"
 misunderstanding = "the reading `unit-power-one` names no value"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "&& unit_pair(a, b)"
+  find = "&& unit_pair(x, y)"
   replace = "&& false"
 
 [[mutation]]
@@ -2714,8 +2714,8 @@ id = "nan-items-apart"
 misunderstanding = "two NaN literals of one format are different collection items"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "(Option::Some(x), Option::Some(y)) => Option::Some(x == y),\n        _ => Option::None,\n    }\n}\n\nfn reads_same_nan"
-  replace = "(Option::Some(_), Option::Some(_)) => Option::Some(false),\n        _ => Option::None,\n    }\n}\n\nfn reads_same_nan"
+  find = "        (Option::Some((\"NaN\", p1, e1)), Option::Some((\"NaN\", p2, e2))) => Option::Some(p1 == p2 && e1 == e2),"
+  replace = "        (Option::Some((\"NaN\", _, _)), Option::Some((\"NaN\", _, _))) => Option::Some(false),"
 
 [[mutation]]
 id = "infinity-tokens-always-bear"
@@ -2950,8 +2950,8 @@ id = "float-floor-infinity-nan-unread"
 misunderstanding = "`FLOAT.floor` of an infinity has no settled NaN class under `float-floor-infinity = nan-and-negative-zero`"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "} else if rd_is(rs, \"float-floor-infinity\", \"nan-and-negative-zero\") {\n                spread(Spread::Nan(fp_p(x), fp_e(x)))"
-  replace = "} else if false {\n                spread(Spread::Nan(fp_p(x), fp_e(x)))"
+  find = "(\"signed-limits\", FD::F(finf(x.p, x.e, b))), (\"nan-and-negative-zero\", FD::S(Spread::Nan(x.p, x.e)))"
+  replace = "(\"signed-limits\", FD::F(finf(x.p, x.e, b)))"
 
 
 [[mutation]]
@@ -2967,8 +2967,8 @@ id = "string2float-literal-form-rejected-ignored"
 misunderstanding = "`STRING.string2float` leaves an excluded `float-literal-forms` form unknown instead of giving it no value (`t90`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "Option::Some((_, _, raw)) => if form_rejected(rs, raw) {\n                    spread(Spread::NoVal)"
-  replace = "Option::Some((_, _, _)) => if false {\n                    spread(Spread::NoVal)"
+  find = "                Option::Some((p, e, raw)) => if form_rejected(rs, raw) {\n                    Option::Some(FD::S(Spread::NoVal))"
+  replace = "                Option::Some((p, e, raw)) => if false {\n                    Option::Some(FD::S(Spread::NoVal))"
 
 [[mutation]]
 id = "mint-t441-modulus-dividend-div-yields-dividend"
@@ -3381,8 +3381,8 @@ id = "float-two-zeros-select-unread"
 misunderstanding = "`FLOAT.max`/`FLOAT.min` on two signed zeros is left unread (`t814`, `t821`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "        (Option::Some(a), Option::Some(b)) => if qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
-  replace = "        (Option::Some(a), Option::Some(b)) => if false && qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
+  find = "    if is_zero_v(x.v) && is_zero_v(y.v) && Map::contains(rs, \"float-zero-literal-sign\") {"
+  replace = "    if false && is_zero_v(x.v) && is_zero_v(y.v) && Map::contains(rs, \"float-zero-literal-sign\") {"
 
 [[mutation]]
 id = "float-zero-result-sign-alternatives-ignored"
@@ -3397,16 +3397,16 @@ id = "float-nonpositive-field-some-value-ignored"
 misunderstanding = "`float-format-nonpositive-field`'s `some-value` reading is left unhandled (`t442`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "        } else if rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
-  replace = "        } else if false && rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
+  find = "[(\"no-value\", FD::S(Spread::NoVal)), (\"some-value\", FD::S(Spread::One))]"
+  replace = "[(\"no-value\", FD::S(Spread::NoVal))]"
 
 [[mutation]]
 id = "float-to-integer-inf-unhandled"
 misunderstanding = "`FLOAT.float2int` on an infinity is left unhandled rather than yielding a total unnamed integer (`t143`)"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "        FV::Nan => spread(Spread::TotalOne),\n        FV::Inf(_) => spread(Spread::TotalOne),"
-  replace = "        FV::Nan => spread(Spread::TotalOne),"
+  find = "            FV::Nan => Option::Some(FD::S(Spread::TotalOne)),\n            FV::Inf(_) => Option::Some(FD::S(Spread::TotalOne)),"
+  replace = "            FV::Nan => Option::Some(FD::S(Spread::TotalOne)),\n            FV::Inf(_) => Option::None,"
 
 [[mutation]]
 id = "json-inherited-constructors-unprobed"
