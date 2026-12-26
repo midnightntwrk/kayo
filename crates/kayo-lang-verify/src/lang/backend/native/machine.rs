@@ -295,6 +295,13 @@ fn emit_step_struct(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
 }
 
+#[derive(Clone, Copy)]
+enum CommitMode<'a> {
+    Step,
+    StepNamed(&'a str),
+    InputRet,
+}
+
 fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     let mn = &m.name;
     let st_ty = if m.states.is_empty() {
@@ -307,46 +314,85 @@ fn emit_step_and_input_fns(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
         .as_ref()
         .map_or_else(|| "()".to_owned(), |ty| rust_type(ty, ctx));
 
-    // Compiled automatic 1-step function (`__kayo_step_<M>`)
+    // Compiled automatic 1-step function with fired rule name (`__kayo_step_named_<M>`)
+    out.push_str("#[allow(dead_code)]\n");
     let _ = writeln!(
         out,
-        "pub fn __kayo_step_{mn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, __kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{"
+        "pub fn __kayo_step_named_{mn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, __kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>, &'static str)>, &'static str> {{"
     );
     out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
     for (idx, rule) in m.rules.iter().enumerate() {
         if rule.has_input_parens || rule.input.is_some() {
             continue;
         }
-        emit_rule_variants(out, m, rule, idx, ctx);
+        emit_rule_variants(out, m, rule, idx, ctx, CommitMode::StepNamed(&rule.name));
     }
     out.push_str("    Ok(None)\n}\n\n");
 
-    // Compiled input-driven rule functions (`__kayo_input_<M>_<rule>`)
+    // Compiled automatic 1-step function (`__kayo_step_<M>`)
+    let _ = writeln!(
+        out,
+        "pub fn __kayo_step_{mn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, __kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n    Ok(__kayo_step_named_{mn}(__tapes, __cur_st, __kayo_hooks)?.map(|(tapes, state, event, _)| (tapes, state, event)))\n}}\n"
+    );
+
+    // Compiled input-driven rule functions (`__kayo_input_<M>_<rule>`, plus `__kayo_input_ret_<M>_<rule>` when returning)
     for (idx, rule) in m.rules.iter().enumerate() {
         if !rule.has_input_parens && rule.input.is_none() {
             continue;
         }
         let prefix = super::super::rule_arg_prefix(m, rule);
         let mut param_sigs = Vec::new();
+        let mut forward_args = Vec::new();
         if let Some((pname, pty)) = &rule.input {
             param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty, ctx)));
+            forward_args.push(format!("{prefix}{pname}"));
         }
         for (pname, pty) in &rule.extra_inputs {
             param_sigs.push(format!("{prefix}{pname}: {}", rust_type(pty, ctx)));
+            forward_args.push(format!("{prefix}{pname}"));
         }
         let extra_params = if param_sigs.is_empty() {
             String::new()
         } else {
             format!("{}, ", param_sigs.join(", "))
         };
-        let _ = writeln!(
-            out,
-            "pub fn {}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, {extra_params}__kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{",
-            prefixed_ident(&format!("__kayo_input_{mn}_"), &rule.name),
-        );
-        out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
-        emit_rule_variants(out, m, rule, idx, ctx);
-        out.push_str("    Ok(None)\n}\n\n");
+        let input_fn = prefixed_ident(&format!("__kayo_input_{mn}_"), &rule.name);
+        if rule.ret_expr.is_some() {
+            let ret_ty_expr = rule
+                .ret_ty
+                .clone()
+                .or_else(|| rule.ret_expr.as_ref().and_then(|e| e.ty().repr()));
+            let ret_ty = ret_ty_expr
+                .as_ref()
+                .map_or_else(|| "()".to_owned(), |ty| rust_type(ty, ctx));
+            let input_ret_fn = prefixed_ident(&format!("__kayo_input_ret_{mn}_"), &rule.name);
+            out.push_str("#[allow(dead_code)]\n");
+            let _ = writeln!(
+                out,
+                "pub fn {input_ret_fn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, {extra_params}__kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>, {ret_ty})>, &'static str> {{"
+            );
+            out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
+            emit_rule_variants(out, m, rule, idx, ctx, CommitMode::InputRet);
+            out.push_str("    Ok(None)\n}\n\n");
+
+            let forwarded = if forward_args.is_empty() {
+                String::new()
+            } else {
+                format!("{}, ", forward_args.join(", "))
+            };
+            let _ = writeln!(
+                out,
+                "pub fn {input_fn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, {extra_params}__kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{\n    Ok({input_ret_fn}(__tapes, __cur_st, {forwarded}__kayo_hooks)?.map(|(tapes, state, event, _)| (tapes, state, event)))\n}}\n"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "pub fn {input_fn}(__tapes: &{mn}Tapes, __cur_st: &{st_ty}, {extra_params}__kayo_hooks: &__KayoHooks) -> Result<Option<({mn}Tapes, {st_ty}, Option<{ev_ty}>)>, &'static str> {{"
+            );
+            out.push_str("    let _ = (__tapes, __cur_st, __kayo_hooks);\n");
+            emit_rule_variants(out, m, rule, idx, ctx, CommitMode::Step);
+            out.push_str("    Ok(None)\n}\n\n");
+        }
     }
 }
 
@@ -356,6 +402,7 @@ fn emit_rule_variants(
     rule: &RuleDecl,
     idx: usize,
     ctx: &TypeCtx,
+    mode: CommitMode<'_>,
 ) {
     if let Some(variants) = ctx
         .alternatives
@@ -364,24 +411,31 @@ fn emit_rule_variants(
     {
         for (id, variant) in variants {
             let _ = writeln!(out, "    if MUTANT_ID.get() == {id} {{");
-            emit_rule_block(out, m, variant, idx, ctx);
+            emit_rule_block(out, m, variant, idx, ctx, mode);
             out.push_str("    } else ");
         }
         out.push_str(
             "{
 ",
         );
-        emit_rule_block(out, m, rule, idx, ctx);
+        emit_rule_block(out, m, rule, idx, ctx, mode);
         out.push_str(
             "    }
 ",
         );
     } else {
-        emit_rule_block(out, m, rule, idx, ctx);
+        emit_rule_block(out, m, rule, idx, ctx, mode);
     }
 }
 
-fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usize, ctx: &TypeCtx) {
+fn emit_rule_block(
+    out: &mut String,
+    m: &CoreMachine,
+    rule: &RuleDecl,
+    idx: usize,
+    ctx: &TypeCtx,
+    mode: CommitMode<'_>,
+) {
     let mn = &m.name;
     let mut ectx = EmitCtx::new(ctx, TryMode::RuleWhere(idx));
     let mut bound = BTreeSet::new();
@@ -460,7 +514,7 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     // 3. Evaluate all `where` clauses atomically
     let emitted_expr = emit_rule_where_clauses(&mut body, m, rule, &mut ectx, &fail_stmt);
     // 4. Next state, then the `after` updates.
-    let step = emit_rule_commit(&mut body, m, rule, &mut ectx, &emitted_expr);
+    let step = emit_rule_commit(&mut body, m, rule, &mut ectx, &emitted_expr, mode);
     let _ = write!(out, "    '__rule_{idx}: {{ {body} ");
     if let Some(slots) = coverage {
         emit_covered_step(out, m, rule, slots, &step, &ctx.origins);
@@ -469,15 +523,15 @@ fn emit_rule_block(out: &mut String, m: &CoreMachine, rule: &RuleDecl, idx: usiz
     }
 }
 
-/// Binds the next state, then each `after` RHS in `rule.diffs` order, then evaluates and discards
-/// `ret_expr`, against pre-step bindings; returns the `(tapes, state, event)` step tuple built from
-/// those bindings.
+/// Binds the next state, then each `after` RHS in `rule.diffs` order, then evaluates `ret_expr`
+/// against pre-step bindings; returns the step tuple matching `mode`.
 fn emit_rule_commit(
     body: &mut String,
     m: &CoreMachine,
     rule: &RuleDecl,
     ectx: &mut EmitCtx<'_>,
     emitted_expr: &str,
+    mode: CommitMode<'_>,
 ) -> String {
     let mn = &m.name;
     let next_st = if let Some(st) = &rule.state_trans {
@@ -500,10 +554,24 @@ fn emit_rule_commit(
         let _ = write!(body, "let {diff_v} = {rhs}; ");
         updated.insert(diff.tape.as_str(), diff_v);
     }
-    if let Some(ret) = &rule.ret_expr {
-        let ret_e = ectx.emit_expr(ret, rule.ret_ty.as_ref());
-        let _ = write!(body, "let _ = {ret_e}; ");
-    }
+    let ret_val = match mode {
+        CommitMode::InputRet => {
+            let ret_e = rule.ret_expr.as_ref().map_or_else(
+                || "()".to_owned(),
+                |ret| ectx.emit_expr(ret, rule.ret_ty.as_ref()),
+            );
+            let ret_v = ectx.fresh("ret");
+            let _ = write!(body, "let {ret_v} = {ret_e}; ");
+            Some(ret_v)
+        }
+        CommitMode::Step | CommitMode::StepNamed(_) => {
+            if let Some(ret) = &rule.ret_expr {
+                let ret_e = ectx.emit_expr(ret, rule.ret_ty.as_ref());
+                let _ = write!(body, "let _ = {ret_e}; ");
+            }
+            None
+        }
+    };
 
     let next_fields: Vec<String> = m
         .tapes
@@ -516,10 +584,21 @@ fn emit_rule_commit(
             )
         })
         .collect();
-    format!(
-        "({mn}Tapes {{ {} }}, {next_st_v}, {emitted_expr})",
-        next_fields.join(", ")
-    )
+    match mode {
+        CommitMode::Step => format!(
+            "({mn}Tapes {{ {} }}, {next_st_v}, {emitted_expr})",
+            next_fields.join(", ")
+        ),
+        CommitMode::StepNamed(rule_name) => format!(
+            "({mn}Tapes {{ {} }}, {next_st_v}, {emitted_expr}, {rule_name:?})",
+            next_fields.join(", ")
+        ),
+        CommitMode::InputRet => format!(
+            "({mn}Tapes {{ {} }}, {next_st_v}, {emitted_expr}, {})",
+            next_fields.join(", "),
+            ret_val.unwrap_or_else(|| "()".to_owned())
+        ),
+    }
 }
 
 fn emit_covered_step(
@@ -718,7 +797,7 @@ fn emit_trace_type(out: &mut String, m: &CoreMachine, ctx: &TypeCtx) {
     );
     let _ = writeln!(
         out,
-        "    pub fn init(tapes: {mn}Tapes, hooks: __KayoHooks) -> Self {{\n        Self {{ steps: vec![{mn}Step {{ tapes, state: {init_st}, event: None }}], hooks }}\n    }}"
+        "    pub fn init(tapes: {mn}Tapes, hooks: __KayoHooks) -> Self {{\n        Self {{ steps: vec![{mn}Step {{ tapes, state: {init_st}, event: None }}], hooks }}\n    }}\n    #[allow(dead_code)]\n    pub fn from_steps(steps: Vec<{mn}Step>, hooks: __KayoHooks) -> Self {{ Self {{ steps, hooks }} }}"
     );
     out.push_str(
         "    pub fn __kayo_with_hooks(mut self, hooks: &__KayoHooks) -> Self { self.hooks = hooks.clone(); self }\n",

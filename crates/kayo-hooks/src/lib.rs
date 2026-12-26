@@ -9,6 +9,7 @@ pub mod ide_wit;
 pub mod mint;
 pub mod registry;
 pub mod small_int;
+pub mod step_driver_wit;
 pub mod tape;
 #[cfg(feature = "wasm-components")]
 pub mod wasm_component;
