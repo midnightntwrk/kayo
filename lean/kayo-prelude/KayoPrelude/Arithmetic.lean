@@ -434,6 +434,30 @@ def kayoCtz (a : BitVec n) : BitVec n :=
 def kayoPopcnt (a : BitVec n) : BitVec n :=
   BitVec.ofNat n ((List.range n).countP a.getLsbD)
 
+@[csimp] theorem kayoCtz_eq_ctz : @kayoCtz = @BitVec.ctz := by
+  funext n a
+  by_cases h : a = 0
+  · subst a
+    have hnone : (List.range n).find? (0#n).getLsbD = none := by simp [List.find?_eq_none]
+    simp [kayoCtz, hnone]
+  · have hbit := BitVec.getLsbD_true_ctz_of_ne_zero h
+    have hlt := BitVec.lt_of_getLsbD hbit
+    have hfind : (List.range n).find? a.getLsbD = some a.ctz.toNat := by
+      refine List.find?_eq_some_iff_getElem.mpr ⟨hbit, a.ctz.toNat, by simpa using hlt, by simp, ?_⟩
+      intro i hi
+      simpa using BitVec.getLsbD_false_of_lt_ctz (x := a) hi
+    simp [kayoCtz, hfind]
+
+@[csimp] theorem kayoPopcnt_eq_cpop : @kayoPopcnt = @BitVec.cpop := by
+  funext n a
+  have h (m : Nat) : (List.range m).countP a.getLsbD = a.cpopNatRec m 0 := by
+    induction m with
+    | zero => rfl
+    | succ m ih =>
+      rw [List.range_succ, List.countP_append, ih, BitVec.cpopNatRec_succ, BitVec.cpopNatRec_add]
+      cases hbit : a.getLsbD m <;> simp [hbit]
+  simp [kayoPopcnt, BitVec.cpop, h]
+
 def kayoRotl (a k : BitVec n) := a.rotateLeft (k.toNat % n)
 def kayoRotr (a k : BitVec n) := a.rotateRight (k.toNat % n)
 

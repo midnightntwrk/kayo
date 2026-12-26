@@ -210,6 +210,115 @@ theorem run_sound (cfg : Config) {x : p.Input} {w : String} {k : Nat} {seed : UI
   rw [← h.2]
   exact ⟨y.property, h.1.1.symm⟩
 
+private inductive SearchSummary where
+  | passed (count : Nat)
+  | gaveUp (passed discards : Nat)
+  | falsified (failure : p.Failure) (steps trial : Nat)
+
+private def SearchResult.summarize : p.SearchResult → p.SearchSummary
+  | .passed xs => .passed xs.length
+  | .gaveUp n d => .gaveUp n d
+  | .falsified x steps trial => .falsified x steps trial
+
+private def searchSummaryFrom (cfg : Config) :
+    Nat → Nat → Rng → Nat → Nat → p.SearchSummary
+  | 0, _, _, passed, discarded => .gaveUp passed discarded
+  | fuel + 1, i, rng, passed, discarded =>
+    let (input, next) := p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng
+    match input with
+    | none =>
+      if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+      else searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)
+    | some x =>
+      match h : p.check x with
+      | some false =>
+        let (failure, steps) := p.minimize cfg.maxShrinks ⟨x, h⟩ 0
+        .falsified failure steps (i + 1)
+      | some true =>
+        if passed + 1 = cfg.tests then .passed (passed + 1)
+        else searchSummaryFrom cfg fuel (i + 1) next (passed + 1) discarded
+      | none =>
+        if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+        else searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)
+
+private theorem searchSummaryFrom_eq (cfg : Config) (fuel i : Nat) (rng : Rng)
+    (accepted : List p.Input) (passed discarded : Nat) (h : accepted.length = passed) :
+    p.searchSummaryFrom cfg fuel i rng passed discarded =
+      SearchResult.summarize p (p.searchFrom cfg fuel i rng accepted passed discarded) := by
+  induction fuel generalizing i rng accepted passed discarded with
+  | zero => rfl
+  | succ fuel ih =>
+    cases hd : p.generate.run { size := i % (cfg.maxSize + 1), guards := cfg.guards } rng with
+    | mk input next =>
+      have discard_eq :
+          (if discarded + 1 ≥ cfg.maxDiscards then SearchSummary.gaveUp passed (discarded + 1)
+           else p.searchSummaryFrom cfg fuel (i + 1) next passed (discarded + 1)) =
+          SearchResult.summarize p
+            (if discarded + 1 ≥ cfg.maxDiscards then .gaveUp passed (discarded + 1)
+             else p.searchFrom cfg fuel (i + 1) next accepted passed (discarded + 1)) := by
+        split
+        · rfl
+        · exact ih _ _ _ _ _ h
+      cases input with
+      | none => simpa only [searchSummaryFrom, searchFrom, hd] using discard_eq
+      | some x =>
+        simp only [searchSummaryFrom, searchFrom, hd]
+        split
+        · rfl
+        · split
+          · simp [SearchResult.summarize, h]
+          · exact ih _ _ (x :: accepted) _ _ (by simp [h])
+        · exact discard_eq
+
+private def searchSummary (cfg : Config) : p.SearchSummary :=
+  if cfg.tests = 0 then .gaveUp 0 0
+  else p.searchSummaryFrom cfg (cfg.tests + cfg.maxDiscards) 0 ⟨cfg.seed⟩ 0 0
+
+private theorem searchSummary_eq (cfg : Config) :
+    p.searchSummary cfg = SearchResult.summarize p (p.search cfg) := by
+  unfold searchSummary search
+  split
+  · rfl
+  · exact p.searchSummaryFrom_eq cfg _ _ _ [] 0 0 rfl
+
+@[inline] private def runWithTrial (cfg : Config) : (CheckResult × Option p.Input) × Option Nat :=
+  match p.searchSummary cfg with
+  | .passed n => ((.passed n, none), none)
+  | .gaveUp n d => ((.gaveUp n d, none), none)
+  | .falsified x steps trial => ((.falsified (p.render x.val) steps cfg.seed, some x.val), some trial)
+
+private theorem runWithTrial_eq (cfg : Config) :
+    p.runWithTrial cfg = (p.run cfg, p.falsifyingTrial cfg) := by
+  unfold runWithTrial run falsifyingTrial
+  rw [p.searchSummary_eq]
+  cases p.search cfg <;> rfl
+
+@[no_expose] def checkWithTrial (cfg : Config) : CheckResult × Option Nat :=
+  let (result, trial) := p.runWithTrial cfg
+  (result.1, trial)
+
+theorem checkWithTrial_eq (cfg : Config) :
+    p.checkWithTrial cfg = ((p.run cfg).1, p.falsifyingTrial cfg) := by
+  simp [checkWithTrial, runWithTrial_eq]
+
+@[no_expose] def runFast (cfg : Config) : CheckResult × Option p.Input :=
+  (p.runWithTrial cfg).1
+
+@[csimp] theorem run_eq_fast : run = runFast := by
+  funext p cfg
+  simp [runFast, runWithTrial_eq]
+
+@[no_expose] def falsifyingTrialFast (cfg : Config) : Option Nat :=
+  match p.searchSummary cfg with
+  | .falsified _ _ trial => some trial
+  | _ => none
+
+@[csimp] theorem falsifyingTrial_eq_fast : falsifyingTrial = falsifyingTrialFast := by
+  funext p cfg
+  unfold falsifyingTrialFast falsifyingTrial
+  rw [p.searchSummary_eq]
+  cases p.search cfg <;> rfl
+
 end Property
 
 def falsify [Arbitrary α] [Shrinkable α] [Repr α] (cfg : Config) (p : α → Bool) :
