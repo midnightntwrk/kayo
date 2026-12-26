@@ -3826,7 +3826,7 @@ expect = "ok:finals:[sm{Sort8{}}(el{}(z{}()))]"
 id = "unsupported-c1595-mintwidth-t800-nat-only-parts-explicit"
 file = "corpus/smoke/unsupported-c1595-mintwidth-t800-nat-only-parts-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook:MINT.uvalue"
+expect = "ok:open:[kk:t800-mint-kore-width]"
 
 [[case]]
 id = "open-c9723-getmint-byte-top-bit-unsigned-explicit"
@@ -5131,6 +5131,104 @@ tags = ["core"]
 expect = "ok:finals:[\\and{SortT{}}(Lblbad{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblc{}()),Lblst{}(Lblf{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lblf{}(Lblb{}())),\\not{SortT{}}(Lblst{}(Lblc{}())))]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-explicit-c308-bytes2hex"
+file = "corpus/smoke/run-explicit-c308-bytes2hex.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblbh{}(Lbli2b{}(\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"4660\"),LblbigEndianBytes{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c9760-bytes-concat-past-cap"
+file = "corpus/smoke/run-explicit-c9760-bytes-concat-past-cap.kore"
+tags = ["core"]
+expect = "ok:finals:[cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\\dv{SortN{}}(\"2097153\"),\\dv{SortN{}}(\"0\"),LblbigEndianBytes{}()),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1582-mint-width-uniform"
+file = "corpus/smoke/run-explicit-c1582-mint-width-uniform.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t815-dv-outside-domain, kk:t829-mint-literal-suffix-against-marks]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1640-lengthmint-by-nat-total"
+file = "corpus/smoke/run-explicit-c1640-lengthmint-by-nat-total.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t800-mint-kore-width]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c7711-lengthmint-pad-past-width"
+file = "corpus/smoke/run-explicit-c7711-lengthmint-pad-past-width.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortN{}}(\"1\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1260-string-category"
+file = "corpus/smoke/run-explicit-c1260-string-category.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t793-string-category-results]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c2062-floatformat-zero-sign-exp"
+file = "corpus/smoke/run-explicit-c2062-floatformat-zero-sign-exp.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t472-floatformat-mpfr-precision]"
+budget = { call_fuel = 6_000_000 }
+
+[[case]]
+id = "run-explicit-c1562-float-max-two-zeros"
+file = "corpus/smoke/run-explicit-c1562-float-max-two-zeros.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblmax{}(\\dv{SortF{}}(\"-0.0\"),\\dv{SortF{}}(\"0.0\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c508-float-zero-result-sign"
+file = "corpus/smoke/run-explicit-c508-float-zero-result-sign.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblsub{}(\\dv{SortF{}}(\"1.0\"),\\dv{SortF{}}(\"1.0\")),Lbladd{}(\\dv{SortF{}}(\"-0.0f\"),\\dv{SortF{}}(\"-0.0f\")))]"
+budget = { call_fuel = 9_000_000 }
+
+[[case]]
+id = "run-explicit-c1330-float-nonpositive-field"
+file = "corpus/smoke/run-explicit-c1330-float-nonpositive-field.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblmv{}(\\dv{SortN{}}(\"53\"),\\dv{SortN{}}(\"-1\"))), Lbld{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c5712-float-neg-nan-sign"
+file = "corpus/smoke/run-explicit-c5712-float-neg-nan-sign.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t143-float-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c5711-float2int-inf-neg"
+file = "corpus/smoke/run-explicit-c5711-float2int-inf-neg.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t143-float-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1800-json-subsort-inherited"
+file = "corpus/smoke/run-explicit-c1800-json-subsort-inherited.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation, kk:t803-json-sort-subsort-only]"
+budget = { call_fuel = 30_000_000 }
+
+[[case]]
+id = "run-explicit-c5295-overload-extra-t493"
+file = "corpus/smoke/run-explicit-c5295-overload-extra-t493.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
 [[obligation]]
 id = "p1:parse-error"
 category = "P1 Refusals"
@@ -6325,6 +6423,40 @@ category = "No-Model Ends"
 description = "A carrier bound with De Morgan apartness and ground equalities (`t842`), or a sole rule whose right-hand side is apart from `\\next` (`t02`, `t421`), has no model"
 cases = ["nomodel-c5290-fcticket-unread-apart-pigeonhole", "nomodel-c4565-gateread2-t421-next-no-rule"]
 rules = ["fn::rf_cb_or_apart", "fn::rf_cb_eq_facts", "fn::gk_stuck_next"]
+
+[[obligation]]
+id = "hooks:bytes2hex-and-concat-past-cap-explicit"
+category = "Builtin Hooks"
+description = "`BYTES.bytes2hex` settles under `#explicit` (`t477`), and `BYTES.concat` past `BYTES_CAP` stands applied without exponential `unnamed_here` recursion"
+cases = ["run-explicit-c308-bytes2hex", "run-explicit-c9760-bytes-concat-past-cap"]
+rules = ["fn::unnamed_fallback"]
+
+[[obligation]]
+id = "hooks:mint-width-uniform-and-pad-length-explicit"
+category = "Builtin Hooks"
+description = "Uniform MInt widths (`t800`) skip spurious width probing (`t829`), total `BYTES.lengthMInt` settles under `by-nat` and past-width padding (`t181`)"
+cases = ["run-explicit-c1582-mint-width-uniform", "run-explicit-c1640-lengthmint-by-nat-total", "run-explicit-c7711-lengthmint-pad-past-width"]
+rules = ["fn::word_width_uniform", "fn::hooked_result", "fn::pad_past_width", "fn::read_inside_open", "fn::pad_past_word"]
+
+[[obligation]]
+id = "hooks:string-category-and-json-subsort-explicit"
+category = "Builtin Hooks"
+description = "`STRING.category` settles via unnamed-reading probing (`t793`), and `JSON.json2string` under `inherited-constructors` weights `t13` beside `t803`"
+cases = ["run-explicit-c1260-string-category", "run-explicit-c1800-json-subsort-inherited"]
+rules = ["fn::unnamed_ticket_key", "fn::unnamed_reading_parts", "fn::unnamed_settle", "fn::unruled_json"]
+
+[[obligation]]
+id = "hooks:float-explicit-readings-and-open-probes"
+category = "Builtin Hooks"
+description = "Explicit float probing settles two-zero `FLOAT.max`/`min`, `float-zero-result-sign`, `float-format-nonpositive-field`, `floatformat` exponent/zero-sign, `FLOAT.sign` on `AnyNan`, `FLOAT.float2int` on `Inf`, and non-literal unnamed opens (`t143`)"
+cases = ["run-explicit-c2062-floatformat-zero-sign-exp", "run-explicit-c1562-float-max-two-zeros", "run-explicit-c508-float-zero-result-sign", "run-explicit-c1330-float-nonpositive-field", "run-explicit-c5712-float-neg-nan-sign", "run-explicit-c5711-float2int-inf-neg"]
+rules = ["fn::zero_result_neg", "fn::nonpositive_field_out", "fn::zero_select_syms", "fn::zero_literal", "fn::leaves_unnamed_at", "fn::free_open_ids"]
+
+[[obligation]]
+id = "p2:overload-family-extra-t493"
+category = "P2 Rewriting"
+description = "`family_end` cites `t493` alongside `t407` when dropping `injective-attribute-meaning` restores a model"
+cases = ["run-explicit-c5295-overload-extra-t493"]
 
 [[property]]
 name = "t424-default-explicit-parting"

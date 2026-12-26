@@ -3090,3 +3090,91 @@ misunderstanding = "an off-cone `owise` function whose cases leave cone argument
   file = "families.kayo"
   find = "let ow_clean = clean_owise_fns(n, cone, ss);"
   replace = "let ow_clean = if false { clean_owise_fns(n, cone, ss) } else { Set::empty() };"
+
+[[mutation]]
+id = "bytes2hex-blocked-in-explicit"
+misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`t477`)"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
+  replace = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" && !th.explicit {\n                            answer_result(r, hex_answer(bs))"
+
+[[mutation]]
+id = "bytes-concat-past-cap-unknown"
+misunderstanding = "`BYTES.concat` past `BYTES_CAP` returns `Unknown` instead of standing applied as a valued term"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = "    } else if out == HookOut::Unknown && key == \"BYTES.concat\" {"
+  replace = "    } else if false && out == HookOut::Unknown && key == \"BYTES.concat\" {"
+
+[[mutation]]
+id = "mint-width-uniform-ignored"
+misunderstanding = "uniform MInt widths across `by-name` and `by-nat` still probe `mint-kore-width` (`t800`)"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "    let skip_width = uniform_mint_width(a);"
+  replace = "    let skip_width = false;"
+
+[[mutation]]
+id = "mint-length-pad-past-width-open"
+misunderstanding = "a total `BYTES.lengthMInt` over a `BYTES.padRight` already past `2^w` stays open on `t181`"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if n.keys == [\"bytes-pad-added-length\"] && t.steps == 0 && plain == a.base && has_end(plain) && pad_past_word(a, t, fixed) {"
+  replace = "if false && n.keys == [\"bytes-pad-added-length\"] && t.steps == 0 && plain == a.base && has_end(plain) && pad_past_word(a, t, fixed) {"
+
+[[mutation]]
+id = "string-category-unrecognized"
+misunderstanding = "`STRING.category` is left out of the text hook family (`t793`)"
+  [[mutation.edit]]
+  file = "builtins_text.kayo"
+  find = "        } else if key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
+  replace = "        } else if false && key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
+
+[[mutation]]
+id = "float-two-zeros-select-unread"
+misunderstanding = "`FLOAT.max`/`FLOAT.min` on two signed zeros is left unread (`t814`, `t821`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        (Option::Some(a), Option::Some(b)) => if qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
+  replace = "        (Option::Some(a), Option::Some(b)) => if false && qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
+
+[[mutation]]
+id = "float-zero-result-sign-alternatives-ignored"
+misunderstanding = "`float-zero-result-sign` ignores `signed-limits` and `nan-and-negative-zero` alternatives (`t143`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "    } else if rd_is(rs, \"float-zero-result-sign\", \"signed-limits\") {\n        Option::Some(false)\n    } else if rd_is(rs, \"float-zero-result-sign\", \"nan-and-negative-zero\") {\n        Option::Some(true)"
+  replace = "    } else if false && rd_is(rs, \"float-zero-result-sign\", \"signed-limits\") {\n        Option::Some(false)"
+
+[[mutation]]
+id = "float-nonpositive-field-some-value-ignored"
+misunderstanding = "`float-format-nonpositive-field`'s `some-value` reading is left unhandled (`t442`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        } else if rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
+  replace = "        } else if false && rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
+
+[[mutation]]
+id = "float-to-integer-inf-unhandled"
+misunderstanding = "`FLOAT.float2int` on an infinity is left unhandled rather than yielding a total unnamed integer (`t143`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        FV::Nan => spread(Spread::TotalOne),\n        FV::Inf(_) => spread(Spread::TotalOne),"
+  replace = "        FV::Nan => spread(Spread::TotalOne),"
+
+[[mutation]]
+id = "json-inherited-constructors-unprobed"
+misunderstanding = "`JSON.json2string` under `json-subsort-extension = inherited-constructors` ignores `function-application-without-equation` (`t803`, `t13`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "                } else if library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
+  replace = "                } else if false && library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
+
+[[mutation]]
+id = "overload-family-extra-t493-dropped"
+misunderstanding = "`family_end` returns `overload-unclean` instead of citing `t493` when dropping `injective-attribute-meaning` restores a model"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "        }, if has(rests, T493) && !is_given(a.rs, \"injective-attribute-meaning\") && !no_model(over_end(a, KoreMode::Default, [(\"injective-attribute-meaning\", \"attribute-only\")], a.start)) {\n            [T493]"
+  replace = "        }, if false && has(rests, T493) {\n            [T493]"

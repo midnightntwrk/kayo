@@ -355,9 +355,7 @@ pub fn token_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
                         _ => HookResult::Past,
                     },
                     [b] => match codes_at(th, b, BYTES) {
-                        Option::Some(bs) => if th.explicit {
-                            HookResult::Unimplemented
-                        } else if key == "BYTES.bytes2hex" {
+                        Option::Some(bs) => if key == "BYTES.bytes2hex" {
                             answer_result(r, hex_answer(bs))
                         } else {
                             HookResult::Past
