@@ -459,6 +459,15 @@ fn scalar_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<Ko
         HookOut::Unknown
     } else if out == HookOut::Unknown && no_literal_value(th, key, args) {
         HookOut::Undefined
+    } else if out == HookOut::Unknown && key == "BYTES.concat" {
+        match args {
+            [a, b] => if byte_count(th, a) != Option::None && byte_count(th, b) != Option::None {
+                HookOut::Itself
+            } else {
+                out
+            },
+            _ => out,
+        }
     } else if out == HookOut::Unknown && key == "BYTES.length" {
         match (List::fold(args, Option::None, |_, a| byte_count(th, a)), result_sort(th, f, ss)) {
             (Option::Some(n), Option::Some(r)) => HookOut::Value(encode(r, HVal::I(n))),
@@ -612,25 +621,36 @@ pub partial fn held_arg(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+fn unnamed_fallback(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>, out: HookOut) -> HookOut {
+    match answer(new Theory { ..th, readings: naming(th.readings) }, key, f, ss, args) {
+        HookOut::Value(_) => HookOut::Raw,
+        HookOut::Undefined => HookOut::Raw,
+        _ => out,
+    }
+}
+
 partial fn unnamed_here(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>, out: HookOut) -> HookOut {
-    let stuck = match out {
-        HookOut::Unknown => true,
-        HookOut::Itself => List::fold(args, false, |acc, x| acc || held_arg(th, x)),
-        HookOut::Stop(KoreEnd::Unsupported(_)) => true,
-        _ => false,
-    };
     if !Map::contains(th.readings, UNNAMED) {
         out
     } else if !carried_here(th, f, key) {
         HookOut::Raw
-    } else if !stuck {
-        out
-    } else if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
-        HookOut::Raw
     } else {
-        match answer(new Theory { ..th, readings: naming(th.readings) }, key, f, ss, args) {
-            HookOut::Value(_) => HookOut::Raw,
-            HookOut::Undefined => HookOut::Raw,
+        match out {
+            HookOut::Itself => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                out
+            },
+            HookOut::Unknown => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                unnamed_fallback(th, key, f, ss, args, out)
+            },
+            HookOut::Stop(KoreEnd::Unsupported(_)) => if List::fold(args, false, |acc, x| acc || held_arg(th, x)) {
+                HookOut::Raw
+            } else {
+                unnamed_fallback(th, key, f, ss, args, out)
+            },
             _ => out,
         }
     }

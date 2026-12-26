@@ -20,6 +20,8 @@ pub fn text_signature(key: Str) -> Option<(List<Str>, Str)> {
         Option::Some(([STRING], TEXT_INT))
     } else if key == "STRING.chr" || key == "STRING.int2string" {
         Option::Some(([TEXT_INT], STRING))
+    } else if key == "STRING.category" {
+        Option::Some(([STRING], STRING))
     } else if key == "STRING.substr" {
         Option::Some(([STRING, TEXT_INT, TEXT_INT], STRING))
     } else if key == "STRING.find" || key == "STRING.rfind" || key == "STRING.findChar" || key == "STRING.rfindChar" {
@@ -522,6 +524,8 @@ pub fn text_family(key: Str, args: List<HVal>) -> Option<Answer> {
             Option::Some(ord_answer(a))
         } else if key == "STRING.string2int" {
             Option::Some(string2int_answer(a))
+        } else if key == "STRING.category" {
+            Option::Some(Answer::Choice("string-category-results", [("closure-none", Answer::NoValue), ("any-member", Answer::Past), ("rest", Answer::Ticket("hook-arg"))]))
         } else {
             Option::None
         },

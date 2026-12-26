@@ -518,6 +518,16 @@ pub partial fn single(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
+fn unruled_json(th: Theory) -> JwOut {
+    if reading_is(th, "function-application-without-equation", "closure-none") {
+        JwOut::NoVal
+    } else if reading_is(th, "function-application-without-equation", "any-member") {
+        JwOut::Itself(true)
+    } else {
+        JwOut::Unknown
+    }
+}
+
 pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<KorePattern>) -> JwOut {
     match Map::get(th.syms, f) {
         Option::Some(SymInfo::Sym(_, [s], r)) => match args {
@@ -530,11 +540,17 @@ pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<Ko
             } else {
                 JwOut::Unknown
             },
-            [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && unextended(th, f, hs) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
-                match ruled(th, p) {
-                    Ruled::Value => JwOut::Itself(true),
-                    Ruled::Nothing => JwOut::NoVal,
-                    Ruled::Silent => JwOut::Unknown,
+            [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
+                if unextended(th, f, hs) {
+                    match ruled(th, p) {
+                        Ruled::Value => JwOut::Itself(true),
+                        Ruled::Nothing => JwOut::NoVal,
+                        Ruled::Silent => JwOut::Unknown,
+                    }
+                } else if library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, "json-subsort-extension", "inherited-constructors") {
+                    unruled_json(th)
+                } else {
+                    JwOut::Unknown
                 }
             } else {
                 JwOut::Unknown

@@ -458,6 +458,11 @@ pub fn width_of(ws: Words, s: KoreSort) -> Option<Int> {
     Map::get(ws.widths, word_key(s))
 }
 
+pub fn word_width_uniform(ss: List<KoreSentence>, start: KorePattern, rs: Map<Str, Str>) -> Bool {
+    let by_name = word_table(ss, start, Map::insert(rs, "mint-kore-width", "by-name")).widths;
+    word_table(ss, start, Map::insert(rs, "mint-kore-width", "by-nat")).widths == by_name && word_table(ss, start, Map::insert(rs, "mint-kore-width", "rest")).widths == by_name
+}
+
 pub fn marked_width(ws: Words, ss: List<KoreSentence>, s: KoreSort) -> Option<Int> {
     match (width_of(ws, s), s) {
         (Option::None, KoreSort::App(_, [KoreSort::App(n, [])])) => {
