@@ -1,6 +1,5 @@
 module
 public import Spec.NormalizeDecls
-public import Spec.AstCmp
 public import Spec.SignatureCmp
 
 @[expose] public section

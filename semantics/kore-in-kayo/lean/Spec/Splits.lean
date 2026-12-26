@@ -1,11 +1,4 @@
 module
-public import Spec.Types
-public import Spec.Ast
-public import Spec.Theory
-public import Spec.Matching
-public import Spec.Values
-public import Spec.Loose
-public import Spec.Premises
 public import Spec.Eval
 
 public section
@@ -153,7 +146,7 @@ abbrev __kayo_req_two_way_calls {ε : Type} (th : Theory) (p : KorePattern) (acc
     | .ret_two_way_calls v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_two_way_calls (th : Theory) (p : KorePattern) (acc : (List KorePattern)) : KayoBody kayo_two_way_callsIn kayo_two_way_callsOut Empty (List KorePattern) :=
-  (do let __k_lv_2 ← (do let __k_fl_0 ← (pure (__kayo_fn_premise_children p)); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun done x => ((__kayo_req_two_way_calls th x done))) __k_fi_1); (let inner := __k_lv_2; (do let __k_scrut_4 ← (do let __k_t2_3 ← (KayoBody.lift (__kayo_fn_called th p)); pure (p, __k_t2_3)); (match __k_scrut_4 with | ((KorePattern.App (KoreApp.App f _ _)), (Option.some app)) => (do let __k_if_10 ← (if (!(__kayo_fn_has_pat inner app)) then (do let __k_arg_9 ← (do let __k_fl_5 ← (pure (KayoMap.getOr (th).eqns f ([] : List Eqn))); let __k_fi_6 ← (pure ([] : List (Int × KorePattern))); __k_fl_5.foldlM (fun __fold_acc_0 __fold_el_1 => (let e := __fold_el_1; (do let __k_scrut_8 ← (KayoBody.lift (__kayo_fn_equation_premise th [app] app e)); (match __k_scrut_8 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_6); pure (__kayo_fn_both_ways th __k_arg_9)) else pure false); if __k_if_10 then (pure (inner ++ [app])) else (pure inner)) | _ => (pure inner)))))
+  (do let __k_lv_2 ← (do let __k_fl_0 ← (pure (__kayo_fn_premise_children p)); let __k_fi_1 ← (pure acc); __k_fl_0.foldlM (fun done x => ((__kayo_req_two_way_calls th x done))) __k_fi_1); (let inner := __k_lv_2; (do let __k_scrut_4 ← (do let __k_t2_3 ← (KayoBody.lift (__kayo_fn_called th p)); pure (p, __k_t2_3)); (match __k_scrut_4 with | ((KorePattern.App (KoreApp.App f _ _)), (Option.some app)) => (do let __k_if_9 ← (if (!(__kayo_fn_has_pat inner app)) then (do let __k_arg_8 ← (do let __k_fl_5 ← (pure (KayoMap.getOr (th).eqns f ([] : List Eqn))); kayoFilterMapGather (β := (Int × KorePattern)) __k_fl_5 (fun __fold_el_1 => (let e := __fold_el_1; (KayoBody.lift (__kayo_fn_equation_premise th [app] app e))))); pure (__kayo_fn_both_ways th __k_arg_8)) else pure false); if __k_if_9 then (pure (inner ++ [app])) else (pure inner)) | _ => (pure inner)))))
 def kayo_two_way_calls_body : kayo_two_way_callsIn → KayoBody kayo_two_way_callsIn kayo_two_way_callsOut Empty kayo_two_way_callsOut
   | .call_two_way_calls th p acc => do let v ← __kayo_body_two_way_calls th p acc; pure (.ret_two_way_calls v)
 def kayo_two_way_calls_step (r : kayo_two_way_callsIn → Outcome kayo_two_way_callsOut) (s : kayo_two_way_callsIn) := (kayo_two_way_calls_body s).run r

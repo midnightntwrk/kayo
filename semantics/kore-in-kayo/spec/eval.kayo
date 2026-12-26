@@ -939,9 +939,7 @@ fn all_args_denote_one(th: Theory, app: KorePattern) -> Bool {
 }
 
 fn total_bottom_halt(th: Theory, app: KorePattern) -> KoreEnd {
-    if th.explicit && !Map::contains(th.readings, "functional-attribute-meaning") && !stated_valued_sym(th, app_head(app)) {
-        KoreEnd::Open([T397_ID])
-    } else if all_args_denote_one(th, app) {
+    if all_args_denote_one(th, app) {
         KoreEnd::NoModel(["kk:t836-written-facts-no-denotation"])
     } else {
         unsupported("total-bottom")

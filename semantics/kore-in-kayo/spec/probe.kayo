@@ -13,7 +13,7 @@ import rulings::{after_search, before_search, told};
 import conditional::{T332, T397, T400, T493, T818, leaves_ticket, split_list};
 import hooks::{AS_WRITTEN, HELD, leaves_unnamed, marked_unnamed};
 import builtins_int::{int_literal, pow2};
-import mint_width::{respell, width_of, word_table, word_width_uniform};
+import mint_width::{respell, width_of, word_table};
 import domain::{hook_name};
 import builtins_float::{PINNED_FLOATS, respelled, rounds_to_zero};
 import builtins_scalar::{off_enum_sorts};
@@ -1147,13 +1147,6 @@ fn has_hook_call(a: Ask, e: KoreEnd) -> Bool {
     }
 }
 
-fn uniform_mint_width(a: Ask) -> Bool {
-    match resolve_readings(KoreMode::Default, a.rs) {
-        Result::Ok(rs) => word_width_uniform(scope_sentences(a.nmods, a.root), a.start, rs),
-        Result::Err(_) => false,
-    }
-}
-
 fn blocks_only(e: KoreEnd, plain: KoreEnd) -> Bool {
     match e {
         KoreEnd::Open(ids) => has(ids, T03) && List::fold(ids, true, |acc, id| acc && (id == T03 || has(ids_of(plain), id))),
@@ -1280,8 +1273,7 @@ fn loose_float_match(a: Ask, old: KoreEnd) -> Bool {
 }
 
 fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
-    let skip_width = uniform_mint_width(a);
-    let params = List::filter(family_params(a.rs, old), |p| !world_named(param_key(p)) && !(skip_width && param_key(p) == "mint-kore-width"));
+    let params = List::filter(family_params(a.rs, old), |p| !world_named(param_key(p)));
     let family = List::map(params, |p| (param_key(p), default_text(param_key(p))));
     if params == [] {
         signed_zeros(a, old)

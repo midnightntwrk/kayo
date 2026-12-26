@@ -1,0 +1,17 @@
+#run M #explicit () {
+go{}()
+
+}
+[]
+module M
+  sort S{} []
+  sort A{} []
+  sort B{} []
+  symbol inj{U,V}(U) : V [sortInjection{}(),functional{}()]
+  symbol a{}() : A{} [functional{}()]
+  symbol wrap{}(A{}) : B{} [constructor{}(),functional{}()]
+  symbol go{}() : S{} [constructor{}(),functional{}()]
+  symbol box{}(B{}) : S{} [constructor{}(),functional{}()]
+  axiom{D} \rewrites{S{}}(go{}(),box{}(wrap{}(inj{D,A{}}(inj{A{},D}(a{}()))))) []
+  axiom{} \rewrites{S{}}(box{}(wrap{}(V:A{})),go{}()) []
+endmodule []

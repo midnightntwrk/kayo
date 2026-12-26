@@ -1,14 +1,6 @@
 module
 public import Spec.AnywhereDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.NormalizeCmp
-public import Spec.OverloadCmp
-public import Spec.SignatureCmp
 public import Spec.TheoryCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false

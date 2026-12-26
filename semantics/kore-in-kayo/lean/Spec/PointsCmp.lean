@@ -1,29 +1,6 @@
 module
 public import Spec.PointsDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsCollCmp
-public import Spec.BuiltinsFloatCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.BuiltinsJsonCmp
-public import Spec.BuiltinsRangemapCmp
-public import Spec.BuiltinsScalarCmp
-public import Spec.BuiltinsWorldCmp
 public import Spec.ConditionalCmp
-public import Spec.EvalCmp
-public import Spec.FactsCmp
-public import Spec.HookViewsCmp
-public import Spec.HooksCmp
-public import Spec.LooseCmp
-public import Spec.MatchingCmp
-public import Spec.MintWidthCmp
-public import Spec.NormalizeCmp
-public import Spec.OverloadCmp
-public import Spec.RefuteCmp
-public import Spec.RefuteHooksCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
-public import Spec.UnwrittenCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false

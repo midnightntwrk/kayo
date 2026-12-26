@@ -2775,7 +2775,7 @@ id = "empty-value-beside-others-lost"
 misunderstanding = "two right sides of one call are unordered also where one is empty"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "if List::fold(rs, false, |acc, r| acc || is_bottom(r)) &&"
+  find = "if List::fold(ur, false, |acc, r| acc || is_bottom(r)) &&"
   replace = "if false &&"
 
 [[mutation]]
@@ -2901,10 +2901,10 @@ misunderstanding = "`BYTES.lengthMInt` at a length with the top bit set still yi
 
 [[mutation]]
 id = "mint-mismatched-suffix-stuck"
-misunderstanding = "a `MINT` hook call on a literal whose suffix disagrees with the settled width never stands under `by-name`"
+misunderstanding = "a `MINT` hook call on a literal whose suffix disagrees with the settled width never stands under `marks-width`"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    reading(th, \"mint-kore-width\") == Option::Some(\"by-name\")"
+  find = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    reading(th, \"mint-literal-suffix-against-marks\") == Option::Some(\"marks-width\")"
   replace = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    false"
 
 [[mutation]]
@@ -3148,12 +3148,12 @@ misunderstanding = "an off-relation self-injection `inj{S,S}` matches and decomp
   replace = "([a, c], [b, d], [x], [y]) => if f == \"inj\" && c == d && is_subsort(edges, b, a) {"
 
 [[mutation]]
-id = "total-bottom-explicit-drops-t397"
-misunderstanding = "a `functional` symbol equated to `\\bottom` does not open on `t397` in explicit mode"
+id = "total-bottom-valid-arg-unsupported"
+misunderstanding = "a `functional` symbol equated to `\\bottom` on a one-value argument stays `total-bottom` instead of refuting"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "if th.explicit && !Map::contains(th.readings, \"functional-attribute-meaning\") && !stated_valued_sym(th, app_head(app)) {"
-  replace = "if false && th.explicit && !Map::contains(th.readings, \"functional-attribute-meaning\") && !stated_valued_sym(th, app_head(app)) {"
+  find = "    if all_args_denote_one(th, app) {"
+  replace = "    if false && all_args_denote_one(th, app) {"
 
 [[mutation]]
 id = "dropped-ctor-requires-one-value-reading"
@@ -3240,8 +3240,8 @@ id = "sole-set-constant-unresolved"
 misunderstanding = "a sole one-value `SET.Set` constant apart from `unit` over a singleton element sort is not identified with `el(a)`"
   [[mutation.edit]]
   file = "unwritten.kayo"
-  find = "List::fold(Map::entries(sole_set_constants(th)), base,"
-  replace = "List::fold(Map::entries(Map::empty()), base,"
+  find = "List::fold(Map::entries(sole_set_constants(th)), base, |acc, (k, v)| if Map::contains(acc, k) {"
+  replace = "List::fold(Map::entries(sole_set_constants(th)), base, |acc, (k, v)| if true || Map::contains(acc, k) {"
 
 [[mutation]]
 id = "bytes2hex-blocked-in-explicit"
@@ -3249,7 +3249,7 @@ misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`
   [[mutation.edit]]
   file = "builtins_token.kayo"
   find = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
-  replace = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" && !th.explicit {\n                            answer_result(r, hex_answer(bs))"
+  replace = "                        Option::Some(bs) => if th.explicit {\n                            HookResult::Unimplemented\n                        } else if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
 
 [[mutation]]
 id = "bytes-concat-past-cap-unknown"
@@ -3258,14 +3258,6 @@ misunderstanding = "`BYTES.concat` past `BYTES_CAP` returns `Unknown` instead of
   file = "hooks.kayo"
   find = "    } else if out == HookOut::Unknown && key == \"BYTES.concat\" {"
   replace = "    } else if false && out == HookOut::Unknown && key == \"BYTES.concat\" {"
-
-[[mutation]]
-id = "mint-width-uniform-ignored"
-misunderstanding = "uniform MInt widths across `by-name` and `by-nat` still probe `mint-kore-width` (`t800`)"
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "    let skip_width = uniform_mint_width(a);"
-  replace = "    let skip_width = false;"
 
 [[mutation]]
 id = "mint-length-pad-past-width-open"

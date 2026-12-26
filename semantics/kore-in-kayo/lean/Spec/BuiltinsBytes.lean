@@ -1,6 +1,4 @@
 module
-public import Spec.Types
-public import Spec.BuiltinsInt
 public import Spec.BuiltinsText
 
 public section

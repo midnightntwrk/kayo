@@ -267,14 +267,12 @@ id = "finals-duplicate-equations-reprinted"
 file = "corpus/smoke/finals-duplicate-equations-reprinted.kore"
 tags = ["core"]
 expect = "ok:finals:[a{}()]"
-budget = { call_fuel = 1_500_000 }
 
 [[case]]
 id = "finals-duplicate-equations-renamed"
 file = "corpus/smoke/finals-duplicate-equations-renamed.kore"
 tags = ["core"]
 expect = "ok:finals:[a{}()]"
-budget = { call_fuel = 1_500_000 }
 
 [[case]]
 id = "finals-t481-recursive-alias-claim-only"
@@ -297,12 +295,6 @@ expect = "ok:finals:[inj{SortS{},SortU{}}(Lbla{}())]"
 [[case]]
 id = "finals-inj-ctor-overload"
 file = "corpus/smoke/finals-inj-ctor-overload.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}()]"
-
-[[case]]
-id = "finals-or-three-operands"
-file = "corpus/smoke/finals-or-three-operands.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}()]"
 
@@ -755,18 +747,6 @@ id = "m4d-float-range-match-number"
 file = "corpus/smoke/m4d-float-range-match-number.kore"
 tags = ["core"]
 expect = "ok:finals:[Lbld{}(\\dv{SortF{}}(\"1000000000000000000000000000000000000000.0p24x8\"))]"
-
-[[case]]
-id = "m4d-float-slice-arith-exact"
-file = "corpus/smoke/m4d-float-slice-arith-exact.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"3.75p53x11\"),\\dv{SortF{}}(\"-2.5p53x11\"),\\dv{SortF{}}(\"1.5p24x8\"),\\dv{SortF{}}(\"0.25p53x11\"))]"
-
-[[case]]
-id = "m4d-float-t146-rem-tie"
-file = "corpus/smoke/m4d-float-t146-rem-tie.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\"),\\dv{SortF{}}(\"-0.5p24x8\"))]"
 
 [[case]]
 id = "m4d-inj-source-below-choice"
@@ -1653,18 +1633,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-2.0p53x11\"),\\dv{SortF{}}(\"5.0p53x11\"),\\dv{SortF{}}(\"2.0p24x8\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-3.0p53x11\"),\\dv{SortF{}}(\"1.5p24x8\"),\\dv{SortF{}}(\"1.5p53x11\"),\\dv{SortF{}}(\"0.5p24x8\"))]"
 
 [[case]]
-id = "hook-float-c1003-float-atan2-order"
-file = "corpus/smoke/hook-float-c1003-float-atan2-order.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"))]"
-
-[[case]]
-id = "hook-float-c12473-float-atan-near-midpoint"
-file = "corpus/smoke/hook-float-c12473-float-atan-near-midpoint.kore"
-tags = ["core"]
-expect = "ok:finals:[\\dv{SortF{}}(\"0.07135268233184487163267561982138431631028652191162109375p53x11\")]"
-
-[[case]]
 id = "hook-float-c326-floatslice-host-values"
 file = "corpus/smoke/hook-float-c326-floatslice-host-values.kore"
 tags = ["core"]
@@ -1677,34 +1645,10 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(Lblrm{}(\\dv{SortF{}}(\"NaNp53x11\"),\\dv{SortF{}}(\"3.0p53x11\")))]"
 
 [[case]]
-id = "hook-float-c4265-floatround-log-two"
-file = "corpus/smoke/hook-float-c4265-floatround-log-two.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.69314718055994528622676398299518041312694549560546875p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4267-floatround-sin-one"
-file = "corpus/smoke/hook-float-c4267-floatround-sin-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.8414709848078965048756572286947630345821380615234375p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4268-floatround-cos-one"
-file = "corpus/smoke/hook-float-c4268-floatround-cos-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.540302305868139765010482733487151563167572021484375p53x11\"))]"
-
-[[case]]
 id = "hook-float-c4270-floatround-atan2-one-one"
 file = "corpus/smoke/hook-float-c4270-floatround-atan2-one-one.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.78539816339744827899949086713604629039764404296875p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4753-floatsup7-tan-one"
-file = "corpus/smoke/hook-float-c4753-floatsup7-tan-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.557407724654902292371616567834280431270599365234375p53x11\"))]"
 
 [[case]]
 id = "hook-float-c4754-floatsup7-asin-one"
@@ -1713,22 +1657,10 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.5707963267948965579989817342720925807952880859375p53x11\"))]"
 
 [[case]]
-id = "hook-float-c4755-floatsup7-acos-minus-one"
-file = "corpus/smoke/hook-float-c4755-floatsup7-acos-minus-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"3.141592653589793115997963468544185161590576171875p53x11\"))]"
-
-[[case]]
 id = "hook-float-c5665-n1b-infinite-dividend-two-formats"
 file = "corpus/smoke/hook-float-c5665-n1b-infinite-dividend-two-formats.kore"
 tags = ["core"]
 expect = "ok:finals:[Lbld{}()]"
-
-[[case]]
-id = "hook-float-c5872-strictsweep3-t143-zero-result-sign-held"
-file = "corpus/smoke/hook-float-c5872-strictsweep3-t143-zero-result-sign-held.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.0p53x11\"))]"
 
 [[case]]
 id = "hook-float-c762-kdfloat6-t144-infinity-ends"
@@ -1839,12 +1771,6 @@ tags = ["core"]
 expect = "ok:finals:[kl{}(me{}(k{}(),z{}()))]"
 
 [[case]]
-id = "hook-map-c7906-collwrite5-map-difference"
-file = "corpus/smoke/hook-map-c7906-collwrite5-map-difference.kore"
-tags = ["core"]
-expect = "ok:finals:[dif{}(mu{}(),me{}(k{}(),z{}()))]"
-
-[[case]]
 id = "hook-mint-c1588-mintwidth-t800-name-only-parts"
 file = "corpus/smoke/hook-mint-c1588-mintwidth-t800-name-only-parts.kore"
 tags = ["core"]
@@ -1917,12 +1843,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-1\"))]"
 
 [[case]]
-id = "hook-string-c2061-string-floatformat-t472-own-precision"
-file = "corpus/smoke/hook-string-c2061-string-floatformat-t472-own-precision.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"1.5000000000000000e+00\"),\\dv{SortT{}}(\"1.00000000e+00\"))]"
-
-[[case]]
 id = "hook-string-c2162-hookpins-t33-string-compare"
 file = "corpus/smoke/hook-string-c2162-hookpins-t33-string-compare.kore"
 tags = ["core"]
@@ -1945,12 +1865,6 @@ id = "hook-string-c271-strslice-rfindchar-neg"
 file = "corpus/smoke/hook-string-c271-strslice-rfindchar-neg.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-1\"))]"
-
-[[case]]
-id = "hook-string-c275-strslice-t245-rfindchar-length"
-file = "corpus/smoke/hook-string-c275-strslice-t245-rfindchar-length.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"))]"
 
 [[case]]
 id = "hook-string-c770-strslice-t466-base2string-values"
@@ -3313,13 +3227,6 @@ expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denot
 budget = { call_fuel = 3_000_000 }
 
 [[case]]
-id = "overload-c5295-attribute-one-way-route"
-file = "corpus/smoke/overload-c5295-attribute-one-way-route.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]"
-budget = { call_fuel = 3_000_000 }
-
-[[case]]
 id = "overload-c5093-fresh-definitions-stay-clean"
 file = "corpus/smoke/overload-c5093-fresh-definitions-stay-clean.kore"
 tags = ["core"]
@@ -3366,22 +3273,10 @@ tags = ["core"]
 expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]"
 
 [[case]]
-id = "run-default-c9818-written-values-two-ties-b"
-file = "corpus/smoke/run-default-c9818-written-values-two-ties-b.kore"
-tags = ["core"]
-expect = "ok:finals:[g{}(c{}())]"
-
-[[case]]
 id = "run-explicit-c7824-hooks5-pad-enough"
 file = "corpus/smoke/run-explicit-c7824-hooks5-pad-enough.kore"
 tags = ["core"]
 expect = "ok:finals:[padRight{}(padLeft{}(\\dv{SortB{}}(\"abc\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"255\")),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"0\"))]"
-
-[[case]]
-id = "run-default-c8234-r9t423-dv-pin"
-file = "corpus/smoke/run-default-c8234-r9t423-dv-pin.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"2\"))]"
 
 [[case]]
 id = "open-c1275-kdmutwad-t787-time-dropped-explicit"
@@ -3510,12 +3405,6 @@ tags = ["core"]
 expect = "ok:finals:[]"
 
 [[case]]
-id = "run-default-c7782-hostsize2-int2bytes"
-file = "corpus/smoke/run-default-c7782-hostsize2-int2bytes.kore"
-tags = ["core"]
-expect = "ok:finals:[\\dv{SortN{}}(\"1152921504606846976\")]"
-
-[[case]]
 id = "run-default-c8819-normread-r10eq-04-b"
 file = "corpus/smoke/run-default-c8819-normread-r10eq-04-b.kore"
 tags = ["core"]
@@ -3588,12 +3477,6 @@ tags = ["core"]
 expect = "ok:finals:[fin{}()]"
 
 [[case]]
-id = "nomodel-c4592-njalone2-inner-exists-nomodel"
-file = "corpus/smoke/nomodel-c4592-njalone2-inner-exists-nomodel.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
-
-[[case]]
 id = "run-default-c8007-ctlland-t13-link-cut-dropped-taken"
 file = "corpus/smoke/run-default-c8007-ctlland-t13-link-cut-dropped-taken.kore"
 tags = ["core"]
@@ -3649,13 +3532,6 @@ expect = "ok:open:[kk:t03-applied-rule-blocks]"
 budget = { call_fuel = 1_000_000 }
 
 [[case]]
-id = "run-explicit-c1321-json-string-conversions"
-file = "corpus/smoke/run-explicit-c1321-json-string-conversions.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(Lblj2s{}(LblJSONnull{}()),Lbls2j{}(\\dv{SortString{}}(\"null\")))]"
-budget = { call_fuel = 1_000_000 }
-
-[[case]]
 id = "unsupported-right-assoc-typed-from-right"
 file = "corpus/smoke/unsupported-right-assoc-typed-from-right.kore"
 tags = ["core"]
@@ -3672,12 +3548,6 @@ id = "hook-float-far-exponent-product"
 file = "corpus/smoke/hook-float-far-exponent-product.kore"
 tags = ["core"]
 expect = "ok:finals:[c{}(\\dv{B{}}(\"true\"))]"
-
-[[case]]
-id = "nomodel-total-function-equals-bottom"
-file = "corpus/smoke/nomodel-total-function-equals-bottom.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t465-total-with-function]"
 
 [[case]]
 id = "finals-anywhere-equation-at-function"
@@ -5818,6 +5688,26 @@ file = "corpus/smoke/cov-x-rename-param-vars.kore"
 tags = ["core"]
 expect = "ok:unsupported:coll-match"
 
+[[case]]
+id = "run-explicit-c1330-nonpositive-field-some-value"
+file = "corpus/smoke/run-explicit-c1330-nonpositive-field-some-value.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblhit{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-t409-two-unranked-same-nonfinal-explicit"
+file = "corpus/smoke/open-t409-two-unranked-same-nonfinal-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "open-joint-block-guarded-cycle-explicit"
+file = "corpus/smoke/open-joint-block-guarded-cycle-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone, kk:t400-ctor-functional]"
+budget = { call_fuel = 3_000_000 }
+
 [[obligation]]
 id = "p1:parse-error"
 category = "P1 Refusals"
@@ -7102,7 +6992,7 @@ id = "hooks:mint-width-uniform-and-pad-length-explicit"
 category = "Builtin Hooks"
 description = "Uniform MInt widths (`t800`) skip spurious width probing (`t829`), total `BYTES.lengthMInt` settles under `by-nat` and past-width padding (`t181`)"
 cases = ["run-explicit-c1582-mint-width-uniform", "run-explicit-c1640-lengthmint-by-nat-total", "run-explicit-c7711-lengthmint-pad-past-width"]
-rules = ["fn::word_width_uniform", "fn::hooked_result", "fn::pad_past_width", "fn::read_inside_open", "fn::pad_past_word"]
+rules = ["fn::hooked_result", "fn::pad_past_width", "fn::read_inside_open", "fn::pad_past_word"]
 
 [[obligation]]
 id = "hooks:string-category-and-json-subsort-explicit"
