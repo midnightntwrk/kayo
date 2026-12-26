@@ -1,0 +1,14 @@
+#run DIRECT-UNIV-EQ #default () {
+k{}(a{}())
+
+}
+[]
+module DIRECT-UNIV-EQ
+  sort S{} []
+  symbol a{}() : S{} []
+  symbol b{}() : S{} []
+  symbol k{}(S{}) : S{} []
+  axiom{} \equals{S{}, S{}} (k{}(X:S{}), a{}()) []
+  axiom{} \equals{S{}, S{}} (k{}(X:S{}), b{}()) []
+  axiom{} \rewrites{S{}} (a{}(), a{}()) []
+endmodule []

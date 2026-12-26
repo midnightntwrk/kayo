@@ -1,0 +1,13 @@
+#run TOTAL-BOT-EXP #explicit () {
+Lblk{}(Lblf{}(Lbla{}()))
+
+}
+[]
+module TOTAL-BOT-EXP
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} []
+  symbol Lblk{}(SortS{}) : SortS{} []
+  symbol Lblf{}(SortS{}) : SortS{} [function{}(), functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lbla{}())) []
+  axiom{R} \implies{R} (\and{R} (\top{R} (), \and{R} (\in{SortS{}, R} (X0:SortS{}, Lbla{}()), \top{R} ())), \equals{SortS{}, R} (Lblf{}(X0:SortS{}), \and{SortS{}} (\bottom{SortS{}} (), \top{SortS{}} ()))) []
+endmodule []
