@@ -11,13 +11,15 @@ jobs = 4
 kind = "native"
 
 [[subject]]
+kind = "lean"
+
+[[subject]]
 kind = "expected"
 role = "oracle"
 
 [budget]
 call_fuel = 2_000_000
 call_depth = 512
-machine_steps = 500_000
 time_ms = 15000
 
 [[projection]]
@@ -42,6 +44,7 @@ grammar = "EarleyCase"
 title = "General-Purpose Earley Parser with Scott SPPF & Disambiguation"
 grammar_class = "lr1"
 allowed_effects = []
+lean_proofs = "verified"
 codec_policy = "roundtrip"
 laws = "all_proved"
 require_fmt = true

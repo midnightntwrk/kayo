@@ -143,19 +143,14 @@ fn pairs_to_set(ps: List<(Int, Int)>) -> Set<(Int, Int)> {
     List::fold(ps, Set::empty(), |s, p| Set::insert(s, p))
 }
 
-fn int_list_contains(xs: List<Int>, v: Int) -> Bool {
-    match xs {
-        [] => false,
-        [h, rest @ ..] => h == v || int_list_contains(rest, v),
-    }
-}
-
 fn merge_blocked(a: List<Int>, b: List<Int>) -> List<Int> {
-    List::fold(b, a, |acc, x| if int_list_contains(acc, x) {
-        acc
+    let seen = List::fold(a, Set::empty(), |s, x| Set::insert(s, x));
+    let (res, _) = List::fold(b, (a, seen), |(acc, s), x| if Set::contains(s, x) {
+        (acc, s)
     } else {
-        List::push(acc, x)
-    })
+        (List::push(acc, x), Set::insert(s, x))
+    });
+    res
 }
 
 fn remove_id(xs: List<Int>, id: Int) -> List<Int> {
