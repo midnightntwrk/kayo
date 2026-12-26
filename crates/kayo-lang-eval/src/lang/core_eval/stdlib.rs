@@ -101,7 +101,11 @@ fn charge_builtin_budget(op: B, args: &[Val], w: &World<'_>) -> Option<EvalFlow>
             | B::IntTruncDiv(IntWidth::Int)
             | B::IntTruncRem(IntWidth::Int),
             [Val::Z(a), Val::Z(_)],
-        ) => w.charge_limbs(kayo_int_limbs(a)),
+        ) => {
+            let limbs = kayo_int_limbs(a);
+            w.charge_limbs(limbs)
+                .or_else(|| w.charge_work(u64::try_from(limbs).unwrap_or(u64::MAX)))
+        }
         _ => None,
     }
 }

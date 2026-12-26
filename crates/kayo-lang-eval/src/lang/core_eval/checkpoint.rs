@@ -318,7 +318,8 @@ impl<'p> MachineSession<'p> {
     ///
     /// # Errors
     ///
-    /// Like [`Self::from_state_with_hooks`].
+    /// Like [`Self::from_state_with_hooks`]; also refuses `saved` when [`SavedSession::end`] is
+    /// [`SessionStep::Stepped`].
     pub fn restore_with_hooks(
         program: &'p PreparedProgram<'p>,
         machine: &str,
@@ -326,6 +327,12 @@ impl<'p> MachineSession<'p> {
         wasm_hooks: BTreeMap<String, Arc<WasmHookRuntime>>,
         limits: NormativeLimits,
     ) -> Result<Self, EvalOutcome> {
+        if matches!(saved.end, Some(SessionStep::Stepped(_))) {
+            return Err(outcome_at(
+                Boundary::Test,
+                EvalFlow::Refused("invalid-saved-session-end".to_owned()),
+            ));
+        }
         let (tapes, state) = (saved.tapes.clone(), saved.state.clone());
         let mut session =
             Self::from_state_with_hooks(program, machine, tapes, state, wasm_hooks, limits)?;
@@ -467,7 +474,7 @@ impl<'p> MachineSession<'p> {
         });
         let limits = self.world.limits;
         let end = match next {
-            Ok(Some(_)) if self.run_steps == limits.machine_steps => {
+            Ok(Some(_)) if self.run_steps >= limits.machine_steps => {
                 SessionStep::Stopped(EvalOutcome::Incomplete {
                     reason: limits.fuel_exhausted_reason(),
                 })
@@ -1356,6 +1363,63 @@ mod tests {
             MachineSession::restore(&prepared, "M", &saved, limits).expect("restore quiescent");
         assert_eq!(restored.step(), SessionStep::Quiescent);
         assert_eq!(restored.save(), saved);
+    }
+
+    #[test]
+    fn restore_rejects_stepped_saved_end() {
+        let program = core("machine M { tapes { x: U64, } rule tick { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let limits = NormativeLimits::DEFAULT;
+        let mut session = MachineSession::init(&prepared, "M", tapes, limits).expect("init");
+        let SessionStep::Stepped(step_val) = session.step() else {
+            panic!("expected Stepped");
+        };
+        let saved = session.save();
+        let bogus = SavedSession::from_parts(
+            saved.tapes().clone(),
+            saved.state().clone(),
+            saved.step_count(),
+            saved.run_steps(),
+            saved.call_fuel(),
+            saved.consts().to_vec(),
+            Some(SessionStep::Stepped(step_val)),
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            MachineSession::restore(&prepared, "M", &bogus, limits).err(),
+            Some(EvalOutcome::Refused("invalid-saved-session-end".to_owned()))
+        );
+    }
+
+    #[test]
+    fn restore_with_run_steps_above_limit_stops_immediately() {
+        let program = core("machine M { tapes { x: U64, } rule tick { x: v => v + 1, } }");
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let init_limits = NormativeLimits {
+            machine_steps: 10,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut session = MachineSession::init(&prepared, "M", tapes, init_limits).expect("init");
+        for _ in 0..4 {
+            assert!(matches!(session.step(), SessionStep::Stepped(_)));
+        }
+        let saved = session.save();
+        assert_eq!(saved.run_steps(), 4);
+
+        let tighter = NormativeLimits {
+            machine_steps: 2,
+            ..NormativeLimits::DEFAULT
+        };
+        let mut restored =
+            MachineSession::restore(&prepared, "M", &saved, tighter).expect("restore");
+        assert_eq!(
+            restored.step(),
+            SessionStep::Stopped(EvalOutcome::Incomplete {
+                reason: tighter.fuel_exhausted_reason(),
+            })
+        );
     }
 
     #[test]
