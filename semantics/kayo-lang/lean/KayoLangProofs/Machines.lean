@@ -1,5 +1,5 @@
 import Spec.Check
-import Spec.EvalEqns
+import Spec.Eval
 
 open KayoSpec
 namespace KayoLangProofs

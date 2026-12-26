@@ -196,7 +196,7 @@ fn self_hosted_project() {
         .files;
     assert!(
         files.len() > core.modules.len() + 4,
-        "modular emission must emit sharded Decls/Cmp/Canon/Eqns files, got {}",
+        "modular emission must split Decls/Cmp/Canon files, got {}",
         files.len()
     );
     assert!(

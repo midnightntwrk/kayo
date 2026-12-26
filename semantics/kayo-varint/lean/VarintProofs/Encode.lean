@@ -1,5 +1,5 @@
 import Spec.Varint
-import Spec.VarintEqns
+import Spec.Varint
 
 open KayoSpec
 namespace VarintProofs

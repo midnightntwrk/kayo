@@ -1,5 +1,5 @@
 import RegexSpec.Regex
-import RegexSpec.RegexEqns
+import RegexSpec.Regex
 import RegexProofs.Denotes
 
 open KayoSpec KayoSpec.RegexSpec

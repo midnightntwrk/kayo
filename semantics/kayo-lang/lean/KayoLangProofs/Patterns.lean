@@ -1,4 +1,4 @@
-import Spec.EvalBaseEqns
+import Spec.EvalBase
 
 open KayoSpec
 namespace KayoLangProofs
