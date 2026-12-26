@@ -4528,6 +4528,18 @@ tags = ["core"]
 expect = "ok:open:[kk:t03-applied-rule-blocks]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-explicit-c9108-r12fix-reversal-last"
+file = "corpus/smoke/run-explicit-c9108-r12fix-reversal-last.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional]"
+
+[[case]]
+id = "unsupported-unread-subsort-unit"
+file = "corpus/smoke/unsupported-unread-subsort-unit.kore"
+tags = ["core"]
+expect = "ok:unsupported:undecided-match"
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"

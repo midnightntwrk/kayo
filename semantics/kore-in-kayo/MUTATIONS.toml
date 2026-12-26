@@ -2015,8 +2015,8 @@ id = "void-injective-reading-kept"
 misunderstanding = "explicit mode answers although the injective reading leaves the theory no model"
   [[mutation.edit]]
   file = "conditional.kayo"
-  find = "    if th.explicit && refined != e && leaves_ticket(e) && cd_void_reading(th) {"
-  replace = "    if false {"
+  find = "            if th.explicit && void_hit && cd_void_reading(th) {"
+  replace = "            if false {"
 
 [[mutation]]
 id = "injective-point-not-counted-beside"
@@ -2079,8 +2079,8 @@ id = "unread-hook-value-ticketed"
 misunderstanding = "explicit mode keeps the ticket of a hook call that no reading changes"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "        if n.keys == [] && t.steps > 0 && leaves_ticket(plain) && end_known(a.base) && read_params(a, unread_params(a.rs, old)) == [] {"
-  replace = "        if false {"
+  find = "        } else if n.keys == [] && t.steps > 0 && leaves_ticket(plain) && end_known(a.base) && read_params(a, unread_params(a.rs, old)) == [] {"
+  replace = "        } else if false {"
 
 [[mutation]]
 id = "unread-hook-partial-value-unmentioned"
@@ -2329,6 +2329,10 @@ misunderstanding = "an equation between constructor terms hides the open points 
   file = "probe.kayo"
   find = "    \"equated-constructor\",\n"
   replace = ""
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "if has_marked(start) || th.weighed || e == KoreEnd::Unsupported(EQUATED_CTOR) {"
+  replace = "if has_marked(start) {"
 
 [[mutation]]
 id = "ite-value-claim-unread"
@@ -2343,7 +2347,7 @@ id = "declared-conversion-sorts-unread"
 misunderstanding = "a `BYTES` conversion at a declared enumeration sort is the library's"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "if is_given(rs, DECLARED) || !off_library_sorts(ss) {"
+  find = "if is_given(rs, DECLARED) || !(off_library_sorts(ss) || (written == KoreEnd::Unsupported(\"coll-unwritten\") && off_set_element(ss))) {"
   replace = "if true {"
 
 [[mutation]]
@@ -2839,8 +2843,8 @@ id = "commutative-function-order-kept"
 misunderstanding = "two argument orders of a commutative function are two values"
   [[mutation.edit]]
   file = "values.kayo"
-  find = "(Set::contains(th.comm_heads, f) && one_value(th, p) && inner_law(th, f, p)) ||"
-  replace = "(false && one_value(th, p) && inner_law(th, f, p)) ||"
+  find = "                } else {\n                    KorePattern::App(KoreApp::App(f, ss, if (Set::contains(th.comm_heads, f) && one_value(th, p) && inner_law(th, f, p)) ||"
+  replace = "                } else {\n                    KorePattern::App(KoreApp::App(f, ss, if (false && one_value(th, p) && inner_law(th, f, p)) ||"
 
 [[mutation]]
 id = "branch-count-unread"
@@ -3128,8 +3132,8 @@ id = "sort-param-equation-instance-unread"
 misunderstanding = "a sort-parametric equation right-hand side is not matched against its ground sort instance (`t418`)"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "} else if sort_instance_same(th, a, b) || sort_instance_same(th, b, a) {"
-  replace = "} else if false && (sort_instance_same(th, a, b) || sort_instance_same(th, b, a)) {"
+  find = "} else if sort_instance_same(th, a, b) || sort_instance_same(th, b, a) || same_value(th, a, b) == Option::Some(true) {"
+  replace = "} else if same_value(th, a, b) == Option::Some(true) {"
 
 [[mutation]]
 id = "ground-congruence-closure-disabled"
@@ -3317,7 +3321,11 @@ misunderstanding = "`JSON.json2string` under `json-subsort-extension = inherited
 
 [[mutation]]
 id = "overload-family-extra-t493-dropped"
-misunderstanding = "`family_end` returns `overload-unclean` instead of citing `t493` when dropping `injective-attribute-meaning` restores a model"
+misunderstanding = "dropping `injective-attribute-meaning` when a refutation rests on `t493` is ignored"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "    } else if key == \"injective-attribute-meaning\" && t.injective && dead && rests_on(base, T493) {\n        [\"attribute-only\"]"
+  replace = "    } else if false && key == \"injective-attribute-meaning\" && t.injective && dead && rests_on(base, T493) {\n        [\"attribute-only\"]"
   [[mutation.edit]]
   file = "probe.kayo"
   find = "        }, if has(rests, T493) && !is_given(a.rs, \"injective-attribute-meaning\") && !no_model(over_end(a, KoreMode::Default, [(\"injective-attribute-meaning\", \"attribute-only\")], a.start)) {\n            [T493]"

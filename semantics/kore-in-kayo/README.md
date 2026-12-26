@@ -3,14 +3,14 @@
 `kore-in-kayo` specifies the KORE language in the Kayo DSL.
 It is verified by `kayo hillclimb` and is placed beside [`semantics/kayo-lang/`](../kayo-lang/).
 It holds one bidirectional `LR(1)` grammar, the static validity checks (P1), the evaluator (P2), and the refuter of theories without a model (P3).
-Its corpus holds 866 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
+Its corpus holds 870 curated cases and the 5,769 cases of the KORE-in-K specification: 2,849 `FLOW` cases, the same 2,849 cases in explicit mode, and 71 `LEGACY` definitions kompiled by K 7.1.337.
 The cases were imported once.
 Each case is a self-contained `.kore` file.
 The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
 
 The specification is incomplete.
-It gives the expected end on 5,495 of the 5,769 imported cases (95.3%).
-It answers a ticket on 274 cases, and it answers a wrong end on no case.
+It gives the expected end on 5,619 of the 5,769 imported cases (97.4%).
+It answers a ticket on 150 cases, and it answers a wrong end on no case.
 See [Regression corpus](#regression-corpus).
 
 ## Architecture
@@ -20,7 +20,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 127 types and 3,079 functions. |
+| `spec/kayo.toml` | Package manifest: 127 types and 3,085 functions. |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
@@ -31,7 +31,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
 | `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
 | `spec/main.kayo` | Entrypoints `eval_kore_source`, `check_kore_source`, `parse_kore_ok`, `parse_kore_result` and `canon_end_source`, 37 of the 84 laws, and 37 self-tests. |
-| `hillclimb.toml` | Gate manifest: 866 curated cases, three `[[corpus]]` entries, 220 obligations (204 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
+| `hillclimb.toml` | Gate manifest: 870 curated cases, three `[[corpus]]` entries, 220 obligations (204 `[[obligation]]` and 16 `[[fmt_pattern]]`), and 407 properties. |
 | `MUTATIONS.toml` | 412 misreadings of KORE. The cases of the domain `core` must kill each of them. |
 | `corpus/smoke/` | Files of the curated cases. |
 | `corpus/regression/{flow,flow-explicit,legacy}/` | Files of the imported cases, each directory with an `expectations.toml` index. |
@@ -46,7 +46,7 @@ It has no oracle: its result states that two legs agree, not that the answer is 
 
 ```toml
 [core]
-cases = 866
+cases = 870
 owner = "[[case]] entries with the tag `core`"
 call_fuel = 300_000
 subjects = ["core-eval", "native"]
@@ -78,7 +78,7 @@ analyses = []
 
 A curated case detects regressions and kills mutants.
 A case whose ID starts with `unsupported-` pins a ticket, which is a limit of the specification and not a claim about KORE.
-249 curated cases raise `call_fuel`, to at most 60,000,000.
+251 curated cases raise `call_fuel`, to at most 60,000,000.
 `open-c11816-anywhere-identity-bound-side-second-explicit` needs `call_fuel = 9_000_000`: the probe weighs two open points together, and no smaller case of the corpus kills the mutation `injective-point-not-counted-beside`.
 `unsupported-c6451-n3zero2-overload-form-other-symbol` has `call_fuel = 1_000_000`, because the mutation `unreached-equation-weighed` exhausts the default limit on this case.
 `hook-list-c970-cases4-t791-list-get-in-range` has `call_fuel = 600_000`, because the mutation `list-get-negative-size-off-range` exhausts the default limit on this case, and no other case kills it.
@@ -103,8 +103,7 @@ An `expectations.toml` row states the end of one case and its pin.
 - 65 rows raise `call_fuel` over the corpus limit, to at most 200,000,000. `List::fold` is charged one call for each step, so a limit is larger than the number of function calls.
 
 The 390 properties `same-theory-*` state that two presentations of one theory have the same end.
-8 of them carry `waive = "member-gap-or-waived"`, because a member is not graded `Holds`.
-Such a waiver becomes an `XPass` when both members hold and agree.
+None carries `waive = "member-gap-or-waived"`: all 407 declared properties hold.
 
 ## Verification commands
 
@@ -128,7 +127,7 @@ The gate also rejects any self-test that returns `bool(false)` or refuses, even 
 ```sh
 ./target/release/kayo hillclimb semantics/kore-in-kayo --gate
 ```
-The command grades all 6,635 cases on `native`, the 866 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
+The command grades all 6,639 cases on `native`, the 870 curated cases on `core-eval`, the 8 cases of `[domain.symbolic]` on `symbolic`, and the 6 cases of `[domain.kore_lean]` on `kore-lean`.
 It also runs the self-tests, laws, mutations, coverage and formatter checks.
 `--html FILE` writes the report.
 The number of automatic mutants is set by `--per-spec-mutants` (default 8) and has no key in the manifest.
@@ -164,29 +163,29 @@ The results were measured on 2026-12-26.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,361 / 6,635 | 95.8% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,489 / 6,639 | 97.7% |
 | Canonical Kayo Legs (5) | 5 / 5 | 100% |
-| fmt:grammar:Kore | 866 / 866 | 100% |
-| static-check:core-eval | 866 / 866 | 100% |
+| fmt:grammar:Kore | 870 / 870 | 100% |
+| static-check:core-eval | 870 / 870 | 100% |
 | static-check:kore-lean | 6 / 6 | 100% |
 | static-check:lean | 62 / 62 | 100% |
-| static-check:native | 866 / 866 | 100% |
+| static-check:native | 870 / 870 | 100% |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 185 / 185 | 100% |
-| Rule & Step Obligations (dynamic hits) | 3,079 / 3,079 | 100% |
+| Rule & Step Obligations (dynamic hits) | 3,085 / 3,085 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
 | Declared Obligations (hillclimb.toml) | 220 / 220 | 100% |
 | Spec Misunderstandings (MUTATIONS.toml) | 412 / 412 | 100% |
-| Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
-| Declared Properties (hillclimb.toml) | 399 / 407 | 98.0% |
-| Lean Proof Package [Lean 4] | 977 / 977 | 100% |
+| Mutant Kills (surface/core=4, grammar=4) | 7 / 8 | 87.5% |
+| Declared Properties (hillclimb.toml) | 407 / 407 | 100% |
+| Lean Proof Package [Lean 4] | 981 / 981 | 100% |
 | Explicit Laws [Z3] | 84 / 84 | 100% |
-| Fuel Monotonicity [Lean 4] | 517 / 517 | 100% |
+| Fuel Monotonicity [Lean 4] | 521 / 521 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
-| Human Sign-Off (REVIEW.toml) | 0 / 903 | 0.0% |
+| Human Sign-Off (REVIEW.toml) | 0 / 907 | 0.0% |
 | Spec Property Assertions | 3 / 3 | 100% |
-| Semantic Coverage (depth=1) | 15,861 / 18,426 | 86.0% |
+| Semantic Coverage (depth=1) | 15,968 / 18,652 | 85.6% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
 | Digest & Blast-Radius Invariants | 12 / 12 | 100% |
@@ -194,11 +193,11 @@ The results were measured on 2026-12-26.
 | Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-- **Subject checks.** The remaining 274 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
-- **Pruning.** `--prune` with all mutations lists no curated case: each of the 866 adds an obligation.
+- **Subject checks.** The remaining 150 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
+- **Pruning.** `--prune` with all mutations lists no curated case: each of the 870 adds an obligation.
 - **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
 - **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
-- **Declared properties.** 8 properties are waived. None is `XPass` and none fails.
+- **Declared properties.** All 407 properties hold. None is waived, none is `XPass`, and none fails.
 - **Self-tests.** The 37 self-tests on the five legs `core-eval`, `native`, `symbolic`, `lean` and `kore-lean` are 185 checks.
 - **Work bound.** `kore-lean` evaluates a self-test under a fixed work allowance, which holds one or two rewriting requests, and answers `unsupported:search-bound` past it. A self-test must not evaluate a request in explicit mode, which probes each open point. Such a request belongs in the corpus.
 - **Lean.** The gate grades the 62 cases of `[domain.lean]` on the `lean` leg.
@@ -212,19 +211,19 @@ The results were measured on 2026-12-26.
 
 | Expected end | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `finals` | 3,910 | 3,771 | 139 | 0 |
-| `open` | 887 | 763 | 124 | 0 |
+| `finals` | 3,906 | 3,836 | 70 | 0 |
+| `open` | 891 | 814 | 77 | 0 |
 | `nomodel` | 673 | 673 | 0 | 0 |
 | `refused` | 129 | 129 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 |
-| `undetermined` | 90 | 79 | 11 | 0 |
+| `undetermined` | 90 | 87 | 3 | 0 |
 | `unsupported` | 51 | 51 | 0 | 0 |
-| **All** | 5,769 | **5,495** | 274 | 0 |
+| **All** | 5,769 | **5,619** | 150 | 0 |
 
 | Corpus | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `flow` | 2,849 | 2,778 | 71 | 0 |
-| `flow-explicit` | 2,849 | 2,646 | 203 | 0 |
+| `flow` | 2,849 | 2,808 | 41 | 0 |
+| `flow-explicit` | 2,849 | 2,740 | 109 | 0 |
 | `legacy` | 71 | 71 | 0 | 0 |
 
 ### Known-wrong rows
@@ -237,7 +236,7 @@ The expectations of the other 17 contradicted a ruling and were corrected.
 ### Expectations corrected on 2026-12-26
 
 The correction of a ruling was applied to every passing row of the same shape.
-95 rows changed: 17 had a waiver, 56 passed with the superseded end, and 22 had a `gap`.
+107 rows changed: 17 had a waiver, 56 passed with the superseded end, and 34 had a `gap`.
 
 | Ruling | Correction | Rows |
 |---|---|---|
@@ -256,6 +255,11 @@ The correction of a ruling was applied to every passing row of the same shape.
 | `t400` (1), as revised on 2026-12-12: a written one-value sentence fixes the count under each reading | `t397` and `t493` leave the open set, as at `c2011` | `c5752` (explicit) |
 | `t396`: a plain function equality whose witness rests on constructor apartness opens on `t396` in explicit mode | `t396` is open in explicit mode | `c10708`, `c12711`, `c12712`, `c12713`, `c12714`, `c12715`, `c12716` (explicit) |
 | `t407`, `t401`, `t399`: exact no-model routes of narrower-domain overload projections and unlisted parametric constructors | `t399` leaves `c5092`, and `t401` joins `c5541` | `c5092`, `c5541` (default) |
+| `t396`: a loose-binding premise whose branches rest on constructor apartness opens on `t396` in explicit mode | `t396` is open in explicit mode | `c10972` (explicit) |
+| `t397`: a `functional` symbol with no written one-value axiom opens on `t397` in explicit `KEQUAL.eq` | `t397` is open in explicit mode | `c7673` (explicit) |
+| `t397`, `t400`: constructors carrying `constructor` and `functional` with no written one-value axiom stay open on `t397` and `t400` once `t03` is pinned, matching their unpinned controls | `t397` and `t400` remain open after `t03` is pinned | `c9478--t03`, `c9479--t03` (explicit, `upstream-waived`) |
+| `SCHEMA.md` 2.3, naming alone parts nothing: non-total `FLOAT.round`, `FLOAT.max`, `FLOAT.exp`, `FLOAT.log` and `FLOAT.div` on special/inexact operands part only on `t03` | Non-parting float naming points (`t142`, `t143`, `t144`, `t290`, `t725`, `t846`, `t848`) leave the open set, leaving `t03` alone as at sibling controls | `c1335`, `c1336`, `c3685`, `c3938`, `c4751`, `c5661` (explicit) |
+| `t03`, `t427`: an out-of-range `MINT` literal in a rewrite right side has no value under `t427 = no-value`, so `t03` parts whether the rule blocks | `t03` joins `t427` in the open set | `c340`, `c4203` (explicit) |
 
 The ledger of the KORE-in-K review leaves the siblings of `K204` that are `gap` rows unchecked, and their expectations are unchanged.
 
@@ -266,6 +270,12 @@ The control `c5180` states that the strict end is open on `t396`.
 The control `c10915` states that no point bears.
 Both rows are `Gap`, and their expectations are unchanged.
 A ruling must decide which control is right before either gap is closed.
+
+### Rulings applied in Tier 3 (eval, matching, overloads, explicit probe and hooks) on 2026-12-26
+
+- **Eval, matching, overloads and conditionals (`t396`, `t397`, `t400`, `t407`, `t493`, `t710`, `t711`).** Off-sort `unit` attributes that fit no argument sort no longer mark a symbol lawful (`c5153`), `comm`/`idem` canonicalization and ground congruence decide mirrored/commuted equations, `cd_void_reading` cites `t493` directly in `settled_end`, `"overload-uncovered-arguments"` joins `core_point`, `casts_anywhere` checks the start pattern, and `idle` preserves jointly-cited `t710`/`t711` alongside `t407`.
+- **Explicit probe, floats, collections, JSON and MInt (`t03`, `t142`, `t207`, `t427`, `t493`, `t803`).** `tried` probes `injective-attribute-meaning = attribute-only` whenever a refutation rests on `t493`, `SET.element` over carried declared sorts probes `t207`, `FLOAT` inexact rounding neighbours and special operands settle under `t03`, `JSON.json2string` drops unused rest declarations cleanly, and out-of-range `MINT` literals under rewrites cite both `t03` and `t427`.
+- **Properties.** All 8 previously waived `same-theory-*` properties now hold (`407 / 407 = 100%`).
 
 ### Rulings applied in Tier 2 (budget, refutation, hooks and explicit probing) on 2026-12-26
 

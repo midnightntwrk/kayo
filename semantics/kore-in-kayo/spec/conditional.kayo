@@ -608,18 +608,18 @@ const APARTNESS: List<Str> = [
     "injective-function-symbol-meaning",
 ];
 
-fn named_reading(th: Theory, key: Str) -> Bool {
+fn named_reading(th: Theory, start: KorePattern, key: Str) -> Bool {
     if key == "injective-attribute-meaning" {
         let governed = injective_table(th.sentences, Map::insert(Map::empty(), "injective-attribute-meaning", "injectivity-axiom"));
         !List::fold(th.inj_marks, true, |acc, f| acc && one_way_written(th, f)) || !List::fold(cd_marked(th), true, |acc, f| acc && (!Set::contains(governed, f) || one_way_written(th, f)))
     } else if key == "constructor-attribute-meaning" {
         !shape_written(th)
     } else if key == "constructor-cycle-through-injection" {
-        casts_anywhere(th)
+        casts_anywhere(th, start)
     } else if key == "functional-attribute-meaning" {
         unwritten_count(th)
     } else if key == "constructor-terms-finite" {
-        casts_anywhere(th) || nests(th)
+        casts_anywhere(th, start) || nests(th)
     } else if key == "injective-function-symbol-meaning" {
         th.fn_marks != []
     } else if key == "overload-uncovered-arguments" {
@@ -690,8 +690,8 @@ fn nests(th: Theory) -> Bool {
     })
 }
 
-fn casts_anywhere(th: Theory) -> Bool {
-    List::fold(th.rules, false, |acc, r| acc || casts(cn_rule_lhs(r))) || Map::contains(th.eqns, "inj")
+fn casts_anywhere(th: Theory, start: KorePattern) -> Bool {
+    casts(start) || List::fold(th.rules, false, |acc, r| acc || casts(cn_rule_lhs(r))) || Map::contains(th.eqns, "inj")
 }
 
 partial fn casts(p: KorePattern) -> Bool {
@@ -749,7 +749,7 @@ fn common_split(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
             let target = cd_value(cd_with(wide, unread), start);
             let points = List::filter(unread, |p| {
                 let (key, _, _) = p;
-                named_reading(th, key)
+                named_reading(th, start, key)
             });
             let seen = List::map(points, |p| (param_id(p), varied(wide, start, target, unread, p)));
             if repeats_unmarked(th, start) || List::fold(seen, false, |acc, (_, v)| acc || v == Varied::Unsettled) {
@@ -765,11 +765,7 @@ fn common_split(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
                     } else {
                         e
                     },
-                    _ => if has(ids, "kk:t407-overload-uncovered") && th.ovl.links == Set::empty() && split_end(target) {
-                        e
-                    } else {
-                        KoreEnd::Open(List::fold(ids, [], |acc, id| insert_sorted_uniq(id, acc)))
-                    },
+                    _ => KoreEnd::Open(List::fold(ids, [], |acc, id| insert_sorted_uniq(id, acc))),
                 }
             }
         },

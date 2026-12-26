@@ -76,14 +76,15 @@ instance : BEq Fired := ⟨fun x y => __kayo_cmp_Fired x y == .eq⟩
 instance : KayoKeyOrd Fired := ⟨fun x y => __kayo_cmp_Fired x y == .lt⟩
 def __kayo_tag_Varied : Varied → Nat
   | .Same => 0
-  | .Parts => 1
+  | .Parts _ => 1
   | .Unsettled => 2
 def __kayo_cmp_Varied (x y : Varied) : Ordering :=
-  compare (__kayo_tag_Varied x) (__kayo_tag_Varied y)
+  match x with
+  | .Same => match y with | .Same => Ordering.eq | _ => compare 0 (__kayo_tag_Varied y)
+  | .Parts a0 => match y with | .Parts b0 => (KayoCmp.kCmp a0 b0) | _ => compare 1 (__kayo_tag_Varied y)
+  | .Unsettled => match y with | .Unsettled => Ordering.eq | _ => compare 2 (__kayo_tag_Varied y)
 instance : KayoCmp Varied := ⟨__kayo_cmp_Varied⟩
-def __kayo_cmp_Varied.beq (x y : Varied) : Bool := __kayo_tag_Varied x == __kayo_tag_Varied y
-theorem __kayo_cmp_Varied.beq_eq (x y : Varied) : __kayo_cmp_Varied.beq x y = (__kayo_cmp_Varied x y == .eq) := Std.compare_beq_eq_beq.symm
-instance : BEq Varied := ⟨__kayo_cmp_Varied.beq⟩
+instance : BEq Varied := ⟨fun x y => __kayo_cmp_Varied x y == .eq⟩
 instance : KayoKeyOrd Varied := ⟨fun x y => __kayo_cmp_Varied x y == .lt⟩
 
 end KayoSpec

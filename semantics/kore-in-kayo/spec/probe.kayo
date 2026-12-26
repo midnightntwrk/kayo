@@ -663,7 +663,7 @@ const T801: Str = "kk:t801-injective-function-symbol";
 fn idle(points: List<Point>, seen: Seen, id: Str) -> Bool {
     List::fold(points, false, |acc, p| acc || match p {
         Point::Point(_, q, vs, _) => q == id && vs != [],
-    }) && !has(seen.parts, id) && !has(seen.open, id) && !has([T03, T13, T396, T397, T400, T411, T493, T332, T818, T801, T770], id)
+    }) && !has(seen.parts, id) && !has(seen.open, id) && !has([T03, T13, T396, T397, T400, T411, T493, T332, T818, T801, T770, "kk:t710-ctor-terms-finite", "kk:t711-ctor-cycle-through-inj"], id)
 }
 
 fn refuting(e: KoreEnd) -> List<Str> {
@@ -830,6 +830,7 @@ fn core_point(key: Str) -> Bool {
         "functional-attribute-meaning",
         "injective-attribute-meaning",
         "kore-anywhere-apart",
+        "overload-uncovered-arguments",
         "overloading-constructor-in-left-side",
         "rewrite-free-set-variable",
         "rule-with-two-priorities",

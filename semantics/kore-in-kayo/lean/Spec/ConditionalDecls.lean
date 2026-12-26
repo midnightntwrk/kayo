@@ -34,7 +34,7 @@ structure Fired where
   unsure : (List String)
 inductive Varied where
   | Same : Varied
-  | Parts : Varied
+  | Parts : (List String) → Varied
   | Unsettled : Varied
 
 end KayoSpec
