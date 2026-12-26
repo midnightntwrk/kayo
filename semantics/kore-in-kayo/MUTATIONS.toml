@@ -2898,3 +2898,27 @@ misunderstanding = "`STRING.string2float` leaves an excluded `float-literal-form
   file = "builtins_float.kayo"
   find = "Option::Some((_, _, raw)) => if form_rejected(rs, raw) {\n                    spread(Spread::NoVal)"
   replace = "Option::Some((_, _, _)) => if false {\n                    spread(Spread::NoVal)"
+
+[[mutation]]
+id = "mint-t441-modulus-dividend-div-yields-dividend"
+misunderstanding = "under `t441`'s `modulus-dividend` reading, `MINT.udiv` by zero returns the dividend instead of no value"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "    } else if choice == Option::Some(\"modulus-dividend\") {\n        if mint_modulus(key) {\n            word_out(r, w, x)\n        } else {\n            CollOut::NoVal\n        }"
+  replace = "    } else if choice == Option::Some(\"modulus-dividend\") {\n        word_out(r, w, x)"
+
+[[mutation]]
+id = "bytes-lengthmint-t538-signed-wraps"
+misunderstanding = "`BYTES.lengthMInt` at a length with the top bit set still yields a word under `t538`'s `signed` reading"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "            Option::Some(v) => if v == n {\n                word_out(r, w, n)\n            } else {\n                CollOut::NoVal\n            },"
+  replace = "            Option::Some(_) => word_out(r, w, n),"
+
+[[mutation]]
+id = "mint-mismatched-suffix-stuck"
+misunderstanding = "a `MINT` hook call on a literal whose suffix disagrees with the settled width never stands under `by-name`"
+  [[mutation.edit]]
+  file = "builtins_mint.kayo"
+  find = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    reading(th, \"mint-kore-width\") == Option::Some(\"by-name\")"
+  replace = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    false"
