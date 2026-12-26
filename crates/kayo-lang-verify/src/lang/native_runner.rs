@@ -44,6 +44,8 @@ pub(super) const RUNTIME_FLAGS: &[&str] = &[
     "--edition=2024",
     "--crate-type=rlib",
     "--crate-name=kayo_native_rt",
+    "-F",
+    "unsafe-code",
     "-O",
     "-o",
 ];
@@ -330,7 +332,7 @@ fn cache_dir() -> Result<PathBuf, String> {
     cache_dir_from(
         kayo_process::env_config::native_runner_cache(),
         kayo_process::env_config::xdg_cache_home(),
-        std::env::home_dir(),
+        kayo_process::env_config::home_dir().map(PathBuf::from),
     )
     .map(|root| root.join(CACHE_LAYOUT))
     .ok_or_else(|| "no native runner cache directory".to_owned())

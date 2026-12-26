@@ -1070,6 +1070,7 @@ fn main() -> ExitCode {
 }
 
 fn run_cli() -> ExitCode {
+    let _ = kayo_par::install_global();
     let _ = kayo_cas_core::pin_current_exe();
     kayo_dsl::lang::prove::register_ide_law_prover();
     #[cfg(feature = "flow-adapters")]

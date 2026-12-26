@@ -102,20 +102,23 @@ fn kore_lean_digest_at(path: &std::path::Path) -> Option<String> {
 
     let file = std::fs::File::open(path).ok()?;
     let stat = FileStatKey::of(&file.metadata().ok()?);
-    let mut memo = MEMO.lock().ok()?;
-    if let Some((memo_path, memo_stat, digest)) = memo.as_ref()
-        && memo_path == path
-        && *memo_stat == stat
     {
-        return Some(digest.clone());
+        let memo = MEMO.lock().ok()?;
+        if let Some((memo_path, memo_stat, digest)) = memo.as_ref()
+            && memo_path == path
+            && *memo_stat == stat
+        {
+            return Some(digest.clone());
+        }
     }
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"kayo-lang-verify:v1:kore-lean-binary\0");
     let mut reader: &std::fs::File = &file;
     std::io::copy(&mut reader, &mut hasher).ok()?;
     let digest = hasher.finalize().to_hex().to_string();
-    *memo = Some((path.to_path_buf(), stat, digest.clone()));
-    drop(memo);
+    if let Ok(mut memo) = MEMO.lock() {
+        *memo = Some((path.to_path_buf(), stat, digest.clone()));
+    }
     Some(digest)
 }
 

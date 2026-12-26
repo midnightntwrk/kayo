@@ -30,6 +30,9 @@ pub const GC_REPORT_SCHEMA_VERSION: u32 = 1;
 /// Name of the ref table holding run-artifact pointers (`run-artifacts/`).
 pub const RUN_ARTIFACTS_NAMESPACE: &str = "run-artifacts";
 
+/// Name of the ref table holding toolchain-scoped cache entries (`refs/toolchains/`).
+pub const TOOLCHAINS_NAMESPACE: &str = "toolchains";
+
 const LOCK_FILE_NAME: &str = "cas.lock";
 const BLOBS_DIR_NAME: &str = "blobs";
 const REFS_DIR_NAME: &str = "refs";
@@ -308,8 +311,9 @@ impl GcReport {
 pub struct RefPrunePolicy {
     /// Remove refs last written more than this many seconds ago.
     pub max_age_secs: Option<u64>,
-    /// Remove refs last written before the running executable was modified; such refs were
-    /// written by a different toolchain and can never match a current cache key.
+    /// Remove refs under `refs/toolchains/` last written before the running executable was
+    /// modified; non-toolchain namespaces (`v2-judge`, `v2-cert`, `campaign-latest`, etc.) are
+    /// never pruned by this flag.
     pub non_current_toolchain: bool,
     /// Report what would be removed without deleting anything.
     pub dry_run: bool,
@@ -1073,8 +1077,12 @@ impl CasStore {
         })
     }
 
-    /// Removes named refs selected by `policy` (age and/or written before the running
-    /// executable existed). Blobs they pointed at become unreachable for the next GC.
+    /// Removes named refs selected by `policy` (age and/or stale entries under `refs/toolchains/`).
+    /// Blobs they pointed at become unreachable for the next GC.
+    ///
+    /// Judge-index namespaces (`v2-judge`, `v2-cert`) are owned by [`crate::v2::JudgeIndex`] under
+    /// `v2-judge.lock` and are never modified here. `non_current_toolchain` only prunes
+    /// `refs/toolchains/*`, preserving `campaign-latest` and all other non-toolchain refs.
     ///
     /// # Errors
     /// Returns an error on locking or I/O failure.
@@ -1092,6 +1100,13 @@ impl CasStore {
                 ..RefPruneReport::default()
             };
             for ns in self.ref_namespaces_unlocked()? {
+                if ns == crate::v2::JUDGE_INDEX_NAMESPACE || ns == crate::v2::CERT_INDEX_NAMESPACE {
+                    continue;
+                }
+                let toolchain_ns = ns == TOOLCHAINS_NAMESPACE;
+                if age_cutoff.is_none() && !toolchain_ns {
+                    continue;
+                }
                 let dir = self.root.join(REFS_DIR_NAME).join(&ns);
                 for path in collect_files_with_extension(&dir, "ref")? {
                     report.inspected += 1;
@@ -1106,7 +1121,8 @@ impl CasStore {
                         Err(err) => return Err(err),
                     };
                     let stale = age_cutoff.is_some_and(|cut| record.updated_unix_secs < cut)
-                        || exe_cutoff.is_some_and(|cut| record.updated_unix_secs < cut);
+                        || (toolchain_ns
+                            && exe_cutoff.is_some_and(|cut| record.updated_unix_secs < cut));
                     if !stale {
                         continue;
                     }
@@ -1978,6 +1994,99 @@ mod tests {
             .expect("prune");
         assert_eq!(pruned.inspected, 1);
         assert!(pruned.pruned <= 1);
+    }
+
+    #[test]
+    fn prune_stale_toolchains_preserves_non_toolchain_refs() {
+        use super::{RefPayload, TOOLCHAINS_NAMESPACE, encode_signed_record};
+        use crate::CAS_REF_SCHEMA_VERSION;
+        let dir = tempdir().expect("create tempdir");
+        let store = CasStore::open(dir.path().join("cas")).expect("open cas");
+        let blob = store
+            .put_blob(ArtifactKind::OutcomeRecord, b"payload")
+            .expect("put blob");
+
+        let write_stale_ref = |namespace: &str, label: &[u8]| {
+            let key = compute_blob_digest(ArtifactKind::OutcomeRecord, label);
+            let path = store.ref_path(namespace, &key).expect("ref path");
+            let payload = RefPayload {
+                schema_version: CAS_REF_SCHEMA_VERSION,
+                namespace: namespace.to_owned(),
+                key,
+                target: blob,
+                updated_unix_secs: 1,
+            };
+            let bytes = encode_signed_record(&payload).expect("encode ref");
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("mkdir ref shard");
+            }
+            fs::write(&path, bytes).expect("write stale ref");
+            key
+        };
+
+        let tc_key = write_stale_ref(TOOLCHAINS_NAMESPACE, b"stale-tc");
+        let judge_key = write_stale_ref(crate::v2::JUDGE_INDEX_NAMESPACE, b"v2-judge");
+        let cert_key = write_stale_ref(crate::v2::CERT_INDEX_NAMESPACE, b"v2-cert");
+        let campaign_key = write_stale_ref("campaign-latest", b"campaign-latest");
+        let other_key = write_stale_ref("flow-gate", b"flow-gate");
+
+        let report = store
+            .prune_refs(RefPrunePolicy {
+                max_age_secs: None,
+                non_current_toolchain: true,
+                dry_run: false,
+            })
+            .expect("prune stale toolchains");
+        assert_eq!(report.inspected, 1, "{report:?}");
+        assert_eq!(report.pruned, 1, "{report:?}");
+
+        assert_eq!(
+            store.get_ref(TOOLCHAINS_NAMESPACE, &tc_key).expect("tc"),
+            None
+        );
+        assert_eq!(
+            store
+                .get_ref(crate::v2::JUDGE_INDEX_NAMESPACE, &judge_key)
+                .expect("v2-judge"),
+            Some(blob)
+        );
+        assert_eq!(
+            store
+                .get_ref(crate::v2::CERT_INDEX_NAMESPACE, &cert_key)
+                .expect("v2-cert"),
+            Some(blob)
+        );
+        assert_eq!(
+            store
+                .get_ref("campaign-latest", &campaign_key)
+                .expect("campaign-latest"),
+            Some(blob)
+        );
+        assert_eq!(
+            store.get_ref("flow-gate", &other_key).expect("flow-gate"),
+            Some(blob)
+        );
+
+        let age_report = store
+            .prune_refs(RefPrunePolicy {
+                max_age_secs: Some(0),
+                non_current_toolchain: false,
+                dry_run: false,
+            })
+            .expect("age prune");
+        assert_eq!(age_report.pruned, 2, "{age_report:?}");
+        assert_eq!(
+            store
+                .get_ref(crate::v2::JUDGE_INDEX_NAMESPACE, &judge_key)
+                .expect("v2-judge survives age prune"),
+            Some(blob)
+        );
+        assert_eq!(
+            store
+                .get_ref(crate::v2::CERT_INDEX_NAMESPACE, &cert_key)
+                .expect("v2-cert survives age prune"),
+            Some(blob)
+        );
     }
 
     #[test]
