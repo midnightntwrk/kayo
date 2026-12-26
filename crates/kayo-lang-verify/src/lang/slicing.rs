@@ -17,7 +17,9 @@ use super::core_ir::{
 };
 use super::itf_export::itf_value;
 use super::itf_replay::{decode_itf_value, decode_itf_variant};
-use super::trace_engine::{NormalizedStep, TraceEngine, TraceEngineError, WatchDirection};
+use super::trace_engine::{
+    NormalizedStep, TraceEngine, TraceEngineError, WatchDirection, resolve_itf_state_path,
+};
 use super::val::{StepVal, Val};
 
 /// Default call-fuel cap applied when evaluating guard or refinement `map` conjuncts.
@@ -549,6 +551,7 @@ pub struct ThinSliceResult {
     pub edges: Vec<SliceEdge>,
 }
 
+#[derive(Clone)]
 struct DefiningMutation {
     step: usize,
     rule: String,
@@ -556,8 +559,55 @@ struct DefiningMutation {
     after_value: Option<Value>,
 }
 
-fn find_defining_mutation(
+/// Per-trace cache for backward defining-mutation lookups and step 0 state.
+#[derive(Default)]
+struct SliceCache {
+    step0: Option<NormalizedStep>,
+    /// Exact `(from_step, dim)` memoization plus interval-covering entries per dimension:
+    /// every `(def_step, queried_from_step, def)` entry proves `dim` did not mutate in
+    /// `(def_step + 1)..=queried_from_step`, so any query `q` with `def_step <= q <= queried_from_step`
+    /// resolves in O(1) without rescanning the trace.
+    exact: BTreeMap<(usize, String), DefiningMutation>,
+    intervals: BTreeMap<String, Vec<(usize, usize, DefiningMutation)>>,
+}
+
+impl SliceCache {
+    fn step0(&mut self, engine: &mut TraceEngine) -> Result<&NormalizedStep, SlicingError> {
+        if self.step0.is_none() {
+            self.step0 = Some(engine.read_step(0)?);
+        }
+        self.step0
+            .as_ref()
+            .ok_or_else(|| SlicingError::Eval("step 0 cache unexpectedly empty".to_owned()))
+    }
+
+    fn lookup(&self, from_step: usize, dim_path: &str) -> Option<DefiningMutation> {
+        if let Some(hit) = self.exact.get(&(from_step, dim_path.to_owned())) {
+            return Some(hit.clone());
+        }
+        if let Some(ranges) = self.intervals.get(dim_path) {
+            for (def_step, queried_step, def) in ranges {
+                if *def_step <= from_step && from_step <= *queried_step {
+                    return Some(def.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, from_step: usize, dim_path: &str, def: DefiningMutation) {
+        self.exact
+            .insert((from_step, dim_path.to_owned()), def.clone());
+        self.intervals
+            .entry(dim_path.to_owned())
+            .or_default()
+            .push((def.step, from_step, def));
+    }
+}
+
+fn find_defining_mutation_cached(
     engine: &mut TraceEngine,
+    cache: &mut SliceCache,
     from_step: usize,
     dim_path: &str,
 ) -> Result<DefiningMutation, SlicingError> {
@@ -568,26 +618,32 @@ fn find_defining_mutation(
             total_steps: total,
         });
     }
+    if let Some(cached) = cache.lookup(from_step, dim_path) {
+        return Ok(cached);
+    }
     let watch = engine.watch(dim_path, from_step as u64, WatchDirection::Backward)?;
-    if watch.found
+    let def = if watch.found
         && let Some(match_step) = watch.match_step
     {
         let step_usize = usize::try_from(match_step).unwrap_or(0);
-        return Ok(DefiningMutation {
+        DefiningMutation {
             step: step_usize,
             rule: watch.rule.unwrap_or_default(),
             before_value: watch.before_value,
             after_value: watch.after_value,
-        });
-    }
-    let step0 = engine.read_step(0)?;
-    let after_value = resolve_dim_path(&step0.state_vars, dim_path).cloned();
-    Ok(DefiningMutation {
-        step: 0,
-        rule: step0.rule,
-        before_value: None,
-        after_value,
-    })
+        }
+    } else {
+        let step0 = cache.step0(engine)?;
+        let after_value = resolve_itf_state_path(&step0.state_vars, dim_path).cloned();
+        DefiningMutation {
+            step: 0,
+            rule: step0.rule.clone(),
+            before_value: None,
+            after_value,
+        }
+    };
+    cache.insert(from_step, dim_path, def.clone());
+    Ok(def)
 }
 
 /// Performs zero-index backward thin slicing from `(seed_step, seed_dim)` over `engine` using
@@ -609,6 +665,29 @@ pub fn thin_slice(
     seed_dim: &str,
     opts: &ThinSliceOptions,
 ) -> Result<ThinSliceResult, SlicingError> {
+    let core_machine = resolve_machine(core, machine)?;
+    let machine_deps = extract_machine_deps(core_machine);
+    let mut cache = SliceCache::default();
+    thin_slice_with_deps_and_cache(
+        engine,
+        &core_machine.name,
+        &machine_deps,
+        &mut cache,
+        seed_step,
+        seed_dim,
+        opts,
+    )
+}
+
+fn thin_slice_with_deps_and_cache(
+    engine: &mut TraceEngine,
+    machine_name: &str,
+    machine_deps: &MachineDeps,
+    cache: &mut SliceCache,
+    seed_step: usize,
+    seed_dim: &str,
+    opts: &ThinSliceOptions,
+) -> Result<ThinSliceResult, SlicingError> {
     let total = usize::try_from(engine.total_steps()).unwrap_or(usize::MAX);
     if seed_step >= total {
         return Err(SlicingError::StepOutOfRange {
@@ -616,10 +695,8 @@ pub fn thin_slice(
             total_steps: total,
         });
     }
-    let core_machine = resolve_machine(core, machine)?;
-    let machine_deps = extract_machine_deps(core_machine);
 
-    let seed_def = find_defining_mutation(engine, seed_step, seed_dim)?;
+    let seed_def = find_defining_mutation_cached(engine, cache, seed_step, seed_dim)?;
     let mut nodes: Vec<SliceNode> = Vec::new();
     let mut edges: Vec<SliceEdge> = Vec::new();
     let mut visited: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -689,7 +766,7 @@ pub fn thin_slice(
         }
 
         for (dep_dim, dep_kind) in next_deps {
-            let pred = find_defining_mutation(engine, def.step - 1, &dep_dim)?;
+            let pred = find_defining_mutation_cached(engine, cache, def.step - 1, &dep_dim)?;
             edges.push(SliceEdge {
                 from_step: def.step,
                 from_dim: dim.clone(),
@@ -712,7 +789,7 @@ pub fn thin_slice(
     });
 
     Ok(ThinSliceResult {
-        machine: core_machine.name.clone(),
+        machine: machine_name.to_owned(),
         seed_step,
         seed_dim: seed_dim.to_owned(),
         include_explanatory: opts.include_explanatory,
@@ -1099,6 +1176,174 @@ fn bind_pat_dim_map(
     }
 }
 
+struct CompiledConjunctInfo {
+    probe_name: String,
+    expr: String,
+    impl_dims: Vec<String>,
+    spec_dims: Vec<String>,
+}
+
+/// Pre-resealed per-conjunct probe program for a refinement `map` function, compiled once and
+/// reused across every candidate Spec state in [`dual_slice`].
+pub struct CompiledConjunctProbes {
+    probe_core: CoreProgram,
+    conjuncts: Vec<CompiledConjunctInfo>,
+}
+
+impl CompiledConjunctProbes {
+    /// Extracts top-level `&&` conjuncts of `map_fn_name`, computes their referenced Impl/Spec
+    /// dimensions, and reseals `core` once with one probe function per conjunct.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SlicingError`] if `map_fn_name` is missing, does not take two parameters, or
+    /// resealing fails.
+    pub fn prepare(core: &CoreProgram, map_fn_name: &str) -> Result<Self, SlicingError> {
+        let map_fn = core
+            .fns
+            .iter()
+            .find(|f| f.name == map_fn_name)
+            .ok_or_else(|| SlicingError::UnknownFunction(map_fn_name.to_owned()))?;
+        if map_fn.params.len() != 2 {
+            return Err(SlicingError::Eval(format!(
+                "map function `{map_fn_name}` expects 2 parameters, found {}",
+                map_fn.params.len()
+            )));
+        }
+        let impl_param_id = map_fn.params[0].id;
+        let spec_param_id = map_fn.params[1].id;
+
+        let (outer_lets, raw_conjuncts) = unwrap_lets_and_conjuncts(&map_fn.body);
+
+        let mut local_dims: BTreeMap<u32, LocalParamInfo> = BTreeMap::new();
+        for l in &outer_lets {
+            let mut vi = BTreeSet::new();
+            let mut vs = BTreeSet::new();
+            collect_param_dims_in_expr(
+                &l.value,
+                impl_param_id,
+                spec_param_id,
+                &local_dims,
+                &mut vi,
+                &mut vs,
+            );
+            let alias =
+                extract_projection_chain(&l.value, impl_param_id, spec_param_id, &local_dims);
+            let info = LocalParamInfo {
+                impl_dims: vi,
+                spec_dims: vs,
+                alias,
+            };
+            bind_pat_dim_map(&l.pat, &info, &mut local_dims);
+        }
+
+        let mut probe_fns = Vec::with_capacity(raw_conjuncts.len());
+        let mut conjuncts = Vec::with_capacity(raw_conjuncts.len());
+        for (idx, conj) in raw_conjuncts.iter().enumerate() {
+            let probe_name = format!("__kayo_slice_conj_{idx}");
+            let mut f = map_fn.clone();
+            f.name.clone_from(&probe_name);
+            f.origin = FnOrigin::Source;
+            f.decreases = None;
+            f.decreases_owner = None;
+            f.body = wrap_outer_lets(&outer_lets, conj.clone());
+            probe_fns.push(f);
+
+            let mut impl_dims = BTreeSet::new();
+            let mut spec_dims = BTreeSet::new();
+            collect_param_dims_in_expr(
+                conj,
+                impl_param_id,
+                spec_param_id,
+                &local_dims,
+                &mut impl_dims,
+                &mut spec_dims,
+            );
+            conjuncts.push(CompiledConjunctInfo {
+                probe_name,
+                expr: pretty_expr(conj),
+                impl_dims: impl_dims.into_iter().collect(),
+                spec_dims: spec_dims.into_iter().collect(),
+            });
+        }
+
+        let probe_core = core
+            .try_reseal_without_smt_plan(|d| {
+                d.tests.clear();
+                d.modules.clear();
+                d.decl_modules = super::core_ir::DeclModules::default();
+                d.fns.extend(probe_fns);
+            })
+            .map_err(|e| {
+                SlicingError::Eval(format!("failed to reseal conjunct probe program: {e}"))
+            })?;
+
+        Ok(Self {
+            probe_core,
+            conjuncts,
+        })
+    }
+
+    /// Returns the resealed probe [`CoreProgram`] so callers can build a single reusable
+    /// [`PreparedProgram`] across multiple candidate evaluations.
+    #[must_use]
+    pub const fn probe_core(&self) -> &CoreProgram {
+        &self.probe_core
+    }
+
+    /// Evaluates every compiled conjunct using an already-constructed `prepared` program.
+    #[must_use]
+    pub fn eval_with_prepared(
+        &self,
+        prepared: &PreparedProgram<'_>,
+        impl_arg: &Val,
+        spec_arg: &Val,
+        call_fuel: u64,
+    ) -> Vec<ConjunctResult> {
+        let limits = NormativeLimits {
+            machine_steps: 256,
+            call_depth: 64,
+            call_fuel,
+        };
+        let mut results = Vec::with_capacity(self.conjuncts.len());
+        for (idx, info) in self.conjuncts.iter().enumerate() {
+            let outcome = prepared.eval_fn(
+                &info.probe_name,
+                vec![impl_arg.clone(), spec_arg.clone()],
+                limits,
+            );
+            let (passed, eval_error) = match outcome {
+                EvalOutcome::Finished(Val::Bool(b)) => (b, None),
+                EvalOutcome::Finished(other) => (
+                    false,
+                    Some(format!("conjunct returned non-Bool value: {other:?}")),
+                ),
+                EvalOutcome::Refused(reason) => (false, Some(format!("refused: {reason}"))),
+                EvalOutcome::Incomplete { reason } => (false, Some(format!("incomplete: {reason}"))),
+                EvalOutcome::SoundnessFault { reason } => {
+                    (false, Some(format!("soundness-fault: {reason}")))
+                }
+            };
+            results.push(ConjunctResult {
+                conjunct_index: idx,
+                expr: info.expr.clone(),
+                passed,
+                eval_error,
+                impl_dims: info.impl_dims.clone(),
+                spec_dims: info.spec_dims.clone(),
+            });
+        }
+        results
+    }
+
+    /// Evaluates every compiled conjunct against `(impl_arg, spec_arg)` with `call_fuel`.
+    #[must_use]
+    pub fn eval(&self, impl_arg: &Val, spec_arg: &Val, call_fuel: u64) -> Vec<ConjunctResult> {
+        let prepared = PreparedProgram::new(&self.probe_core);
+        self.eval_with_prepared(&prepared, impl_arg, spec_arg, call_fuel)
+    }
+}
+
 /// Evaluates every top-level `&&` conjunct of `map_fn_name` individually against
 /// `(impl_arg, spec_arg)` using `core_eval` with bounded fuel.
 ///
@@ -1128,112 +1373,8 @@ pub fn eval_conjuncts_with_fuel(
     spec_arg: &Val,
     call_fuel: u64,
 ) -> Result<Vec<ConjunctResult>, SlicingError> {
-    let map_fn = core
-        .fns
-        .iter()
-        .find(|f| f.name == map_fn_name)
-        .ok_or_else(|| SlicingError::UnknownFunction(map_fn_name.to_owned()))?;
-    if map_fn.params.len() != 2 {
-        return Err(SlicingError::Eval(format!(
-            "map function `{map_fn_name}` expects 2 parameters, found {}",
-            map_fn.params.len()
-        )));
-    }
-    let impl_param_id = map_fn.params[0].id;
-    let spec_param_id = map_fn.params[1].id;
-
-    let (outer_lets, conjuncts) = unwrap_lets_and_conjuncts(&map_fn.body);
-
-    let mut local_dims: BTreeMap<u32, LocalParamInfo> = BTreeMap::new();
-    for l in &outer_lets {
-        let mut vi = BTreeSet::new();
-        let mut vs = BTreeSet::new();
-        collect_param_dims_in_expr(
-            &l.value,
-            impl_param_id,
-            spec_param_id,
-            &local_dims,
-            &mut vi,
-            &mut vs,
-        );
-        let alias = extract_projection_chain(&l.value, impl_param_id, spec_param_id, &local_dims);
-        let info = LocalParamInfo {
-            impl_dims: vi,
-            spec_dims: vs,
-            alias,
-        };
-        bind_pat_dim_map(&l.pat, &info, &mut local_dims);
-    }
-
-    let mut probe_names = Vec::with_capacity(conjuncts.len());
-    let mut probe_fns = Vec::with_capacity(conjuncts.len());
-    for (idx, conj) in conjuncts.iter().enumerate() {
-        let name = format!("__kayo_slice_conj_{idx}");
-        let mut f = map_fn.clone();
-        f.name.clone_from(&name);
-        f.origin = FnOrigin::Source;
-        f.decreases = None;
-        f.decreases_owner = None;
-        f.body = wrap_outer_lets(&outer_lets, conj.clone());
-        probe_names.push(name);
-        probe_fns.push(f);
-    }
-
-    let probe_core = core
-        .try_reseal_without_smt_plan(|d| {
-            d.tests.clear();
-            d.modules.clear();
-            d.decl_modules = super::core_ir::DeclModules::default();
-            d.fns.extend(probe_fns);
-        })
-        .map_err(|e| SlicingError::Eval(format!("failed to reseal conjunct probe program: {e}")))?;
-
-    let prepared = PreparedProgram::new(&probe_core);
-    let limits = NormativeLimits {
-        machine_steps: 256,
-        call_depth: 64,
-        call_fuel,
-    };
-
-    let mut results = Vec::with_capacity(conjuncts.len());
-    for (idx, (conj, probe_name)) in conjuncts.iter().zip(&probe_names).enumerate() {
-        let mut impl_dims = BTreeSet::new();
-        let mut spec_dims = BTreeSet::new();
-        collect_param_dims_in_expr(
-            conj,
-            impl_param_id,
-            spec_param_id,
-            &local_dims,
-            &mut impl_dims,
-            &mut spec_dims,
-        );
-        let outcome = prepared.eval_fn(
-            probe_name,
-            vec![impl_arg.clone(), spec_arg.clone()],
-            limits,
-        );
-        let (passed, eval_error) = match outcome {
-            EvalOutcome::Finished(Val::Bool(b)) => (b, None),
-            EvalOutcome::Finished(other) => (
-                false,
-                Some(format!("conjunct returned non-Bool value: {other:?}")),
-            ),
-            EvalOutcome::Refused(reason) => (false, Some(format!("refused: {reason}"))),
-            EvalOutcome::Incomplete { reason } => (false, Some(format!("incomplete: {reason}"))),
-            EvalOutcome::SoundnessFault { reason } => {
-                (false, Some(format!("soundness-fault: {reason}")))
-            }
-        };
-        results.push(ConjunctResult {
-            conjunct_index: idx,
-            expr: pretty_expr(conj),
-            passed,
-            eval_error,
-            impl_dims: impl_dims.into_iter().collect(),
-            spec_dims: spec_dims.into_iter().collect(),
-        });
-    }
-    Ok(results)
+    let probes = CompiledConjunctProbes::prepare(core, map_fn_name)?;
+    Ok(probes.eval(impl_arg, spec_arg, call_fuel))
 }
 
 /// Evaluates the refinement `map` conjuncts directly from concrete `(impl_tapes, impl_state)` and
@@ -1275,6 +1416,10 @@ pub fn eval_refinement_conjuncts(
 ///
 /// Returns [`SlicingError`] if the refinement, machines, or `map` function cannot be resolved,
 /// `step` is out of bounds, or decoding/evaluation fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "dual Impl/Spec candidate conjunct evaluation and linked thin-slice blame"
+)]
 pub fn dual_slice(
     engine: &mut TraceEngine,
     core: &CoreProgram,
@@ -1335,49 +1480,71 @@ pub fn dual_slice(
     let mut failing_dims_to_slice: Vec<(usize, String, String)> = Vec::new();
     let mut seen_blame: BTreeSet<(usize, String)> = BTreeSet::new();
 
-    for cand in effective_candidates {
-        let (spec_tapes, spec_st) = decode_spec_snapshot(core, spec_machine, &cand)?;
-        let spec_arg = build_map_argument(
-            spec_machine,
-            &spec_param.ty,
-            &spec_tapes,
-            &spec_st,
-            Val::None,
-        );
-        let conjuncts = eval_conjuncts(core, &map_fn.name, &impl_arg, &spec_arg)?;
-        let failing_conjunct_indices: Vec<usize> = conjuncts
-            .iter()
-            .filter(|c| !c.passed)
-            .map(|c| c.conjunct_index)
-            .collect();
-        for c in conjuncts.iter().filter(|c| !c.passed) {
-            for dim in &c.impl_dims {
-                if dim == EVENTS_DIM {
-                    continue;
-                }
-                if seen_blame.insert((c.conjunct_index, dim.clone())) {
-                    failing_dims_to_slice.push((c.conjunct_index, c.expr.clone(), dim.clone()));
+    if !effective_candidates.is_empty() {
+        let compiled_probes = CompiledConjunctProbes::prepare(core, &map_fn.name)?;
+        let prepared_probes = PreparedProgram::new(compiled_probes.probe_core());
+
+        for cand in effective_candidates {
+            let (spec_tapes, spec_st) = decode_spec_snapshot(core, spec_machine, &cand)?;
+            let spec_arg = build_map_argument(
+                spec_machine,
+                &spec_param.ty,
+                &spec_tapes,
+                &spec_st,
+                Val::None,
+            );
+            let conjuncts = compiled_probes.eval_with_prepared(
+                &prepared_probes,
+                &impl_arg,
+                &spec_arg,
+                DEFAULT_SLICE_EVAL_FUEL,
+            );
+            let failing_conjunct_indices: Vec<usize> = conjuncts
+                .iter()
+                .filter(|c| !c.passed)
+                .map(|c| c.conjunct_index)
+                .collect();
+            for c in conjuncts.iter().filter(|c| !c.passed) {
+                for dim in &c.impl_dims {
+                    if dim == EVENTS_DIM {
+                        continue;
+                    }
+                    if seen_blame.insert((c.conjunct_index, dim.clone())) {
+                        failing_dims_to_slice.push((c.conjunct_index, c.expr.clone(), dim.clone()));
+                    }
                 }
             }
+            let all_conjuncts_passed = failing_conjunct_indices.is_empty();
+            candidate_reports.push(DualCandidateReport {
+                spec_candidate: cand,
+                all_conjuncts_passed,
+                conjuncts,
+                failing_conjunct_indices,
+            });
         }
-        let all_conjuncts_passed = failing_conjunct_indices.is_empty();
-        candidate_reports.push(DualCandidateReport {
-            spec_candidate: cand,
-            all_conjuncts_passed,
-            conjuncts,
-            failing_conjunct_indices,
-        });
     }
 
     let mut impl_blame_slices = Vec::with_capacity(failing_dims_to_slice.len());
-    for (conjunct_index, conjunct_expr, dim) in failing_dims_to_slice {
-        let slice = thin_slice(engine, core, &impl_machine.name, step, &dim, slice_opts)?;
-        impl_blame_slices.push(FailingDimSlice {
-            conjunct_index,
-            conjunct_expr,
-            dim,
-            slice,
-        });
+    if !failing_dims_to_slice.is_empty() {
+        let machine_deps = extract_machine_deps(impl_machine);
+        let mut slice_cache = SliceCache::default();
+        for (conjunct_index, conjunct_expr, dim) in failing_dims_to_slice {
+            let slice = thin_slice_with_deps_and_cache(
+                engine,
+                &impl_machine.name,
+                &machine_deps,
+                &mut slice_cache,
+                step,
+                &dim,
+                slice_opts,
+            )?;
+            impl_blame_slices.push(FailingDimSlice {
+                conjunct_index,
+                conjunct_expr,
+                dim,
+                slice,
+            });
+        }
     }
 
     Ok(DualSliceResult {
@@ -1487,8 +1654,9 @@ pub fn why_value(
     }
     let core_machine = resolve_machine(core, machine)?;
     let machine_deps = extract_machine_deps(core_machine);
+    let mut cache = SliceCache::default();
 
-    let def = find_defining_mutation(engine, step, dim_path)?;
+    let def = find_defining_mutation_cached(engine, &mut cache, step, dim_path)?;
     let def_norm = engine.read_step(def.step as u64)?;
     let prev_norm = if def.step > 0 {
         Some(engine.read_step((def.step - 1) as u64)?)
@@ -1513,8 +1681,9 @@ pub fn why_value(
 
     if let Some(prev) = &prev_norm {
         for dep in &target_deps.prod_deps {
-            let val = resolve_dim_path(&prev.state_vars, dep).cloned();
-            let defined_at = find_defining_mutation(engine, def.step - 1, dep)?.step;
+            let val = resolve_itf_state_path(&prev.state_vars, dep).cloned();
+            let defined_at =
+                find_defining_mutation_cached(engine, &mut cache, def.step - 1, dep)?.step;
             prod_dep_values.push(DepValue {
                 dim: dep.clone(),
                 value: val,
@@ -1522,8 +1691,9 @@ pub fn why_value(
             });
         }
         for dep in &target_deps.expl_deps {
-            let val = resolve_dim_path(&prev.state_vars, dep).cloned();
-            let defined_at = find_defining_mutation(engine, def.step - 1, dep)?.step;
+            let val = resolve_itf_state_path(&prev.state_vars, dep).cloned();
+            let defined_at =
+                find_defining_mutation_cached(engine, &mut cache, def.step - 1, dep)?.step;
             expl_dep_values.push(DepValue {
                 dim: dep.clone(),
                 value: val,
@@ -2478,32 +2648,6 @@ fn root_dim_name(dim_path: &str) -> &str {
         return STATE_DIM;
     }
     dim_path.split('.').next().unwrap_or(dim_path)
-}
-
-fn resolve_dim_path<'a>(state_vars: &'a BTreeMap<String, Value>, path: &str) -> Option<&'a Value> {
-    if let Some(exact) = state_vars.get(path) {
-        return Some(exact);
-    }
-    let mut parts = path.split('.');
-    let root = parts.next()?;
-    let mut current = state_vars.get(root)?;
-    for seg in parts {
-        match current {
-            Value::Object(map) => {
-                if let Some(v) = map.get(seg) {
-                    current = v;
-                } else {
-                    current = map.get("value").and_then(|v| v.get(seg))?;
-                }
-            }
-            Value::Array(arr) => {
-                let idx: usize = seg.parse().ok()?;
-                current = arr.get(idx)?;
-            }
-            _ => return None,
-        }
-    }
-    Some(current)
 }
 
 fn resolve_machine<'a>(core: &'a CoreProgram, name: &str) -> Result<&'a CoreMachine, SlicingError> {
@@ -3645,5 +3789,87 @@ mod tests {
         assert!(!conjs[1].passed);
         assert_eq!(conjs[1].impl_dims, vec!["bal".to_owned()]);
         assert_eq!(conjs[1].spec_dims, vec!["bal".to_owned()]);
+    }
+
+    #[test]
+    fn compiled_conjunct_probes_reuse_single_reseal_across_multiple_candidates() {
+        let src = "
+            abi CAbi { rule bump(d: U64); }
+            machine Spec : CAbi {
+                tapes { n: U64, ok: Bool }
+                rule bump(d: U64) { n: v => v + d, ok: _ => true }
+            }
+            machine Impl : CAbi {
+                tapes { n: U64, ok: Bool }
+                rule bump(d: U64) { n: v => v + d + 1, ok: _ => true }
+            }
+            fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+                i.last.tapes.ok == s.last.tapes.ok && i.last.tapes.n == s.last.tapes.n
+            }
+            refinement MultiCand : Impl => Spec { map = agree; observes = { bump }; }
+        ";
+        let core = elaborate_spec(src).expect("spec");
+        let init_tapes = BTreeMap::from([
+            ("n".to_owned(), u64v(0)),
+            ("ok".to_owned(), Val::Bool(true)),
+        ]);
+        let actions = vec![ReplayAction::invoke("bump", vec![u64v(3)])];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let rec = MachineTraceRecorder::record(
+            &core,
+            "Impl",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Impl",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+        let mut engine =
+            TraceEngine::from_itf_json(export_replay_itf_json(&rec, &meta)).expect("engine");
+
+        let cands = vec![
+            SpecStateSnapshot {
+                state: String::new(),
+                state_value: None,
+                tapes: BTreeMap::from([
+                    ("n".to_owned(), json!({ "#bigint": "3" })),
+                    ("ok".to_owned(), json!(true)),
+                ]),
+                script: vec!["bump".to_owned()],
+            },
+            SpecStateSnapshot {
+                state: String::new(),
+                state_value: None,
+                tapes: BTreeMap::from([
+                    ("n".to_owned(), json!({ "#bigint": "4" })),
+                    ("ok".to_owned(), json!(true)),
+                ]),
+                script: vec!["bump".to_owned()],
+            },
+        ];
+        let res = dual_slice(
+            &mut engine,
+            &core,
+            "MultiCand",
+            1,
+            &[],
+            &cands,
+            &ThinSliceOptions::default(),
+        )
+        .expect("dual slice multi");
+        assert_eq!(res.candidates.len(), 2);
+        assert!(!res.candidates[0].all_conjuncts_passed);
+        assert!(res.candidates[1].all_conjuncts_passed);
+        assert_eq!(res.impl_blame_slices.len(), 1);
     }
 }

@@ -1900,8 +1900,11 @@ fn convert_engine_to_ktrc_bytes(
         machine: machine_name,
         spec_digest,
         schema,
+        source_digest: None,
+        def_digests: BTreeMap::new(),
         spec_snapshot_digest,
         hook_tape_digests: replay_meta.hook_tape_digests,
+        inline_hook_cassettes: BTreeMap::new(),
         init_tapes,
         init_state: replay_meta.init_state,
         limits: replay_meta.limits,
@@ -1911,6 +1914,7 @@ fn convert_engine_to_ktrc_bytes(
         incarnations,
         end,
         checkpoints: Vec::new(),
+        extensions: None,
     };
     write_kayotrc_bytes(&input).map_err(|e| CliError::InvalidArgument(e.to_string()))
 }
