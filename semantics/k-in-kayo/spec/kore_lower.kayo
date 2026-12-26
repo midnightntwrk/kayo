@@ -26,6 +26,7 @@ import kore::ast::{
     KoreModule,
     KorePattern,
     KoreSentence,
+    KoreSetVar,
     KoreSort,
 };
 import kore::syntax::{Kore};
@@ -73,10 +74,11 @@ import kore_lower_config::{
     split_term_rewrites,
     substitute_start_config_vars,
     term_contains_cell,
+    wrap_bag_elem,
     wrap_bare_in_k_cell,
     wrap_inj,
 };
-import module_resolve::{ResolvedEnv};
+import module_resolve::{ResolvedEnv, userlist_nil_label};
 import sort_dag::{
     SortAttrs,
     SortDag,
@@ -137,6 +139,21 @@ struct AxiomSym {
     sort_vars: List<Str>,
     arg_sorts: List<KoreSort>,
     result_sort: KoreSort,
+}
+
+fn has_bare_kattr(attrs: List<KAttr>, key: Str) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || (a.key == key && a.value == Option::None))
+}
+
+fn rule_included_for_profile(r: KRule, profile: KBackendProfile) -> Bool {
+    match profile {
+        KBackendProfile::Concrete => !has_bare_kattr(r.attrs, "symbolic") && !has_bare_kattr(r.attrs, "haskell"),
+        KBackendProfile::Haskell => !has_bare_kattr(r.attrs, "concrete"),
+    }
+}
+
+fn is_anon_wildcard(name: Str) -> Bool {
+    name == "_" || name == "?_" || name == "!_"
 }
 
 fn has_kattr(attrs: List<KAttr>, key: Str) -> Bool {
@@ -483,10 +500,15 @@ fn build_symbol_sentence(
     let is_any = has_kattr(outer_attrs, "anywhere");
     let a1 = if is_function {
         let f0 = List::push(a0, kore_attr0("function"));
-        if is_total {
+        let f1 = if is_total {
             List::concat(f0, [kore_attr0("functional"), kore_attr0("total")])
         } else {
             f0
+        };
+        if has_kattr(outer_attrs, "injective") {
+            push_kore_attr_once(f1, "injective")
+        } else {
+            f1
         }
     } else if is_any {
         List::concat(a0, [kore_attr0("function"), kore_attr0("functional"), kore_attr0("anywhere")])
@@ -500,13 +522,29 @@ fn build_symbol_sentence(
     } else {
         a0
     };
-    let flag_keys = ["comm", "assoc", "idem", "overload", "macro", "macro-rec", "alias", "alias-rec"];
+    let flag_keys = ["comm", "assoc", "idem", "macro", "macro-rec", "alias", "alias-rec", "no-evaluators", "preserves-definedness"];
     let a2 = List::fold(flag_keys, a1, |acc, k| if has_kattr(outer_attrs, k) {
-        List::push(acc, kore_attr0(encode_attr_key(k)))
+        push_kore_attr_once(acc, encode_attr_key(k))
     } else {
         acc
     });
-    let a3 = List::push(a2, kore_attr_str("symbol'Kywd'", raw_label));
+    let a2b = match kattr_val(outer_attrs, "overload") {
+        Option::Some(ov) => List::push(a2, kore_attr_str("overload", ov)),
+        Option::None => if has_kattr(outer_attrs, "overload") {
+            push_kore_attr_once(a2, "overload")
+        } else {
+            a2
+        },
+    };
+    let a2c = match kattr_val(outer_attrs, "smtlib") {
+        Option::Some(v) => List::push(a2b, kore_attr_str("smtlib", v)),
+        Option::None => a2b,
+    };
+    let a2d = match kattr_val(outer_attrs, "smt-hook") {
+        Option::Some(v) => List::push(a2c, kore_attr_str("smt-hook", v)),
+        Option::None => a2c,
+    };
+    let a3 = List::push(a2d, kore_attr_str("symbol'Kywd'", raw_label));
     match hook_name {
         Option::Some(_) => KoreSentence::HookedSymbolDecl(KoreHead::Head(kore_name, sort_vars), arg_sorts, result_sort, a3),
         Option::None => KoreSentence::SymbolDecl(KoreHead::Head(kore_name, sort_vars), arg_sorts, result_sort, a3),
@@ -696,6 +734,12 @@ partial fn collect_term_pred_sorts(dag: SortDag, t: KTerm, acc: Set<Str>) -> Set
         KTerm::Proj(s, inner) => collect_term_pred_sorts(dag, inner, Set::insert(acc, canonical_sort(dag, s))),
         KTerm::As(p, _, _) => collect_term_pred_sorts(dag, p, acc),
         KTerm::Fun(_, clauses, arg) => List::fold(clauses, collect_term_pred_sorts(dag, arg, acc), |st, (p, b)| collect_term_pred_sorts(dag, b, collect_term_pred_sorts(dag, p, st))),
+        KTerm::Let(_, p, v, b) => collect_term_pred_sorts(dag, b, collect_term_pred_sorts(dag, v, collect_term_pred_sorts(dag, p, acc))),
+        KTerm::MlCeil(_, inner) => collect_term_pred_sorts(dag, inner, acc),
+        KTerm::MlEquals(_, l, r) => collect_term_pred_sorts(dag, r, collect_term_pred_sorts(dag, l, acc)),
+        KTerm::MlAnd(_, l, r) => collect_term_pred_sorts(dag, r, collect_term_pred_sorts(dag, l, acc)),
+        KTerm::MlOr(_, l, r) => collect_term_pred_sorts(dag, r, collect_term_pred_sorts(dag, l, acc)),
+        KTerm::MlNot(_, inner) => collect_term_pred_sorts(dag, inner, acc),
         KTerm::App(lbl, _, args) => {
             let a1 = match Str::strip_prefix(lbl, "project:") {
                 Option::Some(s) => Set::insert(acc, canonical_sort(dag, s)),
@@ -777,6 +821,67 @@ fn collect_anywhere_heads(rules: List<KRule>) -> Set<Str> {
         },
         _ => acc,
     })
+}
+
+fn prod_overload_info(dag: SortDag, p: KResolvedProd) -> Option<(Str, Str, List<Str>, Str)> {
+    if is_internal_sort(p.sort) || p.is_bracket || p.is_subsort || p.is_token {
+        Option::None
+    } else {
+        match kattr_val(p.attrs, "overload") {
+            Option::None => Option::None,
+            Option::Some(key) => match p.items {
+                [KSyntaxItem::UserList(elem_sr, sep, _)] => {
+                    let cons_lbl = match p.label {
+                        Option::Some(l) => l,
+                        Option::None => "_" ++ sep ++ "_",
+                    };
+                    let es = canonical_sort(dag, canonical_sort_name(elem_sr));
+                    let ls = canonical_sort(dag, p.sort);
+                    Option::Some((key, encode_symbol_name(cons_lbl), [es, ls], ls))
+                },
+                _ => match p.label {
+                    Option::Some(lbl) => Option::Some((key, encode_symbol_name(lbl), prod_arg_sorts(dag, p.items), canonical_sort(dag, p.sort))),
+                    Option::None => Option::None,
+                },
+            },
+        }
+    }
+}
+
+fn sorts_all_subsort_lower(dag: SortDag, subs: List<Str>, sups: List<Str>) -> Bool {
+    if List::len(subs) != List::len(sups) {
+        false
+    } else {
+        let (ok, _) = List::fold(subs, (true, sups), |(acc, rem), a| match rem {
+            [b, rest @ ..] => (acc && is_subsort(dag, a, b), rest),
+            [] => (false, []),
+        });
+        ok
+    }
+}
+
+fn emit_overload_axioms(env: ResolvedEnv) -> List<KoreSentence> {
+    let dag = env.sort_dag;
+    let infos = List::filter_map(env.productions, |p| prod_overload_info(dag, p));
+    let (axioms, _) = List::fold(infos, ([], Set::empty()), |(acc, seen), (k1, sym1, args1, res1)| List::fold(infos, (acc, seen), |(a, sn), (k2, sym2, args2, res2)| {
+        if k1 != k2 || sym1 == sym2 || List::len(args1) != List::len(args2) {
+            (a, sn)
+        } else {
+            let is_sub = is_subsort(dag, res2, res1) && sorts_all_subsort_lower(dag, args2, args1) && (args2 != args1 || res2 != res1);
+            let pair_key = sym1 ++ ">" ++ sym2;
+            if is_sub && !Set::contains(sn, pair_key) {
+                let ax = KoreSentence::Axiom(
+                    ["R"],
+                    KorePattern::Top(KoreSort::Var("R")),
+                    [KoreApp::App("overload", [], [kore_app(sym1, [], []), kore_app(sym2, [], [])])],
+                );
+                (List::push(a, ax), Set::insert(sn, pair_key))
+            } else {
+                (a, sn)
+            }
+        }
+    }));
+    axioms
 }
 
 fn build_declarations(
@@ -921,7 +1026,7 @@ fn build_declarations(
                         Option::Some(l) => l,
                         Option::None => "_" ++ sep ++ "_",
                     };
-                    let nil_lbl = ".List{\"" ++ cons_lbl ++ "\"}";
+                    let nil_lbl = userlist_nil_label(p, cons_lbl);
                     let elem_sort = canonical_sort(env.sort_dag, canonical_sort_name(elem_sr));
                     let list_sort = canonical_sort(env.sort_dag, p.sort);
                     let cons_kore = encode_symbol_name(cons_lbl);
@@ -1047,6 +1152,8 @@ fn build_declarations(
     } else {
         (sents10, dsym4, bl3, bk3)
     };
+    let ov_axioms = emit_overload_axioms(env);
+    let sents12 = List::concat(sents11, ov_axioms);
     let ctx = new LowerCtx {
         env: env,
         plan: plan,
@@ -1055,12 +1162,17 @@ fn build_declarations(
         has_bool: has_bool,
         has_kresult: has_kresult,
     };
-    (sents11, ctx, dsym5)
+    (sents12, ctx, dsym5)
 }
 
 partial fn infer_simple_term_sort(ctx: LowerCtx, t: KTerm, var_sorts: Map<Str, Str>) -> Option<Str> {
     match t {
         KTerm::Var(n, s) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Map::get(var_sorts, n)
+        },
+        KTerm::SetVar(n, s) => if Str::len(s) > 0 {
             Option::Some(canonical_sort(ctx.env.sort_dag, s))
         } else {
             Map::get(var_sorts, n)
@@ -1085,6 +1197,36 @@ partial fn infer_simple_term_sort(ctx: LowerCtx, t: KTerm, var_sorts: Map<Str, S
             Option::Some(canonical_sort(ctx.env.sort_dag, s))
         } else {
             Option::None
+        },
+        KTerm::Let(s, _, _, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::None
+        },
+        KTerm::MlCeil(s, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::Some("Bool")
+        },
+        KTerm::MlEquals(s, _, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::Some("Bool")
+        },
+        KTerm::MlAnd(s, _, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::Some("Bool")
+        },
+        KTerm::MlOr(s, _, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::Some("Bool")
+        },
+        KTerm::MlNot(s, _) => if Str::len(s) > 0 {
+            Option::Some(canonical_sort(ctx.env.sort_dag, s))
+        } else {
+            Option::Some("Bool")
         },
         KTerm::Cell(n, _, _, _) => Option::Some(cell_sort_name(n)),
         KTerm::App(lbl, _, args) => match Map::get(ctx.syms_by_label, lbl) {
@@ -1180,7 +1322,12 @@ fn merge_var_sort(dag: SortDag, cur: Option<Str>, next: Str) -> Str {
 
 partial fn collect_var_sorts_in_term(dag: SortDag, t: KTerm, acc: Map<Str, Str>) -> Map<Str, Str> {
     match t {
-        KTerm::Var(n, s) => if n == "_" || Str::len(s) == 0 {
+        KTerm::Var(n, s) => if is_anon_wildcard(n) || Str::len(s) == 0 {
+            acc
+        } else {
+            Map::insert(acc, n, merge_var_sort(dag, Map::get(acc, n), s))
+        },
+        KTerm::SetVar(n, s) => if Str::len(s) == 0 {
             acc
         } else {
             Map::insert(acc, n, merge_var_sort(dag, Map::get(acc, n), s))
@@ -1195,7 +1342,7 @@ partial fn collect_var_sorts_in_term(dag: SortDag, t: KTerm, acc: Map<Str, Str>)
         KTerm::Proj(_, inner) => collect_var_sorts_in_term(dag, inner, acc),
         KTerm::As(p, n, s) => {
             let m1 = collect_var_sorts_in_term(dag, p, acc);
-            if n == "_" || Str::len(s) == 0 {
+            if is_anon_wildcard(n) || Str::len(s) == 0 {
                 m1
             } else {
                 Map::insert(m1, n, merge_var_sort(dag, Map::get(m1, n), s))
@@ -1213,20 +1360,36 @@ partial fn collect_var_sorts_in_term(dag: SortDag, t: KTerm, acc: Map<Str, Str>)
                 })
             })
         },
+        KTerm::Let(_, p, v, b) => {
+            let m1 = collect_var_sorts_in_term(dag, v, acc);
+            let bound = collect_pat_var_names_lower(p, Set::empty());
+            let bm = collect_var_sorts_in_term(dag, b, Map::empty());
+            List::fold(Map::entries(bm), m1, |acc2, (vn, vs)| if Set::contains(bound, vn) {
+                acc2
+            } else {
+                Map::insert(acc2, vn, merge_var_sort(dag, Map::get(acc2, vn), vs))
+            })
+        },
+        KTerm::MlCeil(_, inner) => collect_var_sorts_in_term(dag, inner, acc),
+        KTerm::MlEquals(_, l, r) => collect_var_sorts_in_term(dag, r, collect_var_sorts_in_term(dag, l, acc)),
+        KTerm::MlAnd(_, l, r) => collect_var_sorts_in_term(dag, r, collect_var_sorts_in_term(dag, l, acc)),
+        KTerm::MlOr(_, l, r) => collect_var_sorts_in_term(dag, r, collect_var_sorts_in_term(dag, l, acc)),
+        KTerm::MlNot(_, inner) => collect_var_sorts_in_term(dag, inner, acc),
         _ => acc,
     }
 }
 
 partial fn collect_pat_var_names_lower(t: KTerm, acc: Set<Str>) -> Set<Str> {
     match t {
-        KTerm::Var(n, _) => if n == "_" {
+        KTerm::Var(n, _) => if is_anon_wildcard(n) {
             acc
         } else {
             Set::insert(acc, n)
         },
+        KTerm::SetVar(n, _) => Set::insert(acc, n),
         KTerm::As(p, n, _) => {
             let a1 = collect_pat_var_names_lower(p, acc);
-            if n == "_" {
+            if is_anon_wildcard(n) {
                 a1
             } else {
                 Set::insert(a1, n)
@@ -1238,6 +1401,7 @@ partial fn collect_pat_var_names_lower(t: KTerm, acc: Set<Str>) -> Set<Str> {
         KTerm::Cell(_, items, _, _) => List::fold(items, acc, |st, a| collect_pat_var_names_lower(a, st)),
         KTerm::Cast(_, inner) => collect_pat_var_names_lower(inner, acc),
         KTerm::Proj(_, inner) => collect_pat_var_names_lower(inner, acc),
+        KTerm::MlAnd(_, l, r) => collect_pat_var_names_lower(r, collect_pat_var_names_lower(l, acc)),
         _ => acc,
     }
 }
@@ -1335,9 +1499,27 @@ partial fn lower_kterm(
             if name == "_" {
                 let enc = encode_variable_name("_GenWild" ++ Int::to_str(wild_counter));
                 Result::Ok((kore_var(enc, encode_k_sort(resolved_sort)), resolved_sort, wild_counter + 1))
+            } else if name == "?_" {
+                let enc = encode_variable_name("?_GenEx" ++ Int::to_str(wild_counter));
+                Result::Ok((kore_var(enc, encode_k_sort(resolved_sort)), resolved_sort, wild_counter + 1))
+            } else if name == "!_" {
+                let enc = encode_variable_name("!_GenFresh" ++ Int::to_str(wild_counter));
+                Result::Ok((kore_var(enc, encode_k_sort(resolved_sort)), resolved_sort, wild_counter + 1))
             } else {
                 Result::Ok((kore_var(encode_variable_name(name), encode_k_sort(resolved_sort)), resolved_sort, wild_counter))
             }
+        },
+        KTerm::SetVar(name, raw_sort) => {
+            let resolved_sort = if Str::len(raw_sort) > 0 {
+                canonical_sort(dag, raw_sort)
+            } else {
+                Map::get_or(var_sorts, name, "KItem")
+            };
+            let bare = match Str::strip_prefix(name, "@") {
+                Option::Some(b) => b,
+                Option::None => name,
+            };
+            Result::Ok((KorePattern::SetVar(KoreSetVar::SetVar("@" ++ encode_variable_name(bare), encode_k_sort(resolved_sort))), resolved_sort, wild_counter))
         },
         KTerm::Dv(raw_sort, val) => {
             let s = canonical_sort(dag, raw_sort);
@@ -1434,6 +1616,77 @@ partial fn lower_kterm(
             },
         },
         KTerm::Fun(_, _, _) => Result::Err("k:unexpected-undesugared-fun"),
+        KTerm::Let(_, _, _, _) => Result::Err("k:unexpected-undesugared-let"),
+        KTerm::MlCeil(raw_s, inner) => match lower_kterm(ctx, strip_fun_injs(inner), var_sorts, wild_counter) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((ip, is_s, wc1)) => {
+                let ts = if Str::len(raw_s) > 0 {
+                    canonical_sort(dag, raw_s)
+                } else {
+                    "Bool"
+                };
+                Result::Ok((KorePattern::Ceil(encode_k_sort(is_s), encode_k_sort(ts), ip), ts, wc1))
+            },
+        },
+        KTerm::MlEquals(raw_s, l, r) => match lower_kterm(ctx, strip_fun_injs(l), var_sorts, wild_counter) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, ls, wc1)) => match lower_kterm(ctx, strip_fun_injs(r), var_sorts, wc1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, rs, wc2)) => {
+                    let eq_s = match least_upper_bound(dag, ls, rs) {
+                        Option::Some(u) => u,
+                        Option::None => "K",
+                    };
+                    let ts = if Str::len(raw_s) > 0 {
+                        canonical_sort(dag, raw_s)
+                    } else {
+                        "Bool"
+                    };
+                    let al = wrap_inj(dag, lp, ls, eq_s);
+                    let ar = wrap_inj(dag, rp, rs, eq_s);
+                    Result::Ok((KorePattern::Equals(encode_k_sort(eq_s), encode_k_sort(ts), al, ar), ts, wc2))
+                },
+            },
+        },
+        KTerm::MlAnd(raw_s, l, r) => match lower_kterm(ctx, l, var_sorts, wild_counter) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, ls, wc1)) => match lower_kterm(ctx, r, var_sorts, wc1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, rs, wc2)) => {
+                    let ts = if Str::len(raw_s) > 0 {
+                        canonical_sort(dag, raw_s)
+                    } else {
+                        ls
+                    };
+                    Result::Ok((KorePattern::And(encode_k_sort(ts), [wrap_inj(dag, lp, ls, ts), wrap_inj(dag, rp, rs, ts)]), ts, wc2))
+                },
+            },
+        },
+        KTerm::MlOr(raw_s, l, r) => match lower_kterm(ctx, l, var_sorts, wild_counter) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, ls, wc1)) => match lower_kterm(ctx, r, var_sorts, wc1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, rs, wc2)) => {
+                    let ts = if Str::len(raw_s) > 0 {
+                        canonical_sort(dag, raw_s)
+                    } else {
+                        ls
+                    };
+                    Result::Ok((KorePattern::Or(encode_k_sort(ts), [wrap_inj(dag, lp, ls, ts), wrap_inj(dag, rp, rs, ts)]), ts, wc2))
+                },
+            },
+        },
+        KTerm::MlNot(raw_s, inner) => match lower_kterm(ctx, inner, var_sorts, wild_counter) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((ip, is_s, wc1)) => {
+                let ts = if Str::len(raw_s) > 0 {
+                    canonical_sort(dag, raw_s)
+                } else {
+                    is_s
+                };
+                Result::Ok((KorePattern::Not(encode_k_sort(ts), wrap_inj(dag, ip, is_s, ts)), ts, wc1))
+            },
+        },
         KTerm::App(label, sort_args, args) => if label == "dotk" && List::len(args) == 0 {
             Result::Ok((kore_dotk(), "K", wild_counter))
         } else if label == "kseq" {
@@ -1581,7 +1834,7 @@ partial fn match_kterm_list(
 
 partial fn match_kterm_pat(dag: SortDag, pat: KTerm, term: KTerm, env: Map<Str, KTerm>) -> Option<Map<Str, KTerm>> {
     match pat {
-        KTerm::Var(n, _) => if n == "_" {
+        KTerm::Var(n, _) => if is_anon_wildcard(n) {
             Option::Some(env)
         } else {
             match Map::get(env, n) {
@@ -1592,6 +1845,14 @@ partial fn match_kterm_pat(dag: SortDag, pat: KTerm, term: KTerm, env: Map<Str, 
                 },
                 Option::None => Option::Some(Map::insert(env, n, term)),
             }
+        },
+        KTerm::SetVar(n1, _) => match term {
+            KTerm::SetVar(n2, _) => if n1 == n2 {
+                Option::Some(env)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
         },
         KTerm::Dv(s1, v1) => match term {
             KTerm::Dv(s2, v2) => if canonical_sort(dag, s1) == canonical_sort(dag, s2) && v1 == v2 {
@@ -1652,6 +1913,30 @@ partial fn match_kterm_pat(dag: SortDag, pat: KTerm, term: KTerm, env: Map<Str, 
             },
             _ => Option::None,
         },
+        KTerm::Let(_, p1, v1, b1) => match term {
+            KTerm::Let(_, p2, v2, b2) => match_kterm_list(dag, [p1, v1, b1], [p2, v2, b2], env),
+            _ => Option::None,
+        },
+        KTerm::MlCeil(_, i1) => match term {
+            KTerm::MlCeil(_, i2) => match_kterm_pat(dag, i1, i2, env),
+            _ => Option::None,
+        },
+        KTerm::MlEquals(_, l1, r1) => match term {
+            KTerm::MlEquals(_, l2, r2) => match_kterm_list(dag, [l1, r1], [l2, r2], env),
+            _ => Option::None,
+        },
+        KTerm::MlAnd(_, l1, r1) => match term {
+            KTerm::MlAnd(_, l2, r2) => match_kterm_list(dag, [l1, r1], [l2, r2], env),
+            _ => Option::None,
+        },
+        KTerm::MlOr(_, l1, r1) => match term {
+            KTerm::MlOr(_, l2, r2) => match_kterm_list(dag, [l1, r1], [l2, r2], env),
+            _ => Option::None,
+        },
+        KTerm::MlNot(_, i1) => match term {
+            KTerm::MlNot(_, i2) => match_kterm_pat(dag, i1, i2, env),
+            _ => Option::None,
+        },
         _ => Option::None,
     }
 }
@@ -1677,6 +1962,20 @@ partial fn subst_kterm(term: KTerm, env: Map<Str, KTerm>) -> KTerm {
             });
             (p, subst_kterm(b, inner_env))
         }), subst_kterm(arg, env)),
+        KTerm::Let(s, p, v, b) => {
+            let bound = collect_pat_var_names_lower(p, Set::empty());
+            let inner_env = List::fold(Map::entries(env), Map::empty(), |m, (k, val)| if Set::contains(bound, k) {
+                m
+            } else {
+                Map::insert(m, k, val)
+            });
+            KTerm::Let(s, p, subst_kterm(v, env), subst_kterm(b, inner_env))
+        },
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, subst_kterm(inner, env)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, subst_kterm(l, env), subst_kterm(r, env)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, subst_kterm(l, env), subst_kterm(r, env)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, subst_kterm(l, env), subst_kterm(r, env)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, subst_kterm(inner, env)),
         other => other,
     }
 }
@@ -1712,6 +2011,17 @@ partial fn expand_macros_in_term(dag: SortDag, macros: List<KRule>, term: KTerm,
                     List::map(clauses, |(p, b)| (expand_macros_in_term(dag, macros, p, fuel), expand_macros_in_term(dag, macros, b, fuel))),
                     expand_macros_in_term(dag, macros, arg, fuel),
                 ),
+                KTerm::Let(s, p, v, b) => KTerm::Let(
+                    s,
+                    expand_macros_in_term(dag, macros, p, fuel),
+                    expand_macros_in_term(dag, macros, v, fuel),
+                    expand_macros_in_term(dag, macros, b, fuel),
+                ),
+                KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, expand_macros_in_term(dag, macros, inner, fuel)),
+                KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, expand_macros_in_term(dag, macros, l, fuel), expand_macros_in_term(dag, macros, r, fuel)),
+                KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, expand_macros_in_term(dag, macros, l, fuel), expand_macros_in_term(dag, macros, r, fuel)),
+                KTerm::MlOr(s, l, r) => KTerm::MlOr(s, expand_macros_in_term(dag, macros, l, fuel), expand_macros_in_term(dag, macros, r, fuel)),
+                KTerm::MlNot(s, inner) => KTerm::MlNot(s, expand_macros_in_term(dag, macros, inner, fuel)),
                 other => other,
             };
             match try_apply_macro_once(dag, macros, sub) {
@@ -1981,6 +2291,54 @@ partial fn replace_hole_in_term(ctx: LowerCtx, t: KTerm, expected_sort: Str, hol
             let (np, f) = replace_hole_in_term(ctx, p, s, hole_var);
             (KTerm::As(np, n, s), f)
         },
+        KTerm::Let(s, p, v, b) => {
+            let (nv, f1) = replace_hole_in_term(ctx, v, "KItem", hole_var);
+            match f1 {
+                Option::Some(_) => (KTerm::Let(s, p, nv, b), f1),
+                Option::None => {
+                    let (nb, f2) = replace_hole_in_term(ctx, b, s, hole_var);
+                    (KTerm::Let(s, p, nv, nb), f2)
+                },
+            }
+        },
+        KTerm::MlCeil(s, inner) => {
+            let (ni, f) = replace_hole_in_term(ctx, inner, "KItem", hole_var);
+            (KTerm::MlCeil(s, ni), f)
+        },
+        KTerm::MlEquals(s, l, r) => {
+            let (nl, f1) = replace_hole_in_term(ctx, l, "KItem", hole_var);
+            match f1 {
+                Option::Some(_) => (KTerm::MlEquals(s, nl, r), f1),
+                Option::None => {
+                    let (nr, f2) = replace_hole_in_term(ctx, r, "KItem", hole_var);
+                    (KTerm::MlEquals(s, nl, nr), f2)
+                },
+            }
+        },
+        KTerm::MlAnd(s, l, r) => {
+            let (nl, f1) = replace_hole_in_term(ctx, l, s, hole_var);
+            match f1 {
+                Option::Some(_) => (KTerm::MlAnd(s, nl, r), f1),
+                Option::None => {
+                    let (nr, f2) = replace_hole_in_term(ctx, r, s, hole_var);
+                    (KTerm::MlAnd(s, nl, nr), f2)
+                },
+            }
+        },
+        KTerm::MlOr(s, l, r) => {
+            let (nl, f1) = replace_hole_in_term(ctx, l, s, hole_var);
+            match f1 {
+                Option::Some(_) => (KTerm::MlOr(s, nl, r), f1),
+                Option::None => {
+                    let (nr, f2) = replace_hole_in_term(ctx, r, s, hole_var);
+                    (KTerm::MlOr(s, nl, nr), f2)
+                },
+            }
+        },
+        KTerm::MlNot(s, inner) => {
+            let (ni, f) = replace_hole_in_term(ctx, inner, s, hole_var);
+            (KTerm::MlNot(s, ni), f)
+        },
         other => (other, Option::None),
     }
 }
@@ -1996,6 +2354,10 @@ partial fn collect_ordered_elem_vars(p: KorePattern, skip_name: Str, acc: List<K
         KorePattern::And(_, xs) => List::fold(xs, acc, |a, x| collect_ordered_elem_vars(x, skip_name, a)),
         KorePattern::Or(_, xs) => List::fold(xs, acc, |a, x| collect_ordered_elem_vars(x, skip_name, a)),
         KorePattern::Not(_, x) => collect_ordered_elem_vars(x, skip_name, acc),
+        KorePattern::Ceil(_, _, x) => collect_ordered_elem_vars(x, skip_name, acc),
+        KorePattern::Floor(_, _, x) => collect_ordered_elem_vars(x, skip_name, acc),
+        KorePattern::Exists(_, _, x) => collect_ordered_elem_vars(x, skip_name, acc),
+        KorePattern::Forall(_, _, x) => collect_ordered_elem_vars(x, skip_name, acc),
         KorePattern::Equals(_, _, x, y) => collect_ordered_elem_vars(y, skip_name, collect_ordered_elem_vars(x, skip_name, acc)),
         KorePattern::In(_, _, x, y) => collect_ordered_elem_vars(y, skip_name, collect_ordered_elem_vars(x, skip_name, acc)),
         KorePattern::Implies(_, x, y) => collect_ordered_elem_vars(y, skip_name, collect_ordered_elem_vars(x, skip_name, acc)),
@@ -2003,13 +2365,80 @@ partial fn collect_ordered_elem_vars(p: KorePattern, skip_name: Str, acc: List<K
     }
 }
 
+partial fn lower_side_cond_kterm(
+    ctx: LowerCtx,
+    term: KTerm,
+    var_sorts: Map<Str, Str>,
+    wc: Int,
+    result_sort: KoreSort,
+) -> Result<(KorePattern, Int), Str> {
+    let dag = ctx.env.sort_dag;
+    match strip_fun_injs(term) {
+        KTerm::MlCeil(_, inner) => match lower_kterm(ctx, strip_fun_injs(inner), var_sorts, wc) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((ip, is_s, wc1)) => Result::Ok((KorePattern::Ceil(encode_k_sort(is_s), result_sort, ip), wc1)),
+        },
+        KTerm::MlEquals(_, l, r) => match lower_kterm(ctx, strip_fun_injs(l), var_sorts, wc) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, ls, wc1)) => match lower_kterm(ctx, strip_fun_injs(r), var_sorts, wc1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, rs, wc2)) => {
+                    let eq_s = match least_upper_bound(dag, ls, rs) {
+                        Option::Some(u) => u,
+                        Option::None => "K",
+                    };
+                    Result::Ok((KorePattern::Equals(encode_k_sort(eq_s), result_sort, wrap_inj(dag, lp, ls, eq_s), wrap_inj(dag, rp, rs, eq_s)), wc2))
+                },
+            },
+        },
+        KTerm::MlAnd(_, l, r) => match lower_side_cond_kterm(ctx, l, var_sorts, wc, result_sort) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, wc1)) => match lower_side_cond_kterm(ctx, r, var_sorts, wc1, result_sort) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, wc2)) => Result::Ok((KorePattern::And(result_sort, [lp, rp]), wc2)),
+            },
+        },
+        KTerm::MlOr(_, l, r) => match lower_side_cond_kterm(ctx, l, var_sorts, wc, result_sort) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((lp, wc1)) => match lower_side_cond_kterm(ctx, r, var_sorts, wc1, result_sort) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rp, wc2)) => Result::Ok((KorePattern::Or(result_sort, [lp, rp]), wc2)),
+            },
+        },
+        KTerm::MlNot(_, inner) => match lower_side_cond_kterm(ctx, inner, var_sorts, wc, result_sort) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((ip, wc1)) => Result::Ok((KorePattern::Not(result_sort, ip), wc1)),
+        },
+        _ => match lower_kterm(ctx, term, var_sorts, wc) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((p, s, wc1)) => {
+                let sort_bool = kore_simple_sort("SortBool");
+                Result::Ok((KorePattern::Equals(sort_bool, result_sort, wrap_inj(dag, p, s, "Bool"), kore_dv(sort_bool, "true")), wc1))
+            },
+        },
+    }
+}
+
+fn lower_opt_side_cond(
+    ctx: LowerCtx,
+    cond_opt: Option<KTerm>,
+    var_sorts: Map<Str, Str>,
+    wc: Int,
+    result_sort: KoreSort,
+) -> Result<(Option<KorePattern>, Int), Str> {
+    match cond_opt {
+        Option::None => Result::Ok((Option::None, wc)),
+        Option::Some(c) => match lower_side_cond_kterm(ctx, c, var_sorts, wc, result_sort) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((p, wc1)) => Result::Ok((Option::Some(p), wc1)),
+        },
+    }
+}
+
 fn side_cond_pat(cond_opt: Option<KorePattern>, result_sort: KoreSort) -> KorePattern {
     match cond_opt {
         Option::None => KorePattern::Top(result_sort),
-        Option::Some(cond) => {
-            let sort_bool = kore_simple_sort("SortBool");
-            KorePattern::Equals(sort_bool, result_sort, cond, kore_dv(sort_bool, "true"))
-        },
+        Option::Some(cond) => cond,
     }
 }
 
@@ -2059,9 +2488,9 @@ fn emit_context_rules(
                             Result::Ok((lhs_pat, lhs_sort, wc1)) => {
                                 let req_pat_res = match exp_req {
                                     Option::None => Result::Ok(Option::None),
-                                    Option::Some(rc) => match lower_kterm(ctx, rc, vs1, wc1) {
+                                    Option::Some(rc) => match lower_side_cond_kterm(ctx, rc, vs1, wc1, top_sort) {
                                         Result::Err(e) => Result::Err(e),
-                                        Result::Ok((rp, rs, _)) => Result::Ok(Option::Some(wrap_inj(dag, rp, rs, "Bool"))),
+                                        Result::Ok((rp, _)) => Result::Ok(Option::Some(rp)),
                                     },
                                 };
                                 match req_pat_res {
@@ -2169,6 +2598,20 @@ fn multi_bag_child_of(plan: ConfigPlan, container_name: Str) -> Option<(KConfigC
     }
 }
 
+partial fn parent_multi_container_of(cell: KConfigCell, child_name: Str) -> Option<Str> {
+    match cell.children {
+        [only] => if only.name == child_name && cell_bag_sort_name(only) != Option::None {
+            Option::Some(cell.name)
+        } else {
+            parent_multi_container_of(only, child_name)
+        },
+        cs => List::fold(cs, Option::None, |acc, ch| match acc {
+            Option::Some(found) => Option::Some(found),
+            Option::None => parent_multi_container_of(ch, child_name),
+        }),
+    }
+}
+
 partial fn flatten_bag_cell_items(items: List<KTerm>) -> List<KTerm> {
     List::fold(items, [], |acc, it| match it {
         KTerm::App(".Bag", _, _) => acc,
@@ -2223,48 +2666,132 @@ partial fn lower_config_cell_instance(
     }
 }
 
-fn lower_bag_instances_pat(
+partial fn lower_config_cell_instance_pair(
     ctx: LowerCtx,
-    elem_cell: KConfigCell,
-    bs: Str,
-    raw_items: List<KTerm>,
-    frame_var: Option<KorePattern>,
+    cell: KConfigCell,
+    l_inst: KTerm,
+    r_inst: KTerm,
     var_sorts: Map<Str, Str>,
     wc: Int,
-) -> Result<(KorePattern, Int), Str> {
-    let insts = flatten_bag_cell_items(raw_items);
-    let elem_sym = bag_elem_symbol(bs);
-    let concat_sym = bag_concat_symbol(bs);
-    let unit_sym = bag_unit_symbol(bs);
-    let elem_ks = kore_simple_sort(encode_sort_name(cell_sort_name(elem_cell.name)));
-    let ki_ks = kore_simple_sort("SortKItem");
-    let (elem_pats, wc1) = List::fold(insts, ok_str(([], wc)), |acc, inst| match acc {
-        Result::Err(e) => Result::Err(e),
-        Result::Ok((ps, cur_wc)) => match lower_config_cell_instance(ctx, elem_cell, inst, var_sorts, cur_wc) {
-            Result::Err(e) => Result::Err(e),
-            Result::Ok((cp, next_wc)) => {
-                let wrapped = kore_app(elem_sym, [], [kore_inj(elem_ks, ki_ks, cp)]);
-                Result::Ok((List::push(ps, wrapped), next_wc))
+    dc: Int,
+) -> Result<(KorePattern, KorePattern, Int, Int), Str> {
+    match (l_inst, r_inst) {
+        (KTerm::Cell(_, l_items, l_lead, l_trail), KTerm::Cell(_, r_items, r_lead, r_trail)) => match cell.kind {
+            KCellKind::Leaf => {
+                let (lp0, wc1) = lower_leaf_items(ctx, cell.sort, l_items, var_sorts, wc)?;
+                let (rp0, wc2) = lower_leaf_items(ctx, cell.sort, r_items, var_sorts, wc1)?;
+                let (lp1, rp1, dc1) = apply_leaf_ellipses(ctx.env, cell.sort, lp0, rp0, l_lead || r_lead, l_trail || r_trail, dc);
+                let sym = encode_symbol_name("<" ++ cell.name ++ ">");
+                Result::Ok((kore_app(sym, [], [lp1]), kore_app(sym, [], [rp1]), wc2, dc1))
+            },
+            KCellKind::Container => {
+                let l_map = extract_direct_named_cells(l_items, Map::empty());
+                let r_map = extract_direct_named_cells(r_items, Map::empty());
+                let (l_pats, r_pats, wc_out, dc_out) = List::fold(cell.children, ok_str(([], [], wc, dc)), |acc, ch| match acc {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok((lps, rps, cur_wc, cur_dc)) => match (Map::get(l_map, ch.name), Map::get(r_map, ch.name)) {
+                        (Option::Some(lt), Option::Some(rt)) => {
+                            let (lp, rp, nwc, ndc) = lower_config_cell_instance_pair(ctx, ch, lt, rt, var_sorts, cur_wc, cur_dc)?;
+                            Result::Ok((List::push(lps, lp), List::push(rps, rp), nwc, ndc))
+                        },
+                        (Option::Some(lt), Option::None) => {
+                            let (lp, rp, nwc, ndc) = lower_config_cell_instance_pair(ctx, ch, lt, lt, var_sorts, cur_wc, cur_dc)?;
+                            Result::Ok((List::push(lps, lp), List::push(rps, rp), nwc, ndc))
+                        },
+                        (Option::None, Option::Some(rt)) => {
+                            let (lp, rp, nwc, ndc) = lower_config_cell_instance_pair(ctx, ch, rt, rt, var_sorts, cur_wc, cur_dc)?;
+                            Result::Ok((List::push(lps, lp), List::push(rps, rp), nwc, ndc))
+                        },
+                        (Option::None, Option::None) => {
+                            let wire = encode_sort_name(cell_wire_sort_name(ch));
+                            let fv = kore_var("Var'Unds'Gen" ++ Int::to_str(cur_dc), kore_simple_sort(wire));
+                            Result::Ok((List::push(lps, fv), List::push(rps, fv), cur_wc, cur_dc + 1))
+                        },
+                    },
+                })?;
+                let sym = encode_symbol_name("<" ++ cell.name ++ ">");
+                Result::Ok((kore_app(sym, [], l_pats), kore_app(sym, [], r_pats), wc_out, dc_out))
             },
         },
-    })?;
+        _ => Result::Err("k:expected-cell-instance: " ++ cell.name),
+    }
+}
+
+fn assemble_bag_parts(bs: Str, elem_pats: List<KorePattern>, frame_var: Option<KorePattern>) -> KorePattern {
+    let concat_sym = bag_concat_symbol(bs);
+    let unit_sym = bag_unit_symbol(bs);
     let all_parts = match frame_var {
         Option::Some(fv) => List::push(elem_pats, fv),
         Option::None => elem_pats,
     };
-    let pat = match all_parts {
+    match all_parts {
         [] => kore_app(unit_sym, [], []),
         [only] => only,
         [first, rest @ ..] => List::fold(rest, first, |acc, p| kore_app(concat_sym, [], [acc, p])),
-    };
-    Result::Ok((pat, wc1))
+    }
+}
+
+partial fn lower_bag_inst_pairs_loop(
+    ctx: LowerCtx,
+    elem_cell: KConfigCell,
+    bs: Str,
+    ls: List<KTerm>,
+    rs: List<KTerm>,
+    var_sorts: Map<Str, Str>,
+    l_acc: List<KorePattern>,
+    r_acc: List<KorePattern>,
+    wc: Int,
+    dc: Int,
+) -> Result<(List<KorePattern>, List<KorePattern>, Int, Int), Str> {
+    match (ls, rs) {
+        ([], []) => Result::Ok((l_acc, r_acc, wc, dc)),
+        ([l, lr @ ..], [r, rr @ ..]) => {
+            let (lp, rp, wc1, dc1) = lower_config_cell_instance_pair(ctx, elem_cell, l, r, var_sorts, wc, dc)?;
+            let lw = wrap_bag_elem(elem_cell, bs, lp);
+            let rw = wrap_bag_elem(elem_cell, bs, rp);
+            lower_bag_inst_pairs_loop(ctx, elem_cell, bs, lr, rr, var_sorts, List::push(l_acc, lw), List::push(r_acc, rw), wc1, dc1)
+        },
+        ([l, lr @ ..], []) => {
+            let (lp, wc1) = lower_config_cell_instance(ctx, elem_cell, l, var_sorts, wc)?;
+            let lw = wrap_bag_elem(elem_cell, bs, lp);
+            lower_bag_inst_pairs_loop(ctx, elem_cell, bs, lr, [], var_sorts, List::push(l_acc, lw), r_acc, wc1, dc)
+        },
+        ([], [r, rr @ ..]) => {
+            let (rp, wc1) = lower_config_cell_instance(ctx, elem_cell, r, var_sorts, wc)?;
+            let rw = wrap_bag_elem(elem_cell, bs, rp);
+            lower_bag_inst_pairs_loop(ctx, elem_cell, bs, [], rr, var_sorts, l_acc, List::push(r_acc, rw), wc1, dc)
+        },
+    }
+}
+
+fn lower_bag_instances_pair(
+    ctx: LowerCtx,
+    elem_cell: KConfigCell,
+    bs: Str,
+    l_raw: List<KTerm>,
+    r_raw: List<KTerm>,
+    frame_var: Option<KorePattern>,
+    var_sorts: Map<Str, Str>,
+    wc: Int,
+    dc: Int,
+) -> Result<(KorePattern, KorePattern, Int, Int), Str> {
+    let l_insts = flatten_bag_cell_items(l_raw);
+    let r_insts = flatten_bag_cell_items(r_raw);
+    let (l_pats, r_pats, wc1, dc1) = lower_bag_inst_pairs_loop(ctx, elem_cell, bs, l_insts, r_insts, var_sorts, [], [], wc, dc)?;
+    Result::Ok((assemble_bag_parts(bs, l_pats, frame_var), assemble_bag_parts(bs, r_pats, frame_var), wc1, dc1))
 }
 
 partial fn extract_multi_containers_from_term(plan: ConfigPlan, t: KTerm, acc: Map<Str, ExtractedCell>) -> Map<Str, ExtractedCell> {
     match t {
         KTerm::Cell(name, items, lead, trail) => match multi_bag_child_of(plan, name) {
             Option::Some(_) => Map::insert(acc, name, new ExtractedCell { name: name, items: items, lead: lead, trail: trail }),
-            Option::None => List::fold(items, acc, |m, ch| extract_multi_containers_from_term(plan, ch, m)),
+            Option::None => match parent_multi_container_of(plan.root, name) {
+                Option::Some(parent_name) => match Map::get(acc, parent_name) {
+                    Option::Some(prev) => Map::insert(acc, parent_name, new ExtractedCell { ..prev, items: List::push(prev.items, t), lead: true, trail: true }),
+                    Option::None => Map::insert(acc, parent_name, new ExtractedCell { name: parent_name, items: [t], lead: true, trail: true }),
+                },
+                Option::None => List::fold(items, acc, |m, ch| extract_multi_containers_from_term(plan, ch, m)),
+            },
         },
         KTerm::App(_, _, args) => List::fold(args, acc, |m, ch| extract_multi_containers_from_term(plan, ch, m)),
         _ => acc,
@@ -2276,13 +2803,18 @@ partial fn extract_leaf_cells_from_term(plan: ConfigPlan, t: KTerm, acc: Map<Str
         KTerm::Cell(name, items, lead, trail) => match Map::get(plan.cells_by_name, name) {
             Option::None => Result::Err("k:unknown-cell: " ++ name),
             Option::Some(info) => match info.content_sort {
-                Option::Some(_) => Result::Ok(Map::insert(acc, name, new ExtractedCell { name: name, items: items, lead: lead, trail: trail })),
-                Option::None => match multi_bag_child_of(plan, name) {
-                    Option::Some(_) => Result::Ok(acc),
-                    Option::None => List::fold(items, ok_str(acc), |m_res, ch| match m_res {
+                Option::Some(_) => if parent_multi_container_of(plan.root, name) != Option::None {
+                    Result::Ok(acc)
+                } else {
+                    Result::Ok(Map::insert(acc, name, new ExtractedCell { name: name, items: items, lead: lead, trail: trail }))
+                },
+                Option::None => if multi_bag_child_of(plan, name) != Option::None || parent_multi_container_of(plan.root, name) != Option::None {
+                    Result::Ok(acc)
+                } else {
+                    List::fold(items, ok_str(acc), |m_res, ch| match m_res {
                         Result::Err(e) => Result::Err(e),
                         Result::Ok(m) => extract_leaf_cells_from_term(plan, ch, m),
-                    }),
+                    })
                 },
             },
         },
@@ -2365,21 +2897,20 @@ fn complete_rule_cells(
                                     } else {
                                         (Option::None, dc)
                                     };
-                                    let (l_bag, wc2) = lower_bag_instances_pat(ctx, elem_cell, bs, l_items, fv_opt, var_sorts, wc)?;
-                                    let (r_bag, wc3) = lower_bag_instances_pat(ctx, elem_cell, bs, r_items, fv_opt, var_sorts, wc2)?;
+                                    let (l_bag, r_bag, wc2, dc3) = lower_bag_instances_pair(ctx, elem_cell, bs, l_items, r_items, fv_opt, var_sorts, wc, dc2)?;
                                     let c_sym = encode_symbol_name("<" ++ cname ++ ">");
                                     Result::Ok((
                                         Map::insert(lm, cname, kore_app(c_sym, [], [l_bag])),
                                         Map::insert(rm, cname, kore_app(c_sym, [], [r_bag])),
-                                        wc3,
-                                        dc2,
+                                        wc2,
+                                        dc3,
                                     ))
                                 },
                             },
                         }) {
                             Result::Err(e) => Result::Err(e),
-                            Result::Ok((lhs_cells, rhs_cells, wc_final, _)) => {
-                                let (l_top, r_top, _) = concretize_config_pair(ctx.plan.root, lhs_cells, rhs_cells, dot_c1 + 100);
+                            Result::Ok((lhs_cells, rhs_cells, wc_final, dc_final)) => {
+                                let (l_top, r_top, _) = concretize_config_pair(ctx.plan.root, lhs_cells, rhs_cells, dc_final + 100);
                                 let top_sort = kore_simple_sort(encode_sort_name(cell_sort_name(ctx.plan.root.name)));
                                 Result::Ok((l_top, r_top, top_sort, wc_final))
                             },
@@ -2491,27 +3022,168 @@ fn try_extract_fn_eq(
     }
 }
 
+partial fn freshen_bang_wilds_lower(t: KTerm, cnt: Int) -> (KTerm, Int) {
+    match t {
+        KTerm::Var(name, s) => if name == "!_" {
+            (KTerm::Var("!_Anon" ++ Int::to_str(cnt), s), cnt + 1)
+        } else {
+            (t, cnt)
+        },
+        KTerm::App(lbl, sp, args) => {
+            let (a1, c1) = List::fold(args, ([], cnt), |(xs, k), a| {
+                let (na, k1) = freshen_bang_wilds_lower(a, k);
+                (List::push(xs, na), k1)
+            });
+            (KTerm::App(lbl, sp, a1), c1)
+        },
+        KTerm::Inj(f, to, inner) => {
+            let (i1, c1) = freshen_bang_wilds_lower(inner, cnt);
+            (KTerm::Inj(f, to, i1), c1)
+        },
+        KTerm::KSeq(a, b) => {
+            let (a1, c1) = freshen_bang_wilds_lower(a, cnt);
+            let (b1, c2) = freshen_bang_wilds_lower(b, c1);
+            (KTerm::KSeq(a1, b1), c2)
+        },
+        KTerm::Cell(n, items, dl, dr) => {
+            let (is1, c1) = List::fold(items, ([], cnt), |(xs, k), a| {
+                let (na, k1) = freshen_bang_wilds_lower(a, k);
+                (List::push(xs, na), k1)
+            });
+            (KTerm::Cell(n, is1, dl, dr), c1)
+        },
+        KTerm::Ite(s, c, th, el) => {
+            let (c1, k1) = freshen_bang_wilds_lower(c, cnt);
+            let (t1, k2) = freshen_bang_wilds_lower(th, k1);
+            let (e1, k3) = freshen_bang_wilds_lower(el, k2);
+            (KTerm::Ite(s, c1, t1, e1), k3)
+        },
+        KTerm::Cast(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_lower(inner, cnt);
+            (KTerm::Cast(s, i1), c1)
+        },
+        KTerm::Proj(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_lower(inner, cnt);
+            (KTerm::Proj(s, i1), c1)
+        },
+        KTerm::As(p, n, s) => {
+            let (p1, c1) = freshen_bang_wilds_lower(p, cnt);
+            (KTerm::As(p1, n, s), c1)
+        },
+        KTerm::MlCeil(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_lower(inner, cnt);
+            (KTerm::MlCeil(s, i1), c1)
+        },
+        KTerm::MlEquals(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_lower(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_lower(r, k1);
+            (KTerm::MlEquals(s, l1, r1), k2)
+        },
+        KTerm::MlAnd(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_lower(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_lower(r, k1);
+            (KTerm::MlAnd(s, l1, r1), k2)
+        },
+        KTerm::MlOr(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_lower(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_lower(r, k1);
+            (KTerm::MlOr(s, l1, r1), k2)
+        },
+        KTerm::MlNot(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_lower(inner, cnt);
+            (KTerm::MlNot(s, i1), c1)
+        },
+        other => (other, cnt),
+    }
+}
+
+partial fn collect_fresh_bang_vars_lower(
+    t: KTerm,
+    lhs_bound: Set<Str>,
+    var_sorts: Map<Str, Str>,
+    seen: Set<Str>,
+    acc: List<(Str, Str)>,
+) -> (Set<Str>, List<(Str, Str)>) {
+    match t {
+        KTerm::Var(name, raw_s) => if Str::starts_with(name, "!") && !Set::contains(lhs_bound, name) && !Set::contains(seen, name) {
+            let s = if Str::len(raw_s) > 0 && raw_s != "K" && raw_s != "KItem" {
+                raw_s
+            } else {
+                Map::get_or(var_sorts, name, "Int")
+            };
+            (Set::insert(seen, name), List::push(acc, (name, s)))
+        } else {
+            (seen, acc)
+        },
+        KTerm::App(_, _, args) => List::fold(args, (seen, acc), |(sn, xs), a| collect_fresh_bang_vars_lower(a, lhs_bound, var_sorts, sn, xs)),
+        KTerm::Inj(_, _, inner) => collect_fresh_bang_vars_lower(inner, lhs_bound, var_sorts, seen, acc),
+        KTerm::KSeq(a, b) => {
+            let (s1, a1) = collect_fresh_bang_vars_lower(a, lhs_bound, var_sorts, seen, acc);
+            collect_fresh_bang_vars_lower(b, lhs_bound, var_sorts, s1, a1)
+        },
+        KTerm::Cell(_, items, _, _) => List::fold(items, (seen, acc), |(sn, xs), a| collect_fresh_bang_vars_lower(a, lhs_bound, var_sorts, sn, xs)),
+        KTerm::Ite(_, c, th, el) => {
+            let (s1, a1) = collect_fresh_bang_vars_lower(c, lhs_bound, var_sorts, seen, acc);
+            let (s2, a2) = collect_fresh_bang_vars_lower(th, lhs_bound, var_sorts, s1, a1);
+            collect_fresh_bang_vars_lower(el, lhs_bound, var_sorts, s2, a2)
+        },
+        KTerm::Cast(_, inner) => collect_fresh_bang_vars_lower(inner, lhs_bound, var_sorts, seen, acc),
+        KTerm::Proj(_, inner) => collect_fresh_bang_vars_lower(inner, lhs_bound, var_sorts, seen, acc),
+        KTerm::As(p, _, _) => collect_fresh_bang_vars_lower(p, lhs_bound, var_sorts, seen, acc),
+        KTerm::MlCeil(_, inner) => collect_fresh_bang_vars_lower(inner, lhs_bound, var_sorts, seen, acc),
+        KTerm::MlEquals(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars_lower(l, lhs_bound, var_sorts, seen, acc);
+            collect_fresh_bang_vars_lower(r, lhs_bound, var_sorts, s1, a1)
+        },
+        KTerm::MlAnd(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars_lower(l, lhs_bound, var_sorts, seen, acc);
+            collect_fresh_bang_vars_lower(r, lhs_bound, var_sorts, s1, a1)
+        },
+        KTerm::MlOr(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars_lower(l, lhs_bound, var_sorts, seen, acc);
+            collect_fresh_bang_vars_lower(r, lhs_bound, var_sorts, s1, a1)
+        },
+        KTerm::MlNot(_, inner) => collect_fresh_bang_vars_lower(inner, lhs_bound, var_sorts, seen, acc),
+        _ => (seen, acc),
+    }
+}
+
+partial fn term_mentions_cell_name(t: KTerm, target: Str) -> Bool {
+    match t {
+        KTerm::Cell(n, items, _, _) => n == target || List::fold(items, false, |acc, a| acc || term_mentions_cell_name(a, target)),
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || term_mentions_cell_name(a, target)),
+        _ => false,
+    }
+}
+
+fn fresh_val_expr_lower(dag: SortDag, cnt_var: KTerm, idx: Int, raw_sort: Str) -> KTerm {
+    let n_expr = if idx == 0 {
+        cnt_var
+    } else {
+        KTerm::App("_+Int_", [], [cnt_var, KTerm::Dv("Int", Int::to_str(idx))])
+    };
+    let s = canonical_sort(dag, raw_sort);
+    if s == "String" {
+        KTerm::App("Int2String", [], [n_expr])
+    } else if s == "Id" {
+        KTerm::App("String2Id", [], [KTerm::App("_+String_", [], [KTerm::Dv("String", "_"), KTerm::App("Int2String", [], [n_expr])])])
+    } else {
+        n_expr
+    }
+}
+
 fn lower_single_rule(ctx: LowerCtx, kr: KRule, macros: List<KRule>) -> Result<LoweredRule, Str> {
     let dag = ctx.env.sort_dag;
     let (raw_lhs, raw_rhs) = split_term_rewrites(kr.lhs, kr.rhs);
-    let lhs_exp = expand_macros_in_term(dag, macros, raw_lhs, 64);
-    let rhs_exp = expand_macros_in_term(dag, macros, raw_rhs, 64);
+    let lhs_exp0 = expand_macros_in_term(dag, macros, raw_lhs, 64);
+    let rhs_exp0 = expand_macros_in_term(dag, macros, raw_rhs, 64);
     let req_exp = match kr.req_cond {
         Option::Some(rc) => Option::Some(expand_macros_in_term(dag, macros, rc, 64)),
         Option::None => Option::None,
     };
-    let ens_exp = match kr.ens_cond {
+    let ens_exp0 = match kr.ens_cond {
         Option::Some(ec) => Option::Some(expand_macros_in_term(dag, macros, ec, 64)),
         Option::None => Option::None,
-    };
-    let vs0 = collect_var_sorts_in_term(dag, rhs_exp, collect_var_sorts_in_term(dag, lhs_exp, Map::empty()));
-    let vs1 = match req_exp {
-        Option::Some(rc) => collect_var_sorts_in_term(dag, rc, vs0),
-        Option::None => vs0,
-    };
-    let vs2 = match ens_exp {
-        Option::Some(ec) => collect_var_sorts_in_term(dag, ec, vs1),
-        Option::None => vs1,
     };
     let is_owise = kr.owise || has_kattr(kr.attrs, "owise");
     let is_simp = has_kattr(kr.attrs, "simplification") || match kr.role {
@@ -2524,7 +3196,6 @@ fn lower_single_rule(ctx: LowerCtx, kr: KRule, macros: List<KRule>) -> Result<Lo
     };
     let is_non_exec = kr.non_executable || has_kattr(kr.attrs, "non-executable");
     let attrs = build_rule_kore_attrs(kr, is_owise);
-    let has_cells = term_contains_cell(lhs_exp) || term_contains_cell(rhs_exp);
     let is_claim = match kr.role {
         KRuleRole::Claim => true,
         _ => false,
@@ -2533,90 +3204,120 @@ fn lower_single_rule(ctx: LowerCtx, kr: KRule, macros: List<KRule>) -> Result<Lo
         KRuleRole::FunctionEq => true,
         _ => false,
     };
-    let req_res = match req_exp {
-        Option::None => Result::Ok((Option::None, 0)),
-        Option::Some(rc) => match lower_kterm(ctx, rc, vs2, 0) {
-            Result::Err(e) => Result::Err(e),
-            Result::Ok((p, s, wc)) => Result::Ok((Option::Some(wrap_inj(dag, p, s, "Bool")), wc)),
+    let (rhs_exp1, fcnt1) = freshen_bang_wilds_lower(rhs_exp0, 0);
+    let ens_exp1 = match ens_exp0 {
+        Option::Some(ec) => {
+            let (ec1, _) = freshen_bang_wilds_lower(ec, fcnt1);
+            Option::Some(ec1)
         },
+        Option::None => Option::None,
     };
-    match req_res {
-        Result::Err(e) => Result::Err(e),
-        Result::Ok((req_opt, wc1)) => {
-            let ens_res = match ens_exp {
-                Option::None => Result::Ok((Option::None, wc1)),
-                Option::Some(ec) => match lower_kterm(ctx, ec, vs2, wc1) {
-                    Result::Err(e) => Result::Err(e),
-                    Result::Ok((p, s, wc)) => Result::Ok((Option::Some(wrap_inj(dag, p, s, "Bool")), wc)),
-                },
-            };
-            match ens_res {
-                Result::Err(e) => Result::Err(e),
-                Result::Ok((ens_opt, wc2)) => if has_cells {
-                    match complete_rule_cells(ctx, lhs_exp, rhs_exp, vs2, wc2) {
-                        Result::Err(e) => Result::Err(e),
-                        Result::Ok((lp, rp, top_s, _)) => if is_claim {
-                            Result::Ok(LoweredRule::Claim(top_s, lp, rp, req_opt, ens_opt, kr.all_path, attrs))
-                        } else {
-                            Result::Ok(LoweredRule::Rewrite(top_s, lp, rp, req_opt, ens_opt, attrs))
-                        },
-                    }
+    let vs_init0 = collect_var_sorts_in_term(dag, rhs_exp1, collect_var_sorts_in_term(dag, lhs_exp0, Map::empty()));
+    let vs_init1 = match ens_exp1 {
+        Option::Some(ec) => collect_var_sorts_in_term(dag, ec, vs_init0),
+        Option::None => vs_init0,
+    };
+    let lhs_bound = collect_pat_var_names_lower(lhs_exp0, Set::empty());
+    let (fseen, fvars0) = collect_fresh_bang_vars_lower(rhs_exp1, lhs_bound, vs_init1, Set::empty(), []);
+    let (_, fresh_vars) = match ens_exp1 {
+        Option::Some(ec) => collect_fresh_bang_vars_lower(ec, lhs_bound, vs_init1, fseen, fvars0),
+        Option::None => (fseen, fvars0),
+    };
+    let (lhs_exp, rhs_exp, ens_exp) = if !is_claim && !is_explicit_eq && has_cell_in_plan(ctx.plan, "generatedCounter") && !term_mentions_cell_name(lhs_exp0, "generatedCounter") && List::len(fresh_vars) > 0 {
+        let cnt_var = KTerm::Var("$FreshCnt", "Int");
+        let n_fresh = U64::to_int(List::len(fresh_vars));
+        let (fsub, _) = List::fold(fresh_vars, (Map::empty(), 0), |(m, idx), (vn, vs)| (Map::insert(m, vn, fresh_val_expr_lower(dag, cnt_var, idx, vs)), idx + 1));
+        let rhs_sub = subst_kterm(rhs_exp1, fsub);
+        let ens_sub = match ens_exp1 {
+            Option::Some(ec) => Option::Some(subst_kterm(ec, fsub)),
+            Option::None => Option::None,
+        };
+        let (lc_base, rc_base) = if term_contains_cell(lhs_exp0) || term_contains_cell(rhs_sub) {
+            (lhs_exp0, rhs_sub)
+        } else if has_cell_in_plan(ctx.plan, "k") {
+            wrap_bare_in_k_cell(lhs_exp0, rhs_sub)
+        } else {
+            (lhs_exp0, rhs_sub)
+        };
+        let cnt_lhs = KTerm::Cell("generatedCounter", [cnt_var], false, false);
+        let cnt_rhs = KTerm::Cell("generatedCounter", [KTerm::App("_+Int_", [], [cnt_var, KTerm::Dv("Int", Int::to_str(n_fresh))])], false, false);
+        (KTerm::App("$KCellBag", [], [lc_base, cnt_lhs]), KTerm::App("$KCellBag", [], [rc_base, cnt_rhs]), ens_sub)
+    } else {
+        (lhs_exp0, rhs_exp1, ens_exp1)
+    };
+    let vs0 = collect_var_sorts_in_term(dag, rhs_exp, collect_var_sorts_in_term(dag, lhs_exp, Map::empty()));
+    let vs1 = match req_exp {
+        Option::Some(rc) => collect_var_sorts_in_term(dag, rc, vs0),
+        Option::None => vs0,
+    };
+    let vs2 = match ens_exp {
+        Option::Some(ec) => collect_var_sorts_in_term(dag, ec, vs1),
+        Option::None => vs1,
+    };
+    let has_cells = term_contains_cell(lhs_exp) || term_contains_cell(rhs_exp);
+    if has_cells {
+        let (lp, rp, top_s, wc1) = complete_rule_cells(ctx, lhs_exp, rhs_exp, vs2, 0)?;
+        let (req_opt, wc2) = lower_opt_side_cond(ctx, req_exp, vs2, wc1, top_s)?;
+        let (ens_opt, _) = lower_opt_side_cond(ctx, ens_exp, vs2, wc2, top_s)?;
+        if is_claim {
+            Result::Ok(LoweredRule::Claim(top_s, lp, rp, req_opt, ens_opt, kr.all_path, attrs))
+        } else {
+            Result::Ok(LoweredRule::Rewrite(top_s, lp, rp, req_opt, ens_opt, attrs))
+        }
+    } else {
+        let (lp, ls, wc1) = lower_kterm(ctx, lhs_exp, vs2, 0)?;
+        let (rp, rs, wc2) = lower_kterm(ctx, rhs_exp, vs2, wc1)?;
+        let fn_eq_opt = if is_claim {
+            Option::None
+        } else {
+            try_extract_fn_eq(ctx, kr, lp, rp, rs, Option::None, Option::None, is_owise, is_simp, is_non_exec, is_anywhere, attrs)
+        };
+        match fn_eq_opt {
+            Option::Some(eq0) => {
+                let (req_opt, wc3) = lower_opt_side_cond(ctx, req_exp, vs2, wc2, KoreSort::Var("R"))?;
+                let (ens_opt, _) = lower_opt_side_cond(ctx, ens_exp, vs2, wc3, eq0.result_sort)?;
+                Result::Ok(LoweredRule::FnEq(new FnEqParts { ..eq0, req_cond: req_opt, ens_cond: ens_opt }))
+            },
+            Option::None => if is_explicit_eq {
+                Result::Err("k:function-equation-lhs-not-application")
+            } else if has_cell_in_plan(ctx.plan, "k") {
+                let (kl, kr_t) = wrap_bare_in_k_cell(lhs_exp, rhs_exp);
+                let (cl, cr, top_s, wc3) = complete_rule_cells(ctx, kl, kr_t, vs2, wc2)?;
+                let (req_opt, wc4) = lower_opt_side_cond(ctx, req_exp, vs2, wc3, top_s)?;
+                let (ens_opt, _) = lower_opt_side_cond(ctx, ens_exp, vs2, wc4, top_s)?;
+                if is_claim {
+                    Result::Ok(LoweredRule::Claim(top_s, cl, cr, req_opt, ens_opt, kr.all_path, attrs))
                 } else {
-                    match lower_kterm(ctx, lhs_exp, vs2, wc2) {
-                        Result::Err(e) => Result::Err(e),
-                        Result::Ok((lp, ls, wc3)) => match lower_kterm(ctx, rhs_exp, vs2, wc3) {
-                            Result::Err(e) => Result::Err(e),
-                            Result::Ok((rp, rs, wc4)) => {
-                                let fn_eq_opt = if is_claim {
-                                    Option::None
-                                } else {
-                                    try_extract_fn_eq(ctx, kr, lp, rp, rs, req_opt, ens_opt, is_owise, is_simp, is_non_exec, is_anywhere, attrs)
-                                };
-                                match fn_eq_opt {
-                                    Option::Some(eq) => Result::Ok(LoweredRule::FnEq(eq)),
-                                    Option::None => if is_explicit_eq {
-                                        Result::Err("k:function-equation-lhs-not-application")
-                                    } else if has_cell_in_plan(ctx.plan, "k") {
-                                        let (kl, kr_t) = wrap_bare_in_k_cell(lhs_exp, rhs_exp);
-                                        match complete_rule_cells(ctx, kl, kr_t, vs2, wc4) {
-                                            Result::Err(e) => Result::Err(e),
-                                            Result::Ok((cl, cr, top_s, _)) => if is_claim {
-                                                Result::Ok(LoweredRule::Claim(top_s, cl, cr, req_opt, ens_opt, kr.all_path, attrs))
-                                            } else {
-                                                Result::Ok(LoweredRule::Rewrite(top_s, cl, cr, req_opt, ens_opt, attrs))
-                                            },
-                                        }
-                                    } else {
-                                        let target_sort = if canonical_sort(dag, ls) == canonical_sort(dag, rs) || is_subsort(dag, rs, ls) {
-                                            canonical_sort(dag, ls)
-                                        } else {
-                                            match least_upper_bound(dag, ls, rs) {
-                                                Option::Some(lub) => lub,
-                                                Option::None => canonical_sort(dag, ls),
-                                            }
-                                        };
-                                        let al = wrap_inj(dag, lp, ls, target_sort);
-                                        let ar = wrap_inj(dag, rp, rs, target_sort);
-                                        let ks = encode_k_sort(target_sort);
-                                        if is_claim {
-                                            Result::Ok(LoweredRule::Claim(ks, al, ar, req_opt, ens_opt, kr.all_path, attrs))
-                                        } else {
-                                            Result::Ok(LoweredRule::Rewrite(ks, al, ar, req_opt, ens_opt, attrs))
-                                        }
-                                    },
-                                }
-                            },
-                        },
+                    Result::Ok(LoweredRule::Rewrite(top_s, cl, cr, req_opt, ens_opt, attrs))
+                }
+            } else {
+                let target_sort = if canonical_sort(dag, ls) == canonical_sort(dag, rs) || is_subsort(dag, rs, ls) {
+                    canonical_sort(dag, ls)
+                } else {
+                    match least_upper_bound(dag, ls, rs) {
+                        Option::Some(lub) => lub,
+                        Option::None => canonical_sort(dag, ls),
                     }
-                },
-            }
-        },
+                };
+                let al = wrap_inj(dag, lp, ls, target_sort);
+                let ar = wrap_inj(dag, rp, rs, target_sort);
+                let ks = encode_k_sort(target_sort);
+                let (req_opt, wc3) = lower_opt_side_cond(ctx, req_exp, vs2, wc2, ks)?;
+                let (ens_opt, _) = lower_opt_side_cond(ctx, ens_exp, vs2, wc3, ks)?;
+                if is_claim {
+                    Result::Ok(LoweredRule::Claim(ks, al, ar, req_opt, ens_opt, kr.all_path, attrs))
+                } else {
+                    Result::Ok(LoweredRule::Rewrite(ks, al, ar, req_opt, ens_opt, attrs))
+                }
+            },
+        }
     }
 }
 
 partial fn collect_free_var_names(pat: KorePattern, out: Set<Str>) -> Set<Str> {
     match pat {
         KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)) => Set::insert(out, n),
+        KorePattern::SetVar(KoreSetVar::SetVar(n, _)) => Set::insert(out, n),
         KorePattern::App(KoreApp::App(_, _, args)) => List::fold(args, out, |acc, a| collect_free_var_names(a, acc)),
         KorePattern::And(_, xs) => List::fold(xs, out, |acc, a| collect_free_var_names(a, acc)),
         KorePattern::Or(_, xs) => List::fold(xs, out, |acc, a| collect_free_var_names(a, acc)),
@@ -2684,6 +3385,10 @@ partial fn refresh_pat_vars(
         KorePattern::Not(s, x) => {
             let (nx, r1, rm1, o1) = refresh_pat_vars(x, reserved, rename, ordered);
             (KorePattern::Not(s, nx), r1, rm1, o1)
+        },
+        KorePattern::Ceil(a, r_s, x) => {
+            let (nx, r1, rm1, o1) = refresh_pat_vars(x, reserved, rename, ordered);
+            (KorePattern::Ceil(a, r_s, nx), r1, rm1, o1)
         },
         KorePattern::Equals(a, r_s, x, y) => {
             let (nx, r1, rm1, o1) = refresh_pat_vars(x, reserved, rename, ordered);
@@ -2809,18 +3514,29 @@ fn emit_fn_eq_sentence(eq: FnEqParts, comps_by_head: Map<Str, List<FnEqParts>>) 
     }
 }
 
+fn wrap_rhs_existentials(sort: KoreSort, lhs: KorePattern, req_pat: KorePattern, rhs: KorePattern, ens_pat: KorePattern) -> KorePattern {
+    let lhs_vars = collect_free_var_names(req_pat, collect_free_var_names(lhs, Set::empty()));
+    let rhs_vars = collect_ordered_elem_vars(ens_pat, "", collect_ordered_elem_vars(rhs, "", []));
+    let exists_vars = List::filter(rhs_vars, |v| match v {
+        KoreElemVar::ElemVar(n, _) => Str::starts_with(n, "Var'Ques'") && !Set::contains(lhs_vars, n),
+    });
+    let base = KorePattern::And(sort, [rhs, ens_pat]);
+    List::fold(List::reverse(exists_vars), base, |body, v| KorePattern::Exists(sort, v, body))
+}
+
 fn emit_lowered_rule(lr: LoweredRule, comps_by_head: Map<Str, List<FnEqParts>>) -> KoreSentence {
     match lr {
         LoweredRule::FnEq(eq) => emit_fn_eq_sentence(eq, comps_by_head),
         LoweredRule::Rewrite(sort, lhs, rhs, req_opt, ens_opt, attrs) => {
             let req_pat = side_cond_pat(req_opt, sort);
             let ens_pat = side_cond_pat(ens_opt, sort);
+            let rhs_wrapped = wrap_rhs_existentials(sort, lhs, req_pat, rhs, ens_pat);
             KoreSentence::Axiom(
                 [],
                 KorePattern::Rewrites(
                     sort,
                     KorePattern::And(sort, [lhs, req_pat]),
-                    KorePattern::And(sort, [rhs, ens_pat]),
+                    rhs_wrapped,
                 ),
                 attrs,
             )
@@ -2828,12 +3544,13 @@ fn emit_lowered_rule(lr: LoweredRule, comps_by_head: Map<Str, List<FnEqParts>>) 
         LoweredRule::Claim(sort, lhs, rhs, req_opt, ens_opt, all_path, attrs) => {
             let req_pat = side_cond_pat(req_opt, sort);
             let ens_pat = side_cond_pat(ens_opt, sort);
+            let rhs_wrapped = wrap_rhs_existentials(sort, lhs, req_pat, rhs, ens_pat);
             let reach_alias = if all_path {
                 "weakAlwaysFinally"
             } else {
                 "weakExistsFinally"
             };
-            let reach_rhs = kore_app(reach_alias, [sort], [KorePattern::And(sort, [rhs, ens_pat])]);
+            let reach_rhs = kore_app(reach_alias, [sort], [rhs_wrapped]);
             KoreSentence::Claim(
                 [],
                 KorePattern::Implies(sort, KorePattern::And(sort, [req_pat, lhs]), reach_rhs),
@@ -3000,7 +3717,7 @@ partial fn collect_free_vars_ordered_lower(
     acc: List<(Str, Str)>,
 ) -> (Set<Str>, List<(Str, Str)>) {
     match t {
-        KTerm::Var(n, raw_s) => if n == "_" || Set::contains(bound, n) || Set::contains(seen, n) {
+        KTerm::Var(n, raw_s) => if is_anon_wildcard(n) || Set::contains(bound, n) || Set::contains(seen, n) {
             (seen, acc)
         } else {
             let s = match Map::get(outer_sorts, n) {
@@ -3039,6 +3756,25 @@ partial fn collect_free_vars_ordered_lower(
                 collect_free_vars_ordered_lower(dag, b, pbound, outer_sorts, sn, xs)
             })
         },
+        KTerm::Let(_, p, v, b) => {
+            let (s1, a1) = collect_free_vars_ordered_lower(dag, v, bound, outer_sorts, seen, acc);
+            let pbound = collect_pat_var_names_lower(p, bound);
+            collect_free_vars_ordered_lower(dag, b, pbound, outer_sorts, s1, a1)
+        },
+        KTerm::MlCeil(_, inner) => collect_free_vars_ordered_lower(dag, inner, bound, outer_sorts, seen, acc),
+        KTerm::MlEquals(_, l, r) => {
+            let (s1, a1) = collect_free_vars_ordered_lower(dag, l, bound, outer_sorts, seen, acc);
+            collect_free_vars_ordered_lower(dag, r, bound, outer_sorts, s1, a1)
+        },
+        KTerm::MlAnd(_, l, r) => {
+            let (s1, a1) = collect_free_vars_ordered_lower(dag, l, bound, outer_sorts, seen, acc);
+            collect_free_vars_ordered_lower(dag, r, bound, outer_sorts, s1, a1)
+        },
+        KTerm::MlOr(_, l, r) => {
+            let (s1, a1) = collect_free_vars_ordered_lower(dag, l, bound, outer_sorts, seen, acc);
+            collect_free_vars_ordered_lower(dag, r, bound, outer_sorts, s1, a1)
+        },
+        KTerm::MlNot(_, inner) => collect_free_vars_ordered_lower(dag, inner, bound, outer_sorts, seen, acc),
         _ => (seen, acc),
     }
 }
@@ -3069,6 +3805,17 @@ partial fn strip_fun_injs(t: KTerm) -> KTerm {
         KTerm::Inj(_, _, inner) => strip_fun_injs(inner),
         other => other,
     }
+}
+
+fn lookup_desugared_fun_sort(funs: List<DesugaredFun>, lbl: Str) -> Option<Str> {
+    List::fold(funs, Option::None, |acc, df| match acc {
+        Option::Some(s) => Option::Some(s),
+        Option::None => if df.label == lbl {
+            Option::Some(df.result_sort)
+        } else {
+            Option::None
+        },
+    })
 }
 
 partial fn desugar_funs_in_term(
@@ -3126,31 +3873,73 @@ partial fn desugar_funs_in_term(
             let (p1, f1, id1) = desugar_funs_in_term(ctx, p, outer_sorts, funs, next_id);
             (KTerm::As(p1, n, s), f1, id1)
         },
+        KTerm::Let(ret_raw, pat, val, body) => desugar_funs_in_term(ctx, KTerm::Fun(ret_raw, [(pat, body)], val), outer_sorts, funs, next_id),
+        KTerm::MlCeil(s, inner) => {
+            let (i1, f1, id1) = desugar_funs_in_term(ctx, inner, outer_sorts, funs, next_id);
+            (KTerm::MlCeil(s, i1), f1, id1)
+        },
+        KTerm::MlEquals(s, l, r) => {
+            let (l1, f1, id1) = desugar_funs_in_term(ctx, l, outer_sorts, funs, next_id);
+            let (r1, f2, id2) = desugar_funs_in_term(ctx, r, outer_sorts, f1, id1);
+            (KTerm::MlEquals(s, l1, r1), f2, id2)
+        },
+        KTerm::MlAnd(s, l, r) => {
+            let (l1, f1, id1) = desugar_funs_in_term(ctx, l, outer_sorts, funs, next_id);
+            let (r1, f2, id2) = desugar_funs_in_term(ctx, r, outer_sorts, f1, id1);
+            (KTerm::MlAnd(s, l1, r1), f2, id2)
+        },
+        KTerm::MlOr(s, l, r) => {
+            let (l1, f1, id1) = desugar_funs_in_term(ctx, l, outer_sorts, funs, next_id);
+            let (r1, f2, id2) = desugar_funs_in_term(ctx, r, outer_sorts, f1, id1);
+            (KTerm::MlOr(s, l1, r1), f2, id2)
+        },
+        KTerm::MlNot(s, inner) => {
+            let (i1, f1, id1) = desugar_funs_in_term(ctx, inner, outer_sorts, funs, next_id);
+            (KTerm::MlNot(s, i1), f1, id1)
+        },
         KTerm::Fun(ret_raw, clauses, arg) => {
             let (arg1, f1, id1) = desugar_funs_in_term(ctx, arg, outer_sorts, funs, next_id);
-            let (clauses1, f2, id2) = List::fold(clauses, ([], f1, id1), |(cls, fs, nid), (p, b)| {
-                let p_sorts = collect_var_sorts_in_term(dag, p, outer_sorts);
-                let (b1, fs2, nid2) = desugar_funs_in_term(ctx, b, p_sorts, fs, nid);
-                (List::push(cls, (p, b1)), fs2, nid2)
-            });
             let arg_core = strip_fun_injs(arg1);
-            let arg_s0 = infer_simple_term_sort(ctx, arg_core, outer_sorts);
-            let arg_s = match List::fold(clauses1, arg_s0, |cur, (p, _)| {
+            let arg_s0 = match arg_core {
+                KTerm::App(albl, _, _) => match lookup_desugared_fun_sort(f1, albl) {
+                    Option::Some(ds) => Option::Some(ds),
+                    Option::None => infer_simple_term_sort(ctx, arg_core, outer_sorts),
+                },
+                _ => infer_simple_term_sort(ctx, arg_core, outer_sorts),
+            };
+            let arg_s = match List::fold(clauses, arg_s0, |cur, (p, _)| {
                 let ps = infer_simple_term_sort(ctx, strip_fun_injs(p), Map::empty());
                 match strip_fun_injs(p) {
-                    KTerm::Var("_", _) => cur,
+                    KTerm::Var(_, vs) => if vs == "" || vs == "K" || vs == "KItem" {
+                        cur
+                    } else {
+                        widen_sort_opt(dag, cur, ps)
+                    },
                     _ => widen_sort_opt(dag, cur, ps),
                 }
             }) {
                 Option::Some(s) => canonical_sort(dag, s),
                 Option::None => "K",
             };
-            let res_s = if Str::len(ret_raw) > 0 && canonical_sort(dag, ret_raw) != "K" {
+            let (clauses1, f2, id2) = List::fold(clauses, ([], f1, id1), |(cls, fs, nid), (p, b)| {
+                let p_coerced = coerce_fun_clause_pat(dag, p, arg_s);
+                let p_sorts = collect_var_sorts_in_term(dag, p_coerced, outer_sorts);
+                let (b1, fs2, nid2) = desugar_funs_in_term(ctx, b, p_sorts, fs, nid);
+                (List::push(cls, (p_coerced, b1)), fs2, nid2)
+            });
+            let res_s = if Str::len(ret_raw) > 0 && canonical_sort(dag, ret_raw) != "K" && canonical_sort(dag, ret_raw) != "KItem" {
                 canonical_sort(dag, ret_raw)
             } else {
                 match List::fold(clauses1, Option::None, |cur, (p, b)| {
                     let cs = collect_var_sorts_in_term(dag, p, outer_sorts);
-                    let bs = infer_simple_term_sort(ctx, strip_fun_injs(b), cs);
+                    let b_core = strip_fun_injs(b);
+                    let bs = match b_core {
+                        KTerm::App(blbl, _, _) => match lookup_desugared_fun_sort(f2, blbl) {
+                            Option::Some(ds) => Option::Some(ds),
+                            Option::None => infer_simple_term_sort(ctx, b_core, cs),
+                        },
+                        _ => infer_simple_term_sort(ctx, b_core, cs),
+                    };
                     widen_sort_opt(dag, cur, bs)
                 }) {
                     Option::Some(s) => canonical_sort(dag, s),
@@ -3360,9 +4149,10 @@ fn lower_k_to_kore_doc_with_ctx(
     decl_sents: List<KoreSentence>,
     ctx0: LowerCtx,
     declared_syms0: Set<Str>,
-    rules0: List<KRule>,
+    rules_in: List<KRule>,
     profile: KBackendProfile,
 ) -> Result<KoreDoc, Str> {
+    let rules0 = List::filter(rules_in, |r| rule_included_for_profile(r, profile));
     let (rules, desugared_funs) = desugar_funs_in_rules(ctx0, rules0);
     let (ctx, fun_sents, declared_syms_f) = register_and_emit_desugared_funs(ctx0, desugared_funs, declared_syms0)?;
     let macro_rules = List::filter(rules, |r| is_macro_role(r.role));
@@ -3438,9 +4228,10 @@ fn lower_k_to_kore_doc_with_ctx(
 pub fn lower_k_to_kore_doc(
     env: ResolvedEnv,
     config: Option<KConfigCell>,
-    rules: List<KRule>,
+    rules_in: List<KRule>,
     profile: KBackendProfile,
 ) -> Result<KoreDoc, Str> {
+    let rules = List::filter(rules_in, |r| rule_included_for_profile(r, profile));
     let plan = normalize_config_tree(env, config);
     let (decl_sents, ctx, declared_syms0) = build_declarations(env, plan, rules);
     lower_k_to_kore_doc_with_ctx(env, plan, decl_sents, ctx, declared_syms0, rules, profile)
@@ -3463,33 +4254,33 @@ partial fn build_start_cell_pattern(
                             Option::None => if cell_has_config_var(ch) {
                                 match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
                                     Result::Err(e) => Result::Err(e),
-                                    Result::Ok(p) => Result::Ok(List::push(xs, kore_app(bag_elem_symbol(bs), [], [kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(ch.name))), kore_simple_sort("SortKItem"), p)]))),
+                                    Result::Ok(p) => Result::Ok(List::push(xs, wrap_bag_elem(ch, bs, p))),
                                 }
                             } else {
                                 Result::Ok(List::push(xs, kore_app(bag_unit_symbol(bs), [], [])))
                             },
                             Option::Some(_) => match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
                                 Result::Err(e) => Result::Err(e),
-                                Result::Ok(p) => Result::Ok(List::push(xs, kore_app(bag_elem_symbol(bs), [], [kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(ch.name))), kore_simple_sort("SortKItem"), p)]))),
+                                Result::Ok(p) => Result::Ok(List::push(xs, wrap_bag_elem(ch, bs, p))),
                             },
                         },
                         KCellMultiplicity::Question => match ch.init_expr {
                             Option::None => if cell_has_config_var(ch) {
                                 match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
                                     Result::Err(e) => Result::Err(e),
-                                    Result::Ok(p) => Result::Ok(List::push(xs, kore_app(bag_elem_symbol(bs), [], [kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(ch.name))), kore_simple_sort("SortKItem"), p)]))),
+                                    Result::Ok(p) => Result::Ok(List::push(xs, wrap_bag_elem(ch, bs, p))),
                                 }
                             } else {
                                 Result::Ok(List::push(xs, kore_app(bag_unit_symbol(bs), [], [])))
                             },
                             Option::Some(_) => match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
                                 Result::Err(e) => Result::Err(e),
-                                Result::Ok(p) => Result::Ok(List::push(xs, kore_app(bag_elem_symbol(bs), [], [kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(ch.name))), kore_simple_sort("SortKItem"), p)]))),
+                                Result::Ok(p) => Result::Ok(List::push(xs, wrap_bag_elem(ch, bs, p))),
                             },
                         },
                         _ => match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
                             Result::Err(e) => Result::Err(e),
-                            Result::Ok(p) => Result::Ok(List::push(xs, kore_app(bag_elem_symbol(bs), [], [kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(ch.name))), kore_simple_sort("SortKItem"), p)]))),
+                            Result::Ok(p) => Result::Ok(List::push(xs, wrap_bag_elem(ch, bs, p))),
                         },
                     },
                     Option::None => match build_start_cell_pattern(ctx, ch, cfg_map, macros) {
@@ -3553,6 +4344,7 @@ partial fn collect_sort_names_in_sort(s: KoreSort, acc: Set<Str>) -> Set<Str> {
 partial fn collect_refs_in_pat(p: KorePattern, syms: Set<Str>, sorts: Set<Str>) -> (Set<Str>, Set<Str>) {
     match p {
         KorePattern::ElemVar(KoreElemVar::ElemVar(_, s)) => (syms, collect_sort_names_in_sort(s, sorts)),
+        KorePattern::SetVar(KoreSetVar::SetVar(_, s)) => (syms, collect_sort_names_in_sort(s, sorts)),
         KorePattern::App(KoreApp::App(f, ss, args)) => {
             let so1 = List::fold(ss, sorts, |st, s| collect_sort_names_in_sort(s, st));
             List::fold(args, (Set::insert(syms, f), so1), |(sy, so), a| collect_refs_in_pat(a, sy, so))
@@ -3601,7 +4393,7 @@ fn eqn_axiom_head(p: KorePattern) -> Option<Str> {
 }
 
 fn is_on_demand_axiom(p: KorePattern, attrs: List<KoreApp>) -> Bool {
-    has_kore_attr(attrs, "initializer") || has_kore_attr(attrs, "subsort") || has_kore_attr(attrs, "functional") || has_kore_attr(attrs, "constructor") || match eqn_axiom_head(p) {
+    has_kore_attr(attrs, "initializer") || has_kore_attr(attrs, "subsort") || has_kore_attr(attrs, "functional") || has_kore_attr(attrs, "constructor") || has_kore_attr(attrs, "overload") || match eqn_axiom_head(p) {
         Option::Some(h) => Str::starts_with(h, "Lblis") || Str::starts_with(h, "Lblproject'Coln'") || Str::starts_with(h, "Lbl'Hash'unboxKConfigValue"),
         Option::None => false,
     }
@@ -3703,7 +4495,7 @@ fn prune_main_sentences(ss: List<KoreSentence>, start_pat: KorePattern) -> (List
             false
         } else if has_kore_attr(attrs, "subsort") {
             subsort_attr_both_in(attrs, sorts)
-        } else if has_kore_attr(attrs, "functional") || has_kore_attr(attrs, "constructor") {
+        } else if has_kore_attr(attrs, "functional") || has_kore_attr(attrs, "constructor") || has_kore_attr(attrs, "overload") {
             false
         } else if !is_on_demand_axiom(p, attrs) {
             true
@@ -3717,10 +4509,111 @@ fn prune_main_sentences(ss: List<KoreSentence>, start_pat: KorePattern) -> (List
     (kept, Set::contains(syms, "append"))
 }
 
+partial fn subst_kore_var(p: KorePattern, vname: Str, repl: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)) => if n == vname {
+            repl
+        } else {
+            p
+        },
+        KorePattern::App(KoreApp::App(f, ss, args)) => kore_app(f, ss, List::map(args, |a| subst_kore_var(a, vname, repl))),
+        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |a| subst_kore_var(a, vname, repl))),
+        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |a| subst_kore_var(a, vname, repl))),
+        KorePattern::Not(s, x) => KorePattern::Not(s, subst_kore_var(x, vname, repl)),
+        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, subst_kore_var(x, vname, repl)),
+        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, subst_kore_var(x, vname, repl)),
+        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, subst_kore_var(x, vname, repl), subst_kore_var(y, vname, repl)),
+        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, subst_kore_var(x, vname, repl), subst_kore_var(y, vname, repl)),
+        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, subst_kore_var(x, vname, repl), subst_kore_var(y, vname, repl)),
+        KorePattern::Exists(s, KoreElemVar::ElemVar(n, vs), x) => if n == vname {
+            p
+        } else {
+            KorePattern::Exists(s, KoreElemVar::ElemVar(n, vs), subst_kore_var(x, vname, repl))
+        },
+        _ => p,
+    }
+}
+
+partial fn flatten_kore_and(p: KorePattern) -> List<KorePattern> {
+    match p {
+        KorePattern::And(_, xs) => List::fold(xs, [], |acc, x| List::concat(acc, flatten_kore_and(x))),
+        KorePattern::Top(_) => [],
+        other => [other],
+    }
+}
+
+fn find_one_point_def(vname: Str, cs: List<KorePattern>) -> Option<(KorePattern, List<KorePattern>)> {
+    let (found, kept) = List::fold(cs, (Option::None, []), |(hit, rest), c| match hit {
+        Option::Some(_) => (hit, List::push(rest, c)),
+        Option::None => match c {
+            KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)), rhs) => if n == vname && !Set::contains(collect_free_var_names(rhs, Set::empty()), vname) {
+                (Option::Some(rhs), rest)
+            } else {
+                (Option::None, List::push(rest, c))
+            },
+            KorePattern::Equals(_, _, lhs, KorePattern::ElemVar(KoreElemVar::ElemVar(n, _))) => if n == vname && !Set::contains(collect_free_var_names(lhs, Set::empty()), vname) {
+                (Option::Some(lhs), rest)
+            } else {
+                (Option::None, List::push(rest, c))
+            },
+            KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(eq_sym, _, [a, b])), KorePattern::Dv(_, "true")) => if eq_sym == "Lbl'UndsEqlsEqls'Int'Unds'" || eq_sym == "Lbl'UndsEqlsEqls'K'Unds'" || eq_sym == "Lbl'UndsEqlsEqls'Bool'Unds'" || eq_sym == "Lbl'UndsEqlsEqls'String'Unds'" {
+                match (a, b) {
+                    (KorePattern::ElemVar(KoreElemVar::ElemVar(n, _)), rhs) => if n == vname && !Set::contains(collect_free_var_names(rhs, Set::empty()), vname) {
+                        (Option::Some(rhs), rest)
+                    } else {
+                        (Option::None, List::push(rest, c))
+                    },
+                    (lhs, KorePattern::ElemVar(KoreElemVar::ElemVar(n, _))) => if n == vname && !Set::contains(collect_free_var_names(lhs, Set::empty()), vname) {
+                        (Option::Some(lhs), rest)
+                    } else {
+                        (Option::None, List::push(rest, c))
+                    },
+                    _ => (Option::None, List::push(rest, c)),
+                }
+            } else {
+                (Option::None, List::push(rest, c))
+            },
+            _ => (Option::None, List::push(rest, c)),
+        },
+    });
+    match found {
+        Option::Some(def) => Option::Some((def, kept)),
+        Option::None => Option::None,
+    }
+}
+
+partial fn elim_rhs_one_point(p: KorePattern) -> KorePattern {
+    match p {
+        KorePattern::Exists(s, KoreElemVar::ElemVar(n, vs), body) => {
+            let b1 = elim_rhs_one_point(body);
+            let parts = flatten_kore_and(b1);
+            match find_one_point_def(n, parts) {
+                Option::Some((def, rest)) => {
+                    let subbed = List::map(rest, |x| subst_kore_var(x, n, def));
+                    match subbed {
+                        [] => KorePattern::Top(s),
+                        [only] => KorePattern::And(s, [only, KorePattern::Top(s)]),
+                        _ => KorePattern::And(s, subbed),
+                    }
+                },
+                Option::None => KorePattern::Exists(s, KoreElemVar::ElemVar(n, vs), b1),
+            }
+        },
+        other => other,
+    }
+}
+
+fn elim_one_point_in_sentence(s: KoreSentence) -> KoreSentence {
+    match s {
+        KoreSentence::Axiom(sv, KorePattern::Rewrites(rs, l, r), attrs) => KoreSentence::Axiom(sv, KorePattern::Rewrites(rs, l, elim_rhs_one_point(r)), attrs),
+        other => other,
+    }
+}
+
 fn prune_request_modules(mods: List<KoreModule>, main_mod_name: Str, start_pat: KorePattern) -> List<KoreModule> {
     let main_ss = List::fold(mods, [], |acc, m| match m {
         KoreModule::Module(n, ss, _) => if n == main_mod_name {
-            ss
+            List::map(ss, |s| elim_one_point_in_sentence(s))
         } else {
             acc
         },
@@ -3751,11 +4644,12 @@ fn prune_request_modules(mods: List<KoreModule>, main_mod_name: Str, start_pat: 
 pub fn lower_k_to_kore_request_text(
     env: ResolvedEnv,
     config: Option<KConfigCell>,
-    rules: List<KRule>,
+    rules_in: List<KRule>,
     pgm: KTerm,
     config_vars: List<(Str, KTerm)>,
     profile: KBackendProfile,
 ) -> Result<Str, Str> {
+    let rules = List::filter(rules_in, |r| rule_included_for_profile(r, profile));
     let plan = normalize_config_tree(env, config);
     let (decl_sents, ctx, declared_syms0) = build_declarations(env, plan, rules);
     let macro_rules = List::filter(rules, |r| is_macro_role(r.role));

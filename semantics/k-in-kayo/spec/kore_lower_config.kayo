@@ -231,6 +231,12 @@ pub partial fn term_has_config_var(t: KTerm) -> Bool {
         KTerm::Proj(_, inner) => term_has_config_var(inner),
         KTerm::As(p, _, _) => term_has_config_var(p),
         KTerm::Fun(_, clauses, arg) => term_has_config_var(arg) || List::fold(clauses, false, |acc, (p, b)| acc || term_has_config_var(p) || term_has_config_var(b)),
+        KTerm::Let(_, p, v, b) => term_has_config_var(p) || term_has_config_var(v) || term_has_config_var(b),
+        KTerm::MlCeil(_, inner) => term_has_config_var(inner),
+        KTerm::MlEquals(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlAnd(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlOr(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlNot(_, inner) => term_has_config_var(inner),
         _ => false,
     }
 }
@@ -595,6 +601,31 @@ pub fn bag_concat_symbol(bag_sort: Str) -> Str {
     encode_symbol_name("_" ++ bag_sort ++ "_")
 }
 
+pub fn map_bag_key_pat(cell: KConfigCell, cell_pat: KorePattern) -> KorePattern {
+    let ki_ks = kore_simple_sort("SortKItem");
+    match cell.children {
+        [first_ch, ..] => {
+            let k_ks = kore_simple_sort(encode_sort_name(cell_wire_sort_name(first_ch)));
+            match cell_pat {
+                KorePattern::App(KoreApp::App(_, _, [first_arg, ..])) => kore_inj(k_ks, ki_ks, first_arg),
+                _ => kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(cell.name))), ki_ks, cell_pat),
+            }
+        },
+        [] => kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(cell.name))), ki_ks, cell_pat),
+    }
+}
+
+pub fn wrap_bag_elem(cell: KConfigCell, bs: Str, cell_pat: KorePattern) -> KorePattern {
+    let c_ks = kore_simple_sort(encode_sort_name(cell_sort_name(cell.name)));
+    let ki_ks = kore_simple_sort("SortKItem");
+    let el = bag_elem_symbol(bs);
+    if cell.cell_type == Option::Some("Map") {
+        kore_app(el, [], [map_bag_key_pat(cell, cell_pat), kore_inj(c_ks, ki_ks, cell_pat)])
+    } else {
+        kore_app(el, [], [kore_inj(c_ks, ki_ks, cell_pat)])
+    }
+}
+
 fn emit_bag_sort_and_symbols(
     cell: KConfigCell,
     bag_sort: Str,
@@ -608,15 +639,25 @@ fn emit_bag_sort_and_symbols(
     let elem_sym = bag_elem_symbol(bag_sort);
     let concat_sym = bag_concat_symbol(bag_sort);
     let is_list = cell.cell_type == Option::Some("List");
-    let fam = if is_list {
+    let is_map = cell.cell_type == Option::Some("Map");
+    let fam = if is_map {
+        "MAP"
+    } else if is_list {
         "LIST"
     } else {
         "SET"
     };
-    let sort_hook = if is_list {
+    let sort_hook = if is_map {
+        "MAP.Map"
+    } else if is_list {
         "LIST.List"
     } else {
         "SET.Set"
+    };
+    let elem_arg_sorts = if is_map {
+        [kitem_ksort, kitem_ksort]
+    } else {
+        [kitem_ksort]
     };
     let (s0, ds0) = if Set::contains(declared_sorts, enc_bag) {
         ([], declared_sorts)
@@ -663,7 +704,7 @@ fn emit_bag_sort_and_symbols(
                 s1,
                 KoreSentence::HookedSymbolDecl(
                     KoreHead::Head(elem_sym, []),
-                    [kitem_ksort],
+                    elem_arg_sorts,
                     bag_ksort,
                     [
                         kore_attr_str("hook", fam ++ ".element"),
@@ -774,25 +815,48 @@ partial fn emit_cell_tree_decls(
                     };
                     let single = kore_app(c_init, [], c_args);
                     let single_ki = kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(c.name))), kore_simple_sort("SortKItem"), single);
+                    let wrapped_single = if c.cell_type == Option::Some("Map") {
+                        let key_ki = match c.children {
+                            [kch, ..] => {
+                                let kc_init = "Lblinit" ++ cell_sort_name(kch.name);
+                                let kc_args = if uses_map_init && cell_has_config_var(kch) {
+                                    [init_var]
+                                } else {
+                                    []
+                                };
+                                kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(kch.name))), kore_simple_sort("SortKItem"), kore_app(kc_init, [], kc_args))
+                            },
+                            [] => single_ki,
+                        };
+                        match cell_bag_sort_name(c) {
+                            Option::Some(bs) => kore_app(bag_elem_symbol(bs), [], [key_ki, single_ki]),
+                            Option::None => single,
+                        }
+                    } else {
+                        match cell_bag_sort_name(c) {
+                            Option::Some(bs) => kore_app(bag_elem_symbol(bs), [], [single_ki]),
+                            Option::None => single,
+                        }
+                    };
                     match cell_bag_sort_name(c) {
                         Option::Some(bs) => match c.multiplicity {
                             KCellMultiplicity::Star => match c.init_expr {
                                 Option::None => if cell_has_config_var(c) {
-                                    kore_app(bag_elem_symbol(bs), [], [single_ki])
+                                    wrapped_single
                                 } else {
                                     kore_app(bag_unit_symbol(bs), [], [])
                                 },
-                                Option::Some(_) => kore_app(bag_elem_symbol(bs), [], [single_ki]),
+                                Option::Some(_) => wrapped_single,
                             },
                             KCellMultiplicity::Question => match c.init_expr {
                                 Option::None => if cell_has_config_var(c) {
-                                    kore_app(bag_elem_symbol(bs), [], [single_ki])
+                                    wrapped_single
                                 } else {
                                     kore_app(bag_unit_symbol(bs), [], [])
                                 },
-                                Option::Some(_) => kore_app(bag_elem_symbol(bs), [], [single_ki]),
+                                Option::Some(_) => wrapped_single,
                             },
-                            _ => kore_app(bag_elem_symbol(bs), [], [single_ki]),
+                            _ => wrapped_single,
                         },
                         Option::None => single,
                     }
@@ -845,6 +909,12 @@ pub partial fn has_nested_rewrite(t: KTerm) -> Bool {
         KTerm::Proj(_, inner) => has_nested_rewrite(inner),
         KTerm::As(p, _, _) => has_nested_rewrite(p),
         KTerm::Fun(_, clauses, arg) => has_nested_rewrite(arg) || List::fold(clauses, false, |acc, (p, b)| acc || has_nested_rewrite(p) || has_nested_rewrite(b)),
+        KTerm::Let(_, p, v, b) => has_nested_rewrite(p) || has_nested_rewrite(v) || has_nested_rewrite(b),
+        KTerm::MlCeil(_, inner) => has_nested_rewrite(inner),
+        KTerm::MlEquals(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlAnd(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlOr(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlNot(_, inner) => has_nested_rewrite(inner),
         _ => false,
     }
 }
@@ -869,6 +939,12 @@ pub partial fn project_rewrite_side(t: KTerm, is_rhs: Bool) -> KTerm {
             KTerm::As(project_rewrite_side(p, false), n, s)
         },
         KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (project_rewrite_side(p, is_rhs), project_rewrite_side(b, is_rhs))), project_rewrite_side(arg, is_rhs)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, project_rewrite_side(p, is_rhs), project_rewrite_side(v, is_rhs), project_rewrite_side(b, is_rhs)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, project_rewrite_side(inner, is_rhs)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, project_rewrite_side(inner, is_rhs)),
         other => other,
     }
 }
@@ -893,6 +969,12 @@ pub partial fn term_contains_cell(t: KTerm) -> Bool {
         KTerm::Proj(_, inner) => term_contains_cell(inner),
         KTerm::As(p, _, _) => term_contains_cell(p),
         KTerm::Fun(_, clauses, arg) => term_contains_cell(arg) || List::fold(clauses, false, |acc, (p, b)| acc || term_contains_cell(p) || term_contains_cell(b)),
+        KTerm::Let(_, p, v, b) => term_contains_cell(p) || term_contains_cell(v) || term_contains_cell(b),
+        KTerm::MlCeil(_, inner) => term_contains_cell(inner),
+        KTerm::MlEquals(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlAnd(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlOr(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlNot(_, inner) => term_contains_cell(inner),
         _ => false,
     }
 }
@@ -1015,11 +1097,8 @@ pub partial fn concretize_config_pair(
         (Option::Some(lp), Option::Some(rp)) => match cell_bag_sort_name(cell) {
             Option::Some(bs) => {
                 let bag_var = kore_var(encode_variable_name("_GenBag" ++ Int::to_str(counter)), kore_simple_sort(encode_sort_name(bs)));
-                let el = bag_elem_symbol(bs);
                 let cat = bag_concat_symbol(bs);
-                let c_ks = kore_simple_sort(encode_sort_name(cell_sort_name(cell.name)));
-                let ki_ks = kore_simple_sort("SortKItem");
-                (kore_app(cat, [], [kore_app(el, [], [kore_inj(c_ks, ki_ks, lp)]), bag_var]), kore_app(cat, [], [kore_app(el, [], [kore_inj(c_ks, ki_ks, rp)]), bag_var]), counter + 1)
+                (kore_app(cat, [], [wrap_bag_elem(cell, bs, lp), bag_var]), kore_app(cat, [], [wrap_bag_elem(cell, bs, rp), bag_var]), counter + 1)
             },
             Option::None => (lp, rp, counter),
         },
@@ -1041,11 +1120,8 @@ pub partial fn concretize_config_pair(
                     match cell_bag_sort_name(cell) {
                         Option::Some(bs) => {
                             let bag_var = kore_var(encode_variable_name("_GenBag" ++ Int::to_str(c1)), kore_simple_sort(encode_sort_name(bs)));
-                            let el = bag_elem_symbol(bs);
                             let cat = bag_concat_symbol(bs);
-                            let c_ks = kore_simple_sort(encode_sort_name(cell_sort_name(cell.name)));
-                            let ki_ks = kore_simple_sort("SortKItem");
-                            (kore_app(cat, [], [kore_app(el, [], [kore_inj(c_ks, ki_ks, l_cell)]), bag_var]), kore_app(cat, [], [kore_app(el, [], [kore_inj(c_ks, ki_ks, r_cell)]), bag_var]), c1 + 1)
+                            (kore_app(cat, [], [wrap_bag_elem(cell, bs, l_cell), bag_var]), kore_app(cat, [], [wrap_bag_elem(cell, bs, r_cell), bag_var]), c1 + 1)
                         },
                         Option::None => (l_cell, r_cell, c1),
                     }
@@ -1163,6 +1239,45 @@ pub partial fn substitute_start_config_vars(t: KTerm, cfg_map: Map<Str, KTerm>) 
                     Result::Ok(ncl) => Result::Ok(KTerm::Fun(s, ncl, na)),
                 }
             },
+        },
+        KTerm::Let(s, p, v, b) => match substitute_start_config_vars(p, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(np) => match substitute_start_config_vars(v, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nv) => match substitute_start_config_vars(b, cfg_map) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(nb) => Result::Ok(KTerm::Let(s, np, nv, nb)),
+                },
+            },
+        },
+        KTerm::MlCeil(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::MlCeil(s, ni)),
+        },
+        KTerm::MlEquals(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlEquals(s, nl, nr)),
+            },
+        },
+        KTerm::MlAnd(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlAnd(s, nl, nr)),
+            },
+        },
+        KTerm::MlOr(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlOr(s, nl, nr)),
+            },
+        },
+        KTerm::MlNot(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::MlNot(s, ni)),
         },
         other => Result::Ok(other),
     }

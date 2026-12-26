@@ -329,7 +329,7 @@ expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj
 id = "34-multi-cell-threads"
 file = "corpus/core/34-multi-cell-threads.k"
 tags = ["core"]
-expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'threads'-GT-'{}(LblThreadCellMapItem{}(inj{SortThreadCell{},SortKItem{}}(Lbl'-LT-'thread'-GT-'{}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'MULTI-THREADS'Unds'Act{}()),dotk{}())))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'threads'-GT-'{}(LblThreadCellMapItem{}(inj{SortTidCell{},SortKItem{}}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\"))),inj{SortThreadCell{},SortKItem{}}(Lbl'-LT-'thread'-GT-'{}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'MULTI-THREADS'Unds'Act{}()),dotk{}())))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
 
 [[case]]
 id = "35-middle-frame-list"
@@ -542,6 +542,84 @@ tags = ["core"]
 expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblout'LParUndsRParUnds'CTRL-STR'Unds'Exp'Unds'String{}(\\dv{SortString{}}(\"\\t\\n\\ra\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
 
 [[case]]
+id = "68-md-selector-concrete"
+file = "corpus/literate/68-md-selector-concrete.md"
+tags = ["literate"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortCmd{},SortKItem{}}(LblconcreteVal'Unds'MD-SEL-SYNTAX'Unds'Cmd{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "69-md-selector-haskell"
+file = "corpus/literate/69-md-selector-haskell.md"
+tags = ["literate"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortCmd{},SortKItem{}}(LblsymbolicVal'Unds'MD-SEL-SYNTAX'Unds'Cmd{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "70-additive-layout"
+file = "corpus/core/70-additive-layout.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"30\")),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "71-prelude-modern-hooks"
+file = "corpus/core/71-prelude-modern-hooks.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblout'LParUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsCommUndsRParUnds'MOD-PRELUDE'Unds'Exp'Unds'Int'Unds'Int'Unds'Int'Unds'Int'Unds'Int'Unds'String'Unds'Int'Unds'Int'Unds'Int'Unds'Bool'Unds'Bool'Unds'Float'Unds'Float'Unds'Float'Unds'Float'Unds'Float'Unds'Float'Unds'Bool{}(\\dv{SortInt{}}(\"2\"),\\dv{SortInt{}}(\"258\"),\\dv{SortInt{}}(\"7\"),\\dv{SortInt{}}(\"1\"),\\dv{SortInt{}}(\"2\"),\\dv{SortString{}}(\"a_b-c\"),\\dv{SortInt{}}(\"2\"),\\dv{SortInt{}}(\"-3\"),\\dv{SortInt{}}(\"24\"),\\dv{SortBool{}}(\"true\"),\\dv{SortBool{}}(\"true\"),\\dv{SortFloat{}}(\"1.5p2x8\"),\\dv{SortFloat{}}(\"1.0p53x11\"),\\dv{SortFloat{}}(\"2.0p53x11\"),\\dv{SortFloat{}}(\"3.0p53x11\"),\\dv{SortFloat{}}(\"2.0p53x11\"),\\dv{SortFloat{}}(\"5.0p53x11\"),\\dv{SortBool{}}(\"true\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "72-terminator-overload-attrs"
+file = "corpus/core/72-terminator-overload-attrs.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblans'LParUndsCommUndsRParUnds'TERM-OV'Unds'Exp'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"3\"),\\dv{SortInt{}}(\"103\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "73-record-syntax"
+file = "corpus/core/73-record-syntax.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortCmd{},SortKItem{}}(Lblans'LParUndsCommUndsRParUnds'REC-SYN'Unds'Cmd'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"11\"),\\dv{SortInt{}}(\"20\"))),dotk{}())),Lbl'-LT-'rec'-GT-'{}(Lblmk'LParUndsCommUndsCommUndsRParUnds'REC-SYN'Unds'Rec'Unds'Int'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"11\"),\\dv{SortInt{}}(\"20\"),\\dv{SortInt{}}(\"300\")))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "73-record-positional-equiv"
+file = "corpus/core/73-record-positional-equiv.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortCmd{},SortKItem{}}(Lblans'LParUndsCommUndsRParUnds'REC-SYN'Unds'Cmd'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"11\"),\\dv{SortInt{}}(\"20\"))),dotk{}())),Lbl'-LT-'rec'-GT-'{}(Lblmk'LParUndsCommUndsCommUndsRParUnds'REC-SYN'Unds'Rec'Unds'Int'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"11\"),\\dv{SortInt{}}(\"20\"),\\dv{SortInt{}}(\"300\")))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "74-let-bindings"
+file = "corpus/core/74-let-bindings.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres'LParUndsRParUnds'LET-SYN'Unds'Exp'Unds'Int{}(\\dv{SortInt{}}(\"27\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "74-let-fun-equiv"
+file = "corpus/core/74-let-fun-equiv.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres'LParUndsRParUnds'LET-SYN'Unds'Exp'Unds'Int{}(\\dv{SortInt{}}(\"27\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "75-ml-connectives-fresh-exists"
+file = "corpus/core/75-ml-connectives-fresh-exists.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lblres'LParUndsCommUndsRParUnds'ML-FRESH'Unds'Exp'Unds'Int'Unds'Int{}(\\dv{SortInt{}}(\"0\"),\\dv{SortInt{}}(\"10\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"2\")))]"
+
+[[case]]
+id = "76-subconfig-splice"
+file = "corpus/core/76-subconfig-splice.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortCmd{},SortKItem{}}(Lbldone'LParUndsRParUnds'SUBCFG-MAIN'Unds'Cmd'Unds'Int{}(\\dv{SortInt{}}(\"7\"))),dotk{}())),Lbl'-LT-'mem'-GT-'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"0\")),inj{SortInt{},SortKItem{}}(\\dv{SortInt{}}(\"7\"))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "77-multi-map-two-threads"
+file = "corpus/core/77-multi-map-two-threads.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'threads'-GT-'{}(Lbl'Unds'ThreadCellMap'Unds'{}(LblThreadCellMapItem{}(inj{SortTidCell{},SortKItem{}}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\"))),inj{SortThreadCell{},SortKItem{}}(Lbl'-LT-'thread'-GT-'{}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"1\")),Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'TWO-THREADS'Unds'Act{}()),dotk{}())),Lbl'-LT-'val'-GT-'{}(\\dv{SortInt{}}(\"42\"))))),LblThreadCellMapItem{}(inj{SortTidCell{},SortKItem{}}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"2\"))),inj{SortThreadCell{},SortKItem{}}(Lbl'-LT-'thread'-GT-'{}(Lbl'-LT-'tid'-GT-'{}(\\dv{SortInt{}}(\"2\")),Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortAct{},SortKItem{}}(Lbldone'Unds'TWO-THREADS'Unds'Act{}()),dotk{}())),Lbl'-LT-'val'-GT-'{}(\\dv{SortInt{}}(\"107\"))))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
+id = "78-user-hooked-list"
+file = "corpus/core/78-user-hooked-list.k"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'T'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lbldone'LParUndsCommUndsCommUndsRParUnds'USER-LIST-HOOK'Unds'Exp'Unds'Int'Unds'Int'Unds'Bool{}(\\dv{SortInt{}}(\"3\"),\\dv{SortInt{}}(\"20\"),\\dv{SortBool{}}(\"true\"))),dotk{}())),Lbl'-LT-'ints'-GT-'{}(Lbl'Unds'ListInt'Unds'{}(LblListIntItem{}(\\dv{SortInt{}}(\"10\")),Lbl'Unds'ListInt'Unds'{}(LblListIntItem{}(\\dv{SortInt{}}(\"20\")),LblListIntItem{}(\\dv{SortInt{}}(\"30\")))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"
+
+[[case]]
 id = "refuse-01-duplicate-module"
 file = "corpus/core/refuse-01-duplicate-module.k"
 tags = ["core"]
@@ -650,6 +728,16 @@ id = "mod-05-literate-multi"
 files = [
     "corpus/modules/literate-multi/base.md",
     "corpus/modules/literate-multi/main.k",
+]
+tags = ["modules"]
+expect = "ok:valid-def"
+
+[[case]]
+id = "mod-06-rel-requires"
+files = [
+    "corpus/modules/rel-requires/ty.md",
+    "corpus/modules/rel-requires/sub/value.md",
+    "corpus/modules/rel-requires/sub/main.k",
 ]
 tags = ["modules"]
 expect = "ok:valid-def"
@@ -793,6 +881,27 @@ description = "Dirty and canonical full-feature K files evaluate identically"
 projection = "direct"
 relation = "equivalent_outputs"
 cases = ["62-fmt-dirty-complete", "62-fmt-dirty-complete-canonical"]
+
+[[property]]
+name = "md-selector-concrete-vs-haskell-distinct"
+description = "Markdown {.k .concrete} and {.k .symbolic} fenced blocks produce distinct outputs under #concrete vs #haskell"
+projection = "direct"
+relation = "distinct_outputs"
+cases = ["68-md-selector-concrete", "69-md-selector-haskell"]
+
+[[property]]
+name = "record-syntax-vs-positional-equiv"
+description = "Named record projection and in-place update evaluate identically to positional constructor patterns"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["73-record-syntax", "73-record-positional-equiv"]
+
+[[property]]
+name = "let-bindings-vs-fun-equiv"
+description = "Nested shadowing #let bindings evaluate identically to nested #fun lambdas"
+projection = "direct"
+relation = "equivalent_outputs"
+cases = ["74-let-bindings", "74-let-fun-equiv"]
 
 [[fmt_pattern]]
 id = "fmt-pat:comment-before-module"
@@ -1107,3 +1216,39 @@ cases = [
     "refuse-10-multiple-configurations",
     "44-fmt-empty",
 ]
+
+[[obligation]]
+id = "ob-35-modern-md-selector-and-rel-requires"
+category = "13. Modern K 7.1.337 Wave"
+description = "Filters literate Markdown {.k .concrete}/{.k .symbolic} blocks by backend profile and normalizes ./ and ../ requires paths"
+cases = ["68-md-selector-concrete", "69-md-selector-haskell", "mod-06-rel-requires"]
+
+[[obligation]]
+id = "ob-36-modern-additive-layout-and-prelude"
+category = "13. Modern K 7.1.337 Wave"
+description = "Preserves default whitespace/comment layout alongside custom #Layout productions and evaluates modern prelude modules/hooks (BYTES-KORE, COLLECTIONS, INT/MAP-SYMBOLIC, FLOAT.*)"
+cases = ["70-additive-layout", "71-prelude-modern-hooks"]
+
+[[obligation]]
+id = "ob-37-modern-terminator-overload-attrs"
+category = "13. Modern K 7.1.337 Wave"
+description = "Honors [terminator-symbol(...)], subsort [overload(...)], rule-level [concrete]/[symbolic], and function attrs (injective, smtlib, no-evaluators, preserves-definedness)"
+cases = ["72-terminator-overload-attrs"]
+
+[[obligation]]
+id = "ob-38-modern-record-and-let"
+category = "13. Modern K 7.1.337 Wave"
+description = "Supports named record projections/in-place updates f(... field: X => Y) and #let P = E1 #in E2 bindings matching positional/#fun equivalents"
+cases = ["73-record-syntax", "73-record-positional-equiv", "74-let-bindings", "74-let-fun-equiv"]
+
+[[obligation]]
+id = "ob-39-modern-ml-fresh-exists"
+category = "13. Modern K 7.1.337 Wave"
+description = "Supports #Ceil/#Equals/#And/#Or/#Not, @Var set variables, ?_/!_ wildcards, !X fresh counter desugaring, and ?X RHS existential lowering"
+cases = ["75-ml-connectives-fresh-exists"]
+
+[[obligation]]
+id = "ob-40-modern-subconfig-multimap-hooked-collections"
+category = "13. Modern K 7.1.337 Wave"
+description = "Splices multi-module <sub/> subconfigurations, lowers multiplicity=\"*\" type=\"Map\" with multi-instance rules and shared frame vars, and supports user-defined hooked collections"
+cases = ["76-subconfig-splice", "77-multi-map-two-threads", "78-user-hooked-list"]

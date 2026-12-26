@@ -5,19 +5,29 @@ import k_ast::{
     KAttr,
     KBackendProfile,
     KBubbleKind,
+    KCellKind,
+    KCellMultiplicity,
     KConfigCell,
     KFile,
     KModule,
     KRequest,
     KResolvedProd,
     KRule,
+    KRuleRole,
     KRunMode,
     KSentence,
     KSyntaxItem,
     KTerm,
     ok_str,
 };
-import outer_parse::{maybe_extract_literate_k, parse_k_source, parse_outer_k, scan_rule_bubbles};
+import outer_parse::{
+    detect_literate_profile,
+    maybe_extract_literate_k,
+    maybe_extract_literate_k_for_profile,
+    parse_k_source,
+    parse_outer_k,
+    scan_rule_bubbles,
+};
 import module_resolve::{ResolvedEnv, resolve_modules};
 import sort_dag::{canonical_sort_name, resolve_synonym};
 import inner_lex::{InnerLexer, build_inner_lexer};
@@ -72,6 +82,12 @@ partial fn collect_config_var_sorts_term(t: KTerm, acc: Map<Str, Str>) -> Map<St
         KTerm::Proj(_, inner) => collect_config_var_sorts_term(inner, acc),
         KTerm::As(p, _, _) => collect_config_var_sorts_term(p, acc),
         KTerm::Fun(_, clauses, arg) => List::fold(clauses, collect_config_var_sorts_term(arg, acc), |m, (p, b)| collect_config_var_sorts_term(b, collect_config_var_sorts_term(p, m))),
+        KTerm::Let(_, p, v, b) => collect_config_var_sorts_term(b, collect_config_var_sorts_term(v, collect_config_var_sorts_term(p, acc))),
+        KTerm::MlCeil(_, inner) => collect_config_var_sorts_term(inner, acc),
+        KTerm::MlEquals(_, l, r) => collect_config_var_sorts_term(r, collect_config_var_sorts_term(l, acc)),
+        KTerm::MlAnd(_, l, r) => collect_config_var_sorts_term(r, collect_config_var_sorts_term(l, acc)),
+        KTerm::MlOr(_, l, r) => collect_config_var_sorts_term(r, collect_config_var_sorts_term(l, acc)),
+        KTerm::MlNot(_, inner) => collect_config_var_sorts_term(inner, acc),
         _ => acc,
     }
 }
@@ -103,22 +119,278 @@ fn target_sort_for_var(var_sorts: Map<Str, Str>, key: Str) -> Str {
 
 fn extract_config_and_rule_bubbles(
     mods: List<KModule>,
-) -> Result<(Option<Str>, List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)>), Str> {
-    let none_str: Option<Str> = Option::None;
+) -> Result<(List<(Str, Str)>, List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)>), Str> {
+    let empty_cfgs: List<(Str, Str)> = [];
     let empty_rb: List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)> = [];
-    List::fold(mods, ok_str((none_str, empty_rb)), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match acc2 {
+    List::fold(mods, ok_str((empty_cfgs, empty_rb)), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match acc2 {
         Result::Err(e) => Result::Err(e),
-        Result::Ok((cfg_opt, rbubbles)) => match sent {
+        Result::Ok((cfgs, rbubbles)) => match sent {
             KSentence::Bubble(kind, lbl, body, req, ens, attrs) => match kind {
-                KBubbleKind::Configuration => match cfg_opt {
-                    Option::Some(_) => Result::Err("k:multiple-configurations"),
-                    Option::None => Result::Ok((Option::Some(body), rbubbles)),
-                },
-                _ => Result::Ok((cfg_opt, List::push(rbubbles, (m.name, kind, lbl, body, req, ens, attrs)))),
+                KBubbleKind::Configuration => Result::Ok((List::push(cfgs, (m.name, body)), rbubbles)),
+                _ => Result::Ok((cfgs, List::push(rbubbles, (m.name, kind, lbl, body, req, ens, attrs)))),
             },
-            _ => Result::Ok((cfg_opt, rbubbles)),
+            _ => Result::Ok((cfgs, rbubbles)),
         },
     }))
+}
+
+fn is_self_closing_placeholder(c: KConfigCell) -> Bool {
+    match c.kind {
+        KCellKind::Leaf => c.init_expr == Option::None && List::len(c.children) == 0,
+        KCellKind::Container => false,
+    }
+}
+
+fn merge_spliced_attrs(placeholder: KConfigCell, sub: KConfigCell) -> KConfigCell {
+    let mult = match placeholder.multiplicity {
+        KCellMultiplicity::One => sub.multiplicity,
+        other => other,
+    };
+    let ctype = match placeholder.cell_type {
+        Option::Some(t) => Option::Some(t),
+        Option::None => sub.cell_type,
+    };
+    let stream = match placeholder.stream {
+        Option::Some(s) => Option::Some(s),
+        Option::None => sub.stream,
+    };
+    new KConfigCell {
+        ..sub,
+        multiplicity: mult,
+        cell_type: ctype,
+        stream: stream,
+        exit_attr: placeholder.exit_attr || sub.exit_attr,
+    }
+}
+
+partial fn splice_cell_into_tree(host: KConfigCell, sub: KConfigCell) -> (KConfigCell, Bool) {
+    if host.name == sub.name && is_self_closing_placeholder(host) {
+        (merge_spliced_attrs(host, sub), true)
+    } else {
+        match host.kind {
+            KCellKind::Leaf => (host, false),
+            KCellKind::Container => {
+                let (new_kids, hit) = List::fold(host.children, ([], false), |(acc, found), ch| {
+                    let (ch1, h1) = splice_cell_into_tree(ch, sub);
+                    (List::push(acc, ch1), found || h1)
+                });
+                (new KConfigCell { ..host, children: new_kids }, hit)
+            },
+        }
+    }
+}
+
+fn try_splice_one_pair(cfgs: List<KConfigCell>) -> Option<List<KConfigCell>> {
+    let n = List::len(cfgs);
+    let (res, _) = List::fold(cfgs, (Option::None, 0), |(found, i), sub| match found {
+        Option::Some(_) => (found, i + 1),
+        Option::None => {
+            let (hit_idx, updated_list) = List::fold(cfgs, (Option::None, []), |(h, acc), host| {
+                let idx = List::len(acc);
+                if idx == i || h != Option::None {
+                    (h, List::push(acc, host))
+                } else {
+                    let (host1, did) = splice_cell_into_tree(host, sub);
+                    if did {
+                        (Option::Some(idx), List::push(acc, host1))
+                    } else {
+                        (h, List::push(acc, host))
+                    }
+                }
+            });
+            match hit_idx {
+                Option::Some(_) => {
+                    let filtered = List::concat(List::take(updated_list, i), List::drop(updated_list, i + 1));
+                    (Option::Some(filtered), i + 1)
+                },
+                Option::None => (Option::None, i + 1),
+            }
+        },
+    });
+    let _ = n;
+    res
+}
+
+#[decreases(fuel)]
+fn splice_all_configs(cfgs: List<KConfigCell>, fuel: U64) -> Result<Option<KConfigCell>, Str> {
+    match cfgs {
+        [] => Result::Ok(Option::None),
+        [only] => Result::Ok(Option::Some(only)),
+        _ => if fuel == 0 {
+            Result::Err("k:multiple-configurations")
+        } else {
+            match try_splice_one_pair(cfgs) {
+                Option::Some(next_cfgs) => splice_all_configs(next_cfgs, fuel - 1),
+                Option::None => Result::Err("k:multiple-configurations"),
+            }
+        },
+    }
+}
+
+fn has_duplicate_root_cell(cfgs: List<KConfigCell>) -> Bool {
+    let (_, dup) = List::fold(cfgs, (Set::empty(), false), |(seen, d), c| if Set::contains(seen, c.name) {
+        (seen, true)
+    } else {
+        (Set::insert(seen, c.name), d)
+    });
+    dup
+}
+
+fn parse_and_splice_configurations(env: ResolvedEnv, cfg_bubbles: List<(Str, Str)>) -> Result<Option<KConfigCell>, Str> {
+    match cfg_bubbles {
+        [] => Result::Ok(Option::None),
+        [(_, body)] => Result::Ok(Option::Some(parse_config_bubble(env, body)?)),
+        many => {
+            let parsed = List::fold(many, ok_str([]), |acc, (_, body)| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => match parse_config_bubble(env, body) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(c) => Result::Ok(List::push(xs, c)),
+                },
+            })?;
+            if has_duplicate_root_cell(parsed) {
+                Result::Err("k:multiple-configurations")
+            } else {
+                splice_all_configs(parsed, List::len(parsed) + 2)
+            }
+        },
+    }
+}
+
+fn mk_prelude_fn_rule(mname: Str, lhs: KTerm, rhs: KTerm, sort: Str, req: Option<KTerm>) -> KRule {
+    new KRule {
+        module_name: mname,
+        label: Option::None,
+        role: KRuleRole::FunctionEq,
+        lhs: lhs,
+        rhs: rhs,
+        sort: sort,
+        req_cond: req,
+        ens_cond: Option::None,
+        priority: 50,
+        owise: false,
+        all_path: false,
+        non_executable: false,
+        attrs: [],
+    }
+}
+
+fn has_semantic_module(env: ResolvedEnv, name: Str) -> Bool {
+    List::fold(env.semantic_modules, false, |acc, m| acc || m.name == name)
+}
+
+fn builtin_prelude_rules(env: ResolvedEnv) -> List<KRule> {
+    let r_float = if has_semantic_module(env, "FLOAT") {
+        let vf = KTerm::Var("F", "Float");
+        let vf1 = KTerm::Var("F1", "Float");
+        let vf2 = KTerm::Var("F2", "Float");
+        let r_sqrt = mk_prelude_fn_rule(
+            "FLOAT",
+            KTerm::App("sqrtFloat", [], [vf]),
+            KTerm::App("rootFloat", [], [vf, KTerm::Dv("Int", "2")]),
+            "Float",
+            Option::None,
+        );
+        let max_v = KTerm::App(
+            "maxValueFloat",
+            [],
+            [KTerm::App("precisionFloat", [], [vf]), KTerm::App("exponentBitsFloat", [], [vf])],
+        );
+        let r_inf = mk_prelude_fn_rule(
+            "FLOAT",
+            KTerm::App("isInfinite", [], [vf]),
+            KTerm::App(
+                "_orBool_",
+                [],
+                [
+                    KTerm::App("_>Float_", [], [vf, max_v]),
+                    KTerm::App("_<Float_", [], [vf, KTerm::App("--Float_", [], [max_v])]),
+                ],
+            ),
+            "Bool",
+            Option::None,
+        );
+        let r_ne = mk_prelude_fn_rule(
+            "FLOAT",
+            KTerm::App("_=/=Float_", [], [vf1, vf2]),
+            KTerm::App("notBool_", [], [KTerm::App("_==Float_", [], [vf1, vf2])]),
+            "Bool",
+            Option::None,
+        );
+        [r_sqrt, r_inf, r_ne]
+    } else {
+        []
+    };
+    let r_bytes = if has_semantic_module(env, "BYTES") {
+        let vi = KTerm::Var("I", "Int");
+        let ve = KTerm::Var("E", "Endianness");
+        let vs = KTerm::Var("S", "Signedness");
+        let uns = KTerm::App("unsignedBytes", [], []);
+        let sgn = KTerm::App("signedBytes", [], []);
+        let r0 = mk_prelude_fn_rule(
+            "BYTES",
+            KTerm::App("Int2BytesNoLen", [], [vi, ve, vs]),
+            KTerm::App(".Bytes", [], []),
+            "Bytes",
+            Option::Some(KTerm::App("_==Int_", [], [vi, KTerm::Dv("Int", "0")])),
+        );
+        let r1 = mk_prelude_fn_rule(
+            "BYTES",
+            KTerm::App("Int2BytesNoLen", [], [vi, ve, uns]),
+            KTerm::App(
+                "Int2Bytes",
+                [],
+                [
+                    KTerm::App("_/Int_", [], [KTerm::App("_+Int_", [], [KTerm::App("log2Int", [], [vi]), KTerm::Dv("Int", "8")]), KTerm::Dv("Int", "8")]),
+                    vi,
+                    ve,
+                ],
+            ),
+            "Bytes",
+            Option::Some(KTerm::App("_>Int_", [], [vi, KTerm::Dv("Int", "0")])),
+        );
+        let r2 = mk_prelude_fn_rule(
+            "BYTES",
+            KTerm::App("Int2BytesNoLen", [], [vi, ve, sgn]),
+            KTerm::App(
+                "Int2Bytes",
+                [],
+                [
+                    KTerm::App("_/Int_", [], [KTerm::App("_+Int_", [], [KTerm::App("log2Int", [], [vi]), KTerm::Dv("Int", "9")]), KTerm::Dv("Int", "8")]),
+                    vi,
+                    ve,
+                ],
+            ),
+            "Bytes",
+            Option::Some(KTerm::App("_>Int_", [], [vi, KTerm::Dv("Int", "0")])),
+        );
+        let r3 = mk_prelude_fn_rule(
+            "BYTES",
+            KTerm::App("Int2BytesNoLen", [], [vi, ve, sgn]),
+            KTerm::App(
+                "Int2Bytes",
+                [],
+                [
+                    KTerm::App("_/Int_", [], [KTerm::App("_+Int_", [], [KTerm::App("log2Int", [], [KTerm::App("~Int_", [], [vi])]), KTerm::Dv("Int", "9")]), KTerm::Dv("Int", "8")]),
+                    vi,
+                    ve,
+                ],
+            ),
+            "Bytes",
+            Option::Some(KTerm::App("_<Int_", [], [vi, KTerm::Dv("Int", "-1")])),
+        );
+        let r4 = mk_prelude_fn_rule(
+            "BYTES",
+            KTerm::App("Int2BytesNoLen", [], [vi, ve, sgn]),
+            KTerm::App("Int2Bytes", [], [KTerm::Dv("Int", "1"), KTerm::Dv("Int", "-1"), ve]),
+            "Bytes",
+            Option::Some(KTerm::App("_==Int_", [], [vi, KTerm::Dv("Int", "-1")])),
+        );
+        [r0, r1, r2, r3, r4]
+    } else {
+        []
+    };
+    List::concat(r_float, r_bytes)
 }
 
 fn parse_all_rule_bubbles(
@@ -164,12 +436,10 @@ fn parse_config_vars_terms(
 
 fn prepare_from_parsed(req: KRequest, is_request: Bool) -> Result<PreparedK, Str> {
     let env = resolve_modules(req.files, req.main_module, req.syntax_module, req.profile)?;
-    let (cfg_body_opt, rbubbles) = extract_config_and_rule_bubbles(env.semantic_modules)?;
-    let config = match cfg_body_opt {
-        Option::None => Option::None,
-        Option::Some(body) => Option::Some(parse_config_bubble(env, body)?),
-    };
-    let rules = parse_all_rule_bubbles(env, config, rbubbles)?;
+    let (cfg_bubbles, rbubbles) = extract_config_and_rule_bubbles(env.semantic_modules)?;
+    let config = parse_and_splice_configurations(env, cfg_bubbles)?;
+    let user_rules = parse_all_rule_bubbles(env, config, rbubbles)?;
+    let rules = List::concat(builtin_prelude_rules(env), user_rules);
     let var_sorts = config_var_sorts(config);
     let pgm = match req.pgm {
         Option::None => if is_request {
@@ -195,7 +465,8 @@ fn prepare_from_parsed(req: KRequest, is_request: Bool) -> Result<PreparedK, Str
 }
 
 pub fn prepare_k_request(src: Str) -> Result<PreparedK, Str> {
-    let cleaned = maybe_extract_literate_k(src);
+    let profile_hint = detect_literate_profile(src);
+    let cleaned = maybe_extract_literate_k_for_profile(src, profile_hint);
     let (req, is_request) = parse_k_source(cleaned)?;
     prepare_from_parsed(req, is_request)
 }
@@ -273,6 +544,12 @@ fn is_builtin_require_path(path: Str) -> Bool {
         || path == "k-equal.md"
         || path == "k-io.md"
         || path == "float.md"
+        || path == "collections.md"
+        || path == "collections.k"
+        || path == "id.md"
+        || path == "kvar.md"
+        || path == "array.md"
+        || path == "rangemap.md"
 }
 
 fn strip_k_ext(p: Str) -> Str {
@@ -285,14 +562,117 @@ fn strip_k_ext(p: Str) -> Str {
     }
 }
 
+#[decreases(Str::len(s) - i)]
+fn split_slash_loop(s: Str, i: U64, start: U64, acc: List<Str>) -> List<Str> {
+    if i >= Str::len(s) {
+        List::push(acc, Str::slice(s, start, i))
+    } else {
+        match Str::byte_at(s, i) {
+            Option::Some(b) => if U8::to_int(b) == 47 {
+                split_slash_loop(s, i + 1, i + 1, List::push(acc, Str::slice(s, start, i)))
+            } else {
+                split_slash_loop(s, i + 1, start, acc)
+            },
+            Option::None => List::push(acc, Str::slice(s, start, i)),
+        }
+    }
+}
+
+fn pop_last_str(xs: List<Str>) -> List<Str> {
+    let n = List::len(xs);
+    if n == 0 {
+        []
+    } else {
+        List::take(xs, n - 1)
+    }
+}
+
+fn join_slashes(xs: List<Str>) -> Str {
+    match xs {
+        [] => "",
+        [hd, rest @ ..] => List::fold(rest, hd, |acc, s| acc ++ "/" ++ s),
+    }
+}
+
+pub fn normalize_rel_path(path: Str) -> Str {
+    let is_abs = Str::starts_with(path, "/");
+    let segs = split_slash_loop(path, 0, 0, []);
+    let norm = List::fold(segs, [], |stack, seg| if seg == "" || seg == "." {
+        stack
+    } else if seg == ".." {
+        match List::last(stack) {
+            Option::Some(top) => if top == ".." {
+                List::push(stack, "..")
+            } else {
+                pop_last_str(stack)
+            },
+            Option::None => if is_abs {
+                stack
+            } else {
+                List::push(stack, "..")
+            },
+        }
+    } else {
+        List::push(stack, seg)
+    });
+    let joined = join_slashes(norm);
+    if is_abs {
+        "/" ++ joined
+    } else {
+        joined
+    }
+}
+
+fn dir_of_path(path: Str) -> Str {
+    let norm = normalize_rel_path(path);
+    let is_abs = Str::starts_with(norm, "/");
+    let segs = split_slash_loop(norm, 0, 0, []);
+    let non_empty = List::filter(segs, |s| Str::len(s) > 0);
+    let parent = pop_last_str(non_empty);
+    let joined = join_slashes(parent);
+    if is_abs {
+        "/" ++ joined
+    } else {
+        joined
+    }
+}
+
+pub fn resolve_require_path(from_file: Str, req_path: Str) -> Str {
+    if Str::starts_with(req_path, "/") {
+        normalize_rel_path(req_path)
+    } else {
+        let dir = dir_of_path(from_file);
+        if Str::len(dir) == 0 {
+            normalize_rel_path(req_path)
+        } else {
+            normalize_rel_path(dir ++ "/" ++ req_path)
+        }
+    }
+}
+
 fn path_matches_require(file_path: Str, req_path: Str) -> Bool {
-    let req_stem = strip_k_ext(req_path);
-    let file_stem = strip_k_ext(file_path);
-    file_path == req_path
-        || Str::ends_with(file_path, "/" ++ req_path)
+    let nf = normalize_rel_path(file_path);
+    let nr = normalize_rel_path(req_path);
+    let req_stem = strip_k_ext(nr);
+    let file_stem = strip_k_ext(nf);
+    nf == nr
+        || Str::ends_with(nf, "/" ++ nr)
         || file_stem == req_stem
         || Str::ends_with(file_stem, "/" ++ req_stem)
         || Str::ends_with(req_stem, "/" ++ file_stem)
+}
+
+fn path_matches_require_from(cand_path: Str, from_file: Str, req_path: Str) -> Bool {
+    let resolved = resolve_require_path(from_file, req_path);
+    if Str::starts_with(req_path, "./") || Str::starts_with(req_path, "../") {
+        let nf = normalize_rel_path(cand_path);
+        let nr = resolved;
+        let req_stem = strip_k_ext(nr);
+        let file_stem = strip_k_ext(nf);
+        nf == nr || Str::ends_with(nf, "/" ++ nr) || file_stem == req_stem || Str::ends_with(file_stem, "/" ++ req_stem)
+    } else {
+        path_matches_require(cand_path, resolved) || path_matches_require(cand_path, req_path)
+    }
 }
 
 fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
@@ -303,7 +683,7 @@ fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
             Result::Ok(_) => if is_builtin_require_path(rp) {
                 Result::Ok(true)
             } else {
-                let found = List::fold(kfiles, false, |ok, cand| ok || path_matches_require(cand.path, rp));
+                let found = List::fold(kfiles, false, |ok, cand| ok || path_matches_require_from(cand.path, f.path, rp));
                 if found {
                     Result::Ok(true)
                 } else {
@@ -315,7 +695,7 @@ fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
 }
 
 fn is_required_by_any(cand_path: Str, kfiles: List<KFile>) -> Bool {
-    List::fold(kfiles, false, |acc, f| acc || List::fold(f.req_files, false, |a2, rp| a2 || path_matches_require(cand_path, rp)))
+    List::fold(kfiles, false, |acc, f| acc || List::fold(f.req_files, false, |a2, rp| a2 || path_matches_require_from(cand_path, f.path, rp)))
 }
 
 fn last_module_across_files(kfiles: List<KFile>) -> Option<Str> {
@@ -330,17 +710,21 @@ fn last_module_across_files(kfiles: List<KFile>) -> Option<Str> {
     }
 }
 
-fn parse_k_file_pairs(files: List<(Str, Str)>) -> Result<List<KFile>, Str> {
+fn parse_k_file_pairs_for_profile(files: List<(Str, Str)>, profile: KBackendProfile) -> Result<List<KFile>, Str> {
     List::fold(files, ok_str([]), |acc, (path, src)| match acc {
         Result::Err(e) => Result::Err(e),
         Result::Ok(xs) => {
-            let cleaned = maybe_extract_literate_k(src);
+            let cleaned = maybe_extract_literate_k_for_profile(src, profile);
             match parse_outer_k(cleaned) {
                 Result::Err(e) => Result::Err(e),
                 Result::Ok(kf) => Result::Ok(List::push(xs, new KFile { ..kf, path: path })),
             }
         },
     })
+}
+
+fn parse_k_file_pairs(files: List<(Str, Str)>) -> Result<List<KFile>, Str> {
+    parse_k_file_pairs_for_profile(files, KBackendProfile::Concrete)
 }
 
 pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
@@ -380,12 +764,12 @@ pub fn compile_k_sources(
     syntax_module: Option<Str>,
     is_haskell: Bool,
 ) -> Result<Str, Str> {
-    let kfiles = parse_k_file_pairs(files)?;
     let profile = if is_haskell {
         KBackendProfile::Haskell
     } else {
         KBackendProfile::Concrete
     };
+    let kfiles = parse_k_file_pairs_for_profile(files, profile)?;
     let req = new KRequest {
         main_module: main_module,
         syntax_module: syntax_module,
@@ -514,12 +898,19 @@ partial fn kterm_to_kast(env: ResolvedEnv, t: KTerm) -> KastNode {
         KTerm::KSeq(a, b) => KastNode::Apply("#KSequence", [kterm_to_kast(env, a), kterm_to_kast(env, b)]),
         KTerm::DotK => KastNode::Apply("#EmptyK", []),
         KTerm::Var(name, sort) => KastNode::Token(name, sort),
+        KTerm::SetVar(name, sort) => KastNode::Token(name, sort),
         KTerm::Cell(name, items, _, _) => KastNode::Apply("<" ++ name ++ ">", List::map(items, |it| kterm_to_kast(env, it))),
         KTerm::Rewrite(l, r) => KastNode::Apply("#KRewrite", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
         KTerm::Ite(_, c, th, el) => KastNode::Apply("#if_#then_#else_#fi", [kterm_to_kast(env, c), kterm_to_kast(env, th), kterm_to_kast(env, el)]),
         KTerm::Proj(s, inner) => KastNode::Apply("project:" ++ s, [kterm_to_kast(env, inner)]),
         KTerm::As(p, _, _) => kterm_to_kast(env, p),
         KTerm::Fun(_, _, arg) => kterm_to_kast(env, arg),
+        KTerm::Let(_, _, _, body) => kterm_to_kast(env, body),
+        KTerm::MlCeil(_, inner) => KastNode::Apply("#Ceil", [kterm_to_kast(env, inner)]),
+        KTerm::MlEquals(_, l, r) => KastNode::Apply("#Equals", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
+        KTerm::MlAnd(_, l, r) => KastNode::Apply("#And", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
+        KTerm::MlOr(_, l, r) => KastNode::Apply("#Or", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
+        KTerm::MlNot(_, inner) => KastNode::Apply("#Not", [kterm_to_kast(env, inner)]),
         KTerm::Hole => KastNode::Apply("HOLE", []),
     }
 }
@@ -650,5 +1041,15 @@ test fallback_builtin_tokens_without_syntax_imports {
     assert(
         d == Result::Ok("finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lbldone'LParUndsCommUndsCommUndsCommUndsRParUnds'FB'Unds'Exp'Unds'Int'Unds'Bool'Unds'String'Unds'Id{}(\\dv{SortInt{}}(\"42\"),\\dv{SortBool{}}(\"true\"),\\dv{SortString{}}(\"ok\"),\\dv{SortId{}}(\"foo\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"),
     );
+    true
+}
+
+test rel_requires_dot_and_dotdot {
+    assert(resolve_require_path("dir/sub/value.md", "../ty.md") == "dir/ty.md");
+    assert(resolve_require_path("dir/sub/main.k", "./value.md") == "dir/sub/value.md");
+    let f1 = ("dir/ty.md", "```k\nmodule RT\n  syntax T ::= \"a\" | \"b\"\nendmodule\n```");
+    let f2 = ("dir/sub/value.md", "```k\nrequires \"../ty.md\"\nmodule RV\n  imports RT\n  syntax V ::= v(T)\nendmodule\n```");
+    let f3 = ("dir/sub/main.k", "requires \"./value.md\"\nmodule RM\n  imports RV\n  configuration <k> $PGM:V </k>\n  rule v(a) => v(b)\nendmodule");
+    assert(eval_k_modules([f1, f2, f3]) == Result::Ok("valid-def"));
     true
 }

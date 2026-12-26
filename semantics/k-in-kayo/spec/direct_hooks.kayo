@@ -1,6 +1,6 @@
 import k_ast::{KAssoc, KAttr, KResolvedProd, KSyntaxItem, KTerm};
-import sort_dag::{canonical_sort_name, is_subsort, resolve_synonym};
-import module_resolve::{ResolvedEnv};
+import sort_dag::{canonical_sort_name, is_subsort, resolve_synonym, sort_attrs_of};
+import module_resolve::{ResolvedEnv, userlist_nil_label};
 import kore_emit::{
     encode_kore_str_lit,
     encode_sort_name,
@@ -14,9 +14,9 @@ import kore_emit::{
     kore_simple_sort,
     kore_var,
 };
-import kore::ast::{KoreApp, KorePattern, KoreSort};
+import kore::ast::{KoreApp, KorePattern, KoreSetVar, KoreSort};
 import kore::builtins_bytes::{bytes_family};
-import kore::builtins_float::{FD, fl_answer, is_float_key, parse_float, print_float};
+import kore::builtins_float::{FD, fl_answer, is_float_key, parse_float, print_float, spelled};
 import kore::builtins_int::{Answer, HVal, bool_literal, bool_text, int_family, int_literal};
 import kore::builtins_json::{valid_json};
 import kore::builtins_mint::{mint_binary_op, mint_compare_op, mint_divides, mint_observe_op, mint_unary_op, mint_wrap};
@@ -38,6 +38,14 @@ pub enum HookEval {
 pub enum ListChunk {
     Item(KTerm),
     Seg(KTerm),
+}
+
+pub struct CollOps {
+    kind: Str,
+    sort_name: Str,
+    unit: Str,
+    elem: Str,
+    concat: Str,
 }
 
 pub partial fn strip_inj(t: KTerm) -> KTerm {
@@ -154,17 +162,17 @@ fn builtin_label_sort(lbl: Str) -> Option<Str> {
         Option::Some("Set")
     } else if lbl == ".List" || lbl == "ListItem" || lbl == "_List_" || lbl == "List:set" || lbl == "List:range" || lbl == "makeList" || lbl == "updateList" || lbl == "fillList" || lbl == "keys_list" || lbl == "values" {
         Option::Some("List")
-    } else if lbl == "_+Int_" || lbl == "_-Int_" || lbl == "_*Int_" || lbl == "_/Int_" || lbl == "_%Int_" || lbl == "_divInt_" || lbl == "_modInt_" || lbl == "_^Int_" || lbl == "~Int_" || lbl == "absInt" || lbl == "minInt" || lbl == "maxInt" || lbl == "log2Int" || lbl == "_&Int_" || lbl == "_|Int_" || lbl == "_xorInt_" || lbl == "_<<Int_" || lbl == "_>>Int_" || lbl == "lengthString" || lbl == "findString" || lbl == "rfindString" || lbl == "ordChar" || lbl == "String2Int" || lbl == "String2Base" || lbl == "countAllOccurrences" || lbl == "sizeList" || lbl == "sizeMap" || lbl == "sizeSet" || lbl == "lengthBytes" || lbl == "Bytes:get" || lbl == "Bytes2Int" || lbl == "Float2Int" || lbl == "precisionFloat" || lbl == "exponentBitsFloat" || lbl == "MInt2Unsigned" || lbl == "MInt2Signed" || lbl == "bitwidthMInt" {
+    } else if lbl == "_+Int_" || lbl == "_-Int_" || lbl == "_*Int_" || lbl == "_/Int_" || lbl == "_%Int_" || lbl == "_divInt_" || lbl == "_modInt_" || lbl == "_^Int_" || lbl == "_^%Int_" || lbl == "_^%Int__" || lbl == "~Int_" || lbl == "absInt" || lbl == "minInt" || lbl == "maxInt" || lbl == "log2Int" || lbl == "_&Int_" || lbl == "_|Int_" || lbl == "_xorInt_" || lbl == "_<<Int_" || lbl == "_>>Int_" || lbl == "bitRangeInt" || lbl == "signExtendBitRangeInt" || lbl == "lengthString" || lbl == "findString" || lbl == "rfindString" || lbl == "findChar" || lbl == "rfindChar" || lbl == "ordChar" || lbl == "String2Int" || lbl == "String2Base" || lbl == "countAllOccurrences" || lbl == "sizeList" || lbl == "sizeMap" || lbl == "sizeSet" || lbl == "lengthBytes" || lbl == "Bytes:get" || lbl == "Bytes2Int" || lbl == "Float2Int" || lbl == "precisionFloat" || lbl == "exponentBitsFloat" || lbl == "MInt2Unsigned" || lbl == "MInt2Signed" || lbl == "bitwidthMInt" {
         Option::Some("Int")
-    } else if lbl == "notBool_" || lbl == "_andBool_" || lbl == "_andThenBool_" || lbl == "_xorBool_" || lbl == "_orBool_" || lbl == "_orElseBool_" || lbl == "_impliesBool_" || lbl == "_==Bool_" || lbl == "_=/=Bool_" || lbl == "_<Int_" || lbl == "_<=Int_" || lbl == "_>Int_" || lbl == "_>=Int_" || lbl == "_==Int_" || lbl == "_=/=Int_" || lbl == "_<String_" || lbl == "_<=String_" || lbl == "_>String_" || lbl == "_>=String_" || lbl == "_==String_" || lbl == "_=/=String_" || lbl == "_==K_" || lbl == "_=/=K_" || lbl == "Set:in" || lbl == "_<=Set_" || lbl == "List:in" || lbl == "_in_keys(_)" || lbl == "_<Float_" || lbl == "_<=Float_" || lbl == "_>Float_" || lbl == "_>=Float_" || lbl == "_==Float_" {
+    } else if lbl == "notBool_" || lbl == "_andBool_" || lbl == "_andThenBool_" || lbl == "_xorBool_" || lbl == "_orBool_" || lbl == "_orElseBool_" || lbl == "_impliesBool_" || lbl == "_==Bool_" || lbl == "_=/=Bool_" || lbl == "_<Int_" || lbl == "_<=Int_" || lbl == "_>Int_" || lbl == "_>=Int_" || lbl == "_==Int_" || lbl == "_=/=Int_" || lbl == "_<String_" || lbl == "_<=String_" || lbl == "_>String_" || lbl == "_>=String_" || lbl == "_==String_" || lbl == "_=/=String_" || lbl == "_==K_" || lbl == "_=/=K_" || lbl == "Set:in" || lbl == "_<=Set_" || lbl == "List:in" || lbl == "_in_keys(_)" || lbl == "_<Float_" || lbl == "_<=Float_" || lbl == "_>Float_" || lbl == "_>=Float_" || lbl == "_==Float_" || lbl == "_=/=Float_" || lbl == "isNaN" || lbl == "isInfinite" {
         Option::Some("Bool")
-    } else if lbl == "_+String_" || lbl == "substrString" || lbl == "chrChar" || lbl == "Int2String" || lbl == "Base2String" || lbl == "replaceAll" || lbl == "replaceFirst" || lbl == "Id2String" || lbl == "Bytes2String" || lbl == "JSON2String" {
+    } else if lbl == "_+String_" || lbl == "substrString" || lbl == "chrChar" || lbl == "Int2String" || lbl == "Base2String" || lbl == "replaceAll" || lbl == "replaceFirst" || lbl == "replace" || lbl == "Id2String" || lbl == "Bytes2String" || lbl == "JSON2String" {
         Option::Some("String")
     } else if lbl == "String2Id" {
         Option::Some("Id")
-    } else if lbl == ".Bytes" || lbl == "_+Bytes_" || lbl == "Bytes:set" || lbl == "substrBytes" || lbl == "padRightBytes" || lbl == "padLeftBytes" || lbl == "reverseBytes" || lbl == "Int2Bytes" || lbl == "String2Bytes" {
+    } else if lbl == ".Bytes" || lbl == "_+Bytes_" || lbl == "Bytes:set" || lbl == "substrBytes" || lbl == "padRightBytes" || lbl == "padLeftBytes" || lbl == "reverseBytes" || lbl == "replaceAtBytes" || lbl == "Int2Bytes" || lbl == "Int2BytesNoLen" || lbl == "String2Bytes" {
         Option::Some("Bytes")
-    } else if lbl == "_+Float_" || lbl == "_-Float_" || lbl == "_*Float_" || lbl == "_/Float_" || lbl == "_%Float_" || lbl == "--Float_" || lbl == "absFloat" || lbl == "Int2Float" {
+    } else if lbl == "_+Float_" || lbl == "_-Float_" || lbl == "_*Float_" || lbl == "_/Float_" || lbl == "_%Float_" || lbl == "--Float_" || lbl == "absFloat" || lbl == "roundFloat" || lbl == "floorFloat" || lbl == "ceilFloat" || lbl == "truncFloat" || lbl == "rootFloat" || lbl == "sqrtFloat" || lbl == "minFloat" || lbl == "maxFloat" || lbl == "maxValueFloat" || lbl == "minValueFloat" || lbl == "Int2Float" {
         Option::Some("Float")
     } else if lbl == "String2JSON" {
         Option::Some("JSON")
@@ -191,9 +199,26 @@ fn cap_cell_sort(name: Str) -> Str {
     }
 }
 
+fn lookup_userlist_terminator_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {
+    List::fold(env.productions, Option::None, |acc, p| match acc {
+        Option::Some(_) => acc,
+        Option::None => match p.items {
+            [KSyntaxItem::UserList(_, _, _)] => match kattr_value(p.attrs, "terminator-symbol") {
+                Option::Some(ts) => if ts == lbl {
+                    Option::Some(canonical_sort(env, p.sort))
+                } else {
+                    Option::None
+                },
+                Option::None => Option::None,
+            },
+            _ => Option::None,
+        },
+    })
+}
+
 fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {
     if !Str::starts_with(lbl, ".List{\"") {
-        Option::None
+        lookup_userlist_terminator_sort(env, lbl)
     } else {
         List::fold(env.productions, Option::None, |acc, p| match acc {
             Option::Some(_) => acc,
@@ -203,7 +228,7 @@ fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {
                         Option::Some(l) => l,
                         Option::None => "_" ++ sep ++ "_",
                     };
-                    if ".List{\"" ++ cons_lbl ++ "\"}" == lbl {
+                    if userlist_nil_label(p, cons_lbl) == lbl {
                         Option::Some(canonical_sort(env, p.sort))
                     } else {
                         Option::None
@@ -218,6 +243,7 @@ fn lookup_userlist_nil_sort(env: ResolvedEnv, lbl: Str) -> Option<Str> {
 pub partial fn infer_sort(env: ResolvedEnv, t: KTerm) -> Str {
     match t {
         KTerm::Var(_, s) => canonical_sort(env, s),
+        KTerm::SetVar(_, s) => canonical_sort(env, s),
         KTerm::Dv(s, _) => canonical_sort(env, s),
         KTerm::Inj(_, to_s, _) => canonical_sort(env, to_s),
         KTerm::DotK => "K",
@@ -235,6 +261,36 @@ pub partial fn infer_sort(env: ResolvedEnv, t: KTerm) -> Str {
             canonical_sort(env, s)
         } else {
             "K"
+        },
+        KTerm::Let(s, _, _, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "K"
+        },
+        KTerm::MlCeil(s, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "Bool"
+        },
+        KTerm::MlEquals(s, _, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "Bool"
+        },
+        KTerm::MlAnd(s, _, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "Bool"
+        },
+        KTerm::MlOr(s, _, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "Bool"
+        },
+        KTerm::MlNot(s, _) => if Str::len(s) > 0 {
+            canonical_sort(env, s)
+        } else {
+            "Bool"
         },
         KTerm::Cell(name, _, _, _) => cap_cell_sort(name),
         KTerm::Rewrite(l, _) => infer_sort(env, l),
@@ -358,6 +414,64 @@ pub fn kseq_append(a: KTerm, b: KTerm) -> KTerm {
     list_to_kseq(List::concat(kseq_to_list(a), kseq_to_list(b)))
 }
 
+pub fn coll_ops_for_sort(env: ResolvedEnv, sort_name: Str) -> Option<CollOps> {
+    let cs = canonical_sort(env, sort_name);
+    if cs == "List" {
+        Option::Some(new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" })
+    } else if cs == "Map" {
+        Option::Some(new CollOps { kind: "MAP.Map", sort_name: "Map", unit: ".Map", elem: "_|->_", concat: "_Map_" })
+    } else if cs == "Set" {
+        Option::Some(new CollOps { kind: "SET.Set", sort_name: "Set", unit: ".Set", elem: "SetItem", concat: "_Set_" })
+    } else {
+        let sa = sort_attrs_of(env.sort_dag, cs);
+        match (sa.hook, sa.unit, sa.element, sa.concat) {
+            (Option::Some(hk), Option::Some(u), Option::Some(e), Option::Some(c)) => if hk == "LIST.List" || hk == "MAP.Map" || hk == "SET.Set" {
+                Option::Some(new CollOps { kind: hk, sort_name: cs, unit: u, elem: e, concat: c })
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        }
+    }
+}
+
+pub fn coll_ops_for_label(env: ResolvedEnv, lbl: Str) -> Option<CollOps> {
+    if lbl == ".List" || lbl == "ListItem" || lbl == "_List_" {
+        Option::Some(new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" })
+    } else if lbl == ".Map" || lbl == "_|->_" || lbl == "_Map_" {
+        Option::Some(new CollOps { kind: "MAP.Map", sort_name: "Map", unit: ".Map", elem: "_|->_", concat: "_Map_" })
+    } else if lbl == ".Set" || lbl == "SetItem" || lbl == "_Set_" {
+        Option::Some(new CollOps { kind: "SET.Set", sort_name: "Set", unit: ".Set", elem: "SetItem", concat: "_Set_" })
+    } else {
+        let ids = Map::get_or(env.productions_by_label, lbl, []);
+        List::fold(ids, Option::None, |acc, pid| match acc {
+            Option::Some(o) => Option::Some(o),
+            Option::None => match prod_by_id(env, pid) {
+                Option::Some(p) => match coll_ops_for_sort(env, p.sort) {
+                    Option::Some(ops) => if ops.unit == lbl || ops.elem == lbl || ops.concat == lbl {
+                        Option::Some(ops)
+                    } else {
+                        Option::None
+                    },
+                    Option::None => Option::None,
+                },
+                Option::None => Option::None,
+            },
+        })
+    }
+}
+
+pub fn coll_ops_for_term(env: ResolvedEnv, t: KTerm) -> Option<CollOps> {
+    match strip_inj(t) {
+        KTerm::App(lbl, _, _) => match coll_ops_for_label(env, lbl) {
+            Option::Some(ops) => Option::Some(ops),
+            Option::None => coll_ops_for_sort(env, infer_sort(env, t)),
+        },
+        KTerm::Var(_, s) => coll_ops_for_sort(env, s),
+        _ => coll_ops_for_sort(env, infer_sort(env, t)),
+    }
+}
+
 pub fn is_map_term(t: KTerm) -> Bool {
     match strip_inj(t) {
         KTerm::App(lbl, _, _) => lbl == ".Map" || lbl == "_|->_" || lbl == "_Map_",
@@ -382,20 +496,49 @@ pub fn is_list_term(t: KTerm) -> Bool {
     }
 }
 
-pub partial fn flatten_map(t: KTerm) -> (List<(KTerm, KTerm)>, List<KTerm>) {
+pub partial fn flatten_map_ops(ops: CollOps, t: KTerm) -> (List<(KTerm, KTerm)>, List<KTerm>) {
     match strip_inj(t) {
-        KTerm::App(lbl, _, args) => if lbl == ".Map" && List::len(args) == 0 {
+        KTerm::App(lbl, _, args) => if lbl == ops.unit && List::len(args) == 0 {
             ([], [])
-        } else if lbl == "_|->_" {
+        } else if lbl == ops.elem {
             match args {
                 [k, v] => ([(strip_inj(k), strip_inj(v))], []),
                 _ => ([], [t]),
             }
-        } else if lbl == "_Map_" {
+        } else if lbl == ops.concat {
             match args {
                 [a, b] => {
-                    let (ea, ra) = flatten_map(a);
-                    let (eb, rb) = flatten_map(b);
+                    let (ea, ra) = flatten_map_ops(ops, a);
+                    let (eb, rb) = flatten_map_ops(ops, b);
+                    (List::concat(ea, eb), List::concat(ra, rb))
+                },
+                _ => ([], [t]),
+            }
+        } else {
+            ([], [t])
+        },
+        other => ([], [other]),
+    }
+}
+
+pub partial fn flatten_map(t: KTerm) -> (List<(KTerm, KTerm)>, List<KTerm>) {
+    flatten_map_ops(new CollOps { kind: "MAP.Map", sort_name: "Map", unit: ".Map", elem: "_|->_", concat: "_Map_" }, t)
+}
+
+pub partial fn flatten_set_ops(ops: CollOps, t: KTerm) -> (List<KTerm>, List<KTerm>) {
+    match strip_inj(t) {
+        KTerm::App(lbl, _, args) => if lbl == ops.unit && List::len(args) == 0 {
+            ([], [])
+        } else if lbl == ops.elem {
+            match args {
+                [x] => ([strip_inj(x)], []),
+                _ => ([], [t]),
+            }
+        } else if lbl == ops.concat {
+            match args {
+                [a, b] => {
+                    let (ea, ra) = flatten_set_ops(ops, a);
+                    let (eb, rb) = flatten_set_ops(ops, b);
                     (List::concat(ea, eb), List::concat(ra, rb))
                 },
                 _ => ([], [t]),
@@ -408,42 +551,21 @@ pub partial fn flatten_map(t: KTerm) -> (List<(KTerm, KTerm)>, List<KTerm>) {
 }
 
 pub partial fn flatten_set(t: KTerm) -> (List<KTerm>, List<KTerm>) {
-    match strip_inj(t) {
-        KTerm::App(lbl, _, args) => if lbl == ".Set" && List::len(args) == 0 {
-            ([], [])
-        } else if lbl == "SetItem" {
-            match args {
-                [x] => ([strip_inj(x)], []),
-                _ => ([], [t]),
-            }
-        } else if lbl == "_Set_" {
-            match args {
-                [a, b] => {
-                    let (ea, ra) = flatten_set(a);
-                    let (eb, rb) = flatten_set(b);
-                    (List::concat(ea, eb), List::concat(ra, rb))
-                },
-                _ => ([], [t]),
-            }
-        } else {
-            ([], [t])
-        },
-        other => ([], [other]),
-    }
+    flatten_set_ops(new CollOps { kind: "SET.Set", sort_name: "Set", unit: ".Set", elem: "SetItem", concat: "_Set_" }, t)
 }
 
-pub partial fn flatten_list(t: KTerm) -> List<ListChunk> {
+pub partial fn flatten_list_ops(ops: CollOps, t: KTerm) -> List<ListChunk> {
     match strip_inj(t) {
-        KTerm::App(lbl, _, args) => if lbl == ".List" && List::len(args) == 0 {
+        KTerm::App(lbl, _, args) => if lbl == ops.unit && List::len(args) == 0 {
             []
-        } else if lbl == "ListItem" {
+        } else if lbl == ops.elem {
             match args {
                 [x] => [ListChunk::Item(strip_inj(x))],
                 _ => [ListChunk::Seg(t)],
             }
-        } else if lbl == "_List_" {
+        } else if lbl == ops.concat {
             match args {
-                [a, b] => List::concat(flatten_list(a), flatten_list(b)),
+                [a, b] => List::concat(flatten_list_ops(ops, a), flatten_list_ops(ops, b)),
                 _ => [ListChunk::Seg(t)],
             }
         } else {
@@ -453,20 +575,32 @@ pub partial fn flatten_list(t: KTerm) -> List<ListChunk> {
     }
 }
 
-pub fn ground_list_items(t: KTerm) -> Option<List<KTerm>> {
-    let chunks = flatten_list(t);
+pub partial fn flatten_list(t: KTerm) -> List<ListChunk> {
+    flatten_list_ops(new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" }, t)
+}
+
+pub fn ground_list_items_ops(ops: CollOps, t: KTerm) -> Option<List<KTerm>> {
+    let chunks = flatten_list_ops(ops, t);
     List::fold(chunks, Option::Some([]), |acc, ch| match (acc, ch) {
         (Option::Some(xs), ListChunk::Item(x)) => Option::Some(List::push(xs, x)),
         _ => Option::None,
     })
 }
 
-pub partial fn build_list(items: List<KTerm>) -> KTerm {
+pub fn ground_list_items(t: KTerm) -> Option<List<KTerm>> {
+    ground_list_items_ops(new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" }, t)
+}
+
+pub partial fn build_list_ops(ops: CollOps, items: List<KTerm>) -> KTerm {
     match items {
-        [] => KTerm::App(".List", [], []),
-        [x] => KTerm::App("ListItem", [], [x]),
-        [x, rest @ ..] => KTerm::App("_List_", [], [KTerm::App("ListItem", [], [x]), build_list(rest)]),
+        [] => KTerm::App(ops.unit, [], []),
+        [x] => KTerm::App(ops.elem, [], [x]),
+        [x, rest @ ..] => KTerm::App(ops.concat, [], [KTerm::App(ops.elem, [], [x]), build_list_ops(ops, rest)]),
     }
+}
+
+pub partial fn build_list(items: List<KTerm>) -> KTerm {
+    build_list_ops(new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" }, items)
 }
 
 partial fn fast_keys_join(xs: List<KTerm>) -> Str {
@@ -480,6 +614,7 @@ partial fn fast_keys_join(xs: List<KTerm>) -> Str {
 pub partial fn fast_term_key(t: KTerm) -> Str {
     match t {
         KTerm::Var(n, s) => "V(" ++ n ++ ":" ++ s ++ ")",
+        KTerm::SetVar(n, s) => "SV(" ++ n ++ ":" ++ s ++ ")",
         KTerm::Dv(s, v) => "D(" ++ s ++ ":" ++ v ++ ")",
         KTerm::DotK => ".",
         KTerm::Hole => "H",
@@ -499,6 +634,12 @@ pub partial fn fast_term_key(t: KTerm) -> Str {
             let cs = List::fold(clauses, "", |acc, (p, b)| acc ++ "|" ++ fast_term_key(p) ++ "=>" ++ fast_term_key(b));
             "F(" ++ s ++ ":" ++ cs ++ ")(" ++ fast_term_key(arg) ++ ")"
         },
+        KTerm::Let(s, p, v, b) => "L(" ++ s ++ ":" ++ fast_term_key(p) ++ "=" ++ fast_term_key(v) ++ "in" ++ fast_term_key(b) ++ ")",
+        KTerm::MlCeil(s, inner) => "MC(" ++ s ++ ":" ++ fast_term_key(inner) ++ ")",
+        KTerm::MlEquals(s, l, r) => "ME(" ++ s ++ ":" ++ fast_term_key(l) ++ "," ++ fast_term_key(r) ++ ")",
+        KTerm::MlAnd(s, l, r) => "MA(" ++ s ++ ":" ++ fast_term_key(l) ++ "," ++ fast_term_key(r) ++ ")",
+        KTerm::MlOr(s, l, r) => "MO(" ++ s ++ ":" ++ fast_term_key(l) ++ "," ++ fast_term_key(r) ++ ")",
+        KTerm::MlNot(s, inner) => "MN(" ++ s ++ ":" ++ fast_term_key(inner) ++ ")",
         KTerm::Rewrite(l, r) => "R(" ++ fast_term_key(l) ++ "=>" ++ fast_term_key(r) ++ ")",
     }
 }
@@ -525,17 +666,22 @@ partial fn insert_map_entry_sorted(
     }
 }
 
-partial fn build_map_from_sorted(entries: List<(KTerm, KTerm)>) -> KTerm {
+partial fn build_map_from_sorted_ops(ops: CollOps, entries: List<(KTerm, KTerm)>) -> KTerm {
     match entries {
-        [] => KTerm::App(".Map", [], []),
-        [(k, v)] => KTerm::App("_|->_", [], [k, v]),
-        [(k, v), rest @ ..] => KTerm::App("_Map_", [], [KTerm::App("_|->_", [], [k, v]), build_map_from_sorted(rest)]),
+        [] => KTerm::App(ops.unit, [], []),
+        [(k, v)] => KTerm::App(ops.elem, [], [k, v]),
+        [(k, v), rest @ ..] => KTerm::App(ops.concat, [], [KTerm::App(ops.elem, [], [k, v]), build_map_from_sorted_ops(ops, rest)]),
     }
 }
 
-pub partial fn build_map(env: ResolvedEnv, entries: List<(KTerm, KTerm)>) -> KTerm {
+pub partial fn build_map_ops(ops: CollOps, entries: List<(KTerm, KTerm)>) -> KTerm {
     let sorted = List::fold(entries, [], |acc, kv| insert_map_entry_sorted(kv, acc));
-    build_map_from_sorted(sorted)
+    build_map_from_sorted_ops(ops, sorted)
+}
+
+pub partial fn build_map(env: ResolvedEnv, entries: List<(KTerm, KTerm)>) -> KTerm {
+    let _ = env;
+    build_map_ops(new CollOps { kind: "MAP.Map", sort_name: "Map", unit: ".Map", elem: "_|->_", concat: "_Map_" }, entries)
 }
 
 partial fn insert_set_elem_sorted(x: KTerm, xs: List<KTerm>) -> List<KTerm> {
@@ -555,17 +701,22 @@ partial fn insert_set_elem_sorted(x: KTerm, xs: List<KTerm>) -> List<KTerm> {
     }
 }
 
-partial fn build_set_from_sorted(elems: List<KTerm>) -> KTerm {
+partial fn build_set_from_sorted_ops(ops: CollOps, elems: List<KTerm>) -> KTerm {
     match elems {
-        [] => KTerm::App(".Set", [], []),
-        [x] => KTerm::App("SetItem", [], [x]),
-        [x, rest @ ..] => KTerm::App("_Set_", [], [KTerm::App("SetItem", [], [x]), build_set_from_sorted(rest)]),
+        [] => KTerm::App(ops.unit, [], []),
+        [x] => KTerm::App(ops.elem, [], [x]),
+        [x, rest @ ..] => KTerm::App(ops.concat, [], [KTerm::App(ops.elem, [], [x]), build_set_from_sorted_ops(ops, rest)]),
     }
 }
 
-pub partial fn build_set(env: ResolvedEnv, elems: List<KTerm>) -> KTerm {
+pub partial fn build_set_ops(ops: CollOps, elems: List<KTerm>) -> KTerm {
     let sorted = List::fold(elems, [], |acc, x| insert_set_elem_sorted(x, acc));
-    build_set_from_sorted(sorted)
+    build_set_from_sorted_ops(ops, sorted)
+}
+
+pub partial fn build_set(env: ResolvedEnv, elems: List<KTerm>) -> KTerm {
+    let _ = env;
+    build_set_ops(new CollOps { kind: "SET.Set", sort_name: "Set", unit: ".Set", elem: "SetItem", concat: "_Set_" }, elems)
 }
 
 #[decreases(Str::len(s) - i)]
@@ -721,6 +872,8 @@ fn expected_arg_sorts_for(env: ResolvedEnv, lbl: Str, arity: U64) -> List<Str> {
         ["KItem"]
     } else if lbl == "ListItem" && arity == 1 {
         ["KItem"]
+    } else if arity == 2 && Str::ends_with(lbl, "CellMapItem") {
+        ["KItem", "KItem"]
     } else if arity == 1 && (Str::ends_with(lbl, "CellBagItem") || Str::ends_with(lbl, "CellMapItem") || Str::ends_with(lbl, "CellSetItem") || Str::ends_with(lbl, "CellListItem")) {
         ["KItem"]
     } else {
@@ -734,6 +887,13 @@ fn expected_arg_sorts_for(env: ResolvedEnv, lbl: Str, arity: U64) -> List<Str> {
 pub partial fn kterm_to_kore(env: ResolvedEnv, t: KTerm) -> KorePattern {
     match t {
         KTerm::Var(name, sort) => kore_var(encode_variable_name(name), encode_kore_sort_str(canonical_sort(env, sort))),
+        KTerm::SetVar(name, sort) => {
+            let bare = match Str::strip_prefix(name, "@") {
+                Option::Some(b) => b,
+                Option::None => name,
+            };
+            KorePattern::SetVar(KoreSetVar::SetVar("@" ++ encode_variable_name(bare), encode_kore_sort_str(canonical_sort(env, sort))))
+        },
         KTerm::Dv(sort, val) => {
             let cs = canonical_sort(env, sort);
             let ksort = encode_kore_sort_str(cs);
@@ -787,6 +947,12 @@ pub partial fn kterm_to_kore(env: ResolvedEnv, t: KTerm) -> KorePattern {
         KTerm::Proj(_, inner) => kterm_to_kore(env, strip_inj(inner)),
         KTerm::As(p, _, _) => kterm_to_kore(env, p),
         KTerm::Fun(_, _, arg) => kterm_to_kore(env, arg),
+        KTerm::Let(_, _, _, body) => kterm_to_kore(env, body),
+        KTerm::MlCeil(s, inner) => KorePattern::Ceil(encode_kore_sort_str(infer_sort(env, inner)), encode_kore_sort_str(canonical_sort(env, s)), kterm_to_kore(env, inner)),
+        KTerm::MlEquals(s, l, r) => KorePattern::Equals(encode_kore_sort_str(infer_sort(env, l)), encode_kore_sort_str(canonical_sort(env, s)), kterm_to_kore(env, l), kterm_to_kore(env, r)),
+        KTerm::MlAnd(s, l, r) => KorePattern::And(encode_kore_sort_str(canonical_sort(env, s)), [kterm_to_kore(env, l), kterm_to_kore(env, r)]),
+        KTerm::MlOr(s, l, r) => KorePattern::Or(encode_kore_sort_str(canonical_sort(env, s)), [kterm_to_kore(env, l), kterm_to_kore(env, r)]),
+        KTerm::MlNot(s, inner) => KorePattern::Not(encode_kore_sort_str(canonical_sort(env, s)), kterm_to_kore(env, inner)),
         KTerm::Hole => kore_app("HOLE", [], []),
     }
 }
@@ -836,25 +1002,26 @@ pub partial fn normalize_kterm_shallow(env: ResolvedEnv, t: KTerm) -> KTerm {
             }
         },
         KTerm::KSeq(_, _) => list_to_kseq(kseq_to_list(t)),
-        KTerm::App(lbl, sorts, args) => if lbl == "_Map_" || lbl == "_|->_" || lbl == ".Map" {
-            let (entries, rests) = flatten_map(t);
-            match rests {
-                [] => build_map(env, entries),
-                _ => t,
-            }
-        } else if lbl == "_Set_" || lbl == "SetItem" || lbl == ".Set" {
-            let (elems, rests) = flatten_set(t);
-            match rests {
-                [] => build_set(env, elems),
-                _ => t,
-            }
-        } else if lbl == "_List_" || lbl == "ListItem" || lbl == ".List" {
-            match ground_list_items(t) {
-                Option::Some(items) => build_list(items),
-                Option::None => t,
-            }
-        } else {
-            KTerm::App(lbl, sorts, args)
+        KTerm::App(lbl, sorts, args) => match coll_ops_for_label(env, lbl) {
+            Option::Some(ops) => if ops.kind == "MAP.Map" {
+                let (entries, rests) = flatten_map_ops(ops, t);
+                match rests {
+                    [] => build_map_ops(ops, entries),
+                    _ => t,
+                }
+            } else if ops.kind == "SET.Set" {
+                let (elems, rests) = flatten_set_ops(ops, t);
+                match rests {
+                    [] => build_set_ops(ops, elems),
+                    _ => t,
+                }
+            } else {
+                match ground_list_items_ops(ops, t) {
+                    Option::Some(items) => build_list_ops(ops, items),
+                    Option::None => t,
+                }
+            },
+            Option::None => KTerm::App(lbl, sorts, args),
         },
         other => other,
     }
@@ -895,7 +1062,7 @@ fn builtin_hook_for_label(lbl: Str) -> Option<(Str, Str)> {
         Option::Some(("INT.emod", "Int"))
     } else if lbl == "_^Int_" || lbl == "INT.pow" {
         Option::Some(("INT.pow", "Int"))
-    } else if lbl == "_^%Int_" || lbl == "INT.powmod" {
+    } else if lbl == "_^%Int_" || lbl == "_^%Int__" || lbl == "INT.powmod" {
         Option::Some(("INT.powmod", "Int"))
     } else if lbl == "~Int_" || lbl == "INT.not" {
         Option::Some(("INT.not", "Int"))
@@ -1105,6 +1272,26 @@ fn builtin_hook_for_label(lbl: Str) -> Option<(Str, Str)> {
         Option::Some(("FLOAT.neg", "Float"))
     } else if lbl == "absFloat" || lbl == "FLOAT.abs" {
         Option::Some(("FLOAT.abs", "Float"))
+    } else if lbl == "roundFloat" || lbl == "FLOAT.round" {
+        Option::Some(("FLOAT.round", "Float"))
+    } else if lbl == "floorFloat" || lbl == "FLOAT.floor" {
+        Option::Some(("FLOAT.floor", "Float"))
+    } else if lbl == "ceilFloat" || lbl == "FLOAT.ceil" {
+        Option::Some(("FLOAT.ceil", "Float"))
+    } else if lbl == "truncFloat" || lbl == "FLOAT.trunc" {
+        Option::Some(("FLOAT.trunc", "Float"))
+    } else if lbl == "rootFloat" || lbl == "FLOAT.root" {
+        Option::Some(("FLOAT.root", "Float"))
+    } else if lbl == "minFloat" || lbl == "FLOAT.min" {
+        Option::Some(("FLOAT.min", "Float"))
+    } else if lbl == "maxFloat" || lbl == "FLOAT.max" {
+        Option::Some(("FLOAT.max", "Float"))
+    } else if lbl == "maxValueFloat" || lbl == "FLOAT.maxValue" {
+        Option::Some(("FLOAT.maxValue", "Float"))
+    } else if lbl == "minValueFloat" || lbl == "FLOAT.minValue" {
+        Option::Some(("FLOAT.minValue", "Float"))
+    } else if lbl == "isNaN" || lbl == "FLOAT.isNaN" {
+        Option::Some(("FLOAT.isNaN", "Bool"))
     } else if lbl == "Int2Float" || lbl == "FLOAT.int2float" {
         Option::Some(("FLOAT.int2float", "Float"))
     } else if lbl == "Float2Int" || lbl == "FLOAT.float2int" {
@@ -1305,33 +1492,53 @@ fn resolve_list_index(len: Int, idx: Int) -> Option<U64> {
     }
 }
 
-fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
+fn pick_list_ops(env: ResolvedEnv, ret_sort: Str, args: List<KTerm>) -> CollOps {
+    let default_ops = new CollOps { kind: "LIST.List", sort_name: "List", unit: ".List", elem: "ListItem", concat: "_List_" };
+    match coll_ops_for_sort(env, ret_sort) {
+        Option::Some(ops) => if ops.kind == "LIST.List" {
+            ops
+        } else {
+            default_ops
+        },
+        Option::None => List::fold(args, default_ops, |acc, a| match coll_ops_for_term(env, a) {
+            Option::Some(ops) => if ops.kind == "LIST.List" {
+                ops
+            } else {
+                acc
+            },
+            Option::None => acc,
+        }),
+    }
+}
+
+fn eval_list_hook(env: ResolvedEnv, hook: Str, ret_sort: Str, args: List<KTerm>) -> HookEval {
+    let ops = pick_list_ops(env, ret_sort, args);
     if hook == "LIST.unit" {
-        HookEval::Value(KTerm::App(".List", [], []))
+        HookEval::Value(KTerm::App(ops.unit, [], []))
     } else if hook == "LIST.element" {
         match args {
-            [x] => HookEval::Value(KTerm::App("ListItem", [], [strip_inj(x)])),
+            [x] => HookEval::Value(KTerm::App(ops.elem, [], [strip_inj(x)])),
             _ => HookEval::Stuck,
         }
     } else if hook == "LIST.concat" {
         match args {
-            [a, b] => match (ground_list_items(a), ground_list_items(b)) {
-                (Option::Some(xa), Option::Some(xb)) => HookEval::Value(build_list(List::concat(xa, xb))),
+            [a, b] => match (ground_list_items_ops(ops, a), ground_list_items_ops(ops, b)) {
+                (Option::Some(xa), Option::Some(xb)) => HookEval::Value(build_list_ops(ops, List::concat(xa, xb))),
                 _ => HookEval::Stuck,
             },
             _ => HookEval::Stuck,
         }
     } else if hook == "LIST.push" {
         match args {
-            [l, x] => match ground_list_items(l) {
-                Option::Some(xs) => HookEval::Value(build_list(List::push(xs, strip_inj(x)))),
+            [l, x] => match ground_list_items_ops(ops, l) {
+                Option::Some(xs) => HookEval::Value(build_list_ops(ops, List::push(xs, strip_inj(x)))),
                 Option::None => HookEval::Stuck,
             },
             _ => HookEval::Stuck,
         }
     } else if hook == "LIST.size" {
         match args {
-            [l] => match ground_list_items(l) {
+            [l] => match ground_list_items_ops(ops, l) {
                 Option::Some(xs) => HookEval::Value(KTerm::Dv("Int", Int::to_str(U64::to_int(List::len(xs))))),
                 Option::None => HookEval::Stuck,
             },
@@ -1339,7 +1546,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.get" {
         match args {
-            [l, idx_t] => match (ground_list_items(l), read_int_arg(idx_t)) {
+            [l, idx_t] => match (ground_list_items_ops(ops, l), read_int_arg(idx_t)) {
                 (Option::Some(xs), Option::Some(idx)) => match resolve_list_index(U64::to_int(List::len(xs)), idx) {
                     Option::Some(u) => HookEval::Value(List::get_or(xs, u, KTerm::DotK)),
                     Option::None => HookEval::Undefined,
@@ -1350,9 +1557,9 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.update" {
         match args {
-            [l, idx_t, val] => match (ground_list_items(l), read_int_arg(idx_t)) {
+            [l, idx_t, val] => match (ground_list_items_ops(ops, l), read_int_arg(idx_t)) {
                 (Option::Some(xs), Option::Some(idx)) => match resolve_list_index(U64::to_int(List::len(xs)), idx) {
-                    Option::Some(u) => HookEval::Value(build_list(List::set(xs, u, strip_inj(val)))),
+                    Option::Some(u) => HookEval::Value(build_list_ops(ops, List::set(xs, u, strip_inj(val)))),
                     Option::None => HookEval::Undefined,
                 },
                 _ => HookEval::Stuck,
@@ -1361,14 +1568,14 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.range" {
         match args {
-            [l, from_s, from_e] => match (ground_list_items(l), read_int_arg(from_s), read_int_arg(from_e)) {
+            [l, from_s, from_e] => match (ground_list_items_ops(ops, l), read_int_arg(from_s), read_int_arg(from_e)) {
                 (Option::Some(xs), Option::Some(fs), Option::Some(fe)) => {
                     let n = U64::to_int(List::len(xs));
                     if fs < 0 || fe < 0 || fs + fe > n {
                         HookEval::Undefined
                     } else {
                         let kept = List::take(List::drop(xs, Int::to_u64(fs)), Int::to_u64(n - fs - fe));
-                        HookEval::Value(build_list(kept))
+                        HookEval::Value(build_list_ops(ops, kept))
                     }
                 },
                 _ => HookEval::Stuck,
@@ -1377,7 +1584,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.in" {
         match args {
-            [x, l] => match ground_list_items(l) {
+            [x, l] => match ground_list_items_ops(ops, l) {
                 Option::Some(xs) => {
                     let found = List::fold(xs, false, |acc, el| acc || kterm_eq(env, el, x));
                     HookEval::Value(KTerm::Dv("Bool", bool_text(found)))
@@ -1392,7 +1599,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
                 Option::Some(n) => if n < 0 {
                     HookEval::Undefined
                 } else {
-                    HookEval::Value(build_list(repeat_kterm(strip_inj(x), n, [])))
+                    HookEval::Value(build_list_ops(ops, repeat_kterm(strip_inj(x), n, [])))
                 },
                 Option::None => HookEval::Stuck,
             },
@@ -1400,7 +1607,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.updateAll" {
         match args {
-            [dest_t, idx_t, src_t] => match (ground_list_items(dest_t), read_int_arg(idx_t), ground_list_items(src_t)) {
+            [dest_t, idx_t, src_t] => match (ground_list_items_ops(ops, dest_t), read_int_arg(idx_t), ground_list_items_ops(ops, src_t)) {
                 (Option::Some(dest), Option::Some(idx), Option::Some(src)) => {
                     let dl = U64::to_int(List::len(dest));
                     let sl = U64::to_int(List::len(src));
@@ -1409,7 +1616,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
                     } else {
                         let pre = List::take(dest, Int::to_u64(idx));
                         let suf = List::drop(dest, Int::to_u64(idx + sl));
-                        HookEval::Value(build_list(List::concat(List::concat(pre, src), suf)))
+                        HookEval::Value(build_list_ops(ops, List::concat(List::concat(pre, src), suf)))
                     }
                 },
                 _ => HookEval::Stuck,
@@ -1418,7 +1625,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "LIST.fill" {
         match args {
-            [dest_t, idx_t, cnt_t, val] => match (ground_list_items(dest_t), read_int_arg(idx_t), read_int_arg(cnt_t)) {
+            [dest_t, idx_t, cnt_t, val] => match (ground_list_items_ops(ops, dest_t), read_int_arg(idx_t), read_int_arg(cnt_t)) {
                 (Option::Some(dest), Option::Some(idx), Option::Some(cnt)) => {
                     let dl = U64::to_int(List::len(dest));
                     if idx < 0 || cnt < 0 || idx + cnt > dl {
@@ -1427,7 +1634,7 @@ fn eval_list_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
                         let pre = List::take(dest, Int::to_u64(idx));
                         let mid = repeat_kterm(strip_inj(val), cnt, []);
                         let suf = List::drop(dest, Int::to_u64(idx + cnt));
-                        HookEval::Value(build_list(List::concat(List::concat(pre, mid), suf)))
+                        HookEval::Value(build_list_ops(ops, List::concat(List::concat(pre, mid), suf)))
                     }
                 },
                 _ => HookEval::Stuck,
@@ -1458,8 +1665,24 @@ fn map_remove_key(env: ResolvedEnv, entries: List<(KTerm, KTerm)>, k: KTerm) -> 
     List::filter(entries, |(ek, _)| !kterm_eq(env, ek, k))
 }
 
+fn map_entries_ground_ops(ops: CollOps, t: KTerm) -> Option<List<(KTerm, KTerm)>> {
+    let (es, rs) = flatten_map_ops(ops, t);
+    match rs {
+        [] => Option::Some(es),
+        _ => Option::None,
+    }
+}
+
 fn map_entries_ground(t: KTerm) -> Option<List<(KTerm, KTerm)>> {
     let (es, rs) = flatten_map(t);
+    match rs {
+        [] => Option::Some(es),
+        _ => Option::None,
+    }
+}
+
+fn set_elems_ground_ops(ops: CollOps, t: KTerm) -> Option<List<KTerm>> {
+    let (es, rs) = flatten_set_ops(ops, t);
     match rs {
         [] => Option::Some(es),
         _ => Option::None,
@@ -1474,23 +1697,44 @@ fn set_elems_ground(t: KTerm) -> Option<List<KTerm>> {
     }
 }
 
-fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
+fn pick_map_ops(env: ResolvedEnv, ret_sort: Str, args: List<KTerm>) -> CollOps {
+    let default_ops = new CollOps { kind: "MAP.Map", sort_name: "Map", unit: ".Map", elem: "_|->_", concat: "_Map_" };
+    match coll_ops_for_sort(env, ret_sort) {
+        Option::Some(ops) => if ops.kind == "MAP.Map" {
+            ops
+        } else {
+            default_ops
+        },
+        Option::None => List::fold(args, default_ops, |acc, a| match coll_ops_for_term(env, a) {
+            Option::Some(ops) => if ops.kind == "MAP.Map" {
+                ops
+            } else {
+                acc
+            },
+            Option::None => acc,
+        }),
+    }
+}
+
+fn eval_map_hook(env: ResolvedEnv, hook: Str, ret_sort: Str, args: List<KTerm>) -> HookEval {
+    let ops = pick_map_ops(env, ret_sort, args);
+    let is_std = ops.sort_name == "Map";
     if hook == "MAP.unit" {
-        HookEval::Value(KTerm::App(".Map", [], []))
+        HookEval::Value(KTerm::App(ops.unit, [], []))
     } else if hook == "MAP.element" {
         match args {
-            [k, v] => HookEval::Value(KTerm::App("_|->_", [], [strip_inj(k), strip_inj(v)])),
+            [k, v] => HookEval::Value(KTerm::App(ops.elem, [], [strip_inj(k), strip_inj(v)])),
             _ => HookEval::Stuck,
         }
     } else if hook == "MAP.concat" {
         match args {
-            [a, b] => match (map_entries_ground(a), map_entries_ground(b)) {
+            [a, b] => match (map_entries_ground_ops(ops, a), map_entries_ground_ops(ops, b)) {
                 (Option::Some(ea), Option::Some(eb)) => {
                     let clash = List::fold(eb, false, |acc, (k, _)| acc || map_has_key(env, ea, k));
                     if clash {
                         HookEval::Undefined
                     } else {
-                        HookEval::Value(build_map(env, List::concat(ea, eb)))
+                        HookEval::Value(build_map_ops(ops, List::concat(ea, eb)))
                     }
                 },
                 _ => HookEval::Stuck,
@@ -1499,7 +1743,7 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.lookup" {
         match args {
-            [m, k] => match map_entries_ground(m) {
+            [m, k] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => match map_lookup_entry(env, es, k) {
                     Option::Some(v) => HookEval::Value(v),
                     Option::None => HookEval::Undefined,
@@ -1510,7 +1754,7 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.lookupOrDefault" {
         match args {
-            [m, k, def] => match map_entries_ground(m) {
+            [m, k, def] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => match map_lookup_entry(env, es, k) {
                     Option::Some(v) => HookEval::Value(v),
                     Option::None => HookEval::Value(strip_inj(def)),
@@ -1521,11 +1765,19 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.update" {
         match args {
-            [m, k, v] => match map_entries_ground(m) {
+            [m, k, v] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => {
                     let cleaned = map_remove_key(env, es, k);
-                    HookEval::Value(build_map(env, List::push(cleaned, (strip_inj(k), strip_inj(v)))))
+                    HookEval::Value(build_map_ops(ops, List::push(cleaned, (strip_inj(k), strip_inj(v)))))
                 },
+                Option::None => HookEval::Stuck,
+            },
+            _ => HookEval::Stuck,
+        }
+    } else if hook == "MAP.remove" && !is_std {
+        match args {
+            [m, k] => match map_entries_ground_ops(ops, m) {
+                Option::Some(es) => HookEval::Value(build_map_ops(ops, map_remove_key(env, es, k))),
                 Option::None => HookEval::Stuck,
             },
             _ => HookEval::Stuck,
@@ -1540,7 +1792,7 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.in_keys" {
         match args {
-            [k, m] => match map_entries_ground(m) {
+            [k, m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => HookEval::Value(KTerm::Dv("Bool", bool_text(map_has_key(env, es, k)))),
                 Option::None => HookEval::Stuck,
             },
@@ -1548,10 +1800,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.size" {
         match args {
-            [m] => match map_entries_ground(m) {
+            [m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => {
-                    let norm = build_map(env, es);
-                    let (nes, _) = flatten_map(norm);
+                    let norm = build_map_ops(ops, es);
+                    let (nes, _) = flatten_map_ops(ops, norm);
                     HookEval::Value(KTerm::Dv("Int", Int::to_str(U64::to_int(List::len(nes)))))
                 },
                 Option::None => HookEval::Stuck,
@@ -1560,7 +1812,7 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.keys" {
         match args {
-            [m] => match map_entries_ground(m) {
+            [m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => HookEval::Value(build_set(env, List::map(es, |(k, _)| k))),
                 Option::None => HookEval::Stuck,
             },
@@ -1568,10 +1820,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.keys_list" {
         match args {
-            [m] => match map_entries_ground(m) {
+            [m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => {
-                    let norm = build_map(env, es);
-                    let (nes, _) = flatten_map(norm);
+                    let norm = build_map_ops(ops, es);
+                    let (nes, _) = flatten_map_ops(ops, norm);
                     HookEval::Value(build_list(List::map(nes, |(k, _)| k)))
                 },
                 Option::None => HookEval::Stuck,
@@ -1580,10 +1832,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.values" {
         match args {
-            [m] => match map_entries_ground(m) {
+            [m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => {
-                    let norm = build_map(env, es);
-                    let (nes, _) = flatten_map(norm);
+                    let norm = build_map_ops(ops, es);
+                    let (nes, _) = flatten_map_ops(ops, norm);
                     HookEval::Value(build_list(List::map(nes, |(_, v)| v)))
                 },
                 Option::None => HookEval::Stuck,
@@ -1592,10 +1844,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.updateAll" {
         match args {
-            [m1, m2] => match (map_entries_ground(m1), map_entries_ground(m2)) {
+            [m1, m2] => match (map_entries_ground_ops(ops, m1), map_entries_ground_ops(ops, m2)) {
                 (Option::Some(e1), Option::Some(e2)) => {
                     let merged = List::fold(e2, e1, |acc, (k, v)| List::push(map_remove_key(env, acc, k), (k, v)));
-                    HookEval::Value(build_map(env, merged))
+                    HookEval::Value(build_map_ops(ops, merged))
                 },
                 _ => HookEval::Stuck,
             },
@@ -1603,10 +1855,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.removeAll" {
         match args {
-            [m, s] => match (map_entries_ground(m), set_elems_ground(s)) {
+            [m, s] => match (map_entries_ground_ops(ops, m), set_elems_ground(s)) {
                 (Option::Some(es), Option::Some(ks)) => {
                     let filtered = List::fold(ks, es, |acc, k| map_remove_key(env, acc, k));
-                    HookEval::Value(build_map(env, filtered))
+                    HookEval::Value(build_map_ops(ops, filtered))
                 },
                 _ => HookEval::Stuck,
             },
@@ -1614,10 +1866,10 @@ fn eval_map_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "MAP.choice" {
         match args {
-            [m] => match map_entries_ground(m) {
+            [m] => match map_entries_ground_ops(ops, m) {
                 Option::Some(es) => {
-                    let norm = build_map(env, es);
-                    let (nes, _) = flatten_map(norm);
+                    let norm = build_map_ops(ops, es);
+                    let (nes, _) = flatten_map_ops(ops, norm);
                     match nes {
                         [(k, _), ..] => HookEval::Value(k),
                         [] => HookEval::Undefined,
@@ -1636,23 +1888,43 @@ fn set_has_elem(env: ResolvedEnv, elems: List<KTerm>, x: KTerm) -> Bool {
     List::fold(elems, false, |acc, el| acc || kterm_eq(env, el, x))
 }
 
-fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
+fn pick_set_ops(env: ResolvedEnv, ret_sort: Str, args: List<KTerm>) -> CollOps {
+    let default_ops = new CollOps { kind: "SET.Set", sort_name: "Set", unit: ".Set", elem: "SetItem", concat: "_Set_" };
+    match coll_ops_for_sort(env, ret_sort) {
+        Option::Some(ops) => if ops.kind == "SET.Set" {
+            ops
+        } else {
+            default_ops
+        },
+        Option::None => List::fold(args, default_ops, |acc, a| match coll_ops_for_term(env, a) {
+            Option::Some(ops) => if ops.kind == "SET.Set" {
+                ops
+            } else {
+                acc
+            },
+            Option::None => acc,
+        }),
+    }
+}
+
+fn eval_set_hook(env: ResolvedEnv, hook: Str, ret_sort: Str, args: List<KTerm>) -> HookEval {
+    let ops = pick_set_ops(env, ret_sort, args);
     if hook == "SET.unit" {
-        HookEval::Value(KTerm::App(".Set", [], []))
+        HookEval::Value(KTerm::App(ops.unit, [], []))
     } else if hook == "SET.element" {
         match args {
-            [x] => HookEval::Value(KTerm::App("SetItem", [], [strip_inj(x)])),
+            [x] => HookEval::Value(KTerm::App(ops.elem, [], [strip_inj(x)])),
             _ => HookEval::Stuck,
         }
     } else if hook == "SET.concat" {
         match args {
-            [a, b] => match (set_elems_ground(a), set_elems_ground(b)) {
+            [a, b] => match (set_elems_ground_ops(ops, a), set_elems_ground_ops(ops, b)) {
                 (Option::Some(ea), Option::Some(eb)) => {
                     let clash = List::fold(eb, false, |acc, x| acc || set_has_elem(env, ea, x));
                     if clash {
                         HookEval::Undefined
                     } else {
-                        HookEval::Value(build_set(env, List::concat(ea, eb)))
+                        HookEval::Value(build_set_ops(ops, List::concat(ea, eb)))
                     }
                 },
                 _ => HookEval::Stuck,
@@ -1661,18 +1933,18 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.union" {
         match args {
-            [a, b] => match (set_elems_ground(a), set_elems_ground(b)) {
-                (Option::Some(ea), Option::Some(eb)) => HookEval::Value(build_set(env, List::concat(ea, eb))),
+            [a, b] => match (set_elems_ground_ops(ops, a), set_elems_ground_ops(ops, b)) {
+                (Option::Some(ea), Option::Some(eb)) => HookEval::Value(build_set_ops(ops, List::concat(ea, eb))),
                 _ => HookEval::Stuck,
             },
             _ => HookEval::Stuck,
         }
     } else if hook == "SET.intersection" {
         match args {
-            [a, b] => match (set_elems_ground(a), set_elems_ground(b)) {
+            [a, b] => match (set_elems_ground_ops(ops, a), set_elems_ground_ops(ops, b)) {
                 (Option::Some(ea), Option::Some(eb)) => {
                     let inter = List::filter(ea, |x| set_has_elem(env, eb, x));
-                    HookEval::Value(build_set(env, inter))
+                    HookEval::Value(build_set_ops(ops, inter))
                 },
                 _ => HookEval::Stuck,
             },
@@ -1680,10 +1952,10 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.difference" {
         match args {
-            [a, b] => match (set_elems_ground(a), set_elems_ground(b)) {
+            [a, b] => match (set_elems_ground_ops(ops, a), set_elems_ground_ops(ops, b)) {
                 (Option::Some(ea), Option::Some(eb)) => {
                     let diff = List::filter(ea, |x| !set_has_elem(env, eb, x));
-                    HookEval::Value(build_set(env, diff))
+                    HookEval::Value(build_set_ops(ops, diff))
                 },
                 _ => HookEval::Stuck,
             },
@@ -1691,7 +1963,7 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.in" {
         match args {
-            [x, s] => match set_elems_ground(s) {
+            [x, s] => match set_elems_ground_ops(ops, s) {
                 Option::Some(es) => HookEval::Value(KTerm::Dv("Bool", bool_text(set_has_elem(env, es, x)))),
                 Option::None => HookEval::Stuck,
             },
@@ -1699,7 +1971,7 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.inclusion" {
         match args {
-            [a, b] => match (set_elems_ground(a), set_elems_ground(b)) {
+            [a, b] => match (set_elems_ground_ops(ops, a), set_elems_ground_ops(ops, b)) {
                 (Option::Some(ea), Option::Some(eb)) => {
                     let sub = List::fold(ea, true, |acc, x| acc && set_has_elem(env, eb, x));
                     HookEval::Value(KTerm::Dv("Bool", bool_text(sub)))
@@ -1710,10 +1982,10 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.size" {
         match args {
-            [s] => match set_elems_ground(s) {
+            [s] => match set_elems_ground_ops(ops, s) {
                 Option::Some(es) => {
-                    let norm = build_set(env, es);
-                    let (nes, _) = flatten_set(norm);
+                    let norm = build_set_ops(ops, es);
+                    let (nes, _) = flatten_set_ops(ops, norm);
                     HookEval::Value(KTerm::Dv("Int", Int::to_str(U64::to_int(List::len(nes)))))
                 },
                 Option::None => HookEval::Stuck,
@@ -1722,10 +1994,10 @@ fn eval_set_hook(env: ResolvedEnv, hook: Str, args: List<KTerm>) -> HookEval {
         }
     } else if hook == "SET.choice" {
         match args {
-            [s] => match set_elems_ground(s) {
+            [s] => match set_elems_ground_ops(ops, s) {
                 Option::Some(es) => {
-                    let norm = build_set(env, es);
-                    let (nes, _) = flatten_set(norm);
+                    let norm = build_set_ops(ops, es);
+                    let (nes, _) = flatten_set_ops(ops, norm);
                     match nes {
                         [x, ..] => HookEval::Value(x),
                         [] => HookEval::Undefined,
@@ -1865,7 +2137,13 @@ fn eval_float_hook(hook: Str, args: List<KTerm>) -> HookEval {
     match fds {
         Option::None => HookEval::Stuck,
         Option::Some(xs) => match fl_answer(rs, hook, xs) {
-            Option::Some(FD::F(fp)) => HookEval::Value(KTerm::Dv("Float", print_float(fp))),
+            Option::Some(FD::F(fp)) => {
+                let txt = match spelled(rs, fp) {
+                    Option::Some(s) => s,
+                    Option::None => print_float(fp),
+                };
+                HookEval::Value(KTerm::Dv("Float", txt))
+            },
             Option::Some(FD::I(n)) => HookEval::Value(KTerm::Dv("Int", Int::to_str(n))),
             Option::Some(FD::B(b)) => HookEval::Value(KTerm::Dv("Bool", bool_text(b))),
             Option::Some(FD::T(cs)) => HookEval::Value(KTerm::Dv("String", encode_string_dv(cs))),
@@ -1926,11 +2204,11 @@ pub fn eval_builtin_hook(env: ResolvedEnv, lbl: Str, sorts: List<Str>, args: Lis
                 _ => HookEval::Stuck,
             }
         } else if Str::starts_with(hook, "LIST.") {
-            eval_list_hook(env, hook, args)
+            eval_list_hook(env, hook, ret_sort, args)
         } else if Str::starts_with(hook, "MAP.") {
-            eval_map_hook(env, hook, args)
+            eval_map_hook(env, hook, ret_sort, args)
         } else if Str::starts_with(hook, "SET.") {
-            eval_set_hook(env, hook, args)
+            eval_set_hook(env, hook, ret_sort, args)
         } else if Str::starts_with(hook, "MINT.") {
             eval_mint_hook(hook, ret_sort, sorts, args)
         } else if is_float_key(hook) || Str::starts_with(hook, "FLOAT.") {

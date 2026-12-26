@@ -178,6 +178,30 @@ fn syn_hook_fn(sort_name: Str, sym: Str, args: List<Str>, hook_name: Str, is_tot
     ]))
 }
 
+fn syn_fn_call(sort_name: Str, fn_name: Str, sym: Str, args: List<Str>, hook_opt: Option<Str>, is_total: Bool) -> KSentence {
+    let arg_items = match args {
+        [] => [],
+        [first, rest @ ..] => List::fold(rest, [KSyntaxItem::NonTerminal(Option::None, sref(first))], |acc, a| List::push(List::push(acc, KSyntaxItem::Terminal(",")), KSyntaxItem::NonTerminal(Option::None, sref(a)))),
+    };
+    let items = List::concat([KSyntaxItem::Terminal(fn_name), KSyntaxItem::Terminal("(")], List::push(arg_items, KSyntaxItem::Terminal(")")));
+    let a0 = [kattr("function"), kattr_val("symbol", sym)];
+    let a1 = match hook_opt {
+        Option::Some(hk) => List::push(a0, kattr_val("hook", hk)),
+        Option::None => a0,
+    };
+    let attrs = if is_total {
+        List::push(a1, kattr("total"))
+    } else {
+        a1
+    };
+    KSentence::Syntax([], sref(sort_name), KSyntaxBody::Productions([
+        new KPriorityBlock {
+            assoc: KAssoc::None,
+            prods: [new KProd { items: items, attrs: attrs }],
+        },
+    ]))
+}
+
 fn mk_module(name: Str, sentences: List<KSentence>) -> KModule {
     new KModule { name: name, attrs: [], sentences: sentences }
 }
@@ -193,13 +217,21 @@ pub fn builtin_prelude_modules() -> List<KModule> {
     ]);
     let k_mod = mk_module("K", [imp_pub("BASIC-K")]);
     let kast_mod = mk_module("KAST", [imp_pub("BASIC-K"), imp_pub("STRING"), imp_pub("BOOL")]);
+    let ml_syntax = mk_module("ML-SYNTAX", [imp_pub("SORT-K")]);
     let default_layout = mk_module("DEFAULT-LAYOUT", [
         KSentence::Syntax([], sref("#Layout"), KSyntaxBody::Productions([
             new KPriorityBlock {
                 assoc: KAssoc::None,
-                prods: [new KProd { items: [KSyntaxItem::Regex("[\\ \\t\\r\\n]")], attrs: [] }],
+                prods: [
+                    new KProd { items: [KSyntaxItem::Regex("[\\ \\t\\r\\n]+")], attrs: [] },
+                    new KProd { items: [KSyntaxItem::Regex("//[^\\n\\r]*")], attrs: [] },
+                    new KProd { items: [KSyntaxItem::Regex("/\\*([^*]|\\*+[^*/])*\\*+/")], attrs: [] },
+                ],
             },
         ])),
+    ]);
+    let sort_bool = mk_module("SORT-BOOL", [
+        syn_sort("Bool", [kattr_val("hook", "BOOL.Bool")]),
     ]);
     let bool_syntax = mk_module("BOOL-SYNTAX", [
         syn_sort("Bool", [kattr_val("hook", "BOOL.Bool")]),
@@ -236,6 +268,20 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("Int", "_divInt_", ["Int", "Int"], "INT.ediv", false),
         syn_hook_fn("Int", "_modInt_", ["Int", "Int"], "INT.emod", false),
         syn_hook_fn("Int", "_^Int_", ["Int", "Int"], "INT.pow", false),
+        KSentence::Syntax([], sref("Int"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::Left,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("^%Int"),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                    ],
+                    attrs: [kattr("function"), kattr("left"), kattr_val("symbol", "_^%Int_"), kattr_val("hook", "INT.powmod")],
+                }],
+            },
+        ])),
         syn_hook_fn("Int", "~Int_", ["Int"], "INT.not", true),
         syn_hook_fn("Int", "absInt", ["Int"], "INT.abs", true),
         syn_hook_fn("Int", "minInt", ["Int", "Int"], "INT.min", true),
@@ -246,6 +292,8 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("Int", "_xorInt_", ["Int", "Int"], "INT.xor", true),
         syn_hook_fn("Int", "_<<Int_", ["Int", "Int"], "INT.shl", false),
         syn_hook_fn("Int", "_>>Int_", ["Int", "Int"], "INT.shr", false),
+        syn_hook_fn("Int", "bitRangeInt", ["Int", "Int", "Int"], "INT.bitRange", false),
+        syn_hook_fn("Int", "signExtendBitRangeInt", ["Int", "Int", "Int"], "INT.signExtendBitRange", false),
         syn_hook_fn("Bool", "_<Int_", ["Int", "Int"], "INT.lt", true),
         syn_hook_fn("Bool", "_<=Int_", ["Int", "Int"], "INT.le", true),
         syn_hook_fn("Bool", "_>Int_", ["Int", "Int"], "INT.gt", true),
@@ -266,6 +314,8 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("String", "substrString", ["String", "Int", "Int"], "STRING.substr", true),
         syn_hook_fn("Int", "findString", ["String", "String", "Int"], "STRING.find", true),
         syn_hook_fn("Int", "rfindString", ["String", "String", "Int"], "STRING.rfind", true),
+        syn_hook_fn("Int", "findChar", ["String", "String", "Int"], "STRING.findChar", true),
+        syn_hook_fn("Int", "rfindChar", ["String", "String", "Int"], "STRING.rfindChar", true),
         syn_hook_fn("Int", "ordChar", ["String"], "STRING.ord", true),
         syn_hook_fn("String", "chrChar", ["Int"], "STRING.chr", true),
         syn_hook_fn("Int", "String2Int", ["String"], "STRING.string2int", false),
@@ -274,6 +324,7 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("String", "Base2String", ["Int", "Int"], "STRING.base2string", false),
         syn_hook_fn("String", "replaceAll", ["String", "String", "String"], "STRING.replaceAll", true),
         syn_hook_fn("String", "replaceFirst", ["String", "String", "String"], "STRING.replaceFirst", true),
+        syn_hook_fn("String", "replace", ["String", "String", "String", "Int"], "STRING.replace", false),
         syn_hook_fn("Int", "countAllOccurrences", ["String", "String"], "STRING.countAllOccurrences", true),
         syn_hook_fn("Bool", "_<String_", ["String", "String"], "STRING.lt", true),
         syn_hook_fn("Bool", "_<=String_", ["String", "String"], "STRING.le", true),
@@ -329,7 +380,7 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("List", "_List_", ["List", "List"], "LIST.concat", true),
         syn_hook_fn("KItem", "List:get", ["List", "Int"], "LIST.get", false),
         syn_hook_fn("List", "List:set", ["List", "Int", "KItem"], "LIST.update", false),
-        syn_hook_fn("List", "List:range", ["List", "Int", "Int"], "LIST.range", false),
+        syn_fn_call("List", "range", "List:range", ["List", "Int", "Int"], Option::Some("LIST.range"), false),
         syn_hook_fn("Int", "sizeList", ["List"], "LIST.size", true),
         syn_hook_fn("Bool", "List:in", ["KItem", "List"], "LIST.in", true),
         syn_hook_fn("List", "makeList", ["Int", "KItem"], "LIST.make", false),
@@ -381,7 +432,7 @@ pub fn builtin_prelude_modules() -> List<KModule> {
     ]);
     let float_syntax = mk_module("FLOAT-SYNTAX", [
         syn_sort("Float", [kattr_val("hook", "FLOAT.Float")]),
-        syn_token("Float", "[+-]?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?([pP][0-9]+[xX][0-9]+)?"),
+        syn_token("Float", "([+-]?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?|[+-]?Infinity|NaN)([pP][0-9]+[xX][0-9]+)?"),
     ]);
     let float_mod = mk_module("FLOAT", [
         imp_pub("FLOAT-SYNTAX"),
@@ -395,15 +446,40 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("Float", "_%Float_", ["Float", "Float"], "FLOAT.rem", true),
         syn_hook_fn("Float", "--Float_", ["Float"], "FLOAT.neg", true),
         syn_hook_fn("Float", "absFloat", ["Float"], "FLOAT.abs", true),
+        syn_hook_fn("Float", "roundFloat", ["Float", "Int", "Int"], "FLOAT.round", false),
+        syn_hook_fn("Float", "floorFloat", ["Float"], "FLOAT.floor", true),
+        syn_hook_fn("Float", "ceilFloat", ["Float"], "FLOAT.ceil", true),
+        syn_hook_fn("Float", "truncFloat", ["Float"], "FLOAT.trunc", true),
+        syn_hook_fn("Float", "rootFloat", ["Float", "Int"], "FLOAT.root", false),
+        syn_fn_call("Float", "sqrtFloat", "sqrtFloat", ["Float"], Option::None, false),
+        syn_hook_fn("Float", "minFloat", ["Float", "Float"], "FLOAT.min", false),
+        syn_hook_fn("Float", "maxFloat", ["Float", "Float"], "FLOAT.max", false),
+        syn_hook_fn("Float", "maxValueFloat", ["Int", "Int"], "FLOAT.maxValue", false),
+        syn_hook_fn("Float", "minValueFloat", ["Int", "Int"], "FLOAT.minValue", false),
         syn_hook_fn("Float", "Int2Float", ["Int", "Int", "Int"], "FLOAT.int2float", false),
         syn_hook_fn("Int", "Float2Int", ["Float"], "FLOAT.float2int", false),
         syn_hook_fn("Int", "precisionFloat", ["Float"], "FLOAT.precision", true),
         syn_hook_fn("Int", "exponentBitsFloat", ["Float"], "FLOAT.exponentBits", true),
+        syn_hook_fn("Bool", "isNaN", ["Float"], "FLOAT.isNaN", true),
+        syn_fn_call("Bool", "isInfinite", "isInfinite", ["Float"], Option::None, true),
         syn_hook_fn("Bool", "_<Float_", ["Float", "Float"], "FLOAT.lt", true),
         syn_hook_fn("Bool", "_<=Float_", ["Float", "Float"], "FLOAT.le", true),
         syn_hook_fn("Bool", "_>Float_", ["Float", "Float"], "FLOAT.gt", true),
         syn_hook_fn("Bool", "_>=Float_", ["Float", "Float"], "FLOAT.ge", true),
         syn_hook_fn("Bool", "_==Float_", ["Float", "Float"], "FLOAT.eq", true),
+        KSentence::Syntax([], sref("Bool"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::NonAssoc,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Float")),
+                        KSyntaxItem::Terminal("=/=Float"),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Float")),
+                    ],
+                    attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "_=/=Float_")],
+                }],
+            },
+        ])),
     ]);
     let bytes_syntax = mk_module("BYTES-SYNTAX", [
         syn_sort("Bytes", [kattr_val("hook", "BYTES.Bytes")]),
@@ -462,11 +538,17 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("Bytes", "padRightBytes", ["Bytes", "Int", "Int"], "BYTES.padRight", true),
         syn_hook_fn("Bytes", "padLeftBytes", ["Bytes", "Int", "Int"], "BYTES.padLeft", true),
         syn_hook_fn("Bytes", "reverseBytes", ["Bytes"], "BYTES.reverse", true),
+        syn_hook_fn("Bytes", "replaceAtBytes", ["Bytes", "Int", "Bytes"], "BYTES.replaceAt", false),
         syn_hook_fn("Int", "Bytes2Int", ["Bytes", "Endianness", "Signedness"], "BYTES.bytes2int", true),
         syn_hook_fn("Bytes", "Int2Bytes", ["Int", "Int", "Endianness"], "BYTES.int2bytes", true),
+        syn_fn_call("Bytes", "Int2Bytes", "Int2BytesNoLen", ["Int", "Endianness", "Signedness"], Option::None, true),
         syn_hook_fn("String", "Bytes2String", ["Bytes"], "BYTES.bytes2string", true),
         syn_hook_fn("Bytes", "String2Bytes", ["String"], "BYTES.string2bytes", true),
     ]);
+    let bytes_kore_mod = mk_module("BYTES-KORE", [imp_pub("BYTES")]);
+    let int_symbolic_mod = mk_module("INT-SYMBOLIC", [imp_pub("INT")]);
+    let map_symbolic_mod = mk_module("MAP-SYMBOLIC", [imp_pub("MAP")]);
+    let collections_mod = mk_module("COLLECTIONS", [imp_pub("LIST"), imp_pub("SET"), imp_pub("MAP")]);
     let mint_syntax = mk_module("MINT-SYNTAX", [
         KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::SortDecl([kattr_val("hook", "MINT.MInt")])),
         KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
@@ -816,12 +898,15 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         basic_k,
         k_mod,
         kast_mod,
+        ml_syntax,
         default_layout,
+        sort_bool,
         bool_syntax,
         bool_mod,
         unsigned_int_syntax,
         int_syntax,
         int_mod,
+        int_symbolic_mod,
         string_syntax,
         string_mod,
         k_equal_syntax,
@@ -829,10 +914,13 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         set_mod,
         list_mod,
         map_mod,
+        map_symbolic_mod,
+        collections_mod,
         float_syntax,
         float_mod,
         bytes_syntax,
         bytes_mod,
+        bytes_kore_mod,
         mint_syntax,
         mint_mod,
         json_syntax,
@@ -1919,6 +2007,49 @@ fn compute_assoc_pairs(prods: List<KResolvedProd>, groups: List<AssocGroup>) -> 
     })))
 }
 
+pub fn userlist_nil_label(p: KResolvedProd, cons_lbl: Str) -> Str {
+    match kattr_value(p.attrs, "terminator-symbol") {
+        Option::Some(v) => v,
+        Option::None => ".List{\"" ++ cons_lbl ++ "\"}",
+    }
+}
+
+fn propagate_collection_hook_attrs(dag: SortDag, prods: List<KResolvedProd>) -> SortDag {
+    List::fold(prods, dag, |d, p| match (p.hook, p.label) {
+        (Option::Some(hk), Option::Some(lbl)) => {
+            let is_concat = hk == "LIST.concat" || hk == "MAP.concat" || hk == "SET.concat" || hk == "RANGEMAP.concat";
+            let is_unit = hk == "LIST.unit" || hk == "MAP.unit" || hk == "SET.unit" || hk == "RANGEMAP.unit";
+            let is_elem = hk == "LIST.element" || hk == "MAP.element" || hk == "SET.element" || hk == "RANGEMAP.element";
+            let is_upd = hk == "LIST.update" || hk == "MAP.update" || hk == "RANGEMAP.update";
+            if is_concat {
+                let a0 = [kattr_val("concat", lbl)];
+                let a1 = match kattr_value(p.attrs, "unit") {
+                    Option::Some(u) => List::push(a0, kattr_val("unit", u)),
+                    Option::None => a0,
+                };
+                let a2 = match kattr_value(p.attrs, "element") {
+                    Option::Some(e) => List::push(a1, kattr_val("element", e)),
+                    Option::None => a1,
+                };
+                let a3 = match kattr_value(p.attrs, "update") {
+                    Option::Some(u) => List::push(a2, kattr_val("update", u)),
+                    Option::None => a2,
+                };
+                add_sort(d, p.sort, a3)
+            } else if is_unit {
+                add_sort(d, p.sort, [kattr_val("unit", lbl)])
+            } else if is_elem {
+                add_sort(d, p.sort, [kattr_val("element", lbl)])
+            } else if is_upd {
+                add_sort(d, p.sort, [kattr_val("update", lbl)])
+            } else {
+                d
+            }
+        },
+        _ => d,
+    })
+}
+
 pub fn resolve_modules(files: List<KFile>, main_module: Str, syntax_module: Option<Str>, profile: KBackendProfile) -> Result<ResolvedEnv, Str> {
     match collect_user_modules(files) {
         Result::Err(e) => Result::Err(e),
@@ -1972,7 +2103,7 @@ pub fn resolve_modules(files: List<KFile>, main_module: Str, syntax_module: Opti
                                                 }));
                                                 match compiled {
                                                     Result::Err(e) => Result::Err(e),
-                                                    Result::Ok(st1) => match finalize_sort_dag(st1.dag) {
+                                                    Result::Ok(st1) => match finalize_sort_dag(propagate_collection_hook_attrs(st1.dag, st1.prods)) {
                                                         Result::Err(e) => Result::Err(e),
                                                         Result::Ok(final_dag) => {
                                                             let (raw_prios2, assoc_groups2) = List::fold(all_compile_mods, (st1.raw_priorities, st1.assoc_groups), |acc, m| List::fold(m.sentences, acc, |(rp, ag), sent| match sent {

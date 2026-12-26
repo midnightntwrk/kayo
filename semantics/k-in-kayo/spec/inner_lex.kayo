@@ -1,5 +1,5 @@
 import k_ast::{KAttr, KResolvedProd, KSortRef, KSyntaxItem, ok_str};
-import module_resolve::{ResolvedEnv, prod_prec};
+import module_resolve::{ResolvedEnv, prod_prec, userlist_nil_label};
 import sort_dag::{is_internal_sort};
 import kayo_earley::ast::{Token};
 import kayo_regex::regex::{Re, re_class_match, re_compile, re_longest_prefix_at};
@@ -36,6 +36,7 @@ pub struct InnerLexer {
     lit_kind_map: Map<Str, Int>,
     rx_kind_map: Map<(Str, Int, Bool), Int>,
     var_name_kind: Int,
+    set_var_kind: Int,
     config_var_kind: Int,
     cell_open_kind: Int,
     cell_close_kind: Int,
@@ -201,6 +202,7 @@ fn empty_inner_lexer(is_rule: Bool) -> InnerLexer {
         lit_kind_map: Map::empty(),
         rx_kind_map: Map::empty(),
         var_name_kind: -1,
+        set_var_kind: -1,
         config_var_kind: -1,
         cell_open_kind: -1,
         cell_close_kind: -1,
@@ -420,6 +422,16 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
         "#as",
         "#fun",
         "|",
+        "#let",
+        "#in",
+        "=",
+        "#Ceil",
+        "#Equals",
+        "#And",
+        "#Or",
+        "#Not",
+        "#Top",
+        "#Bottom",
         "#token",
         ":",
         "::",
@@ -446,15 +458,35 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
         let (a5, _) = lexer_add_literal(a4, "project:" ++ s, 0, false);
         a5
     });
-    let l3 = List::fold(env.productions, l2, |acc, p| match p.items {
-        [KSyntaxItem::UserList(_, _, _)] => {
-            let (a1, _) = lexer_add_literal(acc, "." ++ p.sort, 0, false);
-            a1
-        },
-        _ => acc,
+    let l3 = List::fold(env.productions, l2, |acc, p| {
+        let acc1 = match p.items {
+            [KSyntaxItem::UserList(_, sep, _)] => {
+                let (a1, _) = lexer_add_literal(acc, "." ++ p.sort, 0, false);
+                let cons_lbl = match p.label {
+                    Option::Some(l) => l,
+                    Option::None => "_" ++ sep ++ "_",
+                };
+                let nil_lbl = userlist_nil_label(p, cons_lbl);
+                if nil_lbl != ".List{\"" ++ cons_lbl ++ "\"}" {
+                    let (a2, _) = lexer_add_literal(a1, nil_lbl, 0, false);
+                    a2
+                } else {
+                    a1
+                }
+            },
+            _ => acc,
+        };
+        List::fold(p.items, acc1, |a, it| match it {
+            KSyntaxItem::NonTerminal(Option::Some(fname), _) => {
+                let (a_next, _) = lexer_add_literal(a, fname ++ ":", 0, false);
+                a_next
+            },
+            _ => a,
+        })
     });
-    let (l4, var_k) = lexer_add_regex(l3, "([!?_]?[A-Z][A-Za-z0-9_']*|_)", 0, false, true)?;
-    let (l5, cfg_k) = lexer_add_regex(l4, "\\$[A-Za-z_][A-Za-z0-9_]*", 0, false, true)?;
+    let (l4, var_k) = lexer_add_regex(l3, "([!?_]?[A-Z][A-Za-z0-9_']*|[!?]?_)", 0, false, true)?;
+    let (l4b, set_k) = lexer_add_regex(l4, "@[A-Za-z_][A-Za-z0-9_']*", 0, false, true)?;
+    let (l5, cfg_k) = lexer_add_regex(l4b, "\\$[A-Za-z_][A-Za-z0-9_]*", 0, false, true)?;
     let (l6, open_k) = lexer_add_regex(l5, "<[A-Za-z][A-Za-z0-9_-]*>", 0, false, false)?;
     let (l7, close_k) = lexer_add_regex(l6, "</[A-Za-z][A-Za-z0-9_-]*>", 0, false, false)?;
     let (l8, self_k) = lexer_add_regex(l7, "<[A-Za-z][A-Za-z0-9_-]*/>", 0, false, false)?;
@@ -467,6 +499,7 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
     Result::Ok(new InnerLexer {
         ..l10,
         var_name_kind: var_k,
+        set_var_kind: set_k,
         config_var_kind: cfg_k,
         cell_open_kind: open_k,
         cell_close_kind: close_k,
@@ -477,9 +510,15 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
     })
 }
 
+fn layout_overrides_ws(pats: List<Option<(Re, Bool)>>) -> Bool {
+    List::fold(pats, false, |acc, comp| {
+        acc || re_longest_prefix_at(comp, " ", 0, 1) > 0 || re_longest_prefix_at(comp, "\t", 0, 1) > 0 || re_longest_prefix_at(comp, "\n", 0, 1) > 0
+    })
+}
+
 pub fn build_inner_lexer(env: ResolvedEnv, is_rule: Bool) -> Result<InnerLexer, Str> {
     let custom_layout = compile_layout_list(env.custom_layout)?;
-    let use_default = List::len(env.custom_layout) == 0;
+    let use_default = !layout_overrides_ws(custom_layout);
     let init = new InnerLexer {
         ..empty_inner_lexer(is_rule),
         custom_layout: custom_layout,
@@ -561,29 +600,29 @@ fn skip_block_comment_lex(src: Str, pos: U64, len: U64) -> Option<U64> {
 partial fn skip_layout_at(lexer: InnerLexer, src: Str, pos: U64, len: U64) -> U64 {
     if pos >= len {
         pos
-    } else if lexer.use_default_layout {
-        let p1 = skip_ws_run(src, pos, len);
-        if p1 > pos {
-            skip_layout_at(lexer, src, p1, len)
-        } else if byte_at_i(src, pos) == 47 && pos + 1 < len {
-            let b2 = byte_at_i(src, pos + 1);
-            if b2 == 47 {
-                skip_layout_at(lexer, src, skip_line_comment(src, pos + 2, len), len)
-            } else if b2 == 42 {
-                match skip_block_comment_lex(src, pos + 2, len) {
-                    Option::Some(p2) => skip_layout_at(lexer, src, p2, len),
-                    Option::None => pos,
-                }
-            } else {
-                pos
-            }
-        } else {
-            pos
-        }
     } else {
         let adv = longest_layout_step(lexer.custom_layout, src, pos, len);
         if adv > 0 {
             skip_layout_at(lexer, src, pos + adv, len)
+        } else if lexer.use_default_layout {
+            let p1 = skip_ws_run(src, pos, len);
+            if p1 > pos {
+                skip_layout_at(lexer, src, p1, len)
+            } else if byte_at_i(src, pos) == 47 && pos + 1 < len {
+                let b2 = byte_at_i(src, pos + 1);
+                if b2 == 47 {
+                    skip_layout_at(lexer, src, skip_line_comment(src, pos + 2, len), len)
+                } else if b2 == 42 {
+                    match skip_block_comment_lex(src, pos + 2, len) {
+                        Option::Some(p2) => skip_layout_at(lexer, src, p2, len),
+                        Option::None => pos,
+                    }
+                } else {
+                    pos
+                }
+            } else {
+                pos
+            }
         } else {
             pos
         }

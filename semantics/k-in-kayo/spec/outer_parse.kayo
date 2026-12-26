@@ -213,13 +213,24 @@ fn next_line_end(s: Str, i: U64, end: U64) -> U64 {
     }
 }
 
-fn tag_is_k(tag: Str) -> Bool {
-    let stripped = match Str::strip_prefix(tag, ".") {
+fn strip_leading_dot(tag: Str) -> Str {
+    match Str::strip_prefix(tag, ".") {
         Option::Some(rest) => rest,
         Option::None => tag,
-    };
-    stripped == "k"
+    }
 }
+
+pub fn md_selector_allows_block(is_concrete: Bool, has_k: Bool, has_concrete: Bool, has_symbolic: Bool, has_haskell: Bool) -> Bool {
+    has_k && if is_concrete {
+        !has_symbolic && !has_haskell
+    } else {
+        !has_concrete
+    }
+}
+
+law md_selector_untagged_k_always_allowed: forall is_c: Bool. md_selector_allows_block(is_c, true, false, false, false);
+
+law md_selector_excludes_opposite_backend: forall is_c: Bool, hc: Bool, hs: Bool, hh: Bool. md_selector_allows_block(is_c, true, hc, hs, hh) == ((is_c && !hs && !hh) || (!is_c && !hc));
 
 #[decreases(end - i)]
 fn non_ws_end(s: Str, i: U64, end: U64) -> U64 {
@@ -231,40 +242,56 @@ fn non_ws_end(s: Str, i: U64, end: U64) -> U64 {
 }
 
 #[decreases(end - i)]
-fn any_ws_tag_is_k(s: Str, i: U64, end: U64) -> Bool {
+fn collect_ws_tags(s: Str, i: U64, end: U64, acc: List<Str>) -> List<Str> {
     let a = trim_start_idx(s, i, end);
     if a >= end {
-        false
+        acc
     } else {
         let b = non_ws_end(s, a, end);
-        if tag_is_k(Str::slice(s, a, b)) {
-            true
-        } else {
-            any_ws_tag_is_k(s, b, end)
-        }
+        collect_ws_tags(s, b, end, List::push(acc, strip_leading_dot(Str::slice(s, a, b))))
     }
 }
 
-fn is_k_fence_info(info: Str) -> Bool {
+fn parse_fence_tags(info: Str) -> List<Str> {
     let t = trim_str(info);
     let n = Str::len(t);
     if n == 0 {
-        false
+        []
     } else if byte_at(t, 0) == 123 {
         if byte_at(t, n - 1) != 125 {
-            false
+            []
         } else {
-            any_ws_tag_is_k(t, 1, n - 1)
+            collect_ws_tags(t, 1, n - 1, [])
         }
     } else if contains_byte_range(t, 0, n, 123) || contains_byte_range(t, 0, n, 125) {
-        false
+        []
     } else {
-        let b = non_ws_end(t, 0, n);
-        tag_is_k(Str::slice(t, 0, b))
+        collect_ws_tags(t, 0, n, [])
     }
 }
 
-fn parse_opening_fence_line(s: Str, start: U64, line_end: U64) -> Option<(Int, U64, Bool)> {
+fn tag_list_has(tags: List<Str>, target: Str) -> Bool {
+    List::fold(tags, false, |acc, t| acc || t == target)
+}
+
+fn fence_info_classify(info: Str, profile: KBackendProfile) -> (Bool, Bool) {
+    let tags = parse_fence_tags(info);
+    let has_k = tag_list_has(tags, "k");
+    let is_c = match profile {
+        KBackendProfile::Concrete => true,
+        KBackendProfile::Haskell => false,
+    };
+    let keep = md_selector_allows_block(
+        is_c,
+        has_k,
+        tag_list_has(tags, "concrete"),
+        tag_list_has(tags, "symbolic"),
+        tag_list_has(tags, "haskell"),
+    );
+    (has_k, keep)
+}
+
+fn parse_opening_fence_line_profile(s: Str, start: U64, line_end: U64, profile: KBackendProfile) -> Option<(Int, U64, Bool, Bool)> {
     let body_end = strip_line_term_end(s, start, line_end);
     let indent = count_byte_run(s, start, body_end, 32, 0);
     if indent > 3 {
@@ -287,7 +314,8 @@ fn parse_opening_fence_line(s: Str, start: U64, line_end: U64) -> Option<(Int, U
                         Option::None
                     } else {
                         let info = Str::slice(s, info_start, body_end);
-                        Option::Some((marker, width, is_k_fence_info(info)))
+                        let (is_k, keep) = fence_info_classify(info, profile);
+                        Option::Some((marker, width, is_k, keep))
                     }
                 }
             }
@@ -308,17 +336,19 @@ fn is_closing_fence_line(s: Str, start: U64, line_end: U64, marker: Int, open_wi
 }
 
 #[decreases(n - offset)]
-fn collect_k_ranges(
+fn collect_k_ranges_profile(
     s: Str,
     offset: U64,
     n: U64,
+    profile: KBackendProfile,
     open_fence: Option<(Int, U64, U64, Bool)>,
+    found_k: Bool,
     acc: List<(U64, U64)>,
-) -> List<(U64, U64)> {
+) -> (Bool, List<(U64, U64)>) {
     if offset >= n {
         match open_fence {
-            Option::Some((_, _, content_start, true)) => List::push(acc, (content_start, n)),
-            _ => acc,
+            Option::Some((_, _, content_start, true)) => (found_k, List::push(acc, (content_start, n))),
+            _ => (found_k, acc),
         }
     } else {
         let line_end = next_line_end(s, offset, n);
@@ -329,16 +359,27 @@ fn collect_k_ranges(
                 } else {
                     acc
                 };
-                collect_k_ranges(s, line_end, n, Option::None, next_acc)
+                collect_k_ranges_profile(s, line_end, n, profile, Option::None, found_k, next_acc)
             } else {
-                collect_k_ranges(s, line_end, n, open_fence, acc)
+                collect_k_ranges_profile(s, line_end, n, profile, open_fence, found_k, acc)
             },
-            Option::None => match parse_opening_fence_line(s, offset, line_end) {
-                Option::Some((marker, width, keep)) => collect_k_ranges(s, line_end, n, Option::Some((marker, width, line_end, keep)), acc),
-                Option::None => collect_k_ranges(s, line_end, n, Option::None, acc),
+            Option::None => match parse_opening_fence_line_profile(s, offset, line_end, profile) {
+                Option::Some((marker, width, is_k, keep)) => collect_k_ranges_profile(s, line_end, n, profile, Option::Some((marker, width, line_end, keep)), found_k || is_k, acc),
+                Option::None => collect_k_ranges_profile(s, line_end, n, profile, Option::None, found_k, acc),
             },
         }
     }
+}
+
+fn collect_k_ranges(
+    s: Str,
+    offset: U64,
+    n: U64,
+    open_fence: Option<(Int, U64, U64, Bool)>,
+    acc: List<(U64, U64)>,
+) -> List<(U64, U64)> {
+    let (_, ranges) = collect_k_ranges_profile(s, offset, n, KBackendProfile::Concrete, open_fence, false, acc);
+    ranges
 }
 
 #[decreases(end - i)]
@@ -396,6 +437,55 @@ pub fn maybe_extract_literate_k(src: Str) -> Str {
     match ranges {
         [] => src,
         _ => emit_literate_ranges(src, 0, n, ranges, ""),
+    }
+}
+
+pub fn maybe_extract_literate_k_for_profile(src: Str, profile: KBackendProfile) -> Str {
+    match profile {
+        KBackendProfile::Concrete => {
+            let n = Str::len(src);
+            let (found_k, ranges) = collect_k_ranges_profile(src, 0, n, KBackendProfile::Concrete, Option::None, false, []);
+            if !found_k {
+                src
+            } else {
+                match ranges {
+                    [] => emit_literate_ranges(src, 0, n, [], ""),
+                    _ => maybe_extract_literate_k(src),
+                }
+            }
+        },
+        KBackendProfile::Haskell => {
+            let n = Str::len(src);
+            let (found_k, ranges) = collect_k_ranges_profile(src, 0, n, KBackendProfile::Haskell, Option::None, false, []);
+            if !found_k {
+                src
+            } else {
+                emit_literate_ranges(src, 0, n, ranges, "")
+            }
+        },
+    }
+}
+
+#[decreases(end - i)]
+fn contains_sub_range(s: Str, i: U64, end: U64, needle: Str) -> Bool {
+    let nlen = Str::len(needle);
+    if i + nlen > end {
+        false
+    } else if Str::slice(s, i, i + nlen) == needle {
+        true
+    } else {
+        contains_sub_range(s, i + 1, end, needle)
+    }
+}
+
+pub fn detect_literate_profile(src: Str) -> KBackendProfile {
+    let n = Str::len(src);
+    let (_, ranges) = collect_k_ranges_profile(src, 0, n, KBackendProfile::Haskell, Option::None, false, []);
+    let is_hask = List::fold(ranges, false, |acc, (a, b)| acc || (contains_sub_range(src, a, b, "#run") && contains_sub_range(src, a, b, "#haskell")));
+    if is_hask {
+        KBackendProfile::Haskell
+    } else {
+        KBackendProfile::Concrete
     }
 }
 

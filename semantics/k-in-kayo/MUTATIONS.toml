@@ -235,8 +235,8 @@ id = "k-poly-lookup-always-map"
 misunderstanding = "polymorphic bracket indexing `C[I]` always lowers to `Map:lookup` even on a `List`"
   [[mutation.edit]]
   file = "inner_parse.kayo"
-  find = "                        if s == \"List\" {\n                            KTerm::App(\"List:get\", [], [c0, c1])"
-  replace = "                        if false {\n                            KTerm::App(\"List:get\", [], [c0, c1])"
+  find = "                        if s == \"List\" {\n                            KTerm::App(\"List:get\", [], [c0, c1])\n                        } else if s == \"Map\" {\n                            KTerm::App(\"Map:lookup\", [], [c0, c1])\n                        } else {\n                            let custom_lbl = match find_hook_label_for_arg_sort(env, \"LIST.get\", 0, s) {"
+  replace = "                        if false {\n                            KTerm::App(\"List:get\", [], [c0, c1])\n                        } else if s == \"Map\" {\n                            KTerm::App(\"Map:lookup\", [], [c0, c1])\n                        } else {\n                            let custom_lbl = match find_hook_label_for_arg_sort(env, \"LIST.get-disabled\", 0, s) {"
 
 [[mutation]]
 id = "k-context-alias-role-dropped"
@@ -495,8 +495,8 @@ id = "k-multiple-configurations-allowed"
 misunderstanding = "a second `configuration` declaration silently replaces the first instead of refusing `k:multiple-configurations`"
   [[mutation.edit]]
   file = "main.kayo"
-  find = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Err(\"k:multiple-configurations\"),"
-  replace = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Ok((Option::Some(body), rbubbles)),"
+  find = "            if has_duplicate_root_cell(parsed) {\n                Result::Err(\"k:multiple-configurations\")"
+  replace = "            if has_duplicate_root_cell(parsed) {\n                Result::Ok(List::get(parsed, 0))"
 
 [[mutation]]
 id = "k-main-missing-require-accepted"
@@ -513,3 +513,107 @@ misunderstanding = "builtin `requires \"domains.k\"` is not recognized as a buil
   file = "main.kayo"
   find = "        || path == \"domains.k\""
   replace = "        || path == \"domains-disabled.k\""
+
+[[mutation]]
+id = "k-outer-md-selector-ignored"
+misunderstanding = "literate Markdown `{.k .symbolic}` / `{.k .haskell}` fenced blocks are not filtered out under the Concrete profile"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "    has_k && if is_concrete {\n        !has_symbolic && !has_haskell"
+  replace = "    has_k && if is_concrete {\n        true"
+
+[[mutation]]
+id = "k-main-rel-require-dotdot-ignored"
+misunderstanding = "`../` parent segments in relative `requires` paths are not popped during path normalization"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "            Option::Some(top) => if top == \"..\" {\n                List::push(stack, \"..\")\n            } else {\n                pop_last_str(stack)\n            },"
+  replace = "            Option::Some(top) => if top == \"..\" {\n                List::push(stack, \"..\")\n            } else {\n                List::push(stack, \"..\")\n            },"
+
+[[mutation]]
+id = "k-lex-additive-layout-drops-default"
+misunderstanding = "declaring a custom `#Layout` comment regex discards default whitespace and comment layout"
+  [[mutation.edit]]
+  file = "inner_lex.kayo"
+  find = "    let use_default = !layout_overrides_ws(custom_layout);"
+  replace = "    let use_default = List::len(custom_layout) == 0;"
+
+[[mutation]]
+id = "k-prelude-terminator-symbol-ignored"
+misunderstanding = "`[terminator-symbol(...)]` on `List{...}` is ignored in favor of `.List{...}`"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "pub fn userlist_nil_label(p: KResolvedProd, cons_lbl: Str) -> Str {\n    match kattr_value(p.attrs, \"terminator-symbol\") {\n        Option::Some(v) => v,"
+  replace = "pub fn userlist_nil_label(p: KResolvedProd, cons_lbl: Str) -> Str {\n    match kattr_value(p.attrs, \"terminator-symbol\") {\n        Option::Some(_) => \".List{\\\"\" ++ cons_lbl ++ \"\\\"}\","
+
+[[mutation]]
+id = "k-parse-overload-disambig-disabled"
+misunderstanding = "`[overload(key)]` subsort-overloading does not disambiguate narrower vs wider operator signatures"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "fn overload_disambig_cost(env: ResolvedEnv, p: KResolvedProd) -> Int {\n    match attr_val(p.attrs, \"overload\") {"
+  replace = "fn overload_disambig_cost(env: ResolvedEnv, p: KResolvedProd) -> Int {\n    match attr_val(p.attrs, \"overload-disabled\") {"
+
+[[mutation]]
+id = "k-direct-rule-profile-filter-ignored"
+misunderstanding = "rule-level `[symbolic]` attribute is ignored under the Concrete profile in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "pub fn rule_included_for_profile(r: KRule, profile: KBackendProfile) -> Bool {\n    match profile {\n        KBackendProfile::Concrete => !has_bare_attr(r.attrs, \"symbolic\") && !has_bare_attr(r.attrs, \"haskell\"),"
+  replace = "pub fn rule_included_for_profile(r: KRule, profile: KBackendProfile) -> Bool {\n    match profile {\n        KBackendProfile::Concrete => true,"
+
+[[mutation]]
+id = "k-parse-record-wild-not-freshened"
+misunderstanding = "omitted fields in record syntax `f(... field: X => Y)` are left as anonymous `_` instead of shared fresh variables"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "        KTerm::Var(name, s) => if name == \"$RecWild\" {\n            (KTerm::Var(\"_Rec\" ++ Int::to_str(cnt), s), cnt + 1)"
+  replace = "        KTerm::Var(name, s) => if name == \"$RecWild\" {\n            (KTerm::Var(\"_\", s), cnt + 1)"
+
+[[mutation]]
+id = "k-direct-let-ignores-binding"
+misunderstanding = "`#let P = E1 #in E2` skips matching and binding `P` in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "            KTerm::Let(sort, pat, val, body) => {\n                let val1 = eval_k_functions_fuel(env, func_rules, val, fuel - 1);\n                match try_fun_clauses(env, func_rules, [(pat, body)], val1, fuel - 1) {"
+  replace = "            KTerm::Let(sort, pat, val, body) => {\n                let val1 = eval_k_functions_fuel(env, func_rules, val, fuel - 1);\n                match try_fun_clauses(env, func_rules, [], val1, fuel - 1) {"
+
+[[mutation]]
+id = "k-direct-ml-not-inverted"
+misunderstanding = "`#Not(...)` in direct evaluation fails to invert its boolean argument"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "            KTerm::MlNot(s, inner) => {\n                let i1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);\n                match strip_inj(i1) {\n                    KTerm::Dv(\"Bool\", \"true\") => KTerm::Dv(\"Bool\", \"false\"),\n                    KTerm::Dv(\"Bool\", \"false\") => KTerm::Dv(\"Bool\", \"true\"),"
+  replace = "            KTerm::MlNot(s, inner) => {\n                let i1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);\n                match strip_inj(i1) {\n                    KTerm::Dv(\"Bool\", \"true\") => KTerm::Dv(\"Bool\", \"true\"),\n                    KTerm::Dv(\"Bool\", \"false\") => KTerm::Dv(\"Bool\", \"false\"),"
+
+[[mutation]]
+id = "k-direct-fresh-bang-counter-ignored"
+misunderstanding = "fresh `!X` variables do not increment `<generatedCounter>` in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "            let cnt_rhs = KTerm::Cell(\"generatedCounter\", [KTerm::App(\"_+Int_\", [], [cnt_var, KTerm::Dv(\"Int\", Int::to_str(n_fresh))])], false, false);"
+  replace = "            let cnt_rhs = KTerm::Cell(\"generatedCounter\", [cnt_var], false, false);"
+
+[[mutation]]
+id = "k-main-subconfig-splice-disabled"
+misunderstanding = "multi-module subconfiguration splicing `<sub/>` refuses with `k:multiple-configurations` instead of splicing"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "            match try_splice_one_pair(cfgs) {\n                Option::Some(next_cfgs) => splice_all_configs(next_cfgs, fuel - 1),"
+  replace = "            match try_splice_one_pair(cfgs) {\n                Option::Some(_) => Result::Err(\"k:multiple-configurations\"),"
+
+[[mutation]]
+id = "k-kore-map-bag-1arg-instead-of-2arg"
+misunderstanding = "`multiplicity=\"*\" type=\"Map\"` cells are wrapped as 1-arg `Set` elements instead of 2-arg `Map` entries keyed on the first child cell"
+  [[mutation.edit]]
+  file = "kore_lower_config.kayo"
+  find = "    if cell.cell_type == Option::Some(\"Map\") {\n        kore_app(el, [], [map_bag_key_pat(cell, cell_pat), kore_inj(c_ks, ki_ks, cell_pat)])"
+  replace = "    if false {\n        kore_app(el, [], [map_bag_key_pat(cell, cell_pat), kore_inj(c_ks, ki_ks, cell_pat)])"
+
+[[mutation]]
+id = "k-module-user-hooked-coll-attrs-dropped"
+misunderstanding = "user-defined hooked collection `concat`/`unit` attributes are not propagated into the sort DAG"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "            let is_concat = hk == \"LIST.concat\" || hk == \"MAP.concat\" || hk == \"SET.concat\" || hk == \"RANGEMAP.concat\";\n            let is_unit = hk == \"LIST.unit\" || hk == \"MAP.unit\" || hk == \"SET.unit\" || hk == \"RANGEMAP.unit\";"
+  replace = "            let is_concat = false;\n            let is_unit = false;"

@@ -120,6 +120,7 @@ pub struct KConfigCell {
 
 pub enum KTerm {
     Var(Str, Str),
+    SetVar(Str, Str),
     Dv(Str, Str),
     App(Str, List<Str>, List<KTerm>),
     Inj(Str, Str, KTerm),
@@ -132,6 +133,12 @@ pub enum KTerm {
     Proj(Str, KTerm),
     As(KTerm, Str, Str),
     Fun(Str, List<(KTerm, KTerm)>, KTerm),
+    Let(Str, KTerm, KTerm, KTerm),
+    MlCeil(Str, KTerm),
+    MlEquals(Str, KTerm, KTerm),
+    MlAnd(Str, KTerm, KTerm),
+    MlOr(Str, KTerm, KTerm),
+    MlNot(Str, KTerm),
     Hole,
 }
 
