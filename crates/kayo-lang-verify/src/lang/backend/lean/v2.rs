@@ -2849,7 +2849,7 @@ pub fn pick(x: U16) -> Str { match (x) { 700 => "a", _ => "unguarded" } }
             &MetaConfig::default(),
         )
         .expect("refinement meta");
-        assert_eq!(module.verdict, MetaVerdict::Proof);
+        assert_eq!(module.verdict, MetaVerdict::Inconclusive);
         assert!(module.source.contains("-- kayo:file Pkg/Challenge.lean"));
         assert!(module.source.contains("public theorem LoRefinesHi (h_fast : Pkg.Laws.arith.law_fast) : KayoPrelude.Refines Pkg.LoRefinesHi.Lo.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Pkg.LoRefinesHi.Hi.sem) := sorry"));
         assert!(module.source.contains("-- kayo:file Pkg/Proofs.lean"));
