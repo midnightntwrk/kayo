@@ -397,18 +397,144 @@ fn rule_return_type(rule: &RuleDecl) -> Option<TypeExpr> {
     )
 }
 
-fn validate_no_hooks(
-    program: &CoreProgram,
-    root_machine: &CoreMachine,
-) -> Result<(), StepDriverError> {
-    let mut visited_machines = BTreeSet::new();
-    let mut machine_stack = vec![root_machine];
-    let mut visited_fns = BTreeSet::new();
-    let mut fn_stack: Vec<String> = Vec::new();
+struct HookScanWorklist<'a> {
+    program: &'a CoreProgram,
+    visited_machines: BTreeSet<String>,
+    machine_stack: Vec<&'a CoreMachine>,
+    visited_fns: BTreeSet<String>,
+    fn_stack: Vec<String>,
+    visited_consts: BTreeSet<String>,
+    const_stack: Vec<String>,
+    visited_types: BTreeSet<String>,
+}
 
-    while let Some(machine) = machine_stack.pop() {
-        if !visited_machines.insert(machine.name.clone()) {
-            continue;
+impl<'a> HookScanWorklist<'a> {
+    fn new(program: &'a CoreProgram, root_machine: &'a CoreMachine) -> Self {
+        Self {
+            program,
+            visited_machines: BTreeSet::new(),
+            machine_stack: vec![root_machine],
+            visited_fns: BTreeSet::new(),
+            fn_stack: Vec::new(),
+            visited_consts: BTreeSet::new(),
+            const_stack: Vec::new(),
+            visited_types: BTreeSet::new(),
+        }
+    }
+
+    fn push_machine_by_name(&mut self, name: &str) {
+        if let Some(m) = self.program.machines.iter().find(|m| m.name == name) {
+            self.machine_stack.push(m);
+        }
+    }
+
+    fn collect_submachines_in_type(&mut self, ty: &TypeExpr) {
+        match ty {
+            TypeExpr::Option(t)
+            | TypeExpr::List(t)
+            | TypeExpr::Set(t)
+            | TypeExpr::Trace(t)
+            | TypeExpr::Pool(t)
+            | TypeExpr::MachineStates(t, _) => self.collect_submachines_in_type(t),
+            TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
+                self.collect_submachines_in_type(a);
+                self.collect_submachines_in_type(b);
+            }
+            TypeExpr::Named(name, args) => {
+                for arg in args {
+                    self.collect_submachines_in_type(arg);
+                }
+                let target = machine_of_repr(name)
+                    .or_else(|| machine_of_pool_repr(name))
+                    .unwrap_or(name.as_str());
+                self.push_machine_by_name(target);
+                if self.visited_types.insert(name.clone()) {
+                    if let Some(s) = self.program.structs.iter().find(|s| s.name == *name) {
+                        for f in &s.fields {
+                            self.collect_submachines_in_type(&f.ty);
+                        }
+                    } else if let Some(e) = self.program.enums.iter().find(|e| e.name == *name) {
+                        for v in &e.variants {
+                            self.collect_submachines_in_variant(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_submachines_in_variant(&mut self, v: &VariantDecl) {
+        match &v.kind {
+            VariantKind::Unit => {}
+            VariantKind::Tuple(ts) => {
+                for t in ts {
+                    self.collect_submachines_in_type(t);
+                }
+            }
+            VariantKind::Struct(fs) => {
+                for f in fs {
+                    self.collect_submachines_in_type(&f.ty);
+                }
+            }
+        }
+    }
+
+    fn scan_expr(&mut self, expr: &Expr, hook_err: &mut Option<String>) {
+        if hook_err.is_some() {
+            return;
+        }
+        match expr {
+            Expr::QualCall {
+                target: QualTarget::Hook { effect, op },
+                ..
+            } => {
+                *hook_err = Some(format!("external/effect hook `{effect}::{op}`"));
+                return;
+            }
+            Expr::Call {
+                target: CalleeTarget::Fn(name) | CalleeTarget::Query(name),
+                ..
+            } => {
+                self.fn_stack.push(name.clone());
+            }
+            Expr::Call {
+                target: CalleeTarget::Mapping { mapping, dir },
+                ..
+            } => {
+                self.fn_stack.push(format!("{mapping}{}", dir.suffix()));
+            }
+            Expr::Const(name, _) => {
+                self.const_stack.push(name.clone());
+            }
+            Expr::MachineInit {
+                machine,
+                hook_binds,
+                ..
+            }
+            | Expr::MachineRun {
+                machine,
+                hook_binds,
+                ..
+            } => {
+                if !hook_binds.is_empty() {
+                    *hook_err = Some(format!("inline hook binding(s) on machine `{machine}`"));
+                    return;
+                }
+                self.push_machine_by_name(machine);
+            }
+            _ => {}
+        }
+        kayo_lang_core::lang::core_ir::for_each_child(expr, &mut |child| {
+            if hook_err.is_none() {
+                self.scan_expr(child, hook_err);
+            }
+        });
+    }
+
+    fn process_machine(&mut self, machine: &'a CoreMachine) -> Result<(), StepDriverError> {
+        if !self.visited_machines.insert(machine.name.clone()) {
+            return Ok(());
         }
         if !machine.hooks.is_empty() {
             return Err(StepDriverError::UnsupportedStepDriverHooks(format!(
@@ -417,10 +543,10 @@ fn validate_no_hooks(
                 machine.hooks.join(", ")
             )));
         }
-        if machine.has_effect_iface(program) {
+        if machine.has_effect_iface(self.program) {
             let effs: Vec<String> = machine
-                .effect_ifaces(program)
-                .map(|ty| format_type_expr(ty, &program.decl_modules))
+                .effect_ifaces(self.program)
+                .map(|ty| format_type_expr(ty, &self.program.decl_modules))
                 .collect();
             return Err(StepDriverError::UnsupportedStepDriverHooks(format!(
                 "machine `{}` implements effect interface(s) [{}]",
@@ -429,13 +555,25 @@ fn validate_no_hooks(
             )));
         }
         for tape in &machine.tapes {
-            collect_submachines_in_type(program, &tape.ty, &mut machine_stack);
+            self.collect_submachines_in_type(&tape.ty);
+        }
+        for st in &machine.states {
+            self.collect_submachines_in_variant(st);
+        }
+        if let Some(ev_ty) = &machine.emits {
+            self.collect_submachines_in_type(ev_ty);
         }
         for rule in &machine.rules {
+            for (_, pty) in rule.input.iter().chain(&rule.extra_inputs) {
+                self.collect_submachines_in_type(pty);
+            }
+            if let Some(ret_ty) = rule_return_type(rule) {
+                self.collect_submachines_in_type(&ret_ty);
+            }
             let mut hook_err = None;
             rule.for_each_expr(|expr| {
                 if hook_err.is_none() {
-                    scan_expr_for_hooks_and_calls(expr, &mut fn_stack, &mut hook_err);
+                    self.scan_expr(expr, &mut hook_err);
                 }
             });
             if let Some(detail) = hook_err {
@@ -445,103 +583,87 @@ fn validate_no_hooks(
                 )));
             }
         }
+        Ok(())
     }
 
-    while let Some(fname) = fn_stack.pop() {
-        if !visited_fns.insert(fname.clone()) {
-            continue;
+    fn process_fn(&mut self, fname: &str) -> Result<(), StepDriverError> {
+        if !self.visited_fns.insert(fname.to_owned()) {
+            return Ok(());
         }
-        if let Some(eff) = program.fn_effects.get(&fname)
+        if let Some(eff) = self.program.fn_effects.get(fname)
             && eff.uses_hooks
         {
             return Err(StepDriverError::UnsupportedStepDriverHooks(format!(
                 "helper function `{fname}` invokes an external/effect hook"
             )));
         }
-        if let Some(func) = program.fns.iter().find(|f| f.name == fname) {
-            let mut hook_err = None;
+        let mut hook_err = None;
+        if let Some(func) = self.program.fns.iter().find(|f| f.name == fname) {
+            for p in &func.params {
+                self.collect_submachines_in_type(&p.ty);
+            }
+            self.collect_submachines_in_type(&func.ret_ty);
             if let Some(req) = &func.requires {
-                scan_expr_for_hooks_and_calls(req, &mut fn_stack, &mut hook_err);
+                self.scan_expr(req, &mut hook_err);
             }
             if hook_err.is_none()
                 && let Some(dec) = &func.decreases
             {
-                scan_expr_for_hooks_and_calls(dec, &mut fn_stack, &mut hook_err);
+                self.scan_expr(dec, &mut hook_err);
             }
             if hook_err.is_none() {
-                scan_expr_for_hooks_and_calls(&func.body, &mut fn_stack, &mut hook_err);
+                self.scan_expr(&func.body, &mut hook_err);
             }
+        } else if let Some(query) = self.program.queries.iter().find(|q| q.name == fname) {
+            for p in &query.params {
+                self.collect_submachines_in_type(&p.ty);
+            }
+            self.collect_submachines_in_type(&query.ret_ty);
+            self.scan_expr(&query.body, &mut hook_err);
+        }
+        if let Some(detail) = hook_err {
+            return Err(StepDriverError::UnsupportedStepDriverHooks(format!(
+                "helper function `{fname}` invokes {detail}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn process_const(&mut self, cname: &str) -> Result<(), StepDriverError> {
+        if !self.visited_consts.insert(cname.to_owned()) {
+            return Ok(());
+        }
+        if let Some(c) = self.program.consts.iter().find(|c| c.name == cname) {
+            self.collect_submachines_in_type(&c.ty);
+            let mut hook_err = None;
+            self.scan_expr(&c.value, &mut hook_err);
             if let Some(detail) = hook_err {
                 return Err(StepDriverError::UnsupportedStepDriverHooks(format!(
-                    "helper function `{fname}` invokes {detail}"
+                    "constant `{cname}` invokes {detail}"
                 )));
             }
         }
+        Ok(())
     }
+}
 
+fn validate_no_hooks(
+    program: &CoreProgram,
+    root_machine: &CoreMachine,
+) -> Result<(), StepDriverError> {
+    let mut worklist = HookScanWorklist::new(program, root_machine);
+    loop {
+        if let Some(machine) = worklist.machine_stack.pop() {
+            worklist.process_machine(machine)?;
+        } else if let Some(fname) = worklist.fn_stack.pop() {
+            worklist.process_fn(&fname)?;
+        } else if let Some(cname) = worklist.const_stack.pop() {
+            worklist.process_const(&cname)?;
+        } else {
+            break;
+        }
+    }
     Ok(())
-}
-
-fn collect_submachines_in_type<'a>(
-    program: &'a CoreProgram,
-    ty: &TypeExpr,
-    out: &mut Vec<&'a CoreMachine>,
-) {
-    match ty {
-        TypeExpr::Option(t)
-        | TypeExpr::List(t)
-        | TypeExpr::Set(t)
-        | TypeExpr::Trace(t)
-        | TypeExpr::Pool(t)
-        | TypeExpr::MachineStates(t, _) => collect_submachines_in_type(program, t, out),
-        TypeExpr::Result(a, b) | TypeExpr::Map(a, b) | TypeExpr::Tuple(a, b, _) => {
-            collect_submachines_in_type(program, a, out);
-            collect_submachines_in_type(program, b, out);
-        }
-        TypeExpr::Named(name, args) => {
-            for arg in args {
-                collect_submachines_in_type(program, arg, out);
-            }
-            let target = machine_of_repr(name)
-                .or_else(|| machine_of_pool_repr(name))
-                .unwrap_or(name.as_str());
-            if let Some(m) = program.machines.iter().find(|m| m.name == target) {
-                out.push(m);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn scan_expr_for_hooks_and_calls(
-    expr: &Expr,
-    fn_stack: &mut Vec<String>,
-    hook_err: &mut Option<String>,
-) {
-    if hook_err.is_some() {
-        return;
-    }
-    match expr {
-        Expr::QualCall {
-            target: QualTarget::Hook { effect, op },
-            ..
-        } => {
-            *hook_err = Some(format!("external/effect hook `{effect}::{op}`"));
-            return;
-        }
-        Expr::Call {
-            target: CalleeTarget::Fn(name),
-            ..
-        } => {
-            fn_stack.push(name.clone());
-        }
-        _ => {}
-    }
-    kayo_lang_core::lang::core_ir::for_each_child(expr, &mut |child| {
-        if hook_err.is_none() {
-            scan_expr_for_hooks_and_calls(child, fn_stack, hook_err);
-        }
-    });
 }
 
 fn validate_type_expr(
@@ -1140,7 +1262,7 @@ enum JsonVal {
 }
 
 fn parse_json_val(input: &mut &str, depth: usize) -> Option<JsonVal> {
-    if depth > 4096 {
+    if depth > 256 {
         return None;
     }
     if j_take(input, "null") {
@@ -1266,40 +1388,40 @@ fn emit_struct_encoder(
     let (bounds, generics) = format_encode_generics(params);
     let _ = writeln!(
         out,
-        "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, out: &mut String) {{\n        out.push_str(\"[\\\"struct\\\",\");\n        spec::__kayo_json_escape_str({wire_name:?}, out);"
+        "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, __out: &mut String) {{\n        __out.push_str(\"[\\\"struct\\\",\");\n        spec::__kayo_json_escape_str({wire_name:?}, __out);"
     );
     let sorted: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     for fname in sorted {
         let ident = bare_ident(fname);
         let _ = writeln!(
             out,
-            "        out.push_str(\",[\");\n        spec::__kayo_json_escape_str({fname:?}, out);\n        out.push(',');\n        self.{ident}.encode(out);\n        out.push(']');"
+            "        __out.push_str(\",[\");\n        spec::__kayo_json_escape_str({fname:?}, __out);\n        __out.push(',');\n        self.{ident}.encode(__out);\n        __out.push(']');"
         );
     }
-    out.push_str("        out.push(']');\n    }\n}\n");
+    out.push_str("        __out.push(']');\n    }\n}\n");
 }
 
 fn emit_tapes_encoder(out: &mut String, machine: &CoreMachine) {
     let mn = &machine.name;
     let _ = writeln!(
         out,
-        "impl Encode for spec::{mn}Tapes {{\n    fn encode(&self, out: &mut String) {{\n        out.push_str(\"[\\\"struct\\\",\\\"Tapes\\\"\");"
+        "impl Encode for spec::{mn}Tapes {{\n    fn encode(&self, __out: &mut String) {{\n        __out.push_str(\"[\\\"struct\\\",\\\"Tapes\\\"\");"
     );
     let sorted: BTreeSet<&str> = machine.tapes.iter().map(|t| t.name.as_str()).collect();
     for tname in sorted {
         let ident = bare_ident(tname);
         let _ = writeln!(
             out,
-            "        out.push_str(\",[\");\n        spec::__kayo_json_escape_str({tname:?}, out);\n        out.push(',');\n        self.{ident}.encode(out);\n        out.push(']');"
+            "        __out.push_str(\",[\");\n        spec::__kayo_json_escape_str({tname:?}, __out);\n        __out.push(',');\n        self.{ident}.encode(__out);\n        __out.push(']');"
         );
     }
-    out.push_str("        out.push(']');\n    }\n}\n");
+    out.push_str("        __out.push(']');\n    }\n}\n");
 }
 
 fn emit_step_encoder(out: &mut String, mname: &str) {
     let _ = writeln!(
         out,
-        "impl Encode for spec::{mname}Step {{\n    fn encode(&self, out: &mut String) {{\n        out.push_str(\"[\\\"step\\\",\");\n        spec::__kayo_json_escape_str({mname:?}, out);\n        out.push(',');\n        self.tapes.encode(out);\n        out.push(',');\n        self.state.encode(out);\n        out.push(',');\n        self.event.encode(out);\n        out.push(']');\n    }}\n}}\n"
+        "impl Encode for spec::{mname}Step {{\n    fn encode(&self, __out: &mut String) {{\n        __out.push_str(\"[\\\"step\\\",\");\n        spec::__kayo_json_escape_str({mname:?}, __out);\n        __out.push(',');\n        self.tapes.encode(__out);\n        __out.push(',');\n        self.state.encode(__out);\n        __out.push(',');\n        self.event.encode(__out);\n        __out.push(']');\n    }}\n}}\n"
     );
 }
 
@@ -1314,28 +1436,28 @@ fn emit_enum_encoder(
     if variants.is_empty() {
         let _ = writeln!(
             out,
-            "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, _out: &mut String) {{\n        match *self {{}}\n    }}\n}}\n"
+            "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, __out: &mut String) {{\n        let _ = __out;\n        match *self {{}}\n    }}\n}}\n"
         );
         return;
     }
     let _ = writeln!(
         out,
-        "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, out: &mut String) {{\n        match self {{"
+        "impl{bounds} Encode for spec::{rust_name}{generics} {{\n    fn encode(&self, __out: &mut String) {{\n        match self {{"
     );
     for v in variants {
         match &v.kind {
             VariantKind::Unit => {
                 let _ = writeln!(
                     out,
-                    "            Self::{} => {{\n                out.push_str(\"[\\\"ctor\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, out);\n                out.push(',');\n                spec::__kayo_json_escape_str({:?}, out);\n                out.push(']');\n            }}",
+                    "            Self::{} => {{\n                __out.push_str(\"[\\\"ctor\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, __out);\n                __out.push(',');\n                spec::__kayo_json_escape_str({:?}, __out);\n                __out.push(']');\n            }}",
                     v.name, v.name
                 );
             }
             VariantKind::Tuple(ts) => {
-                let vars: Vec<String> = (0..ts.len()).map(|i| format!("v{i}")).collect();
+                let vars: Vec<String> = (0..ts.len()).map(|i| format!("__v_{i}")).collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{}({}) => {{\n                out.push_str(\"[\\\"ctor\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, out);\n                out.push(',');\n                spec::__kayo_json_escape_str({:?}, out);",
+                    "            Self::{}({}) => {{\n                __out.push_str(\"[\\\"ctor\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, __out);\n                __out.push(',');\n                spec::__kayo_json_escape_str({:?}, __out);",
                     v.name,
                     vars.join(", "),
                     v.name
@@ -1343,29 +1465,37 @@ fn emit_enum_encoder(
                 for var in &vars {
                     let _ = writeln!(
                         out,
-                        "                out.push(',');\n                {var}.encode(out);"
+                        "                __out.push(',');\n                {var}.encode(__out);"
                     );
                 }
-                out.push_str("                out.push(']');\n            }\n");
+                out.push_str("                __out.push(']');\n            }\n");
             }
             VariantKind::Struct(fs) => {
-                let sorted: BTreeSet<&str> = fs.iter().map(|f| f.name.as_str()).collect();
-                let pats: Vec<String> = sorted.iter().map(|f| bare_ident(f)).collect();
+                let sorted: Vec<&str> = fs
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let pats: Vec<String> = sorted
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| format!("{}: __f_{i}", bare_ident(f)))
+                    .collect();
                 let _ = writeln!(
                     out,
-                    "            Self::{} {{ {} }} => {{\n                out.push_str(\"[\\\"ctor_struct\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, out);\n                out.push(',');\n                spec::__kayo_json_escape_str({:?}, out);",
+                    "            Self::{} {{ {} }} => {{\n                __out.push_str(\"[\\\"ctor_struct\\\",\");\n                spec::__kayo_json_escape_str({owner:?}, __out);\n                __out.push(',');\n                spec::__kayo_json_escape_str({:?}, __out);",
                     v.name,
                     pats.join(", "),
                     v.name
                 );
-                for fname in sorted {
-                    let ident = bare_ident(fname);
+                for (i, fname) in sorted.iter().enumerate() {
                     let _ = writeln!(
                         out,
-                        "                out.push_str(\",[\");\n                spec::__kayo_json_escape_str({fname:?}, out);\n                out.push(',');\n                {ident}.encode(out);\n                out.push(']');"
+                        "                __out.push_str(\",[\");\n                spec::__kayo_json_escape_str({fname:?}, __out);\n                __out.push(',');\n                __f_{i}.encode(__out);\n                __out.push(']');"
                     );
                 }
-                out.push_str("                out.push(']');\n            }\n");
+                out.push_str("                __out.push(']');\n            }\n");
             }
         }
     }
@@ -1403,17 +1533,18 @@ fn emit_state_and_init_helpers(out: &mut String, machine: &CoreMachine, st_ty: &
     let tape_count = machine.tapes.len();
     let _ = writeln!(
         out,
-        "fn decode_tapes_object(map: &BTreeMap<String, JsonVal>) -> Result<spec::{mn}Tapes, String> {{\n    if map.len() != {tape_count} {{\n        return Err(format!(\"expected {tape_count} tape(s), got {{}}\", map.len()));\n    }}"
+        "fn decode_tapes_object(__map: &BTreeMap<String, JsonVal>) -> Result<spec::{mn}Tapes, String> {{\n    if __map.len() != {tape_count} {{\n        return Err(format!(\"expected {tape_count} tape(s), got {{}}\", __map.len()));\n    }}"
     );
     let mut field_inits = Vec::with_capacity(tape_count);
-    for t in &machine.tapes {
+    for (idx, t) in machine.tapes.iter().enumerate() {
         let ident = bare_ident(&t.name);
+        let local = format!("__tape_{idx}");
         let _ = writeln!(
             out,
-            "    let {ident} = match map.get({:?}) {{\n        Some(JsonVal::Arg(arg)) => Arc::new(Decode::decode(arg).ok_or_else(|| format!(\"failed to decode tape `{}`\"))?),\n        _ => return Err(format!(\"missing or invalid tape `{}`\")),\n    }};",
+            "    let {local} = match __map.get({:?}) {{\n        Some(JsonVal::Arg(arg)) => Arc::new(Decode::decode(arg).ok_or_else(|| format!(\"failed to decode tape `{}`\"))?),\n        _ => return Err(format!(\"missing or invalid tape `{}`\")),\n    }};",
             t.name, t.name, t.name
         );
-        field_inits.push(ident);
+        field_inits.push(format!("{ident}: {local}"));
     }
     let _ = writeln!(
         out,
@@ -1503,10 +1634,12 @@ fn emit_component_resume_body(out: &mut String, mn: &str, st_ty: &str) {
         let mut fired_rules: Vec<&'static str> = Vec::new();
         let mut events: Vec<String> = Vec::new();
         let status = loop {{
+            if steps_run == max_steps {{
+                break "budget";
+            }}
             match spec::__kayo_step_named_{mn}(&tapes, &state, &hooks)
                 .map_err(|code| hooks.__format_err(code))?
             {{
-                Some(_) if steps_run == max_steps => break "budget",
                 Some((next_tapes, next_state, event, rule_name)) => {{
                     steps_run += 1;
                     tapes = next_tapes;
@@ -1835,6 +1968,131 @@ machine Parent {
             .expect("nested machine-instance tape must be supported");
         assert!(sources.shim_rs.contains("impl Encode for spec::KUser_Child__Inst"));
         assert!(sources.shim_rs.contains("impl Encode for spec::KUser_Child__State"));
+    }
+
+    #[test]
+    fn step_driver_rejects_transitive_hooked_const_mapping_and_struct_submachine() {
+        let hooked_via_const = r#"
+effect Oracle {
+    fn read(k: U64) -> U64;
+}
+
+fn read_oracle(k: U64) -> U64 {
+    Oracle::read(k)
+}
+
+const HOOKED_VAL: U64 = if false { read_oracle(1) } else { 0 };
+
+machine Caller {
+    tapes { v: U64 }
+    states { Idle, Done }
+    rule go : Idle -> Done {
+        v: _ => HOOKED_VAL,
+    }
+}
+"#;
+        let core = elaborate_spec(hooked_via_const).expect("elaborate hooked const spec");
+        let err = emit_step_driver_sources(&core, Some("Caller"))
+            .expect_err("rule referencing const that calls hooked helper must fail closed");
+        assert!(
+            matches!(err, StepDriverError::UnsupportedStepDriverHooks(_)),
+            "expected UnsupportedStepDriverHooks for hooked const, got: {err:?}"
+        );
+
+        let hooked_via_indirect_const = r#"
+effect Oracle {
+    fn read(k: U64) -> U64;
+}
+
+fn leaf(k: U64) -> U64 {
+    Oracle::read(k)
+}
+
+fn wrapper(k: U64) -> U64 {
+    leaf(k)
+}
+
+const INDIRECT_HOOKED: U64 = if false { wrapper(1) } else { 7 };
+
+machine IndirectCaller {
+    tapes { v: U64 }
+    states { Idle, Done }
+    rule go : Idle -> Done {
+        v: _ => INDIRECT_HOOKED,
+    }
+}
+"#;
+        let core_indirect =
+            elaborate_spec(hooked_via_indirect_const).expect("elaborate indirect hooked const");
+        let err_indirect = emit_step_driver_sources(&core_indirect, Some("IndirectCaller"))
+            .expect_err("rule referencing const -> fn -> fn -> hook must fail closed");
+        assert!(
+            matches!(err_indirect, StepDriverError::UnsupportedStepDriverHooks(_)),
+            "expected UnsupportedStepDriverHooks for indirect hooked const, got: {err_indirect:?}"
+        );
+
+        let hooked_in_struct = r#"
+effect Oracle {
+    fn read(k: U64) -> U64;
+}
+
+machine HookedChild [Oracle] {
+    tapes { x: U64 }
+    states { Idle, Done }
+    rule fetch : Idle -> Done {
+        x: n => Oracle::read(n),
+    }
+}
+
+struct Wrapper {
+    inner: HookedChild,
+}
+
+machine Host {
+    tapes { w: Wrapper }
+    states { Idle }
+}
+"#;
+        let core_struct = elaborate_spec(hooked_in_struct).expect("elaborate struct-wrapped hook");
+        let err_struct = emit_step_driver_sources(&core_struct, Some("Host"))
+            .expect_err("hooked submachine nested inside user struct must fail closed");
+        assert!(
+            matches!(err_struct, StepDriverError::UnsupportedStepDriverHooks(_)),
+            "expected UnsupportedStepDriverHooks for struct-nested submachine, got: {err_struct:?}"
+        );
+    }
+
+    #[test]
+    fn step_driver_emits_hygienic_bindings_for_tape_map_and_variant_field_out() {
+        let spec = r#"
+pub enum Ev {
+    Recorded { out: U64, map: Str },
+}
+
+pub machine ShadowCheck emits Ev {
+    tapes {
+        map: U64,
+        other: Str,
+    }
+    states {
+        Init,
+        Done { out: U64 },
+    }
+    rule step_once : Init -> Done { out: m + 1 } {
+        map: m => m + 1,
+        other: s => s,
+    } where {
+        emit Ev::Recorded { out: m + 1, map: s };
+    }
+}
+"#;
+        let core = elaborate_spec(spec).expect("elaborate shadow check spec");
+        let sources =
+            emit_step_driver_sources(&core, Some("ShadowCheck")).expect("emit shadow check");
+        assert!(sources.shim_rs.contains("fn decode_tapes_object(__map:"));
+        assert!(sources.shim_rs.contains("let __tape_0 = match __map.get("));
+        assert!(sources.shim_rs.contains("fn encode(&self, __out: &mut String)"));
+        assert!(sources.shim_rs.contains("out: __f_"));
     }
 
     #[cfg(feature = "wasm-hooks")]
@@ -2168,6 +2426,153 @@ machine Rich {
         assert_eq!(
             res_done["next_state"]["state"],
             json!(["ctor", "Rich", "Halted"])
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn step_driver_component_hygiene_resume_budget_no_speculative_step_and_depth_cap() {
+        use kayo_hooks::ComponentVal;
+        use kayo_hooks::step_driver_wit::{
+            STEP_DRIVER_FN_INIT, STEP_DRIVER_FN_RESUME, STEP_DRIVER_FN_STEP, STEP_DRIVER_INTERFACE,
+        };
+
+        // Covers H1 (tape named `map`), H2 (struct-variant field named `out`), H3 (`resume(0)`
+        // and `resume(1)` right before a refusing 2nd step), and M1 (deeply nested JSON > 256).
+        let spec = r#"
+pub enum ShadowEv {
+    Emitted { out: U64 },
+}
+
+pub machine BudgetAndHygiene emits ShadowEv {
+    tapes {
+        map: U64,
+        denom: U64,
+    }
+    states {
+        Step0,
+        Step1 { out: U64 },
+        Exploded,
+    }
+
+    rule first : Step0 -> Step1 { out: m + 1 } {
+        map: m => m + 1,
+        denom: d => d,
+    } where {
+        emit ShadowEv::Emitted { out: m + 1 };
+    }
+
+    rule explode : Step1 { out } -> Exploded {
+        map: _ => out / denom,
+        denom: d => d,
+    }
+}
+"#;
+        let core = elaborate_spec(spec).expect("elaborate budget/hygiene spec");
+        let artifact = build_step_driver_component(&core, Some("BudgetAndHygiene"))
+            .expect("build budget/hygiene component");
+        let pool = GuestPoolConfig {
+            max_instances: 4,
+            max_memory_bytes: DEFAULT_STEP_DRIVER_MAX_MEMORY_BYTES,
+            fallback_to_ondemand: true,
+            fuel_per_call: DEFAULT_STEP_DRIVER_FUEL_PER_CALL,
+        };
+        let dispatcher = instantiate_step_driver_dispatcher(&artifact.wasm_bytes, pool)
+            .expect("instantiate budget/hygiene dispatcher");
+        assert!(dispatcher.uses_pooling_allocator());
+
+        let call_raw = |func: &str, args: &[ComponentVal]| -> ComponentVal {
+            dispatcher
+                .call_interface_func(
+                    STEP_DRIVER_INTERFACE,
+                    func,
+                    args,
+                    DEFAULT_STEP_DRIVER_FUEL_PER_CALL,
+                    DEFAULT_STEP_DRIVER_MAX_MEMORY_BYTES,
+                )
+                .unwrap_or_else(|e| panic!("WIT call `{func}` failed: {e}"))
+        };
+        let unwrap_ok_json = |val: ComponentVal| -> JsonValue {
+            match val {
+                ComponentVal::Result(Ok(inner)) => match *inner {
+                    ComponentVal::String(s) => serde_json::from_str(&s).expect("parse JSON"),
+                    other => panic!("expected Ok(string), got {other:?}"),
+                },
+                other => panic!("expected Ok, got {other:?}"),
+            }
+        };
+
+        // Init with tape `map = 41`, `denom = 0` (so step 2 would refuse with div-by-zero).
+        let init_payload = json!({
+            "map": ["u64", "41"],
+            "denom": ["u64", "0"],
+        })
+        .to_string();
+        let state0 = unwrap_ok_json(call_raw(
+            STEP_DRIVER_FN_INIT,
+            &[ComponentVal::String(init_payload)],
+        ));
+        assert_eq!(state0["state"], json!(["ctor", "BudgetAndHygiene", "Step0"]));
+
+        // H3a: `resume(state0, 0)` runs zero steps and returns status="budget".
+        let res0 = unwrap_ok_json(call_raw(
+            STEP_DRIVER_FN_RESUME,
+            &[ComponentVal::String(state0.to_string()), ComponentVal::U64(0)],
+        ));
+        assert_eq!(res0["status"], "budget");
+        assert_eq!(res0["steps_run"], 0);
+        assert_eq!(res0["fired_rules"], json!([]));
+        assert_eq!(res0["next_state"], state0);
+
+        // H3b: `resume(state0, 1)` runs `first` and stops BEFORE speculative step 2 (`explode`),
+        // returning status="budget" (NOT Err("refused:...")).
+        let res1 = unwrap_ok_json(call_raw(
+            STEP_DRIVER_FN_RESUME,
+            &[ComponentVal::String(state0.to_string()), ComponentVal::U64(1)],
+        ));
+        assert_eq!(res1["status"], "budget");
+        assert_eq!(res1["steps_run"], 1);
+        assert_eq!(res1["fired_rules"], json!(["first"]));
+        assert_eq!(
+            res1["events"],
+            json!([["ctor_struct", "ShadowEv", "Emitted", ["out", ["u64", "42"]]]])
+        );
+        assert_eq!(
+            res1["next_state"]["state"],
+            json!([
+                "ctor_struct",
+                "BudgetAndHygiene",
+                "Step1",
+                ["out", ["u64", "42"]]
+            ])
+        );
+
+        // Confirm step 2 genuinely refuses when actually executed.
+        let step2_raw = call_raw(
+            STEP_DRIVER_FN_STEP,
+            &[
+                ComponentVal::String(res1["next_state"].to_string()),
+                ComponentVal::String(json!({"kind": "auto"}).to_string()),
+            ],
+        );
+        assert!(
+            matches!(step2_raw, ComponentVal::Result(Err(_))),
+            "expected step 2 (`out / 0`) to return Result::Err, got {step2_raw:?}"
+        );
+
+        // M1: deeply nested JSON object (> 256 levels) returns clean WIT Result::Err, not a trap.
+        let mut deep = String::new();
+        for _ in 0..300 {
+            deep.push_str("{\"a\":");
+        }
+        deep.push_str("null");
+        for _ in 0..300 {
+            deep.push('}');
+        }
+        let deep_res = call_raw(STEP_DRIVER_FN_INIT, &[ComponentVal::String(deep)]);
+        assert!(
+            matches!(deep_res, ComponentVal::Result(Err(_))),
+            "deeply nested JSON must return clean WIT Err, got {deep_res:?}"
         );
     }
 }
