@@ -2140,7 +2140,7 @@
 "c7603-endkind-und-held-dv-constant-head" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"True\"))]" }
 "c7604-endkind-und-held-dv-bool-carrier" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"True\"))]" }
 "c7605-endkind-ref-t409-next-sentence" = { expect = "ok:finals:[Lblb{}()]" }
-"c7606-endkind-ref-t481-claim-only" = { expect = "ok:finals:[Lbla{}()]", gap = "ok:unsupported:alias" }
+"c7606-endkind-ref-t481-claim-only" = { expect = "ok:finals:[Lbla{}()]" }
 "c7607-endkind-unwr-source-held-dv" = { expect = "ok:finals:[\\and{SortU{}}(Lbld{}(Lblc{}(Lblmk{}(\\dv{SortN{}}(\"0\"),Lblk{}(\\dv{SortN{}}(\"0\"))))),\\ceil{SortN{},SortU{}}(\\dv{SortN{}}(\"x\")))]" }
 "c7608-eqend-setvar-int-to-bool" = { expect = "ok:finals:[\\exists{B{}}(VarAlpha0:I{},\\and{B{}}(right{}(VarAlpha0:I{}),\\not{B{}}(\\exists{B{}}(VarAlpha1:I{},left{}(VarAlpha1:I{})))))]", gap = "ok:unsupported:coll-match" }
 "c7609-eqend-unstated-loop" = { expect = "ok:finals:[b{}()]" }
@@ -2630,8 +2630,8 @@
 "c9452-finite-rule-countdown" = { expect = "ok:finals:[c{}(a{}(),a{}())]" }
 "c9453-finite-equation-countdown" = { expect = "ok:finals:[a{}()]", budget = { call_fuel = 40_000_000 } }
 "c9454-duplicate-equations-once" = { expect = "ok:finals:[a{}()]" }
-"c9455-duplicate-equations-reprinted" = { expect = "ok:finals:[a{}()]", gap = "ok:unsupported:budget", budget = { call_fuel = 6_000_000 } }
-"c9456-duplicate-equations-twice" = { expect = "ok:finals:[a{}()]", gap = "ok:unsupported:budget", budget = { call_fuel = 6_000_000 } }
+"c9455-duplicate-equations-reprinted" = { expect = "ok:finals:[a{}()]", budget = { call_fuel = 6_000_000 } }
+"c9456-duplicate-equations-twice" = { expect = "ok:finals:[a{}()]", budget = { call_fuel = 6_000_000 } }
 "c9457-growing-equation-sibling" = { expect = "ok:finals:[c{}(a{}(),a{}())]" }
 "c9458-growing-sibling-many-equations" = { expect = "ok:finals:[]" }
 "c9459-growing-rule-doubling" = { expect = "ok:finals:[]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
@@ -2641,7 +2641,7 @@
 "c9463-growing-equation-branching" = { expect = "ok:finals:[f{}(a{}())]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
 "c9464-growing-condition-inert-rules" = { expect = "ok:finals:[]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
 "c9465-growing-equality-many-equations" = { expect = "ok:finals:[f{}(a{}())]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
-"c9466-duplicate-equations-renamed" = { expect = "ok:finals:[a{}()]", gap = "ok:unsupported:budget", budget = { call_fuel = 6_000_000 } }
+"c9466-duplicate-equations-renamed" = { expect = "ok:finals:[a{}()]", budget = { call_fuel = 6_000_000 } }
 "c9467-finite-rule-countdown-long" = { expect = "ok:finals:[c{}(a{}(),a{}())]" }
 "c9468-ranked-equation-conclusion-wrapped-fact-first" = { expect = "ok:finals:[w{}(b{}())]" }
 "c9469-ranked-equation-conclusion-wrapped-fact-last" = { expect = "ok:finals:[w{}(b{}())]" }

@@ -467,8 +467,8 @@
 "c12608-alias-doubling-four--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional]" }
 "c12609-alias-two-families-eighteen--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional]" }
 "c1261-str2tok-t529-hooked-values--explicit" = { expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"7\"),Lbls2n{}(\\dv{SortT{}}(\"abc\")),\\dv{SortB{}}(\"true\"),Lbls2b{}(\\dv{SortT{}}(\"maybe\")),\\dv{SortV{}}(\"x1\"),Lbls2v{}(\\dv{SortT{}}(\"1x\")))]" }
-"c12610-alias-siblings-over-recursive-eighteen--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]", gap = "ok:unsupported:alias-rec" }
-"c12611-alias-diamonds-over-recursive-eighteen--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]", gap = "ok:unsupported:alias-rec" }
+"c12610-alias-siblings-over-recursive-eighteen--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
+"c12611-alias-diamonds-over-recursive-eighteen--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
 "c1262-str2tok-t527-token2string-hooked-ticket--explicit" = { expect = "ok:finals:[Lblc{}(Lbln2s{}(\\dv{SortN{}}(\"7\")))]" }
 "c1263-kdt764fix-t764-evaluated-update--explicit" = { expect = "ok:open:[kk:t764-array-sort]" }
 "c1264-kdt397inj-t397-functional-inj-several--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone]" }
@@ -1957,7 +1957,7 @@
 "c6452-n3zero2-unit-factor--explicit" = { expect = "ok:finals:[Lbldone{}(\\dv{SortInt{}}(\"0\"))]" }
 "c6453-n3zero2-divides-beside-value--explicit" = { expect = "ok:open:[kk:t332-ovl-fun-lhs-int]", gap = "ok:unsupported:undecided-match" }
 "c65-c1-map-key-one-value--explicit" = { expect = "ok:finals:[Lblc{}(\\dv{SortKItem{}}(\"5\"))]" }
-"c650-alias-recursive-start--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]", gap = "ok:unsupported:alias-rec" }
+"c650-alias-recursive-start--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
 "c6500-c11land-t13-unwalked-link-two-keys--explicit" = { expect = "ok:finals:[Lbld{}()]" }
 "c6501-c11land-t13-unlinked-two-keys-residual--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation]" }
 "c651-alias-recursive-beside-fixpoint--explicit" = { expect = "refused:kk:t481-recursive-alias" }
@@ -2140,7 +2140,7 @@
 "c7603-endkind-und-held-dv-constant-head--explicit" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"True\"))]" }
 "c7604-endkind-und-held-dv-bool-carrier--explicit" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"True\"))]" }
 "c7605-endkind-ref-t409-next-sentence--explicit" = { expect = "ok:finals:[Lblb{}()]" }
-"c7606-endkind-ref-t481-claim-only--explicit" = { expect = "ok:finals:[Lbla{}()]", gap = "ok:unsupported:alias" }
+"c7606-endkind-ref-t481-claim-only--explicit" = { expect = "ok:finals:[Lbla{}()]" }
 "c7607-endkind-unwr-source-held-dv--explicit" = { expect = "ok:finals:[\\and{SortU{}}(Lbld{}(Lblc{}(Lblmk{}(\\dv{SortN{}}(\"0\"),Lblk{}(\\dv{SortN{}}(\"0\"))))),\\ceil{SortN{},SortU{}}(\\dv{SortN{}}(\"x\")))]" }
 "c7608-eqend-setvar-int-to-bool--explicit" = { expect = "ok:open:[kk:t400-ctor-functional, kk:t411-rewrite-free-set-variable]", gap = "ok:unsupported:reading:rewrite-free-set-variable" }
 "c7609-eqend-unstated-loop--explicit" = { expect = "ok:finals:[b{}()]" }
@@ -2552,7 +2552,7 @@
 "c9140-normread3-mint-reprint--explicit" = { expect = "ok:finals:[\\dv{SortN{}}(\"1\")]" }
 "c9141-normread3-float--explicit" = { expect = "ok:finals:[\\dv{SortN{}}(\"1\")]" }
 "c9142-normread3-priority--explicit" = { expect = "ok:finals:[Lblb{}()]" }
-"c92-alias-recursive--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]", gap = "ok:unsupported:alias" }
+"c92-alias-recursive--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
 "c9200-r13sound-set-image--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t411-rewrite-free-set-variable]" }
 "c9201-r13sound-set-singleton--explicit" = { expect = "ok:open:[kk:t411-rewrite-free-set-variable]" }
 "c9202-r13sound-growing-ensures--explicit" = { expect = "ok:finals:[]", gap = "ok:unsupported:budget" }
@@ -2630,8 +2630,8 @@
 "c9452-finite-rule-countdown--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]" }
 "c9453-finite-equation-countdown--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(s{}(a{}()))),s{}(s{}(s{}(a{}()))),s{}(s{}(s{}(a{}()))))]", budget = { call_fuel = 15_000_000 } }
 "c9454-duplicate-equations-once--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", budget = { call_fuel = 15_000_000 } }
-"c9455-duplicate-equations-reprinted--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", gap = "ok:unsupported:budget" }
-"c9456-duplicate-equations-twice--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", gap = "ok:unsupported:budget" }
+"c9455-duplicate-equations-reprinted--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", budget = { call_fuel = 15_000_000 } }
+"c9456-duplicate-equations-twice--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", budget = { call_fuel = 15_000_000 } }
 "c9457-growing-equation-sibling--explicit" = { expect = "ok:finals:[c{}(a{}(),a{}())]" }
 "c9458-growing-sibling-many-equations--explicit" = { expect = "ok:finals:[]" }
 "c9459-growing-rule-doubling--explicit" = { expect = "ok:finals:[]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
@@ -2641,7 +2641,7 @@
 "c9463-growing-equation-branching--explicit" = { expect = "ok:finals:[f{}(a{}())]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
 "c9464-growing-condition-inert-rules--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
 "c9465-growing-equality-many-equations--explicit" = { expect = "ok:finals:[f{}(a{}())]", gap = "ok:unsupported:budget", tags = ["upstream-waived"] }
-"c9466-duplicate-equations-renamed--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", gap = "ok:unsupported:budget" }
+"c9466-duplicate-equations-renamed--explicit" = { expect = "ok:finals:[r{}(s{}(s{}(a{}())),a{}(),s{}(s{}(s{}(a{}()))))]", budget = { call_fuel = 15_000_000 } }
 "c9467-finite-rule-countdown-long--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]" }
 "c9468-ranked-equation-conclusion-wrapped-fact-first--explicit" = { expect = "ok:finals:[w{}(b{}())]" }
 "c9469-ranked-equation-conclusion-wrapped-fact-last--explicit" = { expect = "ok:finals:[w{}(b{}())]" }
@@ -2710,7 +2710,7 @@
 "c9573-library-lemmas-ediv-min-ediv-premise-flipped--explicit" = { expect = "ok:finals:[Lbldone{}()]" }
 "c9574-rule-right-side-andthen-undefined-first-operand--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks]" }
 "c9575-rule-requires-andthen-equals-false-undefined-operand--explicit" = { expect = "ok:finals:[Lblc{}()]" }
-"c96-alias-recursive-unread--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]", gap = "ok:unsupported:alias" }
+"c96-alias-recursive-unread--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
 "c9600-guard-equals-several-element-value--explicit" = { expect = "ok:finals:[Lblgo{}(Lblm{}())]" }
 "c9601-guard-equals-injection-triangle-value--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional]" }
 "c9602-guard-not-equals-several-element-value--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional]" }

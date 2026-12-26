@@ -2978,3 +2978,43 @@ misunderstanding = "`RANGEMAP.keys` stays stuck under `rangemap-adjacent-keys-an
   file = "builtins_rangemap.kayo"
   find = "                        (Option::Some(h), Option::None) => if reading(b.th, \"rangemap-adjacent-keys-and-size\") == Option::Some(\"as-written\") {"
   replace = "                        (Option::Some(h), Option::None) => if false {"
+
+[[mutation]]
+id = "t481-explicit-recursive-alias-not-open"
+misunderstanding = "an explicit-mode request without a `recursive-alias-application` reading does not report `t481` open when a recursive alias is applied"
+  [[mutation.edit]]
+  file = "validate.kayo"
+  find = "if lookup_reading(mode, rs, \"recursive-alias-application\") == Option::None && applies_any(bad, List::concat([nstart], List::map(theory_axioms(ss), |(p, _)| p))) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "t481-simplification-claim-keeps-rec-alias"
+misunderstanding = "a `simplification{}()` axiom applying a recursive alias is expanded as a theory axiom rather than left as a claim (`t481`)"
+  [[mutation.edit]]
+  file = "validate.kayo"
+  find = "KoreSentence::Axiom(vs, p, attrs) => if simplification_attr(attrs) && applies_any(bad, [p]) {"
+  replace = "KoreSentence::Axiom(vs, p, attrs) => if false {"
+
+[[mutation]]
+id = "duplicate-equations-not-deduplicated"
+misunderstanding = "an axiom written twice up to `\\top`-commutation or variable renaming is kept as two equations, exhausting the evaluation budget"
+  [[mutation.edit]]
+  file = "normalize.kayo"
+  find = "if Set::contains(seen, k) {\n                    (acc, seen)"
+  replace = "if false {\n                    (acc, seen)"
+
+[[mutation]]
+id = "duplicate-equations-alpha-unrenamed"
+misunderstanding = "alpha-renamed copies of one equation axiom are distinct sentences (`t418`)"
+  [[mutation.edit]]
+  file = "normalize.kayo"
+  find = "let m = \"#e\" ++ Int::to_str(e1.next_e);\n                    (KoreElemVar::ElemVar(m, cs), new AlphaEnv { ..e1, elems: Map::insert(e1.elems, k, m), next_e: e1.next_e + 1 })"
+  replace = "let m = n;\n                    (KoreElemVar::ElemVar(m, cs), new AlphaEnv { ..e1, elems: Map::insert(e1.elems, k, m), next_e: e1.next_e + 1 })"
+
+[[mutation]]
+id = "duplicate-equations-top-order-sensitive"
+misunderstanding = "swapping `\\top` with its sibling inside `\\and` makes an equation axiom a different sentence (`t745`)"
+  [[mutation.edit]]
+  file = "normalize.kayo"
+  find = "[KorePattern::Top(t), x] => (KorePattern::And(cs, [x, KorePattern::Top(t)]), e2),"
+  replace = "[KorePattern::Top(t), x] => (KorePattern::And(cs, [KorePattern::Top(t), x]), e2),"
