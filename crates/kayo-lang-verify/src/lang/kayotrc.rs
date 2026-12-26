@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
-//! Tier-2 `KAYOTRC` v1 binary time-travel trace format, bounded `WireVal` / `WireSavedSession`
-//! codec, 2-level `DimId` mutation index, fuel/step hybrid checkpoint LRU cache, and CAS tag-25
-//! pinning helpers.
+//! Tier-2 `KAYOTRC` v2 binary time-travel trace format, bounded `WireVal` / `WireSavedSession`
+//! codec, 2-level `DimId` mutation index, streaming writer, fuel/step hybrid checkpoint LRU cache,
+//! streaming replay verifier, ADR-015 ITF exporter, and CAS tag-25 pinning helpers.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use kayo_budget::NormativeLimits;
 use kayo_cas_core::fs::decode_bounded;
 #[cfg(not(target_arch = "wasm32"))]
-use kayo_cas_core::store::CasStore;
+use kayo_cas_core::store::{CasStore, parse_digest_hex};
 #[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest};
 use kayo_hooks::tape::HookCassette;
@@ -21,6 +21,7 @@ use kayo_hooks::{SharedHookTape, WasmHookRuntime};
 use kayo_native_rt::{KayoF32, KayoF64, KayoInt};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use smallvec::SmallVec;
 use thiserror::Error;
 
@@ -28,20 +29,28 @@ use super::core_eval::{
     EvalOutcome, MachineSession, MachineTraceRecorder, PreparedProgram, SavedSession, SessionStep,
     StepTraceEntry, TraceEnd,
 };
-use super::core_ir::IntWidth;
-use super::itf_replay::{REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayItfMeta};
-use super::project::WasmHooks;
+use super::core_ir::{CoreProgram, IntWidth};
+use super::itf_export::{CrashIncarnationInput, itf_value};
+#[cfg(not(target_arch = "wasm32"))]
+use super::itf_replay::ReplaySpecSnapshot;
+use super::itf_replay::{
+    REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayCrashEpoch, ReplayError, ReplayItfMeta,
+    build_replay_hooks, collect_def_digests, diff_def_digests, encode_replay_meta,
+    machine_exec_digest, prepare_core_for_init_state, resolve_machine,
+};
+use super::project::{HookReplayError, WasmHooks, check_hook_replay};
+use super::slicing::{LockstepEntry, SpecStateSnapshot};
 use super::u256::KayoU256;
 use super::val::{CtorStructVal, CtorVal, StepVal, StructVal, Val};
 
-/// File magic prefix of a `KAYOTRC` v1 trace archive.
+/// File magic prefix of a `KAYOTRC` trace archive.
 pub const KAYOTRC_MAGIC: [u8; 8] = *b"KAYOTRC\0";
 
-/// Trailing footer magic marker of a `KAYOTRC` v1 trace archive.
+/// Trailing footer magic marker of a `KAYOTRC` trace archive.
 pub const KAYOTRC_FOOTER_MAGIC: [u8; 8] = *b"KTRCEOF\0";
 
 /// Current `KAYOTRC` binary format version.
-pub const KAYOTRC_FORMAT_VERSION: u16 = 1;
+pub const KAYOTRC_FORMAT_VERSION: u16 = 2;
 
 /// Number of trace steps / actions packed into each zstd-L3 chunk.
 pub const KAYOTRC_CHUNK_SIZE: usize = 4_096;
@@ -82,8 +91,17 @@ pub const MAX_ACTIONS: usize = 16_000_000;
 /// Maximum number of indexed dimensions allowed in one `KAYOTRC` archive.
 pub const MAX_DIMS: usize = 65_536;
 
-/// Maximum serialized header byte length (4 MiB).
-pub const MAX_HEADER_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum serialized header byte length (16 MiB).
+pub const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum byte length of a single inline hook cassette embedded in [`KayotrcHeader`].
+pub const MAX_INLINE_CASSETTE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum combined byte length of all inline hook cassettes embedded in [`KayotrcHeader`].
+pub const MAX_INLINE_CASSETTES_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum uncompressed byte length of [`KayotrcExtensions`] JSON payload (16 MiB).
+pub const MAX_EXTENSIONS_UNCOMPRESSED: usize = 16 * 1024 * 1024;
 
 /// Maximum uncompressed trailing index byte length (32 MiB).
 pub const MAX_INDEX_BYTES: usize = 32 * 1024 * 1024;
@@ -91,7 +109,7 @@ pub const MAX_INDEX_BYTES: usize = 32 * 1024 * 1024;
 const HEADER_PREFIX_LEN: usize = 8 + 2 + 4;
 const FOOTER_LEN: usize = 8 + 4 + 4 + 32 + 8;
 
-/// Errors produced when encoding, decoding, seeking, or pinning `KAYOTRC` v1 traces.
+/// Errors produced when encoding, decoding, seeking, or pinning `KAYOTRC` v2 traces.
 #[derive(Debug, Error)]
 pub enum KayotrcError {
     /// I/O failure reading or writing a trace file.
@@ -299,12 +317,14 @@ pub enum WireVal {
 thread_local! {
     static WIRE_VAL_DECODE_DEPTH: Cell<usize> = const { Cell::new(0) };
     static WIRE_VAL_DEPTH_EXCEEDED: Cell<bool> = const { Cell::new(false) };
+    static EXTENSIONS_LIMIT_EXCEEDED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn decode_postcard_bounded<T: serde::de::DeserializeOwned>(
     raw: &[u8],
 ) -> Result<T, KayotrcError> {
     WIRE_VAL_DEPTH_EXCEEDED.with(|flag| flag.set(false));
+    EXTENSIONS_LIMIT_EXCEEDED.with(|flag| flag.set(false));
     let res = kayo_par::with_worker_stack(|| postcard::from_bytes(raw));
     match res {
         Ok(val) => Ok(val),
@@ -312,6 +332,10 @@ fn decode_postcard_bounded<T: serde::de::DeserializeOwned>(
             if WIRE_VAL_DEPTH_EXCEEDED.with(|flag| flag.replace(false)) {
                 Err(KayotrcError::LimitExceeded(format!(
                     "WireVal nesting depth exceeds MAX_WIRE_VAL_DEPTH ({MAX_WIRE_VAL_DEPTH})"
+                )))
+            } else if EXTENSIONS_LIMIT_EXCEEDED.with(|flag| flag.replace(false)) {
+                Err(KayotrcError::LimitExceeded(format!(
+                    "KayotrcExtensions uncompressed payload exceeds MAX_EXTENSIONS_UNCOMPRESSED ({MAX_EXTENSIONS_UNCOMPRESSED})"
                 )))
             } else {
                 Err(KayotrcError::Codec(e.to_string()))
@@ -1369,10 +1393,140 @@ fn first_set_bit_in_range(words: &[u64], lo: u64, hi: u64) -> Option<u64> {
 }
 
 // ============================================================================
-// KAYOTRC v1 header, trailing index, writer, and reader
+// KAYOTRC v2 extensions, header, trailing index, streaming writer, and reader
 // ============================================================================
 
-/// Header metadata written at the start of a `KAYOTRC` v1 file.
+/// Wire-serializable multi-incarnation crash counterexample metadata stored inside
+/// [`KayotrcExtensions`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireCrashMeta {
+    /// Entry file of the specification.
+    pub entry: String,
+    /// World-1 semantic digest of the specification.
+    pub spec_world1_digest: String,
+    /// Name of the refinement under test.
+    pub refinement: String,
+    /// Number of crashes in the counterexample.
+    pub depth: u64,
+    /// Classification of the failure.
+    pub diagnosis: String,
+    /// Observed disagreement between the implementation and the specification.
+    pub observed_mismatch: String,
+}
+
+/// Wire-serializable refinement divergence & lockstep post-mortem metadata stored inside
+/// [`KayotrcExtensions`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WireRefinementMeta {
+    /// Refinement name.
+    pub name: String,
+    /// Verdict string (e.g. `"Diverged"`).
+    pub verdict: String,
+    /// Step index in the concrete implementation trace where divergence occurred.
+    pub step: u64,
+    /// Observed field, tape, event, or return summary that disagreed.
+    pub mismatched_field: String,
+    /// Optional exact automatic step counts parallel to `actions` (`Some(n)` for `Resume`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resume_steps: Vec<Option<u64>>,
+    /// Optional specification machine name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_machine: Option<String>,
+    /// Optional refinement `map` function name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_fn: Option<String>,
+    /// Step-by-step Impl <-> Spec frontier alignment entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lockstep: Vec<LockstepEntry>,
+    /// Surviving spec frontier states from the last matching step before divergence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_good_spec_states: Vec<SpecStateSnapshot>,
+    /// Per-candidate explanation JSON records for dead spec candidates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dead_spec_candidates_json: Vec<Value>,
+}
+
+/// Optional bounded zstd-L3 compressed metadata extensions stored in a `KAYOTRC` v2 header.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KayotrcExtensions {
+    /// Multi-incarnation crash counterexample metadata (mirrors `#meta.kayo.crash`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash: Option<WireCrashMeta>,
+    /// Refinement divergence & lockstep post-mortem metadata (mirrors `#meta.kayo.refinement`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refinement: Option<WireRefinementMeta>,
+}
+
+mod extensions_zstd_codec {
+    use super::{
+        EXTENSIONS_LIMIT_EXCEEDED, KayotrcExtensions, MAX_EXTENSIONS_UNCOMPRESSED, decode_bounded,
+    };
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde(with) serialize signature requires &Option<T>"
+    )]
+    pub fn serialize<S: Serializer>(
+        ext: &Option<KayotrcExtensions>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let compressed = match ext {
+            None => None,
+            Some(inner) => {
+                let raw = serde_json::to_vec(inner).map_err(serde::ser::Error::custom)?;
+                if raw.len() > MAX_EXTENSIONS_UNCOMPRESSED {
+                    return Err(serde::ser::Error::custom(format!(
+                        "KayotrcExtensions uncompressed size {} exceeds MAX_EXTENSIONS_UNCOMPRESSED ({MAX_EXTENSIONS_UNCOMPRESSED})",
+                        raw.len()
+                    )));
+                }
+                let z = zstd::encode_all(raw.as_slice(), 3).map_err(serde::ser::Error::custom)?;
+                Some(z)
+            }
+        };
+        compressed.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<KayotrcExtensions>, D::Error> {
+        let compressed: Option<Vec<u8>> = Option::deserialize(deserializer)?;
+        let Some(bytes) = compressed else {
+            return Ok(None);
+        };
+        let raw = decode_bounded(&bytes, MAX_EXTENSIONS_UNCOMPRESSED).map_err(|e| {
+            EXTENSIONS_LIMIT_EXCEEDED.with(|flag| flag.set(true));
+            serde::de::Error::custom(format!("extensions zstd decode failed: {e}"))
+        })?;
+        let parsed: KayotrcExtensions =
+            serde_json::from_slice(&raw).map_err(serde::de::Error::custom)?;
+        Ok(Some(parsed))
+    }
+}
+
+fn validate_inline_cassettes(
+    cassettes: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), KayotrcError> {
+    let mut total = 0_usize;
+    for (hook, bytes) in cassettes {
+        if bytes.len() > MAX_INLINE_CASSETTE_BYTES {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "inline hook cassette `{hook}` size {} exceeds MAX_INLINE_CASSETTE_BYTES ({MAX_INLINE_CASSETTE_BYTES})",
+                bytes.len()
+            )));
+        }
+        total = total.saturating_add(bytes.len());
+        if total > MAX_INLINE_CASSETTES_TOTAL_BYTES {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "total inline hook cassettes size {total} exceeds MAX_INLINE_CASSETTES_TOTAL_BYTES ({MAX_INLINE_CASSETTES_TOTAL_BYTES})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Header metadata written at the start of a `KAYOTRC` v2 file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KayotrcHeader {
     /// Target machine name.
@@ -1381,10 +1535,18 @@ pub struct KayotrcHeader {
     pub spec_digest: String,
     /// Replay schema string (e.g. [`REPLAY_SCHEMA_V1`] or [`REPLAY_SCHEMA_V2`]).
     pub schema: String,
+    /// Optional content digest of the source workspace that produced the trace.
+    pub source_digest: Option<String>,
+    /// Optional per-declaration digests (`"<ns>::<name>"` -> BLAKE3 hex) for offline
+    /// O(|decls|) stale-digest diffs.
+    pub def_digests: BTreeMap<String, String>,
     /// Optional CAS digest of the [`super::itf_replay::ReplaySpecSnapshot`] (`ElaboratedCore`).
     pub spec_snapshot_digest: Option<String>,
     /// Optional CAS digests of recorded Wasm hook tapes (`ArtifactKind::HookTape`), keyed by hook.
     pub hook_tape_digests: BTreeMap<String, String>,
+    /// Bounded inline encoded [`HookCassette`] bytes keyed by hook name so standalone `.ktrc`
+    /// archives remain 100% portable without the original CAS directory.
+    pub inline_hook_cassettes: BTreeMap<String, Vec<u8>>,
     /// Dimension table mapping `DimId(i)` -> dimension name (e.g. `"x"`, `"kayo::state"`).
     pub dim_table: Vec<String>,
     /// Initial tape values.
@@ -1401,9 +1563,12 @@ pub struct KayotrcHeader {
     pub end: WireTraceEnd,
     /// Incarnation epochs (non-empty for multi-incarnation crash traces).
     pub incarnations: Vec<KayotrcIncarnation>,
+    /// Optional bounded zstd-compressed crash/refinement extensions.
+    #[serde(with = "extensions_zstd_codec")]
+    pub extensions: Option<KayotrcExtensions>,
 }
 
-/// Trailing directory and 2-level `DimId` index stored at the end of a `KAYOTRC` v1 file.
+/// Trailing directory and 2-level `DimId` index stored at the end of a `KAYOTRC` v2 file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KayotrcIndex {
     /// Ordered 4,096-entry chunk directory.
@@ -1414,7 +1579,7 @@ pub struct KayotrcIndex {
     pub dim_index: DimIndex,
 }
 
-/// Input specification for writing a `KAYOTRC` v1 archive.
+/// Input specification for writing a `KAYOTRC` v2 archive.
 #[derive(Debug, Clone)]
 pub struct KayotrcWriteInput {
     /// Target machine name.
@@ -1423,10 +1588,16 @@ pub struct KayotrcWriteInput {
     pub spec_digest: String,
     /// Replay schema string (`REPLAY_SCHEMA_V1` / `REPLAY_SCHEMA_V2`).
     pub schema: String,
+    /// Optional source workspace content digest.
+    pub source_digest: Option<String>,
+    /// Optional per-declaration digests for offline O(|decls|) stale-digest diffs.
+    pub def_digests: BTreeMap<String, String>,
     /// Optional CAS digest of the `ReplaySpecSnapshot`.
     pub spec_snapshot_digest: Option<String>,
     /// Optional CAS digests of recorded hook tapes.
     pub hook_tape_digests: BTreeMap<String, String>,
+    /// Optional inline encoded [`HookCassette`] bytes keyed by hook name.
+    pub inline_hook_cassettes: BTreeMap<String, Vec<u8>>,
     /// Initial tape values.
     pub init_tapes: BTreeMap<String, Val>,
     /// Optional initial typestate variant name.
@@ -1445,11 +1616,14 @@ pub struct KayotrcWriteInput {
     pub end: TraceEnd,
     /// Optional periodic session checkpoints `(step, action_index, fuel_consumed, saved_session)`.
     pub checkpoints: Vec<(u64, u64, u64, SavedSession)>,
+    /// Optional bounded zstd-compressed crash/refinement extensions.
+    pub extensions: Option<KayotrcExtensions>,
 }
 
 impl KayotrcWriteInput {
     /// Constructs a [`KayotrcWriteInput`] directly from a [`MachineTraceRecorder`] and
-    /// [`ReplayItfMeta`].
+    /// [`ReplayItfMeta`], automatically encoding any recorded `hooks_cassette` into
+    /// `inline_hook_cassettes` and copying `source_digest` and `def_digests`.
     #[must_use]
     pub fn from_recorder_and_meta(
         trace: &MachineTraceRecorder,
@@ -1464,12 +1638,20 @@ impl KayotrcWriteInput {
         } else {
             REPLAY_SCHEMA_V1.to_owned()
         };
+        let inline_hook_cassettes = meta
+            .hooks_cassette
+            .iter()
+            .map(|(hook, cassette)| (hook.clone(), cassette.encode()))
+            .collect();
         Self {
             machine: meta.machine.clone(),
             spec_digest: meta.machine_digest.clone(),
             schema,
+            source_digest: meta.source_digest.clone(),
+            def_digests: meta.def_digests.clone(),
             spec_snapshot_digest: meta.spec_snapshot_digest.clone(),
             hook_tape_digests: BTreeMap::new(),
+            inline_hook_cassettes,
             init_tapes: meta.init_tapes.clone(),
             init_state: meta.init_state.clone(),
             limits: meta.limits,
@@ -1479,91 +1661,429 @@ impl KayotrcWriteInput {
             incarnations: Vec::new(),
             end: trace.end().clone(),
             checkpoints: Vec::new(),
+            extensions: None,
+        }
+    }
+
+    /// Constructs a multi-incarnation crash [`KayotrcWriteInput`] with `kayo::crash` boundary
+    /// steps, per-step incarnation IDs, [`KayotrcIncarnation`] epochs, [`WireCrashMeta`], and
+    /// optional [`ReplayItfMeta`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if any crash fault value cannot be encoded as a [`WireVal`].
+    #[expect(clippy::too_many_lines, reason = "multi-incarnation crash trace assembly")]
+    pub fn from_crash_incarnations(
+        machine: impl Into<String>,
+        incarnations: &[CrashIncarnationInput<'_>],
+        crash_meta: WireCrashMeta,
+        replay_meta: Option<&ReplayItfMeta>,
+    ) -> Result<Self, KayotrcError> {
+        let mut steps: Vec<StepTraceEntry> = Vec::new();
+        let mut step_incarnations: Vec<u64> = Vec::new();
+        let mut header_incarnations: Vec<KayotrcIncarnation> = Vec::with_capacity(incarnations.len());
+
+        for inc in incarnations {
+            let inc_id = inc.incarnation as u64;
+            let start_step = steps.len() as u64;
+            let raw_steps = inc.trace.steps();
+
+            let mut wire_faults = Vec::with_capacity(inc.crash_faults.len());
+            for (tape, fault) in inc.crash_faults {
+                wire_faults.push((tape.clone(), WireVal::from_val(fault)?));
+            }
+
+            if inc.incarnation > 0 {
+                let fault_inputs: Vec<Val> = inc
+                    .crash_faults
+                    .iter()
+                    .map(|(tape, fault)| {
+                        Val::Struct(Arc::new(StructVal {
+                            name: "CrashFault".to_owned(),
+                            fields: BTreeMap::from([
+                                ("tape".to_owned(), Val::Str(Arc::new(tape.clone()))),
+                                ("fault".to_owned(), fault.clone()),
+                            ]),
+                        }))
+                    })
+                    .collect();
+                let boundary_state = raw_steps
+                    .first()
+                    .map_or(Val::Unit, |s| s.state_after.clone());
+                steps.push(StepTraceEntry {
+                    step_index: steps.len(),
+                    rule_name: "kayo::crash".to_owned(),
+                    inputs: fault_inputs,
+                    state_after: boundary_state,
+                    emitted_events: Vec::new(),
+                });
+                step_incarnations.push(inc_id);
+
+                let rest = match raw_steps {
+                    [first, tail @ ..] if first.rule_name == "kayo::init" => tail,
+                    all => all,
+                };
+                for st in rest {
+                    let mut entry = st.clone();
+                    entry.step_index = steps.len();
+                    steps.push(entry);
+                    step_incarnations.push(inc_id);
+                }
+            } else {
+                for st in raw_steps {
+                    let mut entry = st.clone();
+                    entry.step_index = steps.len();
+                    steps.push(entry);
+                    step_incarnations.push(inc_id);
+                }
+            }
+
+            if steps.len() as u64 > start_step {
+                let end_step = (steps.len() as u64) - 1;
+                header_incarnations.push(KayotrcIncarnation {
+                    incarnation: inc_id,
+                    start_step,
+                    end_step,
+                    crash_faults: wire_faults,
+                });
+            }
+        }
+
+        let end = incarnations
+            .last()
+            .map_or(TraceEnd::Ok, |inc| inc.trace.end().clone());
+        let fallback_init_tapes = steps
+            .first()
+            .and_then(|s| match &s.state_after {
+                Val::Step(sv) => Some(sv.tapes.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let (
+            machine_name,
+            spec_digest,
+            schema,
+            source_digest,
+            def_digests,
+            spec_snapshot_digest,
+            inline_hook_cassettes,
+            init_tapes,
+            init_state,
+            limits,
+            actions,
+        ) = if let Some(meta) = replay_meta {
+            let schema = if meta
+                .actions
+                .iter()
+                .any(|a| matches!(a, ReplayAction::ResumeSteps { .. }))
+            {
+                REPLAY_SCHEMA_V2.to_owned()
+            } else {
+                REPLAY_SCHEMA_V1.to_owned()
+            };
+            let inline = meta
+                .hooks_cassette
+                .iter()
+                .map(|(hook, cassette)| (hook.clone(), cassette.encode()))
+                .collect();
+            (
+                meta.machine.clone(),
+                meta.machine_digest.clone(),
+                schema,
+                meta.source_digest.clone(),
+                meta.def_digests.clone(),
+                meta.spec_snapshot_digest.clone(),
+                inline,
+                meta.init_tapes.clone(),
+                meta.init_state.clone(),
+                meta.limits,
+                meta.actions.clone(),
+            )
+        } else {
+            (
+                machine.into(),
+                crash_meta.spec_world1_digest.clone(),
+                REPLAY_SCHEMA_V1.to_owned(),
+                None,
+                BTreeMap::new(),
+                None,
+                BTreeMap::new(),
+                fallback_init_tapes,
+                None,
+                NormativeLimits::DEFAULT,
+                Vec::new(),
+            )
+        };
+
+        Ok(Self {
+            machine: machine_name,
+            spec_digest,
+            schema,
+            source_digest,
+            def_digests,
+            spec_snapshot_digest,
+            hook_tape_digests: BTreeMap::new(),
+            inline_hook_cassettes,
+            init_tapes,
+            init_state,
+            limits,
+            actions,
+            steps,
+            step_incarnations,
+            incarnations: header_incarnations,
+            end,
+            checkpoints: Vec::new(),
+            extensions: Some(KayotrcExtensions {
+                crash: Some(crash_meta),
+                refinement: None,
+            }),
+        })
+    }
+}
+
+/// Configuration for streaming [`KayotrcWriter`].
+#[derive(Debug, Clone)]
+pub struct KayotrcWriterConfig {
+    /// Target machine name.
+    pub machine: String,
+    /// Executable-only machine digest or World-1 spec digest.
+    pub spec_digest: String,
+    /// Replay schema string (`REPLAY_SCHEMA_V1` / `REPLAY_SCHEMA_V2`).
+    pub schema: String,
+    /// Optional source workspace digest.
+    pub source_digest: Option<String>,
+    /// Optional per-declaration digests for offline stale-digest diffs.
+    pub def_digests: BTreeMap<String, String>,
+    /// Optional CAS digest of the `ReplaySpecSnapshot`.
+    pub spec_snapshot_digest: Option<String>,
+    /// Optional CAS digests of recorded hook tapes.
+    pub hook_tape_digests: BTreeMap<String, String>,
+    /// Optional inline encoded [`HookCassette`] bytes keyed by hook name.
+    pub inline_hook_cassettes: BTreeMap<String, Vec<u8>>,
+    /// Initial tape values.
+    pub init_tapes: BTreeMap<String, Val>,
+    /// Optional initial typestate variant name.
+    pub init_state: Option<String>,
+    /// Normative execution limits.
+    pub limits: NormativeLimits,
+    /// Optional crash incarnation metadata.
+    pub incarnations: Vec<KayotrcIncarnation>,
+    /// Trace termination reason (can be updated via [`KayotrcWriter::set_end`]).
+    pub end: TraceEnd,
+    /// Optional bounded zstd-compressed crash/refinement extensions.
+    pub extensions: Option<KayotrcExtensions>,
+    /// Automatic checkpoint step cadence for [`KayotrcWriter::push_step_with_session`]
+    /// (defaults to [`CHECKPOINT_STEP_INTERVAL`] = 512; `0` disables automatic checkpoints).
+    pub checkpoint_interval: u64,
+}
+
+impl KayotrcWriterConfig {
+    /// Builds a [`KayotrcWriterConfig`] from a [`ReplayItfMeta`].
+    #[must_use]
+    pub fn from_replay_meta(meta: &ReplayItfMeta) -> Self {
+        let schema = if meta
+            .actions
+            .iter()
+            .any(|a| matches!(a, ReplayAction::ResumeSteps { .. }))
+        {
+            REPLAY_SCHEMA_V2.to_owned()
+        } else {
+            REPLAY_SCHEMA_V1.to_owned()
+        };
+        let inline_hook_cassettes = meta
+            .hooks_cassette
+            .iter()
+            .map(|(hook, cassette)| (hook.clone(), cassette.encode()))
+            .collect();
+        Self {
+            machine: meta.machine.clone(),
+            spec_digest: meta.machine_digest.clone(),
+            schema,
+            source_digest: meta.source_digest.clone(),
+            def_digests: meta.def_digests.clone(),
+            spec_snapshot_digest: meta.spec_snapshot_digest.clone(),
+            hook_tape_digests: BTreeMap::new(),
+            inline_hook_cassettes,
+            init_tapes: meta.init_tapes.clone(),
+            init_state: meta.init_state.clone(),
+            limits: meta.limits,
+            incarnations: Vec::new(),
+            end: TraceEnd::Ok,
+            extensions: None,
+            checkpoint_interval: CHECKPOINT_STEP_INTERVAL,
         }
     }
 }
 
-fn extract_step_tapes_and_state(state_after: &Val) -> (BTreeMap<String, Val>, Val) {
+fn borrow_step_tapes_and_state(state_after: &Val) -> (Option<&BTreeMap<String, Val>>, &Val) {
     match state_after {
-        Val::Step(step) => (step.tapes.clone(), step.state.clone()),
-        other => (BTreeMap::new(), other.clone()),
+        Val::Step(step) => (Some(&step.tapes), &step.state),
+        other => (None, other),
     }
 }
 
-/// Encodes `input` into a complete, self-verifying `KAYOTRC` v1 byte buffer.
-///
-/// # Errors
-///
-/// Returns [`KayotrcError`] if normative bounds are exceeded or serialization/compression fails.
-#[expect(clippy::too_many_lines, reason = "linear binary archive assembly")]
-pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, KayotrcError> {
-    if input.steps.len() > MAX_ACTIONS || input.actions.len() > MAX_ACTIONS {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "steps ({}) or actions ({}) exceed MAX_ACTIONS ({MAX_ACTIONS})",
-            input.steps.len(),
-            input.actions.len()
-        )));
-    }
+/// Incremental streaming `KAYOTRC` v2 writer that flushes 4,096-step zstd-L3 chunks as steps
+/// arrive, maintains the 2-level `DimId` index online, and supports periodic automatic
+/// [`WireSavedSession`] checkpoints every [`CHECKPOINT_STEP_INTERVAL`] (512) steps.
+#[derive(Debug)]
+pub struct KayotrcWriter {
+    machine: String,
+    spec_digest: String,
+    schema: String,
+    source_digest: Option<String>,
+    def_digests: BTreeMap<String, String>,
+    spec_snapshot_digest: Option<String>,
+    hook_tape_digests: BTreeMap<String, String>,
+    inline_hook_cassettes: BTreeMap<String, Vec<u8>>,
+    init_tapes: BTreeMap<String, WireVal>,
+    init_state: Option<String>,
+    limits: NormativeLimits,
+    incarnations: Vec<KayotrcIncarnation>,
+    end: TraceEnd,
+    extensions: Option<KayotrcExtensions>,
+    checkpoint_interval: u64,
+    last_auto_checkpoint_step: Option<u64>,
+    dim_table: Vec<String>,
+    dim_lookup: FxHashMap<String, u32>,
+    per_dim_changes: Vec<Vec<u32>>,
+    prev_tapes: Option<BTreeMap<String, WireVal>>,
+    prev_state: Option<WireVal>,
+    total_steps: u64,
+    total_actions: u64,
+    pending_steps: Vec<WireStepEntry>,
+    pending_actions: Vec<WireReplayAction>,
+    body_buf: Vec<u8>,
+    chunk_entries: Vec<ChunkEntry>,
+    checkpoint_entries: Vec<CheckpointEntry>,
+}
 
-    // Collect deterministic dimension table from init_tapes + all recorded steps.
-    let mut dim_set: BTreeSet<String> = input.init_tapes.keys().cloned().collect();
-    let mut has_non_unit_state = false;
-    for step in &input.steps {
-        let (tapes, state) = extract_step_tapes_and_state(&step.state_after);
-        dim_set.extend(tapes.keys().cloned());
-        if state != Val::Unit {
-            has_non_unit_state = true;
+impl KayotrcWriter {
+    /// Creates a new streaming [`KayotrcWriter`] from `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if `inline_hook_cassettes` exceed normative bounds, initial tapes
+    /// exceed [`MAX_DIMS`], or any initial tape value fails [`WireVal`] encoding.
+    pub fn new(config: KayotrcWriterConfig) -> Result<Self, KayotrcError> {
+        validate_inline_cassettes(&config.inline_hook_cassettes)?;
+        let mut wire_init_tapes = BTreeMap::new();
+        let mut dim_table = Vec::with_capacity(config.init_tapes.len());
+        let mut dim_lookup = FxHashMap::default();
+        let mut per_dim_changes = Vec::with_capacity(config.init_tapes.len());
+
+        for (k, v) in &config.init_tapes {
+            if dim_table.len() >= MAX_DIMS {
+                return Err(KayotrcError::LimitExceeded(format!(
+                    "dim count exceeds MAX_DIMS ({MAX_DIMS})"
+                )));
+            }
+            let dim_id = u32::try_from(dim_table.len())
+                .map_err(|_| KayotrcError::LimitExceeded("dim_id overflow".to_owned()))?;
+            dim_table.push(k.clone());
+            dim_lookup.insert(k.clone(), dim_id);
+            per_dim_changes.push(Vec::new());
+            wire_init_tapes.insert(k.clone(), WireVal::from_val(v)?);
         }
-    }
-    if has_non_unit_state {
-        dim_set.insert("kayo::state".to_owned());
-    }
-    if dim_set.len() > MAX_DIMS {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "dim count {} exceeds MAX_DIMS ({MAX_DIMS})",
-            dim_set.len()
-        )));
-    }
-    let dim_table: Vec<String> = dim_set.into_iter().collect();
-    let dim_lookup: FxHashMap<&str, u32> = dim_table
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (name.as_str(), u32::try_from(i).unwrap_or(u32::MAX)))
-        .collect();
 
-    // Convert steps and compute per-step changed_dims + per-dim change lists.
-    let mut per_dim_changes: Vec<Vec<u32>> = vec![Vec::new(); dim_table.len()];
-    let mut wire_steps: Vec<WireStepEntry> = Vec::with_capacity(input.steps.len());
-    let mut prev_tapes: Option<BTreeMap<String, Val>> = None;
-    let mut prev_state: Option<Val> = None;
+        Ok(Self {
+            machine: config.machine,
+            spec_digest: config.spec_digest,
+            schema: config.schema,
+            source_digest: config.source_digest,
+            def_digests: config.def_digests,
+            spec_snapshot_digest: config.spec_snapshot_digest,
+            hook_tape_digests: config.hook_tape_digests,
+            inline_hook_cassettes: config.inline_hook_cassettes,
+            init_tapes: wire_init_tapes,
+            init_state: config.init_state,
+            limits: config.limits,
+            incarnations: config.incarnations,
+            end: config.end,
+            extensions: config.extensions,
+            checkpoint_interval: config.checkpoint_interval,
+            last_auto_checkpoint_step: None,
+            dim_table,
+            dim_lookup,
+            per_dim_changes,
+            prev_tapes: None,
+            prev_state: None,
+            total_steps: 0,
+            total_actions: 0,
+            pending_steps: Vec::with_capacity(KAYOTRC_CHUNK_SIZE.min(256)),
+            pending_actions: Vec::new(),
+            body_buf: Vec::new(),
+            chunk_entries: Vec::new(),
+            checkpoint_entries: Vec::new(),
+        })
+    }
 
-    for (idx, step) in input.steps.iter().enumerate() {
-        let step_u32 = u32::try_from(idx)
+    fn intern_dim(&mut self, name: &str) -> Result<u32, KayotrcError> {
+        if let Some(&id) = self.dim_lookup.get(name) {
+            return Ok(id);
+        }
+        if self.dim_table.len() >= MAX_DIMS {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "dim count exceeds MAX_DIMS ({MAX_DIMS})"
+            )));
+        }
+        let id = u32::try_from(self.dim_table.len())
+            .map_err(|_| KayotrcError::LimitExceeded("dim_id overflow".to_owned()))?;
+        let owned = name.to_owned();
+        self.dim_table.push(owned.clone());
+        self.dim_lookup.insert(owned, id);
+        self.per_dim_changes.push(Vec::new());
+        Ok(id)
+    }
+
+    /// Appends one recorded trace step, computing `changed_dims` online and flushing a zstd-L3
+    /// chunk whenever 4,096 steps accumulate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if step/dimension/chunk limits are exceeded or encoding fails.
+    pub fn push_step(&mut self, step: &StepTraceEntry, incarnation: u64) -> Result<(), KayotrcError> {
+        if self.total_steps >= MAX_ACTIONS as u64 {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "steps exceed MAX_ACTIONS ({MAX_ACTIONS})"
+            )));
+        }
+        let step_idx = self.total_steps;
+        let step_u32 = u32::try_from(step_idx)
             .map_err(|_| KayotrcError::LimitExceeded("step index overflows u32".to_owned()))?;
-        let (tapes, state) = extract_step_tapes_and_state(&step.state_after);
+
+        let (tapes_opt, state_ref) = borrow_step_tapes_and_state(&step.state_after);
+        let mut wire_tapes = BTreeMap::new();
+        if let Some(tapes) = tapes_opt {
+            for (k, v) in tapes {
+                let _ = self.intern_dim(k)?;
+                wire_tapes.insert(k.clone(), WireVal::from_val(v)?);
+            }
+        }
+        let wire_state = WireVal::from_val(state_ref)?;
+        if wire_state != WireVal::Unit {
+            let _ = self.intern_dim("kayo::state")?;
+        }
+
         let mut changed_dims: SmallVec<[u32; 8]> = SmallVec::new();
-        if let (Some(pt), Some(ps)) = (&prev_tapes, &prev_state) {
-            for (name, &dim_id) in &dim_lookup {
-                let mutated = if *name == "kayo::state" {
-                    state != *ps
+        if let (Some(prev_tapes), Some(prev_state)) = (&self.prev_tapes, &self.prev_state) {
+            for (dim_idx, name) in self.dim_table.iter().enumerate() {
+                let mutated = if name == "kayo::state" {
+                    wire_state != *prev_state
                 } else {
-                    tapes.get(*name) != pt.get(*name)
+                    wire_tapes.get(name) != prev_tapes.get(name)
                 };
                 if mutated {
+                    let dim_id = u32::try_from(dim_idx)
+                        .map_err(|_| KayotrcError::LimitExceeded("dim_id overflow".to_owned()))?;
                     changed_dims.push(dim_id);
-                    if let Some(bucket) = per_dim_changes.get_mut(dim_id as usize) {
+                    if let Some(bucket) = self.per_dim_changes.get_mut(dim_idx) {
                         bucket.push(step_u32);
                     }
                 }
             }
-            changed_dims.sort_unstable();
         }
 
-        let mut wire_tapes = BTreeMap::new();
-        for (k, v) in &tapes {
-            wire_tapes.insert(k.clone(), WireVal::from_val(v)?);
-        }
-        let wire_state = WireVal::from_val(&state)?;
         let wire_inputs = step
             .inputs
             .iter()
@@ -1574,10 +2094,12 @@ pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, Kayotrc
             .iter()
             .map(WireVal::from_val)
             .collect::<Result<Vec<_>, _>>()?;
-        let incarnation = input.step_incarnations.get(idx).copied().unwrap_or(0);
 
-        wire_steps.push(WireStepEntry {
-            step_index: idx as u64,
+        self.prev_tapes = Some(wire_tapes.clone());
+        self.prev_state = Some(wire_state.clone());
+
+        self.pending_steps.push(WireStepEntry {
+            step_index: step_idx,
             incarnation,
             rule_name: step.rule_name.clone(),
             inputs: wire_inputs,
@@ -1586,126 +2108,83 @@ pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, Kayotrc
             events: wire_events,
             changed_dims,
         });
-        prev_tapes = Some(tapes);
-        prev_state = Some(state);
+        self.total_steps += 1;
+
+        if self.pending_steps.len() >= KAYOTRC_CHUNK_SIZE {
+            self.flush_chunk()?;
+        }
+        Ok(())
     }
 
-    let wire_actions = input
-        .actions
-        .iter()
-        .map(WireReplayAction::from_action)
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut wire_init_tapes = BTreeMap::new();
-    for (k, v) in &input.init_tapes {
-        wire_init_tapes.insert(k.clone(), WireVal::from_val(v)?);
+    /// Appends one recorded trace step and automatically emits a compressed [`WireSavedSession`]
+    /// checkpoint whenever the configured `checkpoint_interval` (default
+    /// [`CHECKPOINT_STEP_INTERVAL`] = 512) triggers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if step or checkpoint encoding fails.
+    pub fn push_step_with_session(
+        &mut self,
+        step: &StepTraceEntry,
+        incarnation: u64,
+        action_index: u64,
+        session: &MachineSession<'_>,
+        hooks: &WasmHooks,
+    ) -> Result<(), KayotrcError> {
+        let step_idx = self.total_steps;
+        self.push_step(step, incarnation)?;
+        if self.checkpoint_interval > 0 {
+            let should_cp = match self.last_auto_checkpoint_step {
+                None => true,
+                Some(last) => step_idx.saturating_sub(last) >= self.checkpoint_interval,
+            };
+            if should_cp {
+                let fuel_consumed = self
+                    .limits
+                    .call_fuel
+                    .saturating_sub(session.remaining_call_fuel());
+                let saved = save_session_with_hooks(session, hooks);
+                self.push_checkpoint(step_idx, action_index, fuel_consumed, &saved)?;
+                self.last_auto_checkpoint_step = Some(step_idx);
+            }
+        }
+        Ok(())
     }
 
-    let header = KayotrcHeader {
-        machine: input.machine.clone(),
-        spec_digest: input.spec_digest.clone(),
-        schema: input.schema.clone(),
-        spec_snapshot_digest: input.spec_snapshot_digest.clone(),
-        hook_tape_digests: input.hook_tape_digests.clone(),
-        dim_table,
-        init_tapes: wire_init_tapes,
-        init_state: input.init_state.clone(),
-        limits: input.limits.into(),
-        total_steps: wire_steps.len() as u64,
-        total_actions: wire_actions.len() as u64,
-        end: WireTraceEnd::from(&input.end),
-        incarnations: input.incarnations.clone(),
-    };
-    let header_bytes =
-        postcard::to_allocvec(&header).map_err(|e| KayotrcError::Codec(e.to_string()))?;
-    if header_bytes.len() > MAX_HEADER_BYTES {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "header size {} exceeds MAX_HEADER_BYTES ({MAX_HEADER_BYTES})",
-            header_bytes.len()
-        )));
-    }
-    let header_len_u32 = u32::try_from(header_bytes.len())
-        .map_err(|_| KayotrcError::LimitExceeded("header length overflows u32".to_owned()))?;
-
-    let mut out = Vec::new();
-    out.extend_from_slice(&KAYOTRC_MAGIC);
-    out.extend_from_slice(&KAYOTRC_FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&header_len_u32.to_le_bytes());
-    out.extend_from_slice(&header_bytes);
-
-    // Emit 4,096-entry zstd-L3 chunks.
-    let item_count = wire_steps.len().max(wire_actions.len());
-    let num_chunks = if item_count == 0 {
-        0
-    } else {
-        item_count.div_ceil(KAYOTRC_CHUNK_SIZE)
-    };
-    if num_chunks > MAX_CHUNKS {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "chunk count {num_chunks} exceeds MAX_CHUNKS ({MAX_CHUNKS})"
-        )));
-    }
-
-    let mut chunk_entries = Vec::with_capacity(num_chunks);
-    for c in 0..num_chunks {
-        let start = c * KAYOTRC_CHUNK_SIZE;
-        let step_end = (start + KAYOTRC_CHUNK_SIZE).min(wire_steps.len());
-        let act_end = (start + KAYOTRC_CHUNK_SIZE).min(wire_actions.len());
-        let steps_slice = if start < wire_steps.len() {
-            wire_steps[start..step_end].to_vec()
-        } else {
-            Vec::new()
-        };
-        let actions_slice = if start < wire_actions.len() {
-            wire_actions[start..act_end].to_vec()
-        } else {
-            Vec::new()
-        };
-        let chunk_count = steps_slice.len().max(actions_slice.len());
-        let chunk = KayotrcChunk {
-            actions: actions_slice,
-            steps: steps_slice,
-        };
-        let raw = postcard::to_allocvec(&chunk).map_err(|e| KayotrcError::Codec(e.to_string()))?;
-        if raw.len() > MAX_CHUNK_UNCOMPRESSED {
+    /// Appends one replay action to the archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if `MAX_ACTIONS` is exceeded or argument encoding fails.
+    pub fn push_action(&mut self, action: &ReplayAction) -> Result<(), KayotrcError> {
+        if self.total_actions >= MAX_ACTIONS as u64 {
             return Err(KayotrcError::LimitExceeded(format!(
-                "chunk {c} uncompressed size {} exceeds MAX_CHUNK_UNCOMPRESSED ({MAX_CHUNK_UNCOMPRESSED})",
-                raw.len()
+                "actions exceed MAX_ACTIONS ({MAX_ACTIONS})"
             )));
         }
-        let digest = *blake3::hash(&raw).as_bytes();
-        let compressed = zstd::encode_all(raw.as_slice(), 3).map_err(KayotrcError::Io)?;
-        let offset = out.len() as u64;
-        let compressed_len = u32::try_from(compressed.len())
-            .map_err(|_| KayotrcError::LimitExceeded("chunk compressed_len overflow".to_owned()))?;
-        let uncompressed_len = u32::try_from(raw.len()).map_err(|_| {
-            KayotrcError::LimitExceeded("chunk uncompressed_len overflow".to_owned())
-        })?;
-        let action_count = u32::try_from(chunk_count)
-            .map_err(|_| KayotrcError::LimitExceeded("chunk action_count overflow".to_owned()))?;
-        out.extend_from_slice(&compressed);
-        chunk_entries.push(ChunkEntry {
-            start_step: start as u64,
-            action_count,
-            offset,
-            compressed_len,
-            uncompressed_len,
-            blake3: digest,
-        });
+        self.pending_actions
+            .push(WireReplayAction::from_action(action)?);
+        self.total_actions += 1;
+        Ok(())
     }
 
-    // Emit optional checkpoint blobs (sorted monotonically by step for binary search).
-    let mut sorted_checkpoints: Vec<&(u64, u64, u64, SavedSession)> =
-        input.checkpoints.iter().collect();
-    sorted_checkpoints.sort_by_key(|(step, action_idx, _, _)| (*step, *action_idx));
-    if sorted_checkpoints.len() > MAX_CHUNKS {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "checkpoint count {} exceeds MAX_CHUNKS ({MAX_CHUNKS})",
-            sorted_checkpoints.len()
-        )));
-    }
-    let mut checkpoint_entries = Vec::with_capacity(sorted_checkpoints.len());
-    for (step, action_index, fuel_consumed, saved) in sorted_checkpoints {
+    /// Compresses and appends a [`SavedSession`] checkpoint to the archive body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if checkpoint limits are exceeded or encoding fails.
+    pub fn push_checkpoint(
+        &mut self,
+        step: u64,
+        action_index: u64,
+        fuel_consumed: u64,
+        saved: &SavedSession,
+    ) -> Result<(), KayotrcError> {
+        if self.checkpoint_entries.len() >= MAX_CHUNKS {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "checkpoint count exceeds MAX_CHUNKS ({MAX_CHUNKS})"
+            )));
+        }
         let wire = WireSavedSession::from_saved_session(saved)?;
         let raw = postcard::to_allocvec(&wire).map_err(|e| KayotrcError::Codec(e.to_string()))?;
         if raw.len() > MAX_CHECKPOINT_UNCOMPRESSED {
@@ -1716,70 +2195,262 @@ pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, Kayotrc
         }
         let digest = *blake3::hash(&raw).as_bytes();
         let compressed = zstd::encode_all(raw.as_slice(), 3).map_err(KayotrcError::Io)?;
-        let offset = out.len() as u64;
+        let rel_offset = self.body_buf.len() as u64;
         let compressed_len = u32::try_from(compressed.len()).map_err(|_| {
             KayotrcError::LimitExceeded("checkpoint compressed_len overflow".to_owned())
         })?;
         let uncompressed_len = u32::try_from(raw.len()).map_err(|_| {
             KayotrcError::LimitExceeded("checkpoint uncompressed_len overflow".to_owned())
         })?;
-        out.extend_from_slice(&compressed);
-        checkpoint_entries.push(CheckpointEntry {
-            step: *step,
-            action_index: *action_index,
-            fuel_consumed: *fuel_consumed,
-            offset,
+        self.body_buf.extend_from_slice(&compressed);
+        self.checkpoint_entries.push(CheckpointEntry {
+            step,
+            action_index,
+            fuel_consumed,
+            offset: rel_offset,
             compressed_len,
             uncompressed_len,
             blake3: digest,
         });
+        Ok(())
     }
 
-    // Build and emit trailing compressed index.
-    let dim_index = DimIndex::build(
-        wire_steps.len() as u64,
-        KAYOTRC_SEGMENT_STEPS,
-        &per_dim_changes,
-    )?;
-    let index = KayotrcIndex {
-        chunks: chunk_entries,
-        checkpoints: checkpoint_entries,
-        dim_index,
-    };
-    let index_raw =
-        postcard::to_allocvec(&index).map_err(|e| KayotrcError::Codec(e.to_string()))?;
-    if index_raw.len() > MAX_INDEX_BYTES {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "index uncompressed size {} exceeds MAX_INDEX_BYTES ({MAX_INDEX_BYTES})",
-            index_raw.len()
-        )));
+    /// Updates the terminal [`TraceEnd`] recorded in the header.
+    pub fn set_end(&mut self, end: TraceEnd) {
+        self.end = end;
     }
-    let index_compressed = zstd::encode_all(index_raw.as_slice(), 3).map_err(KayotrcError::Io)?;
-    let index_offset = out.len() as u64;
-    let index_compressed_len = u32::try_from(index_compressed.len())
-        .map_err(|_| KayotrcError::LimitExceeded("index compressed_len overflow".to_owned()))?;
-    let index_uncompressed_len = u32::try_from(index_raw.len())
-        .map_err(|_| KayotrcError::LimitExceeded("index uncompressed_len overflow".to_owned()))?;
-    out.extend_from_slice(&index_compressed);
 
-    // Emit footer + total BLAKE3.
-    out.extend_from_slice(&index_offset.to_le_bytes());
-    out.extend_from_slice(&index_compressed_len.to_le_bytes());
-    out.extend_from_slice(&index_uncompressed_len.to_le_bytes());
-    let total_blake3 = *blake3::hash(&out).as_bytes();
-    out.extend_from_slice(&total_blake3);
-    out.extend_from_slice(&KAYOTRC_FOOTER_MAGIC);
-
-    if out.len() > MAX_FILE_BYTES {
-        return Err(KayotrcError::LimitExceeded(format!(
-            "encoded kayotrc file {} bytes exceeds MAX_FILE_BYTES ({MAX_FILE_BYTES})",
-            out.len()
-        )));
+    /// Updates the [`KayotrcIncarnation`] list recorded in the header.
+    pub fn set_incarnations(&mut self, incarnations: Vec<KayotrcIncarnation>) {
+        self.incarnations = incarnations;
     }
-    Ok(out)
+
+    /// Updates the optional [`KayotrcExtensions`] recorded in the header.
+    pub fn set_extensions(&mut self, extensions: Option<KayotrcExtensions>) {
+        self.extensions = extensions;
+    }
+
+    fn flush_chunk(&mut self) -> Result<(), KayotrcError> {
+        if self.pending_steps.is_empty() && self.pending_actions.is_empty() {
+            return Ok(());
+        }
+        if self.chunk_entries.len() >= MAX_CHUNKS {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "chunk count exceeds MAX_CHUNKS ({MAX_CHUNKS})"
+            )));
+        }
+        let chunk_idx = self.chunk_entries.len();
+        let steps_slice = std::mem::take(&mut self.pending_steps);
+        let take_actions = self.pending_actions.len().min(KAYOTRC_CHUNK_SIZE);
+        let actions_slice: Vec<WireReplayAction> =
+            self.pending_actions.drain(..take_actions).collect();
+        let chunk_count = steps_slice.len().max(actions_slice.len());
+        let start_step = (chunk_idx * KAYOTRC_CHUNK_SIZE) as u64;
+        let chunk = KayotrcChunk {
+            actions: actions_slice,
+            steps: steps_slice,
+        };
+        let raw = postcard::to_allocvec(&chunk).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        if raw.len() > MAX_CHUNK_UNCOMPRESSED {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "chunk {chunk_idx} uncompressed size {} exceeds MAX_CHUNK_UNCOMPRESSED ({MAX_CHUNK_UNCOMPRESSED})",
+                raw.len()
+            )));
+        }
+        let digest = *blake3::hash(&raw).as_bytes();
+        let compressed = zstd::encode_all(raw.as_slice(), 3).map_err(KayotrcError::Io)?;
+        let rel_offset = self.body_buf.len() as u64;
+        let compressed_len = u32::try_from(compressed.len())
+            .map_err(|_| KayotrcError::LimitExceeded("chunk compressed_len overflow".to_owned()))?;
+        let uncompressed_len = u32::try_from(raw.len()).map_err(|_| {
+            KayotrcError::LimitExceeded("chunk uncompressed_len overflow".to_owned())
+        })?;
+        let action_count = u32::try_from(chunk_count)
+            .map_err(|_| KayotrcError::LimitExceeded("chunk action_count overflow".to_owned()))?;
+        self.body_buf.extend_from_slice(&compressed);
+        self.chunk_entries.push(ChunkEntry {
+            start_step,
+            action_count,
+            offset: rel_offset,
+            compressed_len,
+            uncompressed_len,
+            blake3: digest,
+        });
+        Ok(())
+    }
+
+    /// Finalizes all pending chunks, index, and total BLAKE3 into a complete `KAYOTRC` v2 byte
+    /// buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if normative bounds are exceeded or serialization/compression fails.
+    pub fn finish_bytes(mut self) -> Result<Vec<u8>, KayotrcError> {
+        while !self.pending_steps.is_empty() || !self.pending_actions.is_empty() {
+            self.flush_chunk()?;
+        }
+
+        let header = KayotrcHeader {
+            machine: self.machine,
+            spec_digest: self.spec_digest,
+            schema: self.schema,
+            source_digest: self.source_digest,
+            def_digests: self.def_digests,
+            spec_snapshot_digest: self.spec_snapshot_digest,
+            hook_tape_digests: self.hook_tape_digests,
+            inline_hook_cassettes: self.inline_hook_cassettes,
+            dim_table: self.dim_table,
+            init_tapes: self.init_tapes,
+            init_state: self.init_state,
+            limits: self.limits.into(),
+            total_steps: self.total_steps,
+            total_actions: self.total_actions,
+            end: WireTraceEnd::from(&self.end),
+            incarnations: self.incarnations,
+            extensions: self.extensions,
+        };
+        let header_bytes =
+            postcard::to_allocvec(&header).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        if header_bytes.len() > MAX_HEADER_BYTES {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "header size {} exceeds MAX_HEADER_BYTES ({MAX_HEADER_BYTES})",
+                header_bytes.len()
+            )));
+        }
+        let header_len_u32 = u32::try_from(header_bytes.len())
+            .map_err(|_| KayotrcError::LimitExceeded("header length overflows u32".to_owned()))?;
+
+        let body_start = (HEADER_PREFIX_LEN + header_bytes.len()) as u64;
+        for chunk in &mut self.chunk_entries {
+            chunk.offset = chunk
+                .offset
+                .checked_add(body_start)
+                .ok_or_else(|| KayotrcError::LimitExceeded("chunk offset overflow".to_owned()))?;
+        }
+        self.checkpoint_entries
+            .sort_by_key(|cp| (cp.step, cp.action_index));
+        for cp in &mut self.checkpoint_entries {
+            cp.offset = cp.offset.checked_add(body_start).ok_or_else(|| {
+                KayotrcError::LimitExceeded("checkpoint offset overflow".to_owned())
+            })?;
+        }
+
+        let dim_index = DimIndex::build(
+            self.total_steps,
+            KAYOTRC_SEGMENT_STEPS,
+            &self.per_dim_changes,
+        )?;
+        let index = KayotrcIndex {
+            chunks: self.chunk_entries,
+            checkpoints: self.checkpoint_entries,
+            dim_index,
+        };
+        let index_raw =
+            postcard::to_allocvec(&index).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        if index_raw.len() > MAX_INDEX_BYTES {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "index uncompressed size {} exceeds MAX_INDEX_BYTES ({MAX_INDEX_BYTES})",
+                index_raw.len()
+            )));
+        }
+        let index_compressed =
+            zstd::encode_all(index_raw.as_slice(), 3).map_err(KayotrcError::Io)?;
+        let index_offset = body_start
+            .checked_add(self.body_buf.len() as u64)
+            .ok_or_else(|| KayotrcError::LimitExceeded("index offset overflow".to_owned()))?;
+        let index_compressed_len = u32::try_from(index_compressed.len())
+            .map_err(|_| KayotrcError::LimitExceeded("index compressed_len overflow".to_owned()))?;
+        let index_uncompressed_len = u32::try_from(index_raw.len()).map_err(|_| {
+            KayotrcError::LimitExceeded("index uncompressed_len overflow".to_owned())
+        })?;
+
+        let total_len = HEADER_PREFIX_LEN
+            + header_bytes.len()
+            + self.body_buf.len()
+            + index_compressed.len()
+            + FOOTER_LEN;
+        if total_len > MAX_FILE_BYTES {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "encoded kayotrc file {total_len} bytes exceeds MAX_FILE_BYTES ({MAX_FILE_BYTES})"
+            )));
+        }
+
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(&KAYOTRC_MAGIC);
+        out.extend_from_slice(&KAYOTRC_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&header_len_u32.to_le_bytes());
+        out.extend_from_slice(&header_bytes);
+        out.extend_from_slice(&self.body_buf);
+        out.extend_from_slice(&index_compressed);
+        out.extend_from_slice(&index_offset.to_le_bytes());
+        out.extend_from_slice(&index_compressed_len.to_le_bytes());
+        out.extend_from_slice(&index_uncompressed_len.to_le_bytes());
+        let total_blake3 = *blake3::hash(&out).as_bytes();
+        out.extend_from_slice(&total_blake3);
+        out.extend_from_slice(&KAYOTRC_FOOTER_MAGIC);
+
+        Ok(out)
+    }
+
+    /// Finalizes and writes the `KAYOTRC` v2 archive directly to `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] on encoding or filesystem failure.
+    pub fn finish_file(self, path: &Path) -> Result<(), KayotrcError> {
+        let bytes = self.finish_bytes()?;
+        std::fs::write(path, bytes)?;
+        Ok(())
+    }
 }
 
-/// Writes a `KAYOTRC` v1 archive directly to `path`.
+/// Encodes `input` into a complete, self-verifying `KAYOTRC` v2 byte buffer using incremental
+/// chunk streaming via [`KayotrcWriter`].
+///
+/// # Errors
+///
+/// Returns [`KayotrcError`] if normative bounds are exceeded or serialization/compression fails.
+pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, KayotrcError> {
+    if input.steps.len() > MAX_ACTIONS || input.actions.len() > MAX_ACTIONS {
+        return Err(KayotrcError::LimitExceeded(format!(
+            "steps ({}) or actions ({}) exceed MAX_ACTIONS ({MAX_ACTIONS})",
+            input.steps.len(),
+            input.actions.len()
+        )));
+    }
+
+    let mut writer = KayotrcWriter::new(KayotrcWriterConfig {
+        machine: input.machine.clone(),
+        spec_digest: input.spec_digest.clone(),
+        schema: input.schema.clone(),
+        source_digest: input.source_digest.clone(),
+        def_digests: input.def_digests.clone(),
+        spec_snapshot_digest: input.spec_snapshot_digest.clone(),
+        hook_tape_digests: input.hook_tape_digests.clone(),
+        inline_hook_cassettes: input.inline_hook_cassettes.clone(),
+        init_tapes: input.init_tapes.clone(),
+        init_state: input.init_state.clone(),
+        limits: input.limits,
+        incarnations: input.incarnations.clone(),
+        end: input.end.clone(),
+        extensions: input.extensions.clone(),
+        checkpoint_interval: 0,
+    })?;
+
+    for action in &input.actions {
+        writer.push_action(action)?;
+    }
+    for (idx, step) in input.steps.iter().enumerate() {
+        let incarnation = input.step_incarnations.get(idx).copied().unwrap_or(0);
+        writer.push_step(step, incarnation)?;
+    }
+    for (step, action_index, fuel_consumed, saved) in &input.checkpoints {
+        writer.push_checkpoint(*step, *action_index, *fuel_consumed, saved)?;
+    }
+    writer.finish_bytes()
+}
+
+/// Writes a `KAYOTRC` v2 archive directly to `path`.
 ///
 /// # Errors
 ///
@@ -1960,6 +2631,7 @@ impl KayotrcReader {
         }
         let header_bytes = backing.read_slice(HEADER_PREFIX_LEN as u64, header_len as usize)?;
         let header: KayotrcHeader = decode_postcard_bounded(&header_bytes)?;
+        validate_inline_cassettes(&header.inline_hook_cassettes)?;
 
         if header.dim_table.len() > MAX_DIMS {
             return Err(KayotrcError::LimitExceeded(format!(
@@ -2126,30 +2798,22 @@ impl KayotrcReader {
         self.dim_lookup.get(name).copied()
     }
 
-    /// Reads, verifies, and bounded-decodes chunk `chunk_idx`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`KayotrcError`] if `chunk_idx` is out of bounds, decompression exceeds
-    /// [`MAX_CHUNK_UNCOMPRESSED`], or the chunk BLAKE3 digest does not match.
-    pub fn read_chunk(&mut self, chunk_idx: usize) -> Result<KayotrcChunk, KayotrcError> {
-        if let Some((cached_idx, chunk)) = &self.last_chunk
-            && *cached_idx == chunk_idx
-        {
-            return Ok(chunk.clone());
-        }
+    fn load_chunk_uncached(&mut self, chunk_idx: usize) -> Result<KayotrcChunk, KayotrcError> {
         let entry = self
             .index
             .chunks
             .get(chunk_idx)
-            .ok_or_else(|| KayotrcError::Malformed(format!("chunk index {chunk_idx} out of range")))?
+            .ok_or_else(|| {
+                KayotrcError::Malformed(format!("chunk index {chunk_idx} out of range"))
+            })?
             .clone();
         let compressed = self
             .backing
             .read_slice(entry.offset, entry.compressed_len as usize)?;
         let cap = (entry.uncompressed_len as usize).min(MAX_CHUNK_UNCOMPRESSED);
-        let raw = decode_bounded(&compressed, cap)
-            .map_err(|e| KayotrcError::LimitExceeded(format!("chunk {chunk_idx} decode failed: {e}")))?;
+        let raw = decode_bounded(&compressed, cap).map_err(|e| {
+            KayotrcError::LimitExceeded(format!("chunk {chunk_idx} decode failed: {e}"))
+        })?;
         if raw.len() != entry.uncompressed_len as usize {
             return Err(KayotrcError::IntegrityMismatch(format!(
                 "chunk {chunk_idx} uncompressed length mismatch: expected {}, got {}",
@@ -2163,17 +2827,38 @@ impl KayotrcReader {
                 "chunk {chunk_idx} BLAKE3 mismatch"
             )));
         }
-        let chunk: KayotrcChunk = decode_postcard_bounded(&raw)?;
-        self.last_chunk = Some((chunk_idx, chunk.clone()));
-        Ok(chunk)
+        decode_postcard_bounded(&raw)
     }
 
-    /// Reads the recorded [`WireStepEntry`] at global `step` in O(1) chunk lookup.
+    fn read_chunk_ref(&mut self, chunk_idx: usize) -> Result<&KayotrcChunk, KayotrcError> {
+        let cache_hit = matches!(&self.last_chunk, Some((idx, _)) if *idx == chunk_idx);
+        if !cache_hit {
+            let chunk = self.load_chunk_uncached(chunk_idx)?;
+            self.last_chunk = Some((chunk_idx, chunk));
+        }
+        self.last_chunk
+            .as_ref()
+            .map(|(_, chunk)| chunk)
+            .ok_or_else(|| KayotrcError::Malformed("chunk cache unexpectedly empty".to_owned()))
+    }
+
+    /// Reads, verifies, and bounded-decodes chunk `chunk_idx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if `chunk_idx` is out of bounds, decompression exceeds
+    /// [`MAX_CHUNK_UNCOMPRESSED`], or the chunk BLAKE3 digest does not match.
+    pub fn read_chunk(&mut self, chunk_idx: usize) -> Result<KayotrcChunk, KayotrcError> {
+        self.read_chunk_ref(chunk_idx).cloned()
+    }
+
+    /// Borrows the recorded [`WireStepEntry`] at global `step` directly from the cached 4,096-step
+    /// chunk without cloning the enclosing chunk.
     ///
     /// # Errors
     ///
     /// Returns [`KayotrcError`] if `step >= total_steps` or chunk decoding fails.
-    pub fn read_step(&mut self, step: u64) -> Result<WireStepEntry, KayotrcError> {
+    pub fn read_step_ref(&mut self, step: u64) -> Result<&WireStepEntry, KayotrcError> {
         if step >= self.header.total_steps {
             return Err(KayotrcError::Malformed(format!(
                 "step {step} out of range (total_steps={})",
@@ -2184,12 +2869,21 @@ impl KayotrcReader {
             .map_err(|_| KayotrcError::Malformed("chunk_idx overflow".to_owned()))?;
         let local_idx = usize::try_from(step % KAYOTRC_CHUNK_SIZE as u64)
             .map_err(|_| KayotrcError::Malformed("local_idx overflow".to_owned()))?;
-        let chunk = self.read_chunk(chunk_idx)?;
-        chunk.steps.get(local_idx).cloned().ok_or_else(|| {
+        let chunk = self.read_chunk_ref(chunk_idx)?;
+        chunk.steps.get(local_idx).ok_or_else(|| {
             KayotrcError::Malformed(format!(
                 "chunk {chunk_idx} missing local step {local_idx} for global step {step}"
             ))
         })
+    }
+
+    /// Reads the recorded [`WireStepEntry`] at global `step` in O(1) chunk lookup.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KayotrcError`] if `step >= total_steps` or chunk decoding fails.
+    pub fn read_step(&mut self, step: u64) -> Result<WireStepEntry, KayotrcError> {
+        self.read_step_ref(step).cloned()
     }
 
     /// Reads all [`ReplayAction`]s stored across all chunks in order.
@@ -2200,14 +2894,15 @@ impl KayotrcReader {
     pub fn read_all_actions(&mut self) -> Result<Vec<ReplayAction>, KayotrcError> {
         let mut actions = Vec::new();
         for c in 0..self.index.chunks.len() {
-            let chunk = self.read_chunk(c)?;
-            if actions.len().saturating_add(chunk.actions.len()) > MAX_ACTIONS {
+            let chunk_actions_len = self.read_chunk_ref(c)?.actions.len();
+            if actions.len().saturating_add(chunk_actions_len) > MAX_ACTIONS {
                 return Err(KayotrcError::LimitExceeded(format!(
                     "decoded action count exceeds MAX_ACTIONS ({MAX_ACTIONS})"
                 )));
             }
-            for wire_action in chunk.actions {
-                actions.push(wire_action.into_action()?);
+            let chunk = self.read_chunk_ref(c)?;
+            for wire_action in &chunk.actions {
+                actions.push(wire_action.clone().into_action()?);
             }
         }
         if actions.len() as u64 != self.header.total_actions {
@@ -2778,6 +3473,778 @@ pub fn load_trace_from_cas(
     Ok(Some(payload))
 }
 
+// ============================================================================
+// Single-source-of-truth helpers, streaming replay verification, and ITF export
+// ============================================================================
+
+/// Returns `true` if `path` starts with [`KAYOTRC_MAGIC`] (`b"KAYOTRC\0"`) or has a `.ktrc`
+/// file extension.
+///
+/// # Errors
+///
+/// Returns an [`std::io::Error`] if `path` cannot be opened or read.
+pub fn is_ktrc_file(path: &Path) -> std::io::Result<bool> {
+    let mut probe = [0_u8; 8];
+    let mut file = File::open(path)?;
+    let n = file.read(&mut probe)?;
+    Ok((n == 8 && probe == KAYOTRC_MAGIC)
+        || path.extension().and_then(|e| e.to_str()) == Some("ktrc"))
+}
+
+/// Loads recorded Wasm [`HookCassette`]s referenced by `hook_tape_digests` from the CAS store
+/// at `cas_dir` (`ArtifactKind::HookTape`).
+///
+/// # Errors
+///
+/// Returns [`KayotrcError::Cas`] if `cas_dir` is `None`, CAS loading fails, a digest is invalid
+/// or missing, or a blob has the wrong [`ArtifactKind`]; returns [`KayotrcError::Codec`] if a
+/// cassette fails decoding.
+pub fn load_hook_cassettes_from_cas(
+    cas_dir: Option<&Path>,
+    hook_tape_digests: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, HookCassette>, KayotrcError> {
+    if hook_tape_digests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(cas_path) = cas_dir else {
+        return Err(KayotrcError::Cas(
+            "ktrc archive references HookTape CAS blobs, but no cas_dir was provided".to_owned(),
+        ));
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = cas_path;
+        Err(KayotrcError::Cas(
+            "CAS store is unavailable on wasm32".to_owned(),
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let store = CasStore::open(cas_path).map_err(|e| KayotrcError::Cas(e.to_string()))?;
+        let mut out = BTreeMap::new();
+        for (hook, hex_digest) in hook_tape_digests {
+            let digest = parse_digest_hex(hex_digest).map_err(|e| {
+                KayotrcError::Cas(format!(
+                    "invalid HookTape digest `{hex_digest}` for hook `{hook}`: {e}"
+                ))
+            })?;
+            let Some((kind, payload)) = store
+                .get_blob(&digest)
+                .map_err(|e| KayotrcError::Cas(e.to_string()))?
+            else {
+                return Err(KayotrcError::Cas(format!(
+                    "missing CAS HookTape blob {digest} for hook `{hook}`"
+                )));
+            };
+            if kind != ArtifactKind::HookTape {
+                return Err(KayotrcError::Cas(format!(
+                    "CAS blob {digest} for hook `{hook}` has kind {kind:?}, expected HookTape"
+                )));
+            }
+            let cassette = HookCassette::decode(&payload).map_err(|e| {
+                KayotrcError::Codec(format!(
+                    "failed to decode CAS hook cassette for `{hook}`: {e}"
+                ))
+            })?;
+            out.insert(hook.clone(), cassette);
+        }
+        Ok(out)
+    }
+}
+
+/// Loads all hook cassettes for a [`KayotrcHeader`], preferring embedded
+/// `header.inline_hook_cassettes` and falling back to [`load_hook_cassettes_from_cas`] for any
+/// remaining hooks in `header.hook_tape_digests`.
+///
+/// # Errors
+///
+/// Returns [`KayotrcError`] if an inline cassette fails decoding or a CAS fallback fails.
+pub fn load_header_hook_cassettes(
+    header: &KayotrcHeader,
+    cas_dir: Option<&Path>,
+) -> Result<BTreeMap<String, HookCassette>, KayotrcError> {
+    let mut out = BTreeMap::new();
+    for (hook, raw) in &header.inline_hook_cassettes {
+        let cassette = HookCassette::decode(raw).map_err(|e| {
+            KayotrcError::Codec(format!(
+                "failed to decode inline hook cassette for `{hook}`: {e}"
+            ))
+        })?;
+        out.insert(hook.clone(), cassette);
+    }
+    let remaining: BTreeMap<String, String> = header
+        .hook_tape_digests
+        .iter()
+        .filter(|(hook, _)| !out.contains_key(hook.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !remaining.is_empty() {
+        let from_cas = load_hook_cassettes_from_cas(cas_dir, &remaining)?;
+        out.extend(from_cas);
+    }
+    Ok(out)
+}
+
+pub(crate) fn wire_end_to_json(end: &WireTraceEnd) -> Value {
+    match end {
+        WireTraceEnd::Ok => json!({ "kind": "ok" }),
+        WireTraceEnd::Refused(reason) => json!({ "kind": "refused", "reason": reason }),
+        WireTraceEnd::Timeout => json!({ "kind": "timeout" }),
+        WireTraceEnd::Incomplete(reason) => json!({ "kind": "incomplete", "reason": reason }),
+        WireTraceEnd::SoundnessFault(reason) => {
+            json!({ "kind": "soundness-fault", "reason": reason })
+        }
+    }
+}
+
+fn wire_val_matches_val(wire: &WireVal, val: &Val) -> bool {
+    match (wire, val) {
+        (WireVal::Unit, Val::Unit) | (WireVal::None, Val::None) => true,
+        (WireVal::Bool(a), Val::Bool(b)) => a == b,
+        (WireVal::Z(WireBigInt::Small(a)), Val::Z(KayoInt::Small(b))) => a == b,
+        (WireVal::Int(w, a), Val::Int(vw, b)) => IntWidth::from(*w) == *vw && a == b,
+        (WireVal::U256(a), Val::U256(b)) => *a == b.0,
+        (WireVal::F32(a), Val::F32(b)) => *a == b.to_bits(),
+        (WireVal::F64(a), Val::F64(b)) => *a == b.to_bits(),
+        (WireVal::Bytes(a), Val::Bytes(b)) => a.as_slice() == b.as_slice(),
+        (WireVal::Str(a), Val::Str(b)) => a.as_str() == b.as_str(),
+        (WireVal::Some(a), Val::Some(b))
+        | (WireVal::Ok(a), Val::Ok(b))
+        | (WireVal::Err(a), Val::Err(b)) => wire_val_matches_val(a, b),
+        (WireVal::Tuple(a1, a2), Val::Tuple(b1, b2)) => {
+            wire_val_matches_val(a1, b1) && wire_val_matches_val(a2, b2)
+        }
+        (WireVal::List(a), Val::List(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| wire_val_matches_val(x, y))
+        }
+        _ => wire.clone().into_val().is_ok_and(|decoded| decoded == *val),
+    }
+}
+
+fn wire_tapes_match_val(wire_tapes: &BTreeMap<String, WireVal>, tapes: &BTreeMap<String, Val>) -> bool {
+    wire_tapes.len() == tapes.len()
+        && wire_tapes
+            .iter()
+            .zip(tapes.iter())
+            .all(|((wk, wv), (vk, vv))| wk == vk && wire_val_matches_val(wv, vv))
+}
+
+fn check_replay_cassettes(
+    verify_cassettes: bool,
+    effective_hooks: &WasmHooks,
+) -> Result<(), ReplayError> {
+    if !verify_cassettes {
+        return Ok(());
+    }
+    if let Err(err) = check_hook_replay(effective_hooks) {
+        return match err {
+            HookReplayError::Mismatch { hook, mismatch } => {
+                Err(ReplayError::HookReplayMismatch { hook, mismatch })
+            }
+            HookReplayError::Lang(lang) => Err(ReplayError::Lang(Box::new(lang))),
+            HookReplayError::Decode { path, source } => Err(ReplayError::CassetteDecode {
+                hook: path.display().to_string(),
+                detail: source.to_string(),
+            }),
+        };
+    }
+    Ok(())
+}
+
+fn reset_session_run_steps<'p>(
+    prepared: &'p PreparedProgram<'p>,
+    machine: &str,
+    session: &MachineSession<'p>,
+    effective_hooks: &WasmHooks,
+    limits: NormativeLimits,
+) -> Result<MachineSession<'p>, ReplayError> {
+    let saved = session.save();
+    let end = match saved.end() {
+        Some(SessionStep::Quiescent) | None => None,
+        Some(other) => Some(other.clone()),
+    };
+    let reset = SavedSession::from_parts(
+        saved.tapes().clone(),
+        saved.state().clone(),
+        saved.step_count(),
+        0,
+        saved.call_fuel(),
+        saved.consts().to_vec(),
+        end,
+        saved.hook_cursors().clone(),
+    );
+    MachineSession::restore_with_hooks(prepared, machine, &reset, effective_hooks.clone(), limits)
+        .map_err(|outcome| ReplayError::Malformed(format!("session reset failed: {outcome:?}")))
+}
+
+struct StreamVerifyCtx<'a> {
+    expected_total_steps: u64,
+    verify_cassettes: bool,
+    effective_hooks: &'a WasmHooks,
+}
+
+fn compare_streamed_step(
+    reader: &mut KayotrcReader,
+    ctx: &StreamVerifyCtx<'_>,
+    step_idx: u64,
+    rule_name: &str,
+    tapes: &BTreeMap<String, Val>,
+    state: &Val,
+) -> Result<(), ReplayError> {
+    if step_idx >= ctx.expected_total_steps {
+        check_replay_cassettes(ctx.verify_cassettes, ctx.effective_hooks)?;
+        return Err(ReplayError::StateCountMismatch {
+            recorded: usize::try_from(ctx.expected_total_steps).unwrap_or(usize::MAX),
+            replayed: usize::try_from(step_idx.saturating_add(1)).unwrap_or(usize::MAX),
+        });
+    }
+    let rec = reader
+        .read_step_ref(step_idx)
+        .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc step {step_idx}: {e}")))?;
+    if rec.rule_name == rule_name
+        && wire_tapes_match_val(&rec.tapes, tapes)
+        && wire_val_matches_val(&rec.state, state)
+    {
+        return Ok(());
+    }
+    check_replay_cassettes(ctx.verify_cassettes, ctx.effective_hooks)?;
+    let mut recorded_obj = Map::new();
+    for (k, wv) in &rec.tapes {
+        let v = wv
+            .clone()
+            .into_val()
+            .map_err(|e| ReplayError::DecodeValue {
+                context: format!("step[{step_idx}].tapes.{k}"),
+                detail: e.to_string(),
+            })?;
+        recorded_obj.insert(k.clone(), itf_value(&v));
+    }
+    let recorded_state = rec
+        .state
+        .clone()
+        .into_val()
+        .map_err(|e| ReplayError::DecodeValue {
+            context: format!("step[{step_idx}].state"),
+            detail: e.to_string(),
+        })?;
+    if recorded_state != Val::Unit {
+        recorded_obj.insert("kayo::state".to_owned(), itf_value(&recorded_state));
+    }
+    recorded_obj.insert("kayo::rule".to_owned(), Value::String(rec.rule_name.clone()));
+
+    let mut replayed_obj = Map::new();
+    for (k, v) in tapes {
+        replayed_obj.insert(k.clone(), itf_value(v));
+    }
+    if *state != Val::Unit {
+        replayed_obj.insert("kayo::state".to_owned(), itf_value(state));
+    }
+    replayed_obj.insert("kayo::rule".to_owned(), Value::String(rule_name.to_owned()));
+
+    Err(ReplayError::StateMismatch {
+        step: usize::try_from(step_idx).unwrap_or(usize::MAX),
+        recorded: Box::new(Value::Object(recorded_obj)),
+        replayed: Box::new(Value::Object(replayed_obj)),
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "streaming action verification across Invoke, Resume, and ResumeSteps"
+)]
+fn stream_verify_actions(
+    reader: &mut KayotrcReader,
+    prepared: &PreparedProgram<'_>,
+    machine_name: &str,
+    init_tapes: BTreeMap<String, Val>,
+    actions: Vec<ReplayAction>,
+    limits: NormativeLimits,
+    ctx: &StreamVerifyCtx<'_>,
+) -> Result<(u64, WireTraceEnd), ReplayError> {
+    let mut session = match MachineSession::init_with_hooks(
+        prepared,
+        machine_name,
+        init_tapes,
+        ctx.effective_hooks.clone(),
+        limits,
+    ) {
+        Err(outcome) => return Ok((0, WireTraceEnd::from(&TraceEnd::from(outcome)))),
+        Ok(sess) => Box::new(sess),
+    };
+
+    compare_streamed_step(
+        reader,
+        ctx,
+        0,
+        "kayo::init",
+        session.tapes(),
+        session.state(),
+    )?;
+    let mut replayed_steps = 1_u64;
+    let mut replayed_end = WireTraceEnd::Ok;
+    let mut need_reset_run = false;
+
+    'actions: for action in actions {
+        match action {
+            ReplayAction::Invoke { rule, args } => {
+                need_reset_run = false;
+                match session.fire(&rule, args) {
+                    Ok(fired) => {
+                        let rname = fired
+                            .fired_rule_name
+                            .as_deref()
+                            .unwrap_or(rule.as_str());
+                        compare_streamed_step(
+                            reader,
+                            ctx,
+                            replayed_steps,
+                            rname,
+                            session.tapes(),
+                            session.state(),
+                        )?;
+                        replayed_steps += 1;
+                    }
+                    Err(outcome) => {
+                        replayed_end = WireTraceEnd::from(&TraceEnd::from(outcome));
+                        break 'actions;
+                    }
+                }
+            }
+            ReplayAction::Resume => {
+                if need_reset_run {
+                    *session = reset_session_run_steps(
+                        prepared,
+                        machine_name,
+                        &session,
+                        ctx.effective_hooks,
+                        limits,
+                    )?;
+                }
+                need_reset_run = true;
+                loop {
+                    match session.step() {
+                        SessionStep::Stepped(_) => {
+                            let rname = session.last_fired_rule_name().unwrap_or("");
+                            compare_streamed_step(
+                                reader,
+                                ctx,
+                                replayed_steps,
+                                rname,
+                                session.tapes(),
+                                session.state(),
+                            )?;
+                            replayed_steps += 1;
+                        }
+                        SessionStep::Quiescent => break,
+                        SessionStep::Stopped(outcome) => {
+                            replayed_end = WireTraceEnd::from(&TraceEnd::from(outcome));
+                            break 'actions;
+                        }
+                    }
+                }
+            }
+            ReplayAction::ResumeSteps { max_steps } => {
+                if need_reset_run {
+                    *session = reset_session_run_steps(
+                        prepared,
+                        machine_name,
+                        &session,
+                        ctx.effective_hooks,
+                        limits,
+                    )?;
+                }
+                need_reset_run = true;
+                let mut taken = 0_u64;
+                while taken < max_steps {
+                    match session.step() {
+                        SessionStep::Stepped(_) => {
+                            taken += 1;
+                            let rname = session.last_fired_rule_name().unwrap_or("");
+                            compare_streamed_step(
+                                reader,
+                                ctx,
+                                replayed_steps,
+                                rname,
+                                session.tapes(),
+                                session.state(),
+                            )?;
+                            replayed_steps += 1;
+                        }
+                        SessionStep::Quiescent => break,
+                        SessionStep::Stopped(outcome) => {
+                            replayed_end = WireTraceEnd::from(&TraceEnd::from(outcome));
+                            break 'actions;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((replayed_steps, replayed_end))
+}
+
+/// Deterministically replays and verifies a `KAYOTRC` archive step-by-step in O(1) memory using
+/// [`MachineSession`], failing fast on the first diverging step.
+///
+/// Validates schema (`REPLAY_SCHEMA_V1 | REPLAY_SCHEMA_V2`), resolves the machine (exact match
+/// then unique `source_name()`), verifies `machine_exec_digest` (attaching an O(|decls|)
+/// [`super::itf_replay::DeclDigestDiff`] from `header.def_digests` or CAS snapshot on
+/// [`ReplayError::StaleDigest`]), loads hook cassettes from `inline_hook_cassettes` first and
+/// CAS second, reseals `init_state` via [`prepare_core_for_init_state`], verifies hook cassette
+/// replay via [`check_hook_replay`], and verifies step count, `rule_name`, tapes, typestate, and
+/// terminal [`WireTraceEnd`].
+///
+/// # Errors
+///
+/// Returns [`ReplayError`] on schema/machine/digest/hook/step/end mismatch or decode failure.
+pub fn verify_ktrc_replay(
+    reader: &mut KayotrcReader,
+    core: &CoreProgram,
+    wasm_hooks: &WasmHooks,
+    cas_dir: Option<&Path>,
+) -> Result<(), ReplayError> {
+    let header = Box::new(reader.header().clone());
+    if header.schema != REPLAY_SCHEMA_V1 && header.schema != REPLAY_SCHEMA_V2 {
+        return Err(ReplayError::UnsupportedSchema {
+            found: header.schema,
+        });
+    }
+
+    let machine = resolve_machine(core, &header.machine).map_err(|_| ReplayError::UnknownMachine {
+        machine: header.machine.clone(),
+    })?;
+    let current_digest = machine_exec_digest(core, &machine.name)?;
+    if current_digest != header.spec_digest {
+        let mut diff = if header.def_digests.is_empty() {
+            None
+        } else {
+            Some(Box::new(diff_def_digests(
+                &header.def_digests,
+                &collect_def_digests(core),
+            )))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if diff.is_none()
+            && let (Some(cas_path), Some(snap_hex)) =
+                (cas_dir, header.spec_snapshot_digest.as_deref())
+            && let Ok(digest) = parse_digest_hex(snap_hex)
+            && let Ok(store) = CasStore::open(cas_path)
+            && let Ok(Some(snap)) = ReplaySpecSnapshot::load_from_cas(&store, &digest)
+        {
+            diff = Some(Box::new(snap.diff_against(core)));
+        }
+        return Err(ReplayError::StaleDigest {
+            machine: machine.name.clone(),
+            recorded: header.spec_digest,
+            current: current_digest,
+            diff,
+        });
+    }
+
+    let cassettes = load_header_hook_cassettes(&header, cas_dir).map_err(|e| match e {
+        KayotrcError::Codec(detail) => ReplayError::CassetteDecode {
+            hook: header.machine.clone(),
+            detail,
+        },
+        other => ReplayError::Malformed(other.to_string()),
+    })?;
+    let (effective_hooks, verify_cassettes) = build_replay_hooks(cassettes, Some(wasm_hooks))?;
+
+    let mut init_tapes = BTreeMap::new();
+    for (k, wv) in header.init_tapes {
+        let val = wv.into_val().map_err(|e| ReplayError::DecodeValue {
+            context: format!("init_tapes.{k}"),
+            detail: e.to_string(),
+        })?;
+        init_tapes.insert(k, val);
+    }
+    let limits = NormativeLimits::try_from(header.limits)
+        .map_err(|e| ReplayError::Malformed(e.to_string()))?;
+    let actions = reader
+        .read_all_actions()
+        .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc actions: {e}")))?;
+
+    let effective_core =
+        prepare_core_for_init_state(core, machine, header.init_state.as_deref())?;
+    let prepared = Box::new(PreparedProgram::new(&effective_core));
+
+    let expected_steps = header.total_steps;
+    let ctx = StreamVerifyCtx {
+        expected_total_steps: expected_steps,
+        verify_cassettes,
+        effective_hooks: &effective_hooks,
+    };
+    let (replayed_steps, replayed_end) = stream_verify_actions(
+        reader,
+        &prepared,
+        &machine.name,
+        init_tapes,
+        actions,
+        limits,
+        &ctx,
+    )?;
+
+    check_replay_cassettes(verify_cassettes, &effective_hooks)?;
+
+    if replayed_steps != expected_steps {
+        return Err(ReplayError::StateCountMismatch {
+            recorded: usize::try_from(expected_steps).unwrap_or(usize::MAX),
+            replayed: usize::try_from(replayed_steps).unwrap_or(usize::MAX),
+        });
+    }
+    if replayed_end != header.end {
+        return Err(ReplayError::EndMismatch {
+            recorded: Box::new(wire_end_to_json(&header.end)),
+            replayed: Box::new(wire_end_to_json(&replayed_end)),
+        });
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "reconstructs #meta.kayo.{end, replay, crash, refinement} objects"
+)]
+fn build_export_kayo_meta(
+    header: &KayotrcHeader,
+    reader: &mut KayotrcReader,
+) -> Result<Map<String, Value>, KayotrcError> {
+    let mut kayo_meta = Map::new();
+    kayo_meta.insert("end".to_owned(), wire_end_to_json(&header.end));
+
+    let include_replay = !header.machine.is_empty()
+        && (!header.init_tapes.is_empty()
+            || header.total_actions > 0
+            || header.init_state.is_some()
+            || !header.inline_hook_cassettes.is_empty()
+            || header.spec_snapshot_digest.is_some()
+            || header.source_digest.is_some()
+            || !header.def_digests.is_empty());
+    if include_replay {
+        let mut init_tapes = BTreeMap::new();
+        for (k, wv) in &header.init_tapes {
+            init_tapes.insert(k.clone(), wv.clone().into_val()?);
+        }
+        let actions = reader.read_all_actions()?;
+        let mut hooks_cassette = BTreeMap::new();
+        for (hook, raw) in &header.inline_hook_cassettes {
+            let cassette = HookCassette::decode(raw).map_err(|e| {
+                KayotrcError::Codec(format!(
+                    "failed to decode inline hook cassette `{hook}` during ITF export: {e}"
+                ))
+            })?;
+            hooks_cassette.insert(hook.clone(), cassette);
+        }
+        let mut crash_epochs = Vec::with_capacity(header.incarnations.len());
+        for inc in &header.incarnations {
+            let mut faults = Vec::with_capacity(inc.crash_faults.len());
+            for (tape, wv) in &inc.crash_faults {
+                faults.push((tape.clone(), itf_value(&wv.clone().into_val()?)));
+            }
+            crash_epochs.push(ReplayCrashEpoch {
+                incarnation: inc.incarnation,
+                start_step: inc.start_step,
+                faults,
+            });
+        }
+        let replay_meta = ReplayItfMeta {
+            machine: header.machine.clone(),
+            machine_digest: header.spec_digest.clone(),
+            init_tapes,
+            init_state: header.init_state.clone(),
+            limits: NormativeLimits::try_from(header.limits)?,
+            actions,
+            hooks_cassette,
+            source_digest: header.source_digest.clone(),
+            spec_snapshot_digest: header.spec_snapshot_digest.clone(),
+            crash_epochs,
+            def_digests: header.def_digests.clone(),
+        };
+        kayo_meta.insert("replay".to_owned(), encode_replay_meta(&replay_meta));
+    }
+
+    if let Some(ext) = &header.extensions {
+        if let Some(crash) = &ext.crash {
+            kayo_meta.insert(
+                "crash".to_owned(),
+                json!({
+                    "entry": crash.entry,
+                    "spec_world1_digest": crash.spec_world1_digest,
+                    "refinement": crash.refinement,
+                    "depth": crash.depth,
+                    "diagnosis": crash.diagnosis,
+                    "mismatch": crash.observed_mismatch,
+                }),
+            );
+        }
+        if let Some(refinement) = &ext.refinement {
+            let mut ref_obj = Map::new();
+            ref_obj.insert("name".to_owned(), json!(refinement.name));
+            ref_obj.insert("verdict".to_owned(), json!(refinement.verdict));
+            ref_obj.insert("step".to_owned(), json!(refinement.step));
+            ref_obj.insert(
+                "mismatched_field".to_owned(),
+                json!(refinement.mismatched_field),
+            );
+            if !refinement.resume_steps.is_empty() {
+                ref_obj.insert("resume_steps".to_owned(), json!(refinement.resume_steps));
+            }
+            if let Some(spec_m) = &refinement.spec_machine {
+                ref_obj.insert("spec_machine".to_owned(), json!(spec_m));
+            }
+            if let Some(map_fn) = &refinement.map_fn {
+                ref_obj.insert("map_fn".to_owned(), json!(map_fn));
+            }
+            if !refinement.lockstep.is_empty() {
+                ref_obj.insert("lockstep".to_owned(), json!(refinement.lockstep));
+            }
+            if !refinement.last_good_spec_states.is_empty() {
+                ref_obj.insert(
+                    "last_good_spec_states".to_owned(),
+                    json!(refinement.last_good_spec_states),
+                );
+            }
+            if !refinement.dead_spec_candidates_json.is_empty() {
+                ref_obj.insert(
+                    "dead_spec_candidates".to_owned(),
+                    Value::Array(refinement.dead_spec_candidates_json.clone()),
+                );
+            }
+            kayo_meta.insert("refinement".to_owned(), Value::Object(ref_obj));
+        }
+    }
+    Ok(kayo_meta)
+}
+
+/// Reconstructs a complete ADR-015 ITF JSON document from a `KAYOTRC` archive for Quint/Apalache
+/// interoperability, preserving `#meta.kayo.{end, replay, crash, refinement}`,
+/// `kayo::incarnation`, `kayo::crash` fault inputs, and absent dimensions
+/// (`{ "#unserializable": "kayo::absent" }`).
+///
+/// # Errors
+///
+/// Returns [`KayotrcError`] if reading chunks, decoding values, or decoding inline hook cassettes
+/// fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "two-pass ADR-015 ITF state and variable reconstruction"
+)]
+pub fn export_ktrc_to_itf_json(reader: &mut KayotrcReader) -> Result<Value, KayotrcError> {
+    const ITF_FORMAT_DESCRIPTION: &str = "https://apalache-mc.org/docs/adr/015adr-trace.html";
+    const STATE_VAR: &str = "kayo::state";
+    const RULE_VAR: &str = "kayo::rule";
+    const INPUTS_VAR: &str = "kayo::inputs";
+    const EVENTS_VAR: &str = "kayo::events";
+    const INCARNATION_VAR: &str = "kayo::incarnation";
+    const ABSENT_VAR: &str = "kayo::absent";
+
+    let header = Box::new(reader.header().clone());
+    let total_steps = header.total_steps;
+
+    let mut has_events = false;
+    let mut has_incarnations = header
+        .extensions
+        .as_ref()
+        .and_then(|e| e.crash.as_ref())
+        .is_some()
+        || !header.incarnations.is_empty();
+    let mut machine_vars: BTreeSet<String> = BTreeSet::new();
+
+    for s in 0..total_steps {
+        let entry = reader.read_step_ref(s)?;
+        if !entry.events.is_empty() {
+            has_events = true;
+        }
+        if entry.incarnation > 0 || entry.rule_name == "kayo::crash" {
+            has_incarnations = true;
+        }
+        for k in entry.tapes.keys() {
+            machine_vars.insert(k.clone());
+        }
+        if entry.state != WireVal::Unit {
+            machine_vars.insert(STATE_VAR.to_owned());
+        }
+    }
+
+    let mut states = Vec::with_capacity(usize::try_from(total_steps).unwrap_or(0));
+    for s in 0..total_steps {
+        let entry = reader.read_step_ref(s)?.clone();
+        let mut obj = Map::new();
+        obj.insert("#meta".to_owned(), json!({ "index": s }));
+        for (k, wv) in entry.tapes {
+            obj.insert(k, itf_value(&wv.into_val()?));
+        }
+        if entry.state != WireVal::Unit {
+            obj.insert(STATE_VAR.to_owned(), itf_value(&entry.state.into_val()?));
+        }
+        for var in &machine_vars {
+            if !obj.contains_key(var) {
+                obj.insert(var.clone(), json!({ "#unserializable": ABSENT_VAR }));
+            }
+        }
+        if has_incarnations {
+            obj.insert(
+                INCARNATION_VAR.to_owned(),
+                json!({ "#bigint": entry.incarnation.to_string() }),
+            );
+        }
+        obj.insert(RULE_VAR.to_owned(), json!(entry.rule_name));
+
+        let inputs: Vec<Value> = if entry.rule_name == "kayo::crash" && entry.inputs.is_empty() {
+            if let Some(inc) = header.incarnations.iter().find(|i| i.start_step == s) {
+                let mut faults = Vec::with_capacity(inc.crash_faults.len());
+                for (tape, wv) in &inc.crash_faults {
+                    let val = wv.clone().into_val()?;
+                    faults.push(json!({ "tape": tape, "fault": itf_value(&val) }));
+                }
+                faults
+            } else {
+                Vec::new()
+            }
+        } else {
+            let mut decoded = Vec::with_capacity(entry.inputs.len());
+            for wv in entry.inputs {
+                decoded.push(itf_value(&wv.into_val()?));
+            }
+            decoded
+        };
+        obj.insert(INPUTS_VAR.to_owned(), Value::Array(inputs));
+
+        if has_events {
+            let mut events = Vec::with_capacity(entry.events.len());
+            for wv in entry.events {
+                events.push(itf_value(&wv.into_val()?));
+            }
+            obj.insert(EVENTS_VAR.to_owned(), Value::Array(events));
+        }
+        states.push(Value::Object(obj));
+    }
+
+    let mut vars: Vec<String> = machine_vars.into_iter().collect();
+    if has_incarnations {
+        vars.push(INCARNATION_VAR.to_owned());
+    }
+    vars.push(RULE_VAR.to_owned());
+    vars.push(INPUTS_VAR.to_owned());
+    if has_events {
+        vars.push(EVENTS_VAR.to_owned());
+    }
+
+    let kayo_meta = build_export_kayo_meta(&header, reader)?;
+    Ok(json!({
+        "#meta": {
+            "format": "ITF",
+            "format-description": ITF_FORMAT_DESCRIPTION,
+            "kayo": Value::Object(kayo_meta),
+        },
+        "vars": vars,
+        "states": states,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2940,8 +4407,11 @@ mod tests {
             machine: "M".to_owned(),
             spec_digest: "0".repeat(64),
             schema: REPLAY_SCHEMA_V1.to_owned(),
+            source_digest: None,
+            def_digests: BTreeMap::new(),
             spec_snapshot_digest: None,
             hook_tape_digests: BTreeMap::new(),
+            inline_hook_cassettes: BTreeMap::new(),
             dim_table,
             init_tapes: BTreeMap::new(),
             init_state: None,
@@ -2950,6 +4420,7 @@ mod tests {
             total_actions,
             end: WireTraceEnd::Ok,
             incarnations: Vec::new(),
+            extensions: None,
         }
     }
 
@@ -3411,5 +4882,277 @@ mod tests {
         replay_hooks["Sensor"]
             .finish_replay()
             .expect("cassette replay matched cleanly");
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "comprehensive v2 streaming writer, verifier, and ITF export test")]
+    fn kayotrc_v2_streaming_writer_auto_checkpoints_and_verify_ktrc_replay() {
+        use crate::lang::itf_replay::replay_itf_trace;
+
+        let spec = "
+            fn inc_fn(v: U64) -> U64 { v + 1 }
+            machine Streamer {
+                tapes { n: U64, }
+                states { Ready, Boot, }
+                rule tick: Boot -> Boot { n: v => inc_fn(v), } where { requires v < 1100; }
+            }
+        ";
+        let core = elaborate_spec(spec).expect("spec");
+        let resealed = prepare_core_for_init_state(&core, &core.machines[0], Some("Boot"))
+            .expect("reseal Boot");
+        let prepared = PreparedProgram::new(&resealed);
+        let init_tapes = BTreeMap::from([("n".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let limits = NormativeLimits {
+            machine_steps: 2_000,
+            call_depth: 64,
+            call_fuel: 50_000,
+        };
+        let actions = vec![
+            ReplayAction::ResumeSteps { max_steps: 600 },
+            ReplayAction::ResumeSteps { max_steps: 500 },
+        ];
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Streamer",
+            init_tapes.clone(),
+            Some("Boot".to_owned()),
+            limits,
+            actions.clone(),
+            BTreeMap::new(),
+        )
+        .expect("meta")
+        .with_source_digest("src_digest_abc")
+        .with_def_digests(collect_def_digests(&core));
+
+        // Stream steps directly via KayotrcWriter with automatic 512-step checkpoints.
+        let mut writer =
+            KayotrcWriter::new(KayotrcWriterConfig::from_replay_meta(&meta)).expect("writer");
+        for action in &actions {
+            writer.push_action(action).expect("push action");
+        }
+        let hooks = WasmHooks::new();
+        let mut sess =
+            MachineSession::init_with_hooks(&prepared, "Streamer", init_tapes, hooks.clone(), limits)
+                .expect("init");
+        let step0 = StepTraceEntry {
+            step_index: 0,
+            rule_name: "kayo::init".to_owned(),
+            inputs: Vec::new(),
+            state_after: Val::Step(Arc::new(StepVal {
+                machine: "Streamer".to_owned(),
+                tapes: sess.tapes().clone(),
+                state: sess.state().clone(),
+                event: Val::None,
+            })),
+            emitted_events: Vec::new(),
+        };
+        writer
+            .push_step_with_session(&step0, 0, 0, &sess, &hooks)
+            .expect("push step 0");
+
+        for s in 1..=1_100_u64 {
+            let SessionStep::Stepped(sv) = sess.step() else {
+                panic!("expected step {s}");
+            };
+            let rule_name = sess.last_fired_rule_name().unwrap_or("tick").to_owned();
+            let action_idx = u64::from(s > 600);
+            let entry = StepTraceEntry {
+                step_index: usize::try_from(s).expect("usize"),
+                rule_name,
+                inputs: Vec::new(),
+                state_after: sv,
+                emitted_events: Vec::new(),
+            };
+            writer
+                .push_step_with_session(&entry, 0, action_idx, &sess, &hooks)
+                .expect("push step");
+        }
+        let ktrc_bytes = writer.finish_bytes().expect("finish ktrc v2");
+
+        // Verify v2 version header and rejection of v1 container version.
+        assert_eq!(u16::from_le_bytes([ktrc_bytes[8], ktrc_bytes[9]]), 2);
+        let mut v1_bytes = ktrc_bytes.clone();
+        v1_bytes[8..10].copy_from_slice(&1_u16.to_le_bytes());
+        let hash_prefix = v1_bytes.len() - 40;
+        let patched_hash = *blake3::hash(&v1_bytes[..hash_prefix]).as_bytes();
+        v1_bytes[hash_prefix..hash_prefix + 32].copy_from_slice(&patched_hash);
+        assert!(matches!(
+            KayotrcReader::from_bytes(v1_bytes),
+            Err(KayotrcError::Malformed(msg)) if msg.contains("version 1")
+        ));
+
+        let mut reader = KayotrcReader::from_bytes(ktrc_bytes).expect("open v2");
+        assert_eq!(reader.header().total_steps, 1_101);
+        assert_eq!(reader.header().source_digest.as_deref(), Some("src_digest_abc"));
+        assert!(reader.header().def_digests.contains_key("fn::inc_fn"));
+        // Automatic checkpoints at step 0, 512, 1024.
+        assert_eq!(reader.index().checkpoints.len(), 3);
+        assert_eq!(reader.index().checkpoints[0].step, 0);
+        assert_eq!(reader.index().checkpoints[1].step, 512);
+        assert_eq!(reader.index().checkpoints[2].step, 1024);
+
+        // Zero-clone read_step_ref works cleanly.
+        assert_eq!(
+            reader.read_step_ref(1_100).expect("step ref").tapes["n"],
+            WireVal::Int(WireIntWidth::U64, 1_100)
+        );
+
+        // Streaming verify_ktrc_replay passes cleanly (with non-default init_state + schema v2)!
+        verify_ktrc_replay(&mut reader, &core, &WasmHooks::new(), None)
+            .expect("verify_ktrc_replay passes");
+
+        // StaleDigest includes offline DeclDigestDiff from header.def_digests!
+        let edited_spec = spec.replace("v + 1", "v + 2");
+        let edited_core = elaborate_spec(&edited_spec).expect("edited spec");
+        let stale_err = verify_ktrc_replay(&mut reader, &edited_core, &WasmHooks::new(), None)
+            .expect_err("stale digest expected");
+        match stale_err {
+            ReplayError::StaleDigest { diff: Some(d), .. } => {
+                assert!(d.changed.contains(&"fn::inc_fn".to_owned()), "{d:?}");
+            }
+            other => panic!("expected StaleDigest with diff, got {other:?}"),
+        }
+
+        // Export to ADR-015 ITF JSON and verify replay_itf_trace succeeds!
+        let exported_itf = export_ktrc_to_itf_json(&mut reader).expect("export to itf");
+        assert_eq!(exported_itf["#meta"]["format"], "ITF");
+        assert_eq!(exported_itf["#meta"]["kayo"]["replay"]["init_state"], "Boot");
+        assert_eq!(
+            exported_itf["#meta"]["kayo"]["replay"]["source_digest"],
+            "src_digest_abc"
+        );
+        replay_itf_trace(&core, &exported_itf, None).expect("exported ITF replays cleanly");
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "end-to-end crash + refinement extensions + ITF export test")]
+    fn kayotrc_v2_crash_incarnations_refinement_extensions_and_export_to_itf_json() {
+        let spec = "
+            machine Disk {
+                tapes { disk: U8, }
+                rule write(v: U8) { disk: _ => v, }
+            }
+        ";
+        let core = elaborate_spec(spec).expect("spec");
+        let inc0 = MachineTraceRecorder::record(
+            &core,
+            "Disk",
+            BTreeMap::from([("disk".to_owned(), Val::Int(IntWidth::U8, 0))]),
+            &[TraceAction::Invoke {
+                rule: "write",
+                args: vec![Val::Int(IntWidth::U8, 7)],
+            }],
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let inc1 = MachineTraceRecorder::record(
+            &core,
+            "Disk",
+            BTreeMap::from([("disk".to_owned(), Val::Int(IntWidth::U8, 0))]),
+            &[TraceAction::Invoke {
+                rule: "write",
+                args: vec![Val::Int(IntWidth::U8, 9)],
+            }],
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let faults = [("disk".to_owned(), Val::Int(IntWidth::U8, 0))];
+        let crash_meta = WireCrashMeta {
+            entry: "disk.kayo".to_owned(),
+            spec_world1_digest: core.semantic_digest.clone(),
+            refinement: "DiskRefinesSpec".to_owned(),
+            depth: 1,
+            diagnosis: "lost-write".to_owned(),
+            observed_mismatch: "disk reverted to 0".to_owned(),
+        };
+        let mut write_in = KayotrcWriteInput::from_crash_incarnations(
+            "Disk",
+            &[
+                CrashIncarnationInput {
+                    incarnation: 0,
+                    crash_faults: &[],
+                    trace: &inc0,
+                },
+                CrashIncarnationInput {
+                    incarnation: 1,
+                    crash_faults: &faults,
+                    trace: &inc1,
+                },
+            ],
+            crash_meta.clone(),
+            None,
+        )
+        .expect("crash write input");
+
+        let ref_meta = WireRefinementMeta {
+            name: "DiskRefinesSpec".to_owned(),
+            verdict: "Diverged".to_owned(),
+            step: 2,
+            mismatched_field: "disk".to_owned(),
+            resume_steps: vec![None],
+            spec_machine: Some("SpecDisk".to_owned()),
+            map_fn: Some("agree".to_owned()),
+            lockstep: vec![LockstepEntry {
+                impl_step: 0,
+                impl_rule: "kayo::init".to_owned(),
+                impl_state: String::new(),
+                matched: true,
+                spec_frontier_size: 1,
+                spec_frontier: vec![SpecStateSnapshot {
+                    state: String::new(),
+                    state_value: None,
+                    tapes: BTreeMap::from([("disk".to_owned(), json!({ "#bigint": "0" }))]),
+                    script: Vec::new(),
+                }],
+                note: Some("init".to_owned()),
+            }],
+            last_good_spec_states: vec![SpecStateSnapshot {
+                state: String::new(),
+                state_value: None,
+                tapes: BTreeMap::from([("disk".to_owned(), json!({ "#bigint": "7" }))]),
+                script: vec!["write".to_owned()],
+            }],
+            dead_spec_candidates_json: vec![json!({ "reason": "map_false", "spec_steps": 1 })],
+        };
+        if let Some(ext) = write_in.extensions.as_mut() {
+            ext.refinement = Some(ref_meta.clone());
+        }
+
+        let bytes = write_kayotrc_bytes(&write_in).expect("write crash ktrc");
+        let tmp = tempfile::tempdir().expect("temp");
+        let ktrc_path = tmp.path().join("crash.ktrc");
+        std::fs::write(&ktrc_path, &bytes).expect("write file");
+        assert!(is_ktrc_file(&ktrc_path).expect("is_ktrc_file"));
+
+        let mut reader = KayotrcReader::open(&ktrc_path).expect("open crash ktrc");
+        let ext = reader.header().extensions.as_ref().expect("extensions");
+        assert_eq!(ext.crash.as_ref(), Some(&crash_meta));
+        assert_eq!(ext.refinement.as_ref(), Some(&ref_meta));
+        assert_eq!(reader.header().incarnations.len(), 2);
+        assert_eq!(reader.read_step_ref(2).expect("crash step").rule_name, "kayo::crash");
+
+        let itf = export_ktrc_to_itf_json(&mut reader).expect("export crash to itf");
+        assert_eq!(itf["#meta"]["kayo"]["crash"]["refinement"], "DiskRefinesSpec");
+        assert_eq!(itf["#meta"]["kayo"]["crash"]["mismatch"], "disk reverted to 0");
+        assert_eq!(itf["#meta"]["kayo"]["refinement"]["name"], "DiskRefinesSpec");
+        assert_eq!(itf["#meta"]["kayo"]["refinement"]["verdict"], "Diverged");
+        assert_eq!(itf["#meta"]["kayo"]["refinement"]["lockstep"][0]["impl_step"], 0);
+        assert_eq!(
+            itf["#meta"]["kayo"]["refinement"]["dead_spec_candidates"][0]["reason"],
+            "map_false"
+        );
+        assert_eq!(itf["states"][2]["kayo::rule"], "kayo::crash");
+        assert_eq!(itf["states"][2]["kayo::incarnation"], json!({ "#bigint": "1" }));
+        assert_eq!(itf["states"][2]["kayo::inputs"][0]["tape"], "disk");
+
+        // Verify oversized inline cassette is rejected.
+        let mut oversized = write_in;
+        oversized
+            .inline_hook_cassettes
+            .insert("Big".to_owned(), vec![0_u8; MAX_INLINE_CASSETTE_BYTES + 1]);
+        assert!(matches!(
+            write_kayotrc_bytes(&oversized),
+            Err(KayotrcError::LimitExceeded(_))
+        ));
     }
 }

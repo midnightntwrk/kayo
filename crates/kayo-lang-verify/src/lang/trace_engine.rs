@@ -2,15 +2,16 @@
 //! Unified time-travel trace inspection, predicate evaluation, bisection, watchpoint, and
 //! counterfactual replay-probe engine across ADR-015 `.itf.json` and Tier-2 `.ktrc` traces.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kayo_budget::{Budget, HostBudgetLimits, NormativeLimits};
 #[cfg(not(target_arch = "wasm32"))]
-use kayo_cas_core::{ArtifactKind, ContentDigest, store::CasStore};
+use kayo_cas_core::store::{CasStore, parse_digest_hex};
 use kayo_hooks::tape::HookCassette;
 use kayo_native_rt::KayoInt;
 use serde::{Deserialize, Serialize};
@@ -22,12 +23,16 @@ use super::core_ir::{CoreMachine, CoreProgram, RuleDecl, TypeExpr};
 use super::itf_export::itf_value;
 #[cfg(not(target_arch = "wasm32"))]
 use super::itf_replay::{ReplaySpecSnapshot, elaborate_from_snapshot};
-use super::itf_replay::{DeclDigestDiff, ReplayAction, decode_itf_value, decode_itf_variant};
+use super::itf_replay::{
+    DeclDigestDiff, ReplayAction, decode_itf_value, decode_itf_variant, prepare_core_for_init_state,
+};
 use super::kayotrc::{
-    CheckpointCache, KAYOTRC_MAGIC, KayotrcError, KayotrcReader, MAX_ACTIONS, MAX_FILE_BYTES,
-    WireTraceEnd, build_replaying_hooks_at, capture_hook_cursors, seek_session_with_hooks_at,
+    CheckpointCache, KayotrcError, KayotrcReader, MAX_ACTIONS, MAX_FILE_BYTES, WireRefinementMeta,
+    WireStepEntry, WireVal, build_replaying_hooks_at, capture_hook_cursors, is_ktrc_file,
+    load_header_hook_cassettes, seek_session_with_hooks_at, wire_end_to_json,
 };
 use super::project::WasmHooks;
+use super::slicing::{LockstepEntry, SpecStateSnapshot};
 use super::val::Val;
 
 /// File size threshold above which `.itf.json` files use streaming byte-offset indexing
@@ -325,16 +330,11 @@ impl IndexedItfFile {
 struct JsonStreamScanner {
     reader: BufReader<File>,
     pos: u64,
-    peeked: Option<u8>,
 }
 
 impl JsonStreamScanner {
     const fn new(reader: BufReader<File>) -> Self {
-        Self {
-            reader,
-            pos: 0,
-            peeked: None,
-        }
+        Self { reader, pos: 0 }
     }
 
     fn into_inner(self) -> File {
@@ -342,150 +342,205 @@ impl JsonStreamScanner {
     }
 
     fn peek_byte(&mut self) -> Result<Option<u8>, TraceEngineError> {
-        if let Some(b) = self.peeked {
-            return Ok(Some(b));
-        }
-        let mut buf = [0_u8; 1];
-        if self.reader.read(&mut buf)? == 0 {
-            Ok(None)
-        } else {
-            self.peeked = Some(buf[0]);
-            Ok(Some(buf[0]))
-        }
+        let buf = self.reader.fill_buf()?;
+        Ok(buf.first().copied())
     }
 
     fn read_byte(&mut self) -> Result<Option<u8>, TraceEngineError> {
-        if let Some(b) = self.peeked.take() {
-            self.pos += 1;
-            return Ok(Some(b));
-        }
-        let mut buf = [0_u8; 1];
-        if self.reader.read(&mut buf)? == 0 {
-            Ok(None)
-        } else {
-            self.pos += 1;
-            Ok(Some(buf[0]))
-        }
+        let buf = self.reader.fill_buf()?;
+        let Some(&b) = buf.first() else {
+            return Ok(None);
+        };
+        self.reader.consume(1);
+        self.pos += 1;
+        Ok(Some(b))
     }
 
     fn skip_ws(&mut self) -> Result<(), TraceEngineError> {
-        while let Some(b) = self.peek_byte()? {
-            if b.is_ascii_whitespace() {
-                let _ = self.read_byte()?;
-            } else {
-                break;
+        loop {
+            let buf = self.reader.fill_buf()?;
+            let buf_len = buf.len();
+            if buf_len == 0 {
+                return Ok(());
+            }
+            let non_ws = buf
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(buf_len);
+            self.reader.consume(non_ws);
+            self.pos += non_ws as u64;
+            if non_ws < buf_len {
+                return Ok(());
             }
         }
-        Ok(())
     }
 
     fn read_string_raw(&mut self) -> Result<Vec<u8>, TraceEngineError> {
         let mut out = Vec::new();
         let Some(first) = self.read_byte()? else {
-            return Err(TraceEngineError::Malformed("unexpected EOF in string".to_owned()));
+            return Err(TraceEngineError::Malformed(
+                "unexpected EOF in string".to_owned(),
+            ));
         };
         if first != b'"' {
             return Err(TraceEngineError::Malformed("expected `\"`".to_owned()));
         }
         out.push(first);
         let mut escaped = false;
-        while let Some(b) = self.read_byte()? {
-            out.push(b);
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                return Ok(out);
+        loop {
+            let buf = self.reader.fill_buf()?;
+            if buf.is_empty() {
+                return Err(TraceEngineError::Malformed(
+                    "unterminated JSON string".to_owned(),
+                ));
             }
-            if out.len() > MAX_SINGLE_ITF_STATE_BYTES {
+            let mut end_idx = None;
+            for (i, &b) in buf.iter().enumerate() {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    end_idx = Some(i + 1);
+                    break;
+                }
+            }
+            let take = end_idx.unwrap_or(buf.len());
+            if out.len().saturating_add(take) > MAX_SINGLE_ITF_STATE_BYTES {
                 return Err(TraceEngineError::Malformed("string exceeds cap".to_owned()));
             }
+            out.extend_from_slice(&buf[..take]);
+            self.reader.consume(take);
+            self.pos += take as u64;
+            if end_idx.is_some() {
+                return Ok(out);
+            }
         }
-        Err(TraceEngineError::Malformed("unterminated JSON string".to_owned()))
     }
 
     fn skip_string(&mut self) -> Result<(), TraceEngineError> {
-        let first = self.read_byte()?;
-        if first != Some(b'"') {
+        if self.read_byte()? != Some(b'"') {
             return Err(TraceEngineError::Malformed("expected `\"`".to_owned()));
         }
         let mut escaped = false;
-        while let Some(b) = self.read_byte()? {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
+        loop {
+            let buf = self.reader.fill_buf()?;
+            if buf.is_empty() {
+                return Err(TraceEngineError::Malformed(
+                    "unterminated JSON string".to_owned(),
+                ));
+            }
+            let mut end_idx = None;
+            for (i, &b) in buf.iter().enumerate() {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    end_idx = Some(i + 1);
+                    break;
+                }
+            }
+            let take = end_idx.unwrap_or(buf.len());
+            self.reader.consume(take);
+            self.pos += take as u64;
+            if end_idx.is_some() {
                 return Ok(());
             }
         }
-        Err(TraceEngineError::Malformed("unterminated JSON string".to_owned()))
     }
 
     fn read_value_raw(&mut self, max_bytes: usize) -> Result<Vec<u8>, TraceEngineError> {
         self.skip_ws()?;
-        let mut out = Vec::new();
         let Some(first) = self.peek_byte()? else {
-            return Err(TraceEngineError::Malformed("unexpected EOF in value".to_owned()));
+            return Err(TraceEngineError::Malformed(
+                "unexpected EOF in value".to_owned(),
+            ));
         };
         match first {
             b'"' => {
                 let s = self.read_string_raw()?;
                 if s.len() > max_bytes {
-                    return Err(TraceEngineError::Malformed("JSON string exceeds cap".to_owned()));
+                    return Err(TraceEngineError::Malformed(
+                        "JSON string exceeds cap".to_owned(),
+                    ));
                 }
                 Ok(s)
             }
             b'{' | b'[' => {
+                let mut out = Vec::new();
                 let mut depth = 0_usize;
                 let mut in_string = false;
                 let mut escaped = false;
-                while let Some(b) = self.read_byte()? {
-                    out.push(b);
-                    if out.len() > max_bytes {
+                loop {
+                    let buf = self.reader.fill_buf()?;
+                    if buf.is_empty() {
+                        return Err(TraceEngineError::Malformed(
+                            "unterminated JSON container".to_owned(),
+                        ));
+                    }
+                    let mut end_idx = None;
+                    for (i, &b) in buf.iter().enumerate() {
+                        if in_string {
+                            if escaped {
+                                escaped = false;
+                            } else if b == b'\\' {
+                                escaped = true;
+                            } else if b == b'"' {
+                                in_string = false;
+                            }
+                        } else {
+                            match b {
+                                b'"' => in_string = true,
+                                b'{' | b'[' => depth += 1,
+                                b'}' | b']' => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        end_idx = Some(i + 1);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let take = end_idx.unwrap_or(buf.len());
+                    if out.len().saturating_add(take) > max_bytes {
                         return Err(TraceEngineError::Malformed(
                             "JSON value exceeds cap".to_owned(),
                         ));
                     }
-                    if in_string {
-                        if escaped {
-                            escaped = false;
-                        } else if b == b'\\' {
-                            escaped = true;
-                        } else if b == b'"' {
-                            in_string = false;
-                        }
-                    } else {
-                        match b {
-                            b'"' => in_string = true,
-                            b'{' | b'[' => depth += 1,
-                            b'}' | b']' => {
-                                depth = depth.saturating_sub(1);
-                                if depth == 0 {
-                                    return Ok(out);
-                                }
-                            }
-                            _ => {}
-                        }
+                    out.extend_from_slice(&buf[..take]);
+                    self.reader.consume(take);
+                    self.pos += take as u64;
+                    if end_idx.is_some() {
+                        return Ok(out);
                     }
                 }
-                Err(TraceEngineError::Malformed("unterminated JSON container".to_owned()))
             }
             _ => {
-                while let Some(b) = self.peek_byte()? {
-                    if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
-                        break;
+                let mut out = Vec::new();
+                loop {
+                    let buf = self.reader.fill_buf()?;
+                    if buf.is_empty() {
+                        return Ok(out);
                     }
-                    let _ = self.read_byte()?;
-                    out.push(b);
-                    if out.len() > max_bytes {
+                    let stop = buf
+                        .iter()
+                        .position(|&b| matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace());
+                    let take = stop.unwrap_or(buf.len());
+                    if out.len().saturating_add(take) > max_bytes {
                         return Err(TraceEngineError::Malformed(
                             "JSON primitive exceeds cap".to_owned(),
                         ));
                     }
+                    out.extend_from_slice(&buf[..take]);
+                    self.reader.consume(take);
+                    self.pos += take as u64;
+                    if stop.is_some() {
+                        return Ok(out);
+                    }
                 }
-                Ok(out)
             }
         }
     }
@@ -493,7 +548,9 @@ impl JsonStreamScanner {
     fn skip_value(&mut self) -> Result<(), TraceEngineError> {
         self.skip_ws()?;
         let Some(first) = self.peek_byte()? else {
-            return Err(TraceEngineError::Malformed("unexpected EOF skipping value".to_owned()));
+            return Err(TraceEngineError::Malformed(
+                "unexpected EOF skipping value".to_owned(),
+            ));
         };
         match first {
             b'"' => self.skip_string(),
@@ -501,40 +558,61 @@ impl JsonStreamScanner {
                 let mut depth = 0_usize;
                 let mut in_string = false;
                 let mut escaped = false;
-                while let Some(b) = self.read_byte()? {
-                    if in_string {
-                        if escaped {
-                            escaped = false;
-                        } else if b == b'\\' {
-                            escaped = true;
-                        } else if b == b'"' {
-                            in_string = false;
-                        }
-                    } else {
-                        match b {
-                            b'"' => in_string = true,
-                            b'{' | b'[' => depth += 1,
-                            b'}' | b']' => {
-                                depth = depth.saturating_sub(1);
-                                if depth == 0 {
-                                    return Ok(());
-                                }
+                loop {
+                    let buf = self.reader.fill_buf()?;
+                    if buf.is_empty() {
+                        return Err(TraceEngineError::Malformed(
+                            "unterminated JSON container".to_owned(),
+                        ));
+                    }
+                    let mut end_idx = None;
+                    for (i, &b) in buf.iter().enumerate() {
+                        if in_string {
+                            if escaped {
+                                escaped = false;
+                            } else if b == b'\\' {
+                                escaped = true;
+                            } else if b == b'"' {
+                                in_string = false;
                             }
-                            _ => {}
+                        } else {
+                            match b {
+                                b'"' => in_string = true,
+                                b'{' | b'[' => depth += 1,
+                                b'}' | b']' => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        end_idx = Some(i + 1);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
-                }
-                Err(TraceEngineError::Malformed("unterminated JSON container".to_owned()))
-            }
-            _ => {
-                while let Some(b) = self.peek_byte()? {
-                    if matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace() {
-                        break;
+                    let take = end_idx.unwrap_or(buf.len());
+                    self.reader.consume(take);
+                    self.pos += take as u64;
+                    if end_idx.is_some() {
+                        return Ok(());
                     }
-                    let _ = self.read_byte()?;
                 }
-                Ok(())
             }
+            _ => loop {
+                let buf = self.reader.fill_buf()?;
+                if buf.is_empty() {
+                    return Ok(());
+                }
+                let stop = buf
+                    .iter()
+                    .position(|&b| matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace());
+                let take = stop.unwrap_or(buf.len());
+                self.reader.consume(take);
+                self.pos += take as u64;
+                if stop.is_some() {
+                    return Ok(());
+                }
+            },
         }
     }
 
@@ -659,6 +737,9 @@ pub struct TraceEngine {
     total_steps: u64,
     incarnations: Vec<IncarnationEpoch>,
     crash_meta: Option<CrashMetaInfo>,
+    refinement_meta: Option<WireRefinementMeta>,
+    checkpoint_cache: CheckpointCache,
+    checkpoint_cache_key: Option<(String, String, NormativeLimits)>,
 }
 
 impl TraceEngine {
@@ -685,19 +766,12 @@ impl TraceEngine {
         path: &Path,
         itf_stream_threshold: u64,
     ) -> Result<Self, TraceEngineError> {
-        let mut probe = [0_u8; 8];
-        let mut f = File::open(path)?;
-        let file_len = f.metadata()?.len();
-        let n = f.read(&mut probe)?;
-        drop(f);
-
-        let is_ktrc = (n == 8 && probe == KAYOTRC_MAGIC)
-            || path.extension().and_then(|e| e.to_str()) == Some("ktrc");
-        if is_ktrc {
+        if is_ktrc_file(path)? {
             let reader = KayotrcReader::open(path)?;
             return Self::from_ktrc_reader(reader);
         }
 
+        let file_len = std::fs::metadata(path)?.len();
         if file_len >= itf_stream_threshold {
             let indexed = IndexedItfFile::open(path)?;
             return Self::from_indexed_itf(indexed);
@@ -752,17 +826,21 @@ impl TraceEngine {
         };
         let total_steps = states.len() as u64;
         let crash_meta = extract_crash_meta(&meta);
+        let refinement_meta = extract_refinement_meta(&meta);
         let mut engine = Self {
             source: TraceSource::ItfMemory { meta, vars, states },
             total_steps,
             incarnations: Vec::new(),
             crash_meta,
+            refinement_meta,
+            checkpoint_cache: CheckpointCache::default(),
+            checkpoint_cache_key: None,
         };
         engine.incarnations = engine.compute_incarnations()?;
         Ok(engine)
     }
 
-    /// Constructs a [`TraceEngine`] from an in-memory `KAYOTRC` v1 byte buffer.
+    /// Constructs a [`TraceEngine`] from an in-memory `KAYOTRC` v2 byte buffer.
     ///
     /// # Errors
     ///
@@ -775,11 +853,32 @@ impl TraceEngine {
     fn from_ktrc_reader(reader: KayotrcReader) -> Result<Self, TraceEngineError> {
         let total_steps = reader.header().total_steps;
         let header_incarnations = reader.header().incarnations.clone();
+        let crash_meta = reader
+            .header()
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.crash.as_ref())
+            .map(|c| CrashMetaInfo {
+                entry: Some(c.entry.clone()),
+                spec_world1_digest: Some(c.spec_world1_digest.clone()),
+                refinement: Some(c.refinement.clone()),
+                depth: Some(c.depth),
+                diagnosis: Some(c.diagnosis.clone()),
+                mismatch: Some(c.observed_mismatch.clone()),
+            });
+        let refinement_meta = reader
+            .header()
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.refinement.clone());
         let mut engine = Self {
             source: TraceSource::Kayotrc(Box::new(reader)),
             total_steps,
             incarnations: Vec::new(),
-            crash_meta: None,
+            crash_meta,
+            refinement_meta,
+            checkpoint_cache: CheckpointCache::default(),
+            checkpoint_cache_key: None,
         };
         if header_incarnations.is_empty() {
             engine.incarnations = if total_steps == 0 {
@@ -818,11 +917,15 @@ impl TraceEngine {
     fn from_indexed_itf(indexed: IndexedItfFile) -> Result<Self, TraceEngineError> {
         let total_steps = indexed.state_spans.len() as u64;
         let crash_meta = extract_crash_meta(&indexed.meta);
+        let refinement_meta = extract_refinement_meta(&indexed.meta);
         let mut engine = Self {
             source: TraceSource::ItfIndexed(Box::new(indexed)),
             total_steps,
             incarnations: Vec::new(),
             crash_meta,
+            refinement_meta,
+            checkpoint_cache: CheckpointCache::default(),
+            checkpoint_cache_key: None,
         };
         // Only scan incarnations eagerly if `#meta.kayo.crash` or `kayo::incarnation` var exists.
         let has_incarnations = engine.crash_meta.is_some()
@@ -846,26 +949,38 @@ impl TraceEngine {
             return Ok(Vec::new());
         }
         let mut epochs: Vec<IncarnationEpoch> = Vec::new();
-        for s in 0..self.total_steps {
-            let step = self.read_step(s)?;
-            match epochs.last_mut() {
-                Some(last) if last.incarnation == step.incarnation => {
-                    last.end_step = s;
-                    last.step_count += 1;
+        match &mut self.source {
+            TraceSource::ItfMemory { states, .. } => {
+                for (idx, raw) in states.iter().enumerate() {
+                    let (incarnation, crash_faults) = extract_itf_incarnation_step(raw);
+                    push_incarnation_step(&mut epochs, idx as u64, incarnation, crash_faults);
                 }
-                _ => {
-                    let crash_faults = if step.rule == "kayo::crash" {
-                        step.inputs.clone()
+            }
+            TraceSource::ItfIndexed(indexed) => {
+                for s in 0..self.total_steps {
+                    let idx = usize::try_from(s).map_err(|_| TraceEngineError::StepOutOfRange {
+                        step: s,
+                        total_steps: self.total_steps,
+                    })?;
+                    let raw = indexed.read_state(idx)?;
+                    let (incarnation, crash_faults) = extract_itf_incarnation_step(&raw);
+                    push_incarnation_step(&mut epochs, s, incarnation, crash_faults);
+                }
+            }
+            TraceSource::Kayotrc(reader) => {
+                for s in 0..self.total_steps {
+                    let entry = reader.read_step_ref(s)?;
+                    let incarnation = entry.incarnation;
+                    let crash_faults = if entry.rule_name == "kayo::crash" {
+                        let mut out = Vec::with_capacity(entry.inputs.len());
+                        for wv in &entry.inputs {
+                            out.push(itf_value(&wv.clone().into_val()?));
+                        }
+                        out
                     } else {
                         Vec::new()
                     };
-                    epochs.push(IncarnationEpoch {
-                        incarnation: step.incarnation,
-                        start_step: s,
-                        end_step: s,
-                        step_count: 1,
-                        crash_faults,
-                    });
+                    push_incarnation_step(&mut epochs, s, incarnation, crash_faults);
                 }
             }
         }
@@ -899,10 +1014,17 @@ impl TraceEngine {
         &self.incarnations
     }
 
-    /// Returns crash metadata from `#meta.kayo.crash` if present.
+    /// Returns crash metadata from `#meta.kayo.crash` or `KAYOTRC` v2 extensions if present.
     #[must_use]
     pub const fn crash_meta(&self) -> Option<&CrashMetaInfo> {
         self.crash_meta.as_ref()
+    }
+
+    /// Returns refinement post-mortem metadata from `#meta.kayo.refinement` or `KAYOTRC` v2
+    /// extensions if present.
+    #[must_use]
+    pub const fn refinement_meta(&self) -> Option<&WireRefinementMeta> {
+        self.refinement_meta.as_ref()
     }
 
     /// Returns the trace's declared variable / dimension names.
@@ -950,17 +1072,7 @@ impl TraceEngine {
         match &self.source {
             TraceSource::ItfMemory { meta, .. } => meta["kayo"]["end"].clone(),
             TraceSource::ItfIndexed(idx) => idx.meta["kayo"]["end"].clone(),
-            TraceSource::Kayotrc(r) => match &r.header().end {
-                WireTraceEnd::Ok => json!({ "kind": "ok" }),
-                WireTraceEnd::Refused(reason) => json!({ "kind": "refused", "reason": reason }),
-                WireTraceEnd::Timeout => json!({ "kind": "timeout" }),
-                WireTraceEnd::Incomplete(reason) => {
-                    json!({ "kind": "incomplete", "reason": reason })
-                }
-                WireTraceEnd::SoundnessFault(reason) => {
-                    json!({ "kind": "soundness-fault", "reason": reason })
-                }
-            },
+            TraceSource::Kayotrc(r) => wire_end_to_json(&r.header().end),
         }
     }
 
@@ -993,27 +1105,27 @@ impl TraceEngine {
                 Ok(normalize_itf_state(step, &val))
             }
             TraceSource::Kayotrc(reader) => {
-                let entry = reader.read_step(step)?;
+                let entry = reader.read_step_ref(step)?;
                 let mut state_vars = BTreeMap::new();
-                for (k, wv) in entry.tapes {
-                    state_vars.insert(k, itf_value(&wv.into_val()?));
+                for (k, wv) in &entry.tapes {
+                    state_vars.insert(k.clone(), itf_value(&wv.clone().into_val()?));
                 }
-                let st_val = entry.state.into_val()?;
+                let st_val = entry.state.clone().into_val()?;
                 if st_val != Val::Unit {
                     state_vars.insert(STATE_VAR.to_owned(), itf_value(&st_val));
                 }
                 let mut inputs = Vec::with_capacity(entry.inputs.len());
-                for wv in entry.inputs {
-                    inputs.push(itf_value(&wv.into_val()?));
+                for wv in &entry.inputs {
+                    inputs.push(itf_value(&wv.clone().into_val()?));
                 }
                 let mut events = Vec::with_capacity(entry.events.len());
-                for wv in entry.events {
-                    events.push(itf_value(&wv.into_val()?));
+                for wv in &entry.events {
+                    events.push(itf_value(&wv.clone().into_val()?));
                 }
                 Ok(NormalizedStep {
                     step: entry.step_index,
                     incarnation: entry.incarnation,
-                    rule: entry.rule_name,
+                    rule: entry.rule_name.clone(),
                     inputs,
                     events,
                     state_vars,
@@ -1031,7 +1143,7 @@ impl TraceEngine {
     /// # Errors
     ///
     /// Returns [`TraceEngineError`] if any step read fails or `Window` bounds are invalid.
-    #[expect(clippy::too_many_lines, reason = "handles all five SummaryMode variants in one pass")]
+    #[expect(clippy::too_many_lines, reason = "handles all five SummaryMode variants across ktrc and itf fast paths")]
     pub fn summarize(&mut self, mode: SummaryMode) -> Result<TraceSummary, TraceEngineError> {
         let mut rule_histogram: BTreeMap<String, u64> = BTreeMap::new();
         let mut phases: Vec<PhaseSummary> = Vec::new();
@@ -1056,84 +1168,228 @@ impl TraceEngine {
             _ => (0, self.total_steps.saturating_sub(1)),
         };
 
-        if self.total_steps > 0 {
-            let need_steps = !matches!(mode, SummaryMode::Incarnations);
-            if need_steps {
-                let mut prev_vars: Option<BTreeMap<String, Value>> = if scan_start > 0 {
-                    Some(self.read_step(scan_start - 1)?.state_vars)
-                } else {
-                    None
-                };
-                let mut collected_window = matches!(mode, SummaryMode::Window { .. })
-                    .then(Vec::new);
+        let need_steps = self.total_steps > 0 && !matches!(mode, SummaryMode::Incarnations);
+        let need_rules = matches!(
+            mode,
+            SummaryMode::Overview | SummaryMode::Rules | SummaryMode::Window { .. }
+        );
+        let need_phases = matches!(mode, SummaryMode::Phases | SummaryMode::Overview);
+        let need_diffs = matches!(mode, SummaryMode::Overview | SummaryMode::Window { .. });
+        let is_window = matches!(mode, SummaryMode::Window { .. });
 
-                for s in scan_start..=scan_end {
-                    let cur = self.read_step(s)?;
-                    *rule_histogram.entry(cur.rule.clone()).or_insert(0) += 1;
-
-                    let mut step_changed = Vec::new();
-                    if let Some(prev) = &prev_vars {
-                        let diff = compute_state_diff(prev, &cur.state_vars);
-                        for k in diff
-                            .added
-                            .keys()
-                            .chain(diff.removed.keys())
-                            .chain(diff.changed.keys())
-                        {
-                            changed_dims.insert(k.clone());
-                            step_changed.push(k.clone());
+        if need_steps {
+            let mut collected_window = is_window.then(Vec::new);
+            match &mut self.source {
+                TraceSource::Kayotrc(reader) => {
+                    let dim_table = reader.header().dim_table.clone();
+                    for s in scan_start..=scan_end {
+                        let entry = reader.read_step_ref(s)?;
+                        if need_rules {
+                            *rule_histogram.entry(entry.rule_name.clone()).or_insert(0) += 1;
+                        }
+                        let mut step_changed = Vec::new();
+                        if need_diffs && s > 0 {
+                            for &dim_id in &entry.changed_dims {
+                                if let Some(name) = dim_table.get(dim_id as usize) {
+                                    changed_dims.insert(name.clone());
+                                    if is_window {
+                                        step_changed.push(name.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if need_phases {
+                            let phase_label = wire_state_tag(&entry.state);
+                            match phases.last_mut() {
+                                Some(last)
+                                    if last.incarnation == entry.incarnation
+                                        && last.state_tag == phase_label =>
+                                {
+                                    last.end_step = s;
+                                    last.step_count += 1;
+                                }
+                                _ => {
+                                    phases.push(PhaseSummary {
+                                        incarnation: entry.incarnation,
+                                        state_tag: phase_label.to_owned(),
+                                        start_step: s,
+                                        end_step: s,
+                                        step_count: 1,
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(ref mut w) = collected_window {
+                            w.push(StepDigest {
+                                step: entry.step_index,
+                                incarnation: entry.incarnation,
+                                rule: entry.rule_name.clone(),
+                                changed_dims: step_changed,
+                                event_count: entry.events.len(),
+                            });
                         }
                     }
-
-                    if matches!(mode, SummaryMode::Phases | SummaryMode::Overview) {
-                        let phase_label = cur
-                            .state_vars
-                            .get(STATE_VAR)
-                            .and_then(|v| v.get("tag").and_then(Value::as_str))
-                            .unwrap_or("stateless")
-                            .to_owned();
-                        match phases.last_mut() {
-                            Some(last)
-                                if last.incarnation == cur.incarnation
-                                    && last.state_tag == phase_label =>
-                            {
-                                last.end_step = s;
-                                last.step_count += 1;
+                }
+                TraceSource::ItfMemory { states, .. } => {
+                    for s in scan_start..=scan_end {
+                        let idx = usize::try_from(s).map_err(|_| TraceEngineError::StepOutOfRange {
+                            step: s,
+                            total_steps: self.total_steps,
+                        })?;
+                        let Some(cur_obj) = states[idx].as_object() else {
+                            continue;
+                        };
+                        let rule = cur_obj
+                            .get(RULE_VAR)
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let incarnation = cur_obj
+                            .get(INCARNATION_VAR)
+                            .map_or(0, parse_incarnation_value);
+                        if need_rules {
+                            *rule_histogram.entry(rule.to_owned()).or_insert(0) += 1;
+                        }
+                        let mut step_changed = Vec::new();
+                        if need_diffs
+                            && idx > 0
+                            && let Some(prev_obj) = states[idx - 1].as_object()
+                        {
+                            diff_itf_state_keys(prev_obj, cur_obj, |k| {
+                                changed_dims.insert(k.to_owned());
+                                if is_window {
+                                    step_changed.push(k.to_owned());
+                                }
+                            });
+                        }
+                        if need_phases {
+                            let phase_label = cur_obj
+                                .get(STATE_VAR)
+                                .and_then(|v| v.get("tag").and_then(Value::as_str))
+                                .unwrap_or("stateless");
+                            match phases.last_mut() {
+                                Some(last)
+                                    if last.incarnation == incarnation
+                                        && last.state_tag == phase_label =>
+                                {
+                                    last.end_step = s;
+                                    last.step_count += 1;
+                                }
+                                _ => {
+                                    phases.push(PhaseSummary {
+                                        incarnation,
+                                        state_tag: phase_label.to_owned(),
+                                        start_step: s,
+                                        end_step: s,
+                                        step_count: 1,
+                                    });
+                                }
                             }
-                            _ => {
-                                phases.push(PhaseSummary {
-                                    incarnation: cur.incarnation,
-                                    state_tag: phase_label,
-                                    start_step: s,
-                                    end_step: s,
-                                    step_count: 1,
+                        }
+                        if let Some(ref mut w) = collected_window {
+                            let event_count = cur_obj
+                                .get(EVENTS_VAR)
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len);
+                            w.push(StepDigest {
+                                step: s,
+                                incarnation,
+                                rule: rule.to_owned(),
+                                changed_dims: step_changed,
+                                event_count,
+                            });
+                        }
+                    }
+                }
+                TraceSource::ItfIndexed(indexed) => {
+                    let mut prev_state: Option<Value> = if need_diffs && scan_start > 0 {
+                        let prev_idx = usize::try_from(scan_start - 1).map_err(|_| {
+                            TraceEngineError::StepOutOfRange {
+                                step: scan_start - 1,
+                                total_steps: self.total_steps,
+                            }
+                        })?;
+                        Some(indexed.read_state(prev_idx)?)
+                    } else {
+                        None
+                    };
+                    for s in scan_start..=scan_end {
+                        let idx = usize::try_from(s).map_err(|_| TraceEngineError::StepOutOfRange {
+                            step: s,
+                            total_steps: self.total_steps,
+                        })?;
+                        let cur_val = indexed.read_state(idx)?;
+                        if let Some(cur_obj) = cur_val.as_object() {
+                            let rule = cur_obj
+                                .get(RULE_VAR)
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let incarnation = cur_obj
+                                .get(INCARNATION_VAR)
+                                .map_or(0, parse_incarnation_value);
+                            if need_rules {
+                                *rule_histogram.entry(rule.to_owned()).or_insert(0) += 1;
+                            }
+                            let mut step_changed = Vec::new();
+                            if need_diffs
+                                && let Some(prev_obj) =
+                                    prev_state.as_ref().and_then(Value::as_object)
+                            {
+                                diff_itf_state_keys(prev_obj, cur_obj, |k| {
+                                    changed_dims.insert(k.to_owned());
+                                    if is_window {
+                                        step_changed.push(k.to_owned());
+                                    }
+                                });
+                            }
+                            if need_phases {
+                                let phase_label = cur_obj
+                                    .get(STATE_VAR)
+                                    .and_then(|v| v.get("tag").and_then(Value::as_str))
+                                    .unwrap_or("stateless");
+                                match phases.last_mut() {
+                                    Some(last)
+                                        if last.incarnation == incarnation
+                                            && last.state_tag == phase_label =>
+                                    {
+                                        last.end_step = s;
+                                        last.step_count += 1;
+                                    }
+                                    _ => {
+                                        phases.push(PhaseSummary {
+                                            incarnation,
+                                            state_tag: phase_label.to_owned(),
+                                            start_step: s,
+                                            end_step: s,
+                                            step_count: 1,
+                                        });
+                                    }
+                                }
+                            }
+                            if let Some(ref mut w) = collected_window {
+                                let event_count = cur_obj
+                                    .get(EVENTS_VAR)
+                                    .and_then(Value::as_array)
+                                    .map_or(0, Vec::len);
+                                w.push(StepDigest {
+                                    step: s,
+                                    incarnation,
+                                    rule: rule.to_owned(),
+                                    changed_dims: step_changed,
+                                    event_count,
                                 });
                             }
                         }
+                        if need_diffs {
+                            prev_state = Some(cur_val);
+                        }
                     }
-
-                    if let Some(ref mut w) = collected_window {
-                        w.push(StepDigest {
-                            step: cur.step,
-                            incarnation: cur.incarnation,
-                            rule: cur.rule,
-                            changed_dims: step_changed,
-                            event_count: cur.events.len(),
-                        });
-                    }
-                    prev_vars = Some(cur.state_vars);
                 }
-                window_steps = collected_window;
             }
+            window_steps = collected_window;
         }
 
         let include_incarnations =
             matches!(mode, SummaryMode::Overview | SummaryMode::Incarnations);
-        let include_phases = matches!(mode, SummaryMode::Phases | SummaryMode::Overview);
-        let include_rules = matches!(
-            mode,
-            SummaryMode::Overview | SummaryMode::Rules | SummaryMode::Window { .. }
-        );
 
         Ok(TraceSummary {
             mode,
@@ -1143,7 +1399,7 @@ impl TraceEngine {
             vars: self.vars(),
             end: self.end_summary(),
             crash_meta: self.crash_meta.clone(),
-            rule_histogram: if include_rules {
+            rule_histogram: if need_rules {
                 rule_histogram
             } else {
                 BTreeMap::new()
@@ -1153,7 +1409,7 @@ impl TraceEngine {
             } else {
                 Vec::new()
             },
-            phases: if include_phases { phases } else { Vec::new() },
+            phases: if need_phases { phases } else { Vec::new() },
             changed_dims: changed_dims.into_iter().collect(),
             window_steps,
         })
@@ -1251,8 +1507,12 @@ impl TraceEngine {
             });
         }
 
-        // Fast path on KAYOTRC using 2-level DimIndex.
-        let root_dim = dim_path.split('.').next().unwrap_or(dim_path);
+        // Fast path on KAYOTRC using 2-level DimIndex, decoding ONLY the target root_dim.
+        let root_dim = if dim_path == STATE_VAR || dim_path.starts_with("kayo::state.") {
+            STATE_VAR
+        } else {
+            dim_path.split('.').next().unwrap_or(dim_path)
+        };
         let ktrc_dim_id = match &self.source {
             TraceSource::Kayotrc(reader) => reader.dim_id(root_dim),
             _ => None,
@@ -1277,35 +1537,23 @@ impl TraceEngine {
                 };
                 first_iter = false;
                 let Some(cand_step) = candidate else {
-                    return Ok(WatchResult {
-                        dim_path: dim_path.to_owned(),
-                        from_step,
-                        direction,
-                        found: false,
-                        match_step: None,
-                        rule: None,
-                        incarnation: None,
-                        before_value: None,
-                        after_value: None,
-                    });
+                    return Ok(WatchResult::not_found(dim_path, from_step, direction));
                 };
                 if cand_step == 0 {
-                    return Ok(WatchResult {
-                        dim_path: dim_path.to_owned(),
-                        from_step,
-                        direction,
-                        found: false,
-                        match_step: None,
-                        rule: None,
-                        incarnation: None,
-                        before_value: None,
-                        after_value: None,
-                    });
+                    return Ok(WatchResult::not_found(dim_path, from_step, direction));
                 }
-                let prev = self.read_step(cand_step - 1)?;
-                let cur = self.read_step(cand_step)?;
-                let before_val = resolve_path(&prev.state_vars, dim_path).cloned();
-                let after_val = resolve_path(&cur.state_vars, dim_path).cloned();
+                let TraceSource::Kayotrc(reader) = &mut self.source else {
+                    return Ok(WatchResult::not_found(dim_path, from_step, direction));
+                };
+                let before_val = {
+                    let prev_entry = reader.read_step_ref(cand_step - 1)?;
+                    decode_ktrc_dim_path(prev_entry, root_dim, dim_path)?
+                };
+                let (after_val, rule, incarnation) = {
+                    let cur_entry = reader.read_step_ref(cand_step)?;
+                    let after = decode_ktrc_dim_path(cur_entry, root_dim, dim_path)?;
+                    (after, cur_entry.rule_name.clone(), cur_entry.incarnation)
+                };
                 if before_val != after_val {
                     return Ok(WatchResult {
                         dim_path: dim_path.to_owned(),
@@ -1313,8 +1561,8 @@ impl TraceEngine {
                         direction,
                         found: true,
                         match_step: Some(cand_step),
-                        rule: Some(cur.rule),
-                        incarnation: Some(cur.incarnation),
+                        rule: Some(rule),
+                        incarnation: Some(incarnation),
                         before_value: before_val,
                         after_value: after_val,
                     });
@@ -1330,10 +1578,10 @@ impl TraceEngine {
                     return Ok(WatchResult::not_found(dim_path, from_step, direction));
                 }
                 let mut cur_step = self.read_step(from_step)?;
-                let mut cur_val = resolve_path(&cur_step.state_vars, dim_path).cloned();
+                let mut cur_val = resolve_itf_state_path(&cur_step.state_vars, dim_path).cloned();
                 for s in (1..=from_step).rev() {
                     let prev_step = self.read_step(s - 1)?;
-                    let prev_val = resolve_path(&prev_step.state_vars, dim_path).cloned();
+                    let prev_val = resolve_itf_state_path(&prev_step.state_vars, dim_path).cloned();
                     if prev_val != cur_val {
                         return Ok(WatchResult {
                             dim_path: dim_path.to_owned(),
@@ -1357,10 +1605,11 @@ impl TraceEngine {
                     return Ok(WatchResult::not_found(dim_path, from_step, direction));
                 }
                 let mut prev_val =
-                    resolve_path(&self.read_step(from_step)?.state_vars, dim_path).cloned();
+                    resolve_itf_state_path(&self.read_step(from_step)?.state_vars, dim_path)
+                        .cloned();
                 for s in (from_step + 1)..self.total_steps {
                     let cur_step = self.read_step(s)?;
-                    let cur_val = resolve_path(&cur_step.state_vars, dim_path).cloned();
+                    let cur_val = resolve_itf_state_path(&cur_step.state_vars, dim_path).cloned();
                     if cur_val != prev_val {
                         return Ok(WatchResult {
                             dim_path: dim_path.to_owned(),
@@ -1548,7 +1797,7 @@ impl TraceEngine {
     /// Resolves the target machine name for `core` using the precedence:
     /// 1. explicit `machine_override`,
     /// 2. `#meta.kayo.replay.machine` (or `KAYOTRC` header `machine`),
-    /// 3. `#meta.kayo.crash.refinement` -> `CoreRefinement.impl_ty` in `core.refinements`.
+    /// 3. `#meta.kayo.crash.refinement` or `#meta.kayo.refinement.name` -> `CoreRefinement.impl_ty`.
     ///
     /// # Errors
     ///
@@ -1558,22 +1807,28 @@ impl TraceEngine {
         core: &'a CoreProgram,
         machine_override: Option<&str>,
     ) -> Result<&'a CoreMachine, TraceEngineError> {
+        let refinement_name_opt = self
+            .crash_meta
+            .as_ref()
+            .and_then(|c| c.refinement.as_deref())
+            .or_else(|| {
+                self.refinement_meta
+                    .as_ref()
+                    .filter(|r| !r.name.is_empty())
+                    .map(|r| r.name.as_str())
+            });
         let candidate_name = if let Some(explicit) = machine_override {
             explicit.to_owned()
         } else if let Some(recorded) = self.recorded_machine() {
             recorded
-        } else if let Some(refinement_name) = self
-            .crash_meta
-            .as_ref()
-            .and_then(|c| c.refinement.as_deref())
-        {
+        } else if let Some(refinement_name) = refinement_name_opt {
             let refinement = core
                 .refinements
                 .iter()
                 .find(|r| r.name == refinement_name)
                 .ok_or_else(|| {
                     TraceEngineError::UnknownMachine(format!(
-                        "crash trace references unknown refinement `{refinement_name}`"
+                        "trace references unknown refinement `{refinement_name}`"
                     ))
                 })?;
             match &refinement.impl_ty {
@@ -1604,6 +1859,32 @@ impl TraceEngine {
         Err(TraceEngineError::UnknownMachine(format!(
             "machine `{candidate_name}` not found in target specification"
         )))
+    }
+
+    /// Same as [`Self::resolve_target_machine`], optionally falling back to the sole machine in
+    /// `core` when `allow_single_machine_fallback` is `true`, `machine_override` is `None`, and
+    /// `core.machines.len() == 1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceEngineError::UnknownMachine`] if no machine can be resolved.
+    pub fn resolve_target_machine_with_fallback<'a>(
+        &self,
+        core: &'a CoreProgram,
+        machine_override: Option<&str>,
+        allow_single_machine_fallback: bool,
+    ) -> Result<&'a CoreMachine, TraceEngineError> {
+        match self.resolve_target_machine(core, machine_override) {
+            Ok(m) => Ok(m),
+            Err(_)
+                if allow_single_machine_fallback
+                    && machine_override.is_none()
+                    && core.machines.len() == 1 =>
+            {
+                Ok(&core.machines[0])
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Runs a counterfactual replay probe starting at `opts.fork_at`, applying optional
@@ -1794,7 +2075,7 @@ impl TraceEngine {
         let planned_actions: Vec<ProbeAction> = if !opts.actions.is_empty() {
             opts.actions.clone()
         } else if opts.guided_by_remaining_trace {
-            self.extract_guided_actions(machine, opts.fork_at)?
+            self.extract_guided_actions(machine, opts.fork_at, max_steps)?
         } else {
             vec![ProbeAction::ResumeSteps { max_steps }]
         };
@@ -2047,52 +2328,10 @@ impl TraceEngine {
             TraceSource::ItfMemory { meta, .. } => decode_itf_meta_cassettes(meta),
             TraceSource::ItfIndexed(idx) => decode_itf_meta_cassettes(&idx.meta),
             TraceSource::Kayotrc(reader) => {
-                let digests = &reader.header().hook_tape_digests;
-                if digests.is_empty() {
-                    return Ok(BTreeMap::new());
-                }
-                let Some(cas_path) = cas_store_path else {
-                    return Err(TraceEngineError::CasSnapshot(
-                        "ktrc archive references HookTape CAS blobs, but no cas_store_path was provided"
-                            .to_owned(),
-                    ));
-                };
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = cas_path;
-                    return Err(TraceEngineError::CasSnapshot(
-                        "CAS store is unavailable on wasm32".to_owned(),
-                    ));
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                let store = CasStore::open(cas_path)
-                    .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
-                let mut out = BTreeMap::new();
-                for (hook, hex_digest) in digests {
-                    let digest = parse_content_digest_hex(hex_digest)?;
-                    let Some((kind, payload)) = store
-                        .get_blob(&digest)
-                        .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?
-                    else {
-                        return Err(TraceEngineError::CasSnapshot(format!(
-                            "missing CAS HookTape blob {digest} for hook `{hook}`"
-                        )));
-                    };
-                    if kind != ArtifactKind::HookTape {
-                        return Err(TraceEngineError::CasSnapshot(format!(
-                            "CAS blob {digest} for hook `{hook}` has kind {kind:?}, expected HookTape"
-                        )));
-                    }
-                    let cassette = HookCassette::decode(&payload).map_err(|e| {
-                        TraceEngineError::Malformed(format!(
-                            "failed to decode CAS hook cassette for `{hook}`: {e}"
-                        ))
-                    })?;
-                    out.insert(hook.clone(), cassette);
-                }
-                Ok(out)
-                }
+                load_header_hook_cassettes(reader.header(), cas_store_path).map_err(|e| match e {
+                    KayotrcError::Cas(msg) => TraceEngineError::CasSnapshot(msg),
+                    other => TraceEngineError::Kayotrc(other),
+                })
             }
         }
     }
@@ -2108,9 +2347,9 @@ impl TraceEngine {
         cassettes: &BTreeMap<String, HookCassette>,
         limits: NormativeLimits,
     ) -> Result<BTreeMap<String, usize>, TraceEngineError> {
-        let mut cache = CheckpointCache::default();
-        let (init_tapes, actions) = match &mut self.source {
+        let (decoded, embedded_cp) = match &mut self.source {
             TraceSource::Kayotrc(reader) => {
+                let mut embedded_cp = None;
                 if let Some(cp_idx) = reader.nearest_checkpoint_index(fork_at) {
                     let (entry, saved) =
                         reader.read_checkpoint(cp_idx, Some(target_core.consts.len()))?;
@@ -2118,45 +2357,77 @@ impl TraceEngine {
                         return Ok(saved.hook_cursors().clone());
                     }
                     let action_idx = usize::try_from(entry.action_index).unwrap_or(0);
-                    cache.insert_with_action(entry.step, action_idx, 0, saved);
+                    embedded_cp = Some((entry.step, action_idx, saved));
                 }
                 let mut init_tapes = BTreeMap::new();
                 for (k, wv) in reader.header().init_tapes.clone() {
                     init_tapes.insert(k, wv.into_val()?);
                 }
+                let init_state = reader.header().init_state.clone();
                 let actions = reader.read_all_actions()?;
-                (init_tapes, actions)
+                (
+                    DecodedItfReplayInputs {
+                        init_tapes,
+                        init_state,
+                        actions,
+                    },
+                    embedded_cp,
+                )
             }
             TraceSource::ItfMemory { meta, .. } => {
-                decode_itf_replay_inputs(target_core, machine, meta)?
+                (decode_itf_replay_inputs(target_core, machine, meta)?, None)
             }
-            TraceSource::ItfIndexed(idx) => {
-                decode_itf_replay_inputs(target_core, machine, &idx.meta)?
-            }
+            TraceSource::ItfIndexed(idx) => (
+                decode_itf_replay_inputs(target_core, machine, &idx.meta)?,
+                None,
+            ),
         };
 
-        let (_, active_hooks) = seek_session_with_hooks_at(
+        let effective_core =
+            prepare_core_for_init_state(target_core, machine, decoded.init_state.as_deref())
+                .map_err(|e| TraceEngineError::ReplayProbe(e.to_string()))?;
+
+        let cache_key = (
+            effective_core.semantic_digest.clone(),
+            machine.name.clone(),
+            limits,
+        );
+        if self.checkpoint_cache_key.as_ref() != Some(&cache_key) {
+            self.checkpoint_cache.clear();
+            self.checkpoint_cache_key = Some(cache_key);
+        }
+        if let Some((cp_step, action_idx, saved)) = embedded_cp {
+            self.checkpoint_cache
+                .insert_with_action(cp_step, action_idx, 0, saved);
+        }
+
+        seek_hook_cursors_for_core(
+            effective_core,
             prepared,
             &machine.name,
-            &init_tapes,
-            &actions,
+            &decoded.init_tapes,
+            &decoded.actions,
             base_hooks,
             cassettes,
             limits,
-            &mut cache,
+            &mut self.checkpoint_cache,
             fork_at,
-        )?;
-        Ok(capture_hook_cursors(&active_hooks))
+        )
     }
 
     fn extract_guided_actions(
         &mut self,
         machine: &CoreMachine,
         fork_at: u64,
+        max_steps: u64,
     ) -> Result<Vec<ProbeAction>, TraceEngineError> {
         let mut actions = Vec::new();
         let mut pending_auto = 0_u64;
+        let mut queued_steps = 0_u64;
         for s in (fork_at + 1)..self.total_steps {
+            if queued_steps >= max_steps {
+                break;
+            }
             let st = self.read_step(s)?;
             if st.rule == "kayo::init" || st.rule == "kayo::crash" {
                 continue;
@@ -2176,8 +2447,10 @@ impl TraceEngine {
                     rule: st.rule,
                     args: st.inputs,
                 });
+                queued_steps += 1;
             } else {
                 pending_auto += 1;
+                queued_steps += 1;
             }
         }
         if pending_auto > 0 {
@@ -2230,16 +2503,85 @@ fn decode_itf_meta_cassettes(
     Ok(out)
 }
 
+struct DecodedItfReplayInputs {
+    init_tapes: BTreeMap<String, Val>,
+    init_state: Option<String>,
+    actions: Vec<ReplayAction>,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "isolated helper keeps resolve_hook_cursors_at stack frame small"
+)]
+fn seek_hook_cursors_for_core(
+    effective_core: Cow<'_, CoreProgram>,
+    prepared: &PreparedProgram<'_>,
+    machine_name: &str,
+    init_tapes: &BTreeMap<String, Val>,
+    actions: &[ReplayAction],
+    base_hooks: &WasmHooks,
+    cassettes: &BTreeMap<String, HookCassette>,
+    limits: NormativeLimits,
+    cache: &mut CheckpointCache,
+    fork_at: u64,
+) -> Result<BTreeMap<String, usize>, TraceEngineError> {
+    match effective_core {
+        Cow::Borrowed(_) => {
+            let (_, active_hooks) = seek_session_with_hooks_at(
+                prepared,
+                machine_name,
+                init_tapes,
+                actions,
+                base_hooks,
+                cassettes,
+                limits,
+                cache,
+                fork_at,
+            )?;
+            Ok(capture_hook_cursors(&active_hooks))
+        }
+        Cow::Owned(resealed) => {
+            let resealed_prepared = Box::new(PreparedProgram::new(&resealed));
+            let (_, active_hooks) = seek_session_with_hooks_at(
+                &resealed_prepared,
+                machine_name,
+                init_tapes,
+                actions,
+                base_hooks,
+                cassettes,
+                limits,
+                cache,
+                fork_at,
+            )?;
+            Ok(capture_hook_cursors(&active_hooks))
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "decodes init_state, init_tapes, and actions from #meta.kayo.replay"
+)]
 fn decode_itf_replay_inputs(
     core: &CoreProgram,
     machine: &CoreMachine,
     meta: &Value,
-) -> Result<(BTreeMap<String, Val>, Vec<ReplayAction>), TraceEngineError> {
+) -> Result<DecodedItfReplayInputs, TraceEngineError> {
     let replay = meta["kayo"]["replay"].as_object().ok_or_else(|| {
         TraceEngineError::ReplayProbe(
             "cannot resolve hook cursors at fork_at > 0 without `#meta.kayo.replay` or explicit `hook_cursors`".to_owned(),
         )
     })?;
+    let init_state = match replay.get("init_state") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(TraceEngineError::Malformed(
+                "`#meta.kayo.replay.init_state` must be a string".to_owned(),
+            ));
+        }
+    };
     let raw_tapes = replay
         .get("init_tapes")
         .and_then(Value::as_object)
@@ -2334,7 +2676,11 @@ fn decode_itf_replay_inputs(
             }
         }
     }
-    Ok((init_tapes, actions))
+    Ok(DecodedItfReplayInputs {
+        init_tapes,
+        init_state,
+        actions,
+    })
 }
 
 fn load_cas_v1_snapshot(
@@ -2355,41 +2701,26 @@ fn load_cas_v1_snapshot(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-    let digest = parse_content_digest_hex(snap_hex)?;
-    let store =
-        CasStore::open(cas_path).map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
-    let snap = ReplaySpecSnapshot::load_from_cas(&store, &digest)
-        .map_err(TraceEngineError::CasSnapshot)?
-        .ok_or_else(|| {
-            TraceEngineError::CasSnapshot(format!("snapshot {digest} missing from CAS store"))
-        })?;
-    let target_for_diff = patched_core.unwrap_or(base_core);
-    let diff = Some(snap.diff_against(target_for_diff));
-    let v1_core = if patched_core.is_none() {
-        Some(Box::new(
-            elaborate_from_snapshot(&snap).map_err(TraceEngineError::CasSnapshot)?,
-        ))
-    } else {
-        None
-    };
-    Ok((v1_core, diff))
+        let digest = parse_digest_hex(snap_hex)
+            .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
+        let store =
+            CasStore::open(cas_path).map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
+        let snap = ReplaySpecSnapshot::load_from_cas(&store, &digest)
+            .map_err(TraceEngineError::CasSnapshot)?
+            .ok_or_else(|| {
+                TraceEngineError::CasSnapshot(format!("snapshot {digest} missing from CAS store"))
+            })?;
+        let target_for_diff = patched_core.unwrap_or(base_core);
+        let diff = Some(snap.diff_against(target_for_diff));
+        let v1_core = if patched_core.is_none() {
+            Some(Box::new(
+                elaborate_from_snapshot(&snap).map_err(TraceEngineError::CasSnapshot)?,
+            ))
+        } else {
+            None
+        };
+        Ok((v1_core, diff))
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn parse_content_digest_hex(hex: &str) -> Result<ContentDigest, TraceEngineError> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(TraceEngineError::CasSnapshot(format!(
-            "invalid 64-char hex digest `{hex}`"
-        )));
-    }
-    let mut bytes = [0_u8; 32];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| {
-            TraceEngineError::CasSnapshot(format!("invalid hex byte in digest `{hex}`"))
-        })?;
-    }
-    Ok(ContentDigest::from_bytes(bytes))
 }
 
 fn is_input_rule(rule: &RuleDecl) -> bool {
@@ -3213,28 +3544,29 @@ fn eval_predicate_on_step(
     query_ctx: &mut QueryEvalContext<'_>,
 ) -> Result<bool, TraceEngineError> {
     Ok(match pred {
-        TracePredicate::Eq { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Eq { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .is_some_and(|v| values_equal(v, value)),
-        TracePredicate::Ne { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Ne { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .is_none_or(|v| !values_equal(v, value)),
-        TracePredicate::Lt { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Lt { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .and_then(|v| compare_values(v, value))
             .is_some_and(std::cmp::Ordering::is_lt),
-        TracePredicate::Le { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Le { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .and_then(|v| compare_values(v, value))
             .is_some_and(std::cmp::Ordering::is_le),
-        TracePredicate::Gt { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Gt { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .and_then(|v| compare_values(v, value))
             .is_some_and(std::cmp::Ordering::is_gt),
-        TracePredicate::Ge { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Ge { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .and_then(|v| compare_values(v, value))
             .is_some_and(std::cmp::Ordering::is_ge),
-        TracePredicate::Contains { path, value } => resolve_path(&cur.state_vars, path)
+        TracePredicate::Contains { path, value } => resolve_itf_state_path(&cur.state_vars, path)
             .is_some_and(|container| value_contains(container, value)),
         TracePredicate::Changed { path } => match prior_step {
             None => false,
             Some(p) => {
-                resolve_path(&p.state_vars, path) != resolve_path(&cur.state_vars, path)
+                resolve_itf_state_path(&p.state_vars, path)
+                    != resolve_itf_state_path(&cur.state_vars, path)
             }
         },
         TracePredicate::RuleIs { name } => cur.rule == *name,
@@ -3264,30 +3596,188 @@ fn eval_predicate_on_step(
     })
 }
 
-fn resolve_path<'a>(state_vars: &'a BTreeMap<String, Value>, path: &str) -> Option<&'a Value> {
+fn step_itf_segment<'a>(current: &'a Value, seg: &str) -> Option<&'a Value> {
+    match current {
+        Value::Object(map) => {
+            if let Some(v) = map.get(seg) {
+                return Some(v);
+            }
+            if let Some(Value::Array(pairs)) = map.get("#map") {
+                for pair in pairs {
+                    if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
+                        let matched = match k {
+                            Value::String(s) => s == seg,
+                            Value::Bool(b) => seg == if *b { "true" } else { "false" },
+                            Value::Number(n) => {
+                                n.as_i64()
+                                    .is_some_and(|i| seg.parse::<i64>().ok() == Some(i))
+                                    || n.as_u64()
+                                        .is_some_and(|u| seg.parse::<u64>().ok() == Some(u))
+                            }
+                            Value::Object(obj) => {
+                                obj.get("#bigint").and_then(Value::as_str) == Some(seg)
+                            }
+                            _ => false,
+                        };
+                        if matched {
+                            return Some(v);
+                        }
+                    }
+                }
+            }
+            if let Some(inner) = map.get("value") {
+                return step_itf_segment(inner, seg);
+            }
+            None
+        }
+        Value::Array(arr) => {
+            let idx: usize = seg.parse().ok()?;
+            arr.get(idx)
+        }
+        _ => None,
+    }
+}
+
+/// Resolves a dimension path against a normalized ITF state-variable map.
+///
+/// Supports exact keys (such as `"kayo::state"`), dotted field paths, ADR-015 `#map` key lookup,
+/// array indices, and tagged enum `"value"` unwrapping.
+#[must_use]
+pub fn resolve_itf_state_path<'a>(
+    state_vars: &'a BTreeMap<String, Value>,
+    path: &str,
+) -> Option<&'a Value> {
     if let Some(exact) = state_vars.get(path) {
         return Some(exact);
     }
-    let mut parts = path.split('.');
-    let root = parts.next()?;
+    let (root, rest) = if let Some(after) = path.strip_prefix("kayo::state.") {
+        (STATE_VAR, after)
+    } else {
+        path.split_once('.')?
+    };
     let mut current = state_vars.get(root)?;
-    for seg in parts {
-        match current {
-            Value::Object(map) => {
-                if let Some(v) = map.get(seg) {
-                    current = v;
-                } else {
-                    current = map.get("value").and_then(|v| v.get(seg))?;
-                }
-            }
-            Value::Array(arr) => {
-                let idx: usize = seg.parse().ok()?;
-                current = arr.get(idx)?;
-            }
-            _ => return None,
-        }
+    for seg in rest.split('.') {
+        current = step_itf_segment(current, seg)?;
     }
     Some(current)
+}
+
+fn extract_itf_incarnation_step(raw: &Value) -> (u64, Vec<Value>) {
+    raw.as_object()
+        .map_or((0_u64, Vec::new()), |obj| {
+            let inc = obj
+                .get(INCARNATION_VAR)
+                .map_or(0, parse_incarnation_value);
+            let rule = obj.get(RULE_VAR).and_then(Value::as_str).unwrap_or("");
+            let faults = if rule == "kayo::crash" {
+                obj.get(INPUTS_VAR)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (inc, faults)
+        })
+}
+
+fn push_incarnation_step(
+    epochs: &mut Vec<IncarnationEpoch>,
+    step: u64,
+    incarnation: u64,
+    crash_faults: Vec<Value>,
+) {
+    match epochs.last_mut() {
+        Some(last) if last.incarnation == incarnation => {
+            last.end_step = step;
+            last.step_count += 1;
+        }
+        _ => {
+            epochs.push(IncarnationEpoch {
+                incarnation,
+                start_step: step,
+                end_step: step,
+                step_count: 1,
+                crash_faults,
+            });
+        }
+    }
+}
+
+fn wire_state_tag(state: &WireVal) -> &str {
+    match state {
+        WireVal::Ctor { variant, .. } | WireVal::CtorStruct { variant, .. } => variant.as_str(),
+        _ => "stateless",
+    }
+}
+
+fn is_itf_meta_var(k: &str) -> bool {
+    matches!(
+        k,
+        "#meta" | RULE_VAR | INPUTS_VAR | EVENTS_VAR | INCARNATION_VAR
+    )
+}
+
+fn diff_itf_state_keys(
+    prev: &Map<String, Value>,
+    cur: &Map<String, Value>,
+    mut on_changed: impl FnMut(&str),
+) {
+    for (k, v_prev) in prev {
+        if is_itf_meta_var(k) {
+            continue;
+        }
+        if cur.get(k) != Some(v_prev) {
+            on_changed(k);
+        }
+    }
+    for k in cur.keys() {
+        if is_itf_meta_var(k) {
+            continue;
+        }
+        if !prev.contains_key(k) {
+            on_changed(k);
+        }
+    }
+}
+
+fn decode_ktrc_dim_path(
+    entry: &WireStepEntry,
+    root_dim: &str,
+    dim_path: &str,
+) -> Result<Option<Value>, TraceEngineError> {
+    let root_val = if root_dim == STATE_VAR {
+        if entry.state == WireVal::Unit {
+            None
+        } else {
+            Some(itf_value(&entry.state.clone().into_val()?))
+        }
+    } else {
+        match entry.tapes.get(root_dim) {
+            Some(wv) => Some(itf_value(&wv.clone().into_val()?)),
+            None => None,
+        }
+    };
+    let Some(root_json) = root_val else {
+        return Ok(None);
+    };
+    if dim_path == root_dim {
+        return Ok(Some(root_json));
+    }
+    let Some(rest) = dim_path
+        .strip_prefix(root_dim)
+        .and_then(|s| s.strip_prefix('.'))
+    else {
+        return Ok(None);
+    };
+    let mut cur = &root_json;
+    for seg in rest.split('.') {
+        let Some(next) = step_itf_segment(cur, seg) else {
+            return Ok(None);
+        };
+        cur = next;
+    }
+    Ok(Some(cur.clone()))
 }
 
 fn as_kayo_int(v: &Value) -> Option<KayoInt> {
@@ -3408,6 +3898,66 @@ fn extract_crash_meta(meta: &Value) -> Option<CrashMetaInfo> {
             .get("mismatch")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+    })
+}
+
+fn extract_refinement_meta(meta: &Value) -> Option<WireRefinementMeta> {
+    let ref_obj = meta.get("kayo")?.get("refinement")?.as_object()?;
+    let name = ref_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let verdict = ref_obj
+        .get("verdict")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let step = ref_obj.get("step").and_then(Value::as_u64).unwrap_or(0);
+    let mismatched_field = ref_obj
+        .get("mismatched_field")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let resume_steps: Vec<Option<u64>> = ref_obj
+        .get("resume_steps")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().map(Value::as_u64).collect())
+        .unwrap_or_default();
+    let spec_machine = ref_obj
+        .get("spec_machine")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let map_fn = ref_obj
+        .get("map_fn")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let lockstep: Vec<LockstepEntry> = ref_obj
+        .get("lockstep")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let last_good_spec_states: Vec<SpecStateSnapshot> = ref_obj
+        .get("last_good_spec_states")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let dead_spec_candidates_json: Vec<Value> = ref_obj
+        .get("dead_spec_candidates")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Some(WireRefinementMeta {
+        name,
+        verdict,
+        step,
+        mismatched_field,
+        resume_steps,
+        spec_machine,
+        map_fn,
+        lockstep,
+        last_good_spec_states,
+        dead_spec_candidates_json,
     })
 }
 
@@ -4142,5 +4692,104 @@ mod tests {
         assert_eq!(probe.end_kind, "ok");
         assert_eq!(probe.steps.len(), 2);
         assert_eq!(probe.steps[1].state["last"], json!({ "#bigint": "99" }));
+    }
+
+    #[test]
+    fn ktrc_v2_populates_crash_and_refinement_meta_and_resolve_itf_state_path_supports_maps() {
+        use crate::lang::kayotrc::{KayotrcExtensions, WireCrashMeta, WireRefinementMeta};
+
+        // 1. resolve_itf_state_path handles exact keys, dotted paths, #map, arrays, and enum value.
+        let state_vars = BTreeMap::from([
+            (
+                "kayo::state".to_owned(),
+                json!({ "tag": "Active", "value": { "count": { "#bigint": "7" } } }),
+            ),
+            (
+                "balances".to_owned(),
+                json!({
+                    "#map": [
+                        ["alice", { "#bigint": "100" }],
+                        [{ "#bigint": "42" }, { "items": ["x", "y"] }]
+                    ]
+                }),
+            ),
+        ]);
+        assert_eq!(
+            resolve_itf_state_path(&state_vars, "kayo::state.tag"),
+            Some(&json!("Active"))
+        );
+        assert_eq!(
+            resolve_itf_state_path(&state_vars, "kayo::state.count"),
+            Some(&json!({ "#bigint": "7" }))
+        );
+        assert_eq!(
+            resolve_itf_state_path(&state_vars, "balances.alice"),
+            Some(&json!({ "#bigint": "100" }))
+        );
+        assert_eq!(
+            resolve_itf_state_path(&state_vars, "balances.42.items.1"),
+            Some(&json!("y"))
+        );
+
+        // 2. TraceEngine::from_ktrc_bytes populates BOTH crash_meta and refinement_meta, and
+        //    TraceEngine::from_itf_json populates refinement_meta from `#meta.kayo.refinement`.
+        let (core, recorder, meta, mut itf) = build_counter_trace();
+        let crash_meta = WireCrashMeta {
+            entry: "counter.kayo".to_owned(),
+            spec_world1_digest: core.semantic_digest.clone(),
+            refinement: "CounterRef".to_owned(),
+            depth: 1,
+            diagnosis: "mismatch".to_owned(),
+            observed_mismatch: "x diverged".to_owned(),
+        };
+        let ref_meta = WireRefinementMeta {
+            name: "CounterRef".to_owned(),
+            verdict: "Diverged".to_owned(),
+            step: 3,
+            mismatched_field: "x".to_owned(),
+            resume_steps: Vec::new(),
+            spec_machine: Some("SpecCounter".to_owned()),
+            map_fn: Some("agree".to_owned()),
+            lockstep: Vec::new(),
+            last_good_spec_states: Vec::new(),
+            dead_spec_candidates_json: vec![json!({ "reason": "dead" })],
+        };
+        let mut write_in = KayotrcWriteInput::from_recorder_and_meta(&recorder, &meta);
+        write_in.extensions = Some(KayotrcExtensions {
+            crash: Some(crash_meta),
+            refinement: Some(ref_meta.clone()),
+        });
+        let ktrc_bytes = write_kayotrc_bytes(&write_in).expect("write ktrc v2");
+        let ktrc_engine = TraceEngine::from_ktrc_bytes(ktrc_bytes).expect("open ktrc v2");
+        assert_eq!(
+            ktrc_engine.crash_meta().and_then(|c| c.refinement.as_deref()),
+            Some("CounterRef")
+        );
+        assert_eq!(ktrc_engine.refinement_meta(), Some(&ref_meta));
+
+        itf["#meta"]["kayo"]["refinement"] = json!({
+            "name": "CounterRef",
+            "verdict": "Diverged",
+            "step": 3,
+            "mismatched_field": "x",
+            "spec_machine": "SpecCounter",
+            "map_fn": "agree",
+            "dead_spec_candidates": [{ "reason": "dead" }]
+        });
+        let itf_engine = TraceEngine::from_itf_json(itf).expect("open itf with refinement");
+        assert_eq!(itf_engine.refinement_meta(), Some(&ref_meta));
+
+        // 3. resolve_target_machine_with_fallback falls back to sole machine when enabled.
+        let bare_itf = json!({
+            "#meta": { "format": "ITF" },
+            "vars": ["x"],
+            "states": [{ "x": { "#bigint": "0" }, "kayo::rule": "kayo::init", "kayo::inputs": [] }]
+        });
+        let bare_engine = TraceEngine::from_itf_json(bare_itf).expect("bare engine");
+        assert!(bare_engine.resolve_target_machine(&core, None).is_err());
+        let resolved = bare_engine
+            .resolve_target_machine_with_fallback(&core, None, true)
+            .expect("single-machine fallback");
+        assert_eq!(resolved.name, "Counter");
     }
 }
