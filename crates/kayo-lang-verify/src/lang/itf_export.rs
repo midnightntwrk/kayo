@@ -1,7 +1,7 @@
 //! One-way Apalache ITF JSON trace exporter (ADR-015) and `#meta.kayo.replay` re-exports.
 
 pub use super::itf_replay::{
-    REPLAY_SCHEMA_V1, ReplayAction, ReplayError, ReplayItfMeta, decode_itf_value,
+    REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayError, ReplayItfMeta, decode_itf_value,
     decode_itf_variant, export_replay_itf_json, export_replay_itf_string, machine_exec_digest,
     replay_itf_trace,
 };
@@ -841,5 +841,11 @@ mod tests {
             canonicalize_val_typed(step),
             "step(M, state=ctor_struct(M::Busy{n: u8(2)}), tapes={x: u8(3)}, event=some(u8(1)))"
         );
+    }
+
+    #[test]
+    fn reexports_replay_schema_v1_and_v2() {
+        assert_eq!(REPLAY_SCHEMA_V1, "kayo-replay/1");
+        assert_eq!(REPLAY_SCHEMA_V2, "kayo-replay/2");
     }
 }
