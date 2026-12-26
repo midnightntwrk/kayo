@@ -135,9 +135,10 @@ theorem deployed_sound (p : Choice → Formula → Option Nat) {x : Request} {ye
         have baseModel := result.2.mp rfl
         apply iff_of_true rfl
         simp only [deploymentSupported, Bool.or_eq_true, Bool.and_eq_true] at ok
-        rcases ok with (primitive | ⟨guarded,fragment⟩) | token
+        rcases ok with ((primitive | ⟨guarded,fragment⟩) | packet) | token
         · exact liftP3 p (primitive_deployable primitive baseModel)
         · exact constructor_deployed guarded fragment baseModel
+        · exact packet_deployed packet baseModel
         · exact token_deployed token baseModel
       · contradiction
 

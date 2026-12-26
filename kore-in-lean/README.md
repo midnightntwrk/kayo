@@ -17,6 +17,8 @@ Targets:
 - `kore-lean model DEFINITION MODULE START --deployed` checks P3 under `Structural.deployed` on the interpreted request from `Parser.RuleAliases.read`.
   Positive decisions cover the Boolean, Integer and guarded Mixed profiles.
   Static, unopposed definitions also admit finite constructor terms, singleton carriers under the one-step reading, and hookless tokens when no constructor coverage is required.
+  The finite term check accepts uniform nullary seeds for parametric sorts.
+  Packet models allow monomorphic, unhooked constructor heads over INT, BOOL and STRING leaves.
   A disconnected conditional can yield a proved negative, and unsupported cases return unknown (exit 3).
   `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
 - `kore-lean corpus` streams replayed answers and both comparison results.

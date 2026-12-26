@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Packet
 import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Proofs.Generated.TokenDecision
 
@@ -6,16 +7,18 @@ open Builtin Rulings
 
 variable {sig : Signature} {V : Sentence → Prop} {c : Choice} {M : Model}
 
-private theorem inert (clear : unopposed sig = true) (off : NoSortHooks sig)
+private theorem structural (clear : unopposed sig = true)
+    (images : HookImages.Laws sig c M) (lookup : Collapse.Lookup sig M)
+    (partialMake : PartialMake sig c M) (conditional : Conditional.Laws sig c M)
     (localCover : Collapse.LocalCover sig c M) (generation : Generation.Laws sig c M) :
     Structural.Laws sig c M where
-  images := HookImages.absent fun h _ => off.impossible h
+  images := images
   family := fun _ _ edge => False.elim (unopposed_no_below clear edge)
   cycle := fun _ _ edge => False.elim (unopposed_no_below clear edge)
   terms := fun _ _ edge => False.elim (unopposed_no_below clear edge)
   localCover := localCover
-  lookup := fun _ dom => False.elim (off.impossible dom)
-  partialMake := fun _ _ _ _ _ dom => False.elim (off.impossible dom)
+  lookup := lookup
+  partialMake := partialMake
   generation := generation
   separation := {
     apart := fun _ _ _ edge => False.elim (unopposed_no_below clear edge)
@@ -28,46 +31,78 @@ private theorem inert (clear : unopposed sig = true) (off : NoSortHooks sig)
       have no := List.all_eq_true.mp clear _ (Signature.axiom_occurs mem)
       simp [hit] at no }
   algebra := Algebra.of_clear clear
-  conditional := fun _ _ _ _ _ _ _ _ _ _ dom => False.elim (off.impossible dom)
+  conditional := conditional
+
+private theorem inert (clear : unopposed sig = true) (off : NoSortHooks sig)
+    (localCover : Collapse.LocalCover sig c M) (generation : Generation.Laws sig c M) :
+    Structural.Laws sig c M :=
+  structural clear (HookImages.absent fun h _ => off.impossible h)
+    (fun _ dom => False.elim (off.impossible dom))
+    (fun _ _ _ _ _ dom => False.elim (off.impossible dom))
+    (fun _ _ _ _ _ _ _ _ _ _ dom => False.elim (off.impossible dom)) localCover generation
 
 private theorem production (clear : unopposed sig = true) {f : Operation}
-    (ctor : isConstructor sig f) : Generation.production sig f := by
-  obtain ⟨d,decl,mark⟩ := ctor
-  have ok := List.all_eq_true.mp clear _ (Signature.mem_declarations.mp decl.1)
+    (gen : isGenerator sig c f) : Generation.production sig f := by
+  rcases gen with ctor | ⟨_,_,edge,_⟩
+  · obtain ⟨d,decl,mark⟩ := ctor.raw
+    have ok := List.all_eq_true.mp clear _ (Signature.mem_declarations.mp decl.1)
+    have stable : stableConstructor d = true := by
+      simpa [mark] using (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2
+    exact ⟨d,decl,Bool.or_eq_true_iff.mpr (.inl stable)⟩
+  · exact False.elim (unopposed_no_below clear edge)
+
+private theorem constructorCover (clear : unopposed sig = true)
+    (ctors : GeneratedModel.constructors sig = true) : Collapse.LocalCover sig c M := by
+  intro _ _ _ _ sole
+  unfold Collapse.sole at sole
+  simp only [Bool.and_eq_true] at sole
+  obtain ⟨d,mem,test⟩ := List.any_eq_true.mp sole.1.1.2
+  have ok := List.all_eq_true.mp clear _ (Signature.mem_declarations.mp mem)
+  have mark := List.all_eq_true.mp ctors d mem
   have stable : stableConstructor d = true := by
     simpa [mark] using (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2
-  exact ⟨d,decl,Bool.or_eq_true_iff.mpr (.inl stable)⟩
+  simp [stable] at test
+
+private theorem generation (clear : unopposed sig = true)
+    (cover : ∀ s, M.NoJunk s (isGenerator sig c) (tokenBase sig M s))
+    (finite : ∀ s, Included (M.carrier s) (M.Generated (isGenerator sig c) (tokenBase sig M) s))
+    (apart : ∀ f g : Operation, f.head ≠ g.head → M.Disjoint f g) :
+    Generation.Laws sig c M := by
+  have noToken (plain : Generation.plain sig = true) {s z} (base : tokenBase sig M s z) : False := by
+    obtain ⟨_,mem,d,rfl,hooked,_⟩ := base
+    have off := List.all_eq_true.mp plain _ mem
+    simp [hooked] at off
+  constructor
+  · intro plain _ s _ v hv
+    rcases cover s v hv with base | ⟨f,gen,eq,prod⟩
+    · exact False.elim (noToken plain base)
+    · exact .inr ⟨f,production clear gen,eq,prod⟩
+  · intro plain _ _ s _ v hv P _ step
+    exact finite s v hv P (fun _ _ base => False.elim (noToken plain base))
+      (fun f gen => step f (production clear gen))
+  · exact fun _ _ f g _ _ _ _ ne _ => apart f g ne
 
 private theorem finiteLaws (clear : unopposed sig = true) (off : NoSortHooks sig)
     (ctors : GeneratedModel.constructors sig = true)
     (R : KSort → TermModel.Term → TermModel.Term → Prop) :
     Structural.Laws sig c (GeneratedModel.algebra sig R) := by
-  apply inert clear off
-  · intro _ _ _ _ sole
-    unfold Collapse.sole at sole
-    simp only [Bool.and_eq_true] at sole
-    obtain ⟨d,mem,test⟩ := List.any_eq_true.mp sole.1.1.2
-    have ok := List.all_eq_true.mp clear _ (Signature.mem_declarations.mp mem)
-    have mark := List.all_eq_true.mp ctors d mem
-    have stable : stableConstructor d = true := by
-      simpa [mark] using (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).2).2
-    simp [stable] at test
-  constructor
-  · intro _ _ s _ v hv
-    change GeneratedModel.Built sig s v at hv
-    cases hv with
-    | @node f xs ctor arity children =>
-      exact .inr ⟨f,production clear ctor,rfl,xs,GeneratedModel.typed_iff.mpr ⟨arity,children⟩,rfl⟩
-  · intro _ _ _ s cov v hv P _ step
-    clear cov
-    change GeneratedModel.Built sig s v at hv
-    induction hv with
-    | @node f xs ctor arity children ih =>
-      exact step f (production clear ctor) xs (GeneratedModel.typed_iff.mpr ⟨arity,children⟩) ih _ rfl
-  · rintro _ _ f g _ _ _ _ ne _ v ⟨xs,_,hx⟩ ⟨ys,_,hy⟩
-    change v = TermModel.Term.node f.head xs at hx
-    change v = TermModel.Term.node g.head ys at hy
-    exact ne (TermModel.Term.node.inj (hx.symm.trans hy)).1
+  apply inert clear off (constructorCover clear ctors)
+  apply generation clear (GeneratedModel.cover sig R clear) (GeneratedModel.generated sig R clear)
+  rintro f g ne v ⟨xs,_,hx⟩ ⟨ys,_,hy⟩
+  change v = TermModel.Term.node f.head xs at hx
+  change v = TermModel.Term.node g.head ys at hy
+  exact ne (TermModel.Term.node.inj (hx.symm.trans hy)).1
+
+private theorem packetLaws (a : PacketModel.Profile sig) (R : PacketModel.Steps) :
+    Structural.Laws sig c (PacketModel.algebra sig R) :=
+  structural a.clear
+    ⟨fun _ _ _ _ named => False.elim (a.noNamed named),
+     fun _ _ _ _ _ _ named => False.elim (a.noNamed named)⟩
+    (fun _ dom => False.elim (a.absent dom (by decide)))
+    (fun _ _ _ _ named => False.elim (a.noNamed named))
+    (fun _ _ _ _ _ _ _ _ decl key => False.elim (a.noHook decl key))
+    (constructorCover a.clear a.constructors)
+    (generation a.clear (PacketModel.cover a) (PacketModel.generated a) PacketModel.disjointHeads)
 
 private theorem freeDecl (pr : sig.Presents V) (clear : unopposed sig = true)
     {h : Head} (free : Generation.free sig h = true) :
@@ -178,6 +213,14 @@ theorem constructor_deployed (guarded : noDomains x.signature = true)
       ((GeneratedModel.static_iff (w := w)).mp static)
       (Backend.runtime_preserves.hooks (x := x) valid clear guarded c w.maximal.M)
       ⟨trivial,finiteLaws clear (noDomains_sound pr guarded).toNoSortHooks ctors w.Transition⟩
+
+theorem packet_deployed (ok : PacketModel.supports x = true)
+    (h : P3 (baseP p) x) : P3 (Structural.deployed p) x := by
+  obtain ⟨_,c,_,ext,law⟩ := h
+  have hw := PacketModel.realizes (ps := Registry.parameters) p ok ext law.readings
+  let w := PacketModel.base (baseP p) x.signature c
+  exact liftP3 p ⟨w.maximal.M,c,w.unstated,ext,hw.2.2.2,
+    packetLaws (PacketModel.supported ok).2.1 w.Transition⟩
 
 theorem token_deployed (ok : TokenModel.supports Registry.parameters x = true)
     (h : P3 (baseP p) x) : P3 (Structural.deployed p) x := by

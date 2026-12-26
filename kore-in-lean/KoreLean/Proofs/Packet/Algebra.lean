@@ -48,12 +48,16 @@ theorem injective (f : Operation) : (algebra sig R).Injective f := by
   change z = Value.node f.head ys at hy
   exact (Value.node.inj (hx.symm.trans hy)).2
 
-theorem disjoint (f g : Operation) (ne : f.head.name ≠ g.head.name) :
+theorem disjointHeads (f g : Operation) (ne : f.head ≠ g.head) :
     (algebra sig R).Disjoint f g := by
   rintro v ⟨xs, _, hx⟩ ⟨ys, _, hy⟩
   change v = Value.node f.head xs at hx
   change v = Value.node g.head ys at hy
-  exact ne (congrArg Head.name (Value.node.inj (hx.symm.trans hy)).1)
+  exact ne (Value.node.inj (hx.symm.trans hy)).1
+
+theorem disjoint (f g : Operation) (ne : f.head.name ≠ g.head.name) :
+    (algebra sig R).Disjoint f g :=
+  disjointHeads f g (fun eq => ne (congrArg Head.name eq))
 
 /-- Both one-layer coverage and finite generation hold under every
     reading, even when a configuration contains primitive data. -/

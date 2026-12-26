@@ -27,7 +27,7 @@ def primitiveSupported (x : Request) : Bool :=
 def deploymentSupported (x : Request) : Bool :=
   primitiveSupported x ||
     (Builtin.noDomains x.signature && (SingletonModel.supports x || GeneratedModel.supports x)) ||
-    TokenModel.supports Registry.parameters x
+    PacketModel.supports x || TokenModel.supports Registry.parameters x
 
 inductive Finding where
   | realized

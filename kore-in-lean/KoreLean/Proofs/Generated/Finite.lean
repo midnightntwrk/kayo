@@ -123,7 +123,7 @@ theorem seeds_of_no_missing (pr : sig.Presents V) (cover : covered sig = true)
         refine List.any_eq_true.mpr ⟨a, ha, ?_⟩
         exact decide_eq_true_iff.mpr ⟨params, mark, eq.symm ▸ checked, yes⟩
     rw [eq] at present
-    exact Bool.and_eq_true_iff.mpr ⟨empty, List.contains_iff_mem.mpr present⟩
+    exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr ⟨empty, List.contains_iff_mem.mpr present⟩))
   | _ => rfl
 
 /-- The negative branch can also recognize requests outside the complete

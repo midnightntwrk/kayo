@@ -26,3 +26,26 @@ def deploymentChecks : IO Unit := do
   deployment "covered token" (tokens ++ seed) literal strict none
   deployment "free token" (tokens ++ seed) literal
     [(Point.constructorMeaning.key,"no-confusion")] (some true)
+  let family := r#"sort Pair{A,B} []
+symbol empty{X,Y}() : Pair{X,Y} [constructor{}()]
+symbol pair{X,Y}(X,Y) : Pair{X,Y} [constructor{}()]"#
+  deployment "parametric seed" (base ++ seed ++ family)
+    "pair{S{},Pair{S{},S{}}}(a{}(),empty{S{},S{}}())" strict (some true)
+  deployment "nonuniform seed" (base ++ seed ++ family.replace "empty{X,Y}() : Pair{X,Y}"
+    "empty{X,Y}() : Pair{X,X}") "empty{S{},S{}}()" strict none
+  let packet := r#"hooked-sort I{} [hook{}("INT.Int")]
+hooked-sort B{} [hook{}("BOOL.Bool")]
+hooked-sort T{} [hook{}("STRING.String")]
+symbol pack{}(I{},B{},T{}) : S{} [constructor{}()]"#
+  let value := r#"pack{}(\dv{I{}}("2"),\dv{B{}}("true"),\dv{T{}}("ok"))"#
+  deployment "packet" (base ++ packet) value strict (some true)
+  deployment "foreign domain" (base ++ packet.replace "STRING.String" "BYTES.Bytes") value strict none
+  deployment "packet contradiction" (base ++ packet ++ "\naxiom{} \\bottom{S{}}() []")
+    value strict (some false)
+  let pick := r#"hooked-symbol pick{X,Y}(B{},X,Y) : X [function{}(),total{}(),hook{}("KEQUAL.ite")]"#
+  deployment "packet conditional" (base ++ packet ++ "\n" ++ pick) value
+    [("hook-at-declared-sort","hook-carries")] none
+
+#print axioms ModelCheck.packet_deployed
+#print axioms ModelCheck.constructor_deployed
+#print axioms ModelCheck.deployed_sound
