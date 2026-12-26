@@ -1462,8 +1462,7 @@ pub(super) fn check_expr_lin(
                 check_expr_lin(r, env, lctx)?;
             }
         }
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)

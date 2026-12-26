@@ -30,8 +30,23 @@ use thiserror::Error;
 pub use cleanups::{expand_smashed_lines, sort_imports};
 pub use corpus_exclude::{
     CorpusFilesResolver, SourceCorpusExclusionCache, is_source_corpus_excluded,
-    register_corpus_files_resolver,
 };
+
+/// Computes the canonical hub-interface waiver digest using embedded `kayo-lang` formatter tables.
+#[must_use]
+pub fn hub_interface_digest(
+    program: &kayo_lang_core::lang::core_ir::CoreProgram,
+    family: &str,
+    target: &str,
+) -> String {
+    kayo_lang_core::lang::core_hash::hub_interface_digest_with_kayo_fmt(
+        program,
+        family,
+        target,
+        &kayo_lang_tables_digest(),
+        fmt_policy_blake3(),
+    )
+}
 pub use generic::{
     FmtDirectiveKind, FmtTriviaShape, FormatCowOutput, GenericFmtCoverage, GenericFmtMutantKind,
     GenericFormatDetailed, expand_grammar_smashed_lines, format_grammar_range,
@@ -61,12 +76,12 @@ use oracle::{
 
 use std::collections::BTreeSet;
 
-use crate::lang::cst::{
+use kayo_lang_core::lang::cst::{
     GrammarCstResult, parse_grammar_cst_with_runtime, parse_grammar_cst_with_runtime_and_lr_hits,
 };
-use crate::lang::hash::canon_surface;
-use crate::lang::parser::parse_program;
-use crate::lang::span::{LangError, Span};
+use kayo_lang_core::lang::hash::canon_surface;
+use kayo_lang_core::lang::parser::parse_program;
+use kayo_lang_core::lang::span::{LangError, Span};
 
 /// Parses a `.kayo` source string using the AOT precompiled `syntax.kayo` flat-arena CST engine
 /// (`wasm32`-clean, zero cold start, `arena.full_text() == src` unconditionally).
@@ -153,7 +168,7 @@ pub fn run_kayo_metamorphic_suite(corpus_sources: &[String]) -> MetamorphicSuite
 /// Runs all 6 universal metamorphic formatter operators over any user-defined `CoreGrammar`.
 #[must_use]
 pub fn run_grammar_metamorphic_suite(
-    g: &crate::lang::core_ir::CoreGrammar,
+    g: &kayo_lang_core::lang::core_ir::CoreGrammar,
     corpus_sources: &[String],
 ) -> MetamorphicSuiteResult {
     let rt = g.runtime_cache.runtime(g);
@@ -351,7 +366,7 @@ fn reparse_formatted(
     let eng = kayo_lang_engine();
     if mutant.is_none()
         && let Some(after) =
-            crate::lang::cst::rebuild_cst_for_trivia_rewrite(&eng.runtime, before, formatted)
+            kayo_lang_core::lang::cst::rebuild_cst_for_trivia_rewrite(&eng.runtime, before, formatted)
     {
         return Ok((after, true));
     }

@@ -425,8 +425,7 @@ fn walk_core_purity(
         *needs_coercion = true;
     }
     match expr {
-        Expr::Unconstrained(_)
-        | Expr::Assert { .. }
+        Expr::Assert { .. }
         | Expr::Try(..)
         | Expr::MachineInit { .. }
         | Expr::MachineRun { .. }

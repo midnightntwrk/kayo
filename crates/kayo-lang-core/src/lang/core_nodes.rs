@@ -1325,8 +1325,6 @@ impl Eq for CovSite {}
 /// Executable expression with its checked type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CoreExpr {
-    /// Symbolic choice with an explicit result type.
-    Unconstrained(CoreTy),
     /// `()`
     Unit(CoreTy),
     /// Integer literal.
@@ -1778,8 +1776,7 @@ impl CoreExpr {
     #[must_use]
     pub fn ty(&self) -> &CoreTy {
         match self {
-            Self::Unconstrained(result_ty)
-            | Self::Unit(.., result_ty)
+            Self::Unit(.., result_ty)
             | Self::Int(.., result_ty)
             | Self::BigInt(.., result_ty)
             | Self::Float(.., result_ty)
@@ -1826,7 +1823,9 @@ pub fn state_pat_name(sp: &StatePat) -> &str {
     }
 }
 
-pub(crate) fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
+#[doc(hidden)]
+#[must_use]
+pub fn rules_provably_disjoint(a: &RuleDecl, b: &RuleDecl) -> bool {
     // 0. A rule and its else twins (and sibling twins) are disjoint by construction: they share
     //    a functional prefix and split on `C` / `!C` (guarded by `else-condition-not-functional`).
     if a.name != b.name && a.family() == b.family() {
@@ -2121,7 +2120,6 @@ $(#[$doc])*
 pub fn $name(e: &$($m)? Expr, f: &mut dyn FnMut(&$($m)? Expr)) {
     match e {
         Expr::Unit(_)
-        | Expr::Unconstrained(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)

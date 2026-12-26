@@ -24,7 +24,7 @@ impl CompiledGrammarRuntime {
         clippy::too_many_lines,
         reason = "computes shortest NT expansions, LR BFS state prefixes, and conflict skeletons"
     )]
-    pub(crate) fn synthesize_lr_conflict_skeletons(
+    pub fn synthesize_lr_conflict_skeletons(
         &self,
         wanted_keys: &BTreeSet<String>,
     ) -> BTreeMap<String, String> {
@@ -167,7 +167,7 @@ impl CompiledGrammarRuntime {
     /// shift-entered state, or any GOTO-entered state lacking an action for a lookahead on
     /// which an entering reduction can fire).
     #[must_use]
-    pub(crate) fn reachable_lr_error_nt_classes(&self) -> Vec<String> {
+    pub fn reachable_lr_error_nt_classes(&self) -> Vec<String> {
         let num_states = self.table.actions.len();
         let mut can_error = shift_entered_states(&self.table);
         for (prod_idx, prod) in self.table.cfg.prods.iter().enumerate() {
@@ -231,7 +231,7 @@ impl CompiledGrammarRuntime {
     /// Returns deduplicated `O(k)` per-operator `NonAssocReject` classes from live cells in the
     /// compiled LALR(1) table (negative associativity refusal obligations).
     #[must_use]
-    pub(crate) fn non_assoc_conflict_keys(&self) -> Vec<String> {
+    pub fn non_assoc_conflict_keys(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
         for &idx in self.resolved_conflict_map.values() {
             if let Some((k, kind)) = self.resolved_conflict_keys.get(idx)
@@ -246,7 +246,7 @@ impl CompiledGrammarRuntime {
     /// Returns precomputed token/comment names whose DFA has a reachable live non-accepting
     /// prefix state that is NOT shadowed by a 1-byte valid token/literal in every LR state.
     #[must_use]
-    pub(crate) fn non_accepting_prefix_tokens(&self) -> Vec<String> {
+    pub fn non_accepting_prefix_tokens(&self) -> Vec<String> {
         self.non_accepting_prefix_allowed.iter().cloned().collect()
     }
 
@@ -258,7 +258,7 @@ impl CompiledGrammarRuntime {
     /// Comment skips additionally guard against misclassifying a 1-byte valid grammar character
     /// (e.g. stray `/`) as a multi-char comment opener (e.g. `/*`).
     #[must_use]
-    pub(crate) fn classify_non_accepting_prefix(&self, state: usize, rest: &str) -> Vec<String> {
+    pub fn classify_non_accepting_prefix(&self, state: usize, rest: &str) -> Vec<String> {
         let bytes = rest.as_bytes();
         if bytes.is_empty() {
             return Vec::new();
@@ -333,7 +333,7 @@ impl CompiledGrammarRuntime {
     /// - comment skips overlapping leading ASCII whitespace (`ws_comment_overlap`)
     /// - formable multi-character merge hazards (`merge_hazard::<lit>`)
     #[must_use]
-    pub(crate) fn lexer_boundary_keys(&self, gname: &str) -> Vec<String> {
+    pub fn lexer_boundary_keys(&self, gname: &str) -> Vec<String> {
         let mut out = Vec::new();
         for tok in &self.tok_dfas {
             if !tok.dfa.accept.is_empty()
@@ -360,7 +360,7 @@ impl CompiledGrammarRuntime {
 
     /// Returns the per-operator non-associativity class at `(state, tid)` if present.
     #[must_use]
-    pub(crate) fn non_assoc_key_at(&self, state: usize, tid: usize) -> Option<&str> {
+    pub fn non_assoc_key_at(&self, state: usize, tid: usize) -> Option<&str> {
         let (s, t) = (u32::try_from(state).ok()?, u16::try_from(tid).ok()?);
         let &idx = self.resolved_conflict_map.get(&(s, t))?;
         let (key, kind) = self.resolved_conflict_keys.get(idx)?;

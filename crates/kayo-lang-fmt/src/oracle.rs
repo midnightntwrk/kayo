@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
-use crate::lang::trivia::TriviaKind;
+use kayo_lang_core::lang::syntax_tree::{NodeId, SyntaxArena, TokenId};
+use kayo_lang_core::lang::trivia::TriviaKind;
 
 /// Advances `idx` to the next non-empty, non-trivia token in `arena.tokens`.
 #[inline]
@@ -568,7 +568,7 @@ fn extract_verbatim_region_normalized(arena: &SyntaxArena, start: usize, end: us
 
 fn push_trivia_clipped(
     src: &str,
-    tr: crate::lang::syntax_tree::ArenaTrivia,
+    tr: kayo_lang_core::lang::syntax_tree::ArenaTrivia,
     start: usize,
     end: usize,
     out: &mut String,
@@ -649,7 +649,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::check_comment_attachment_fidelity_arena;
-    use crate::lang::fmt::parse_kayo_cst;
+    use crate::parse_kayo_cst;
 
     fn check(before: &str, after: &str, seps: &BTreeSet<String>) -> Result<(), String> {
         let b = parse_kayo_cst(before);
@@ -722,7 +722,7 @@ fn h() -> Int {
             .collect();
         let long_args = COMMENT_POSITIONS.replace("a /* inline */ + b", "a   /* inline */   +   b");
         for src in [COMMENT_POSITIONS, squeezed.as_str(), long_args.as_str()] {
-            let out = crate::lang::fmt::format_source(src).expect("format");
+            let out = crate::format_source(src).expect("format");
             check(src, &out, seps).expect("comments keep their sides");
         }
     }

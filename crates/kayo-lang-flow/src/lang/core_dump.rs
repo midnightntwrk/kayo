@@ -285,7 +285,6 @@ fn field((n, e): &(String, E)) -> Dump {
 #[expect(clippy::too_many_lines, reason = "exhaustive expression wire tags")]
 fn expr(e: &E) -> Dump {
     let body = match e {
-        E::Unconstrained(_) => "unconstrained".into(),
         E::Unit(_) => "unit".into(),
         E::Int(n, _) => format!("num {n}"),
         E::BigInt(n, _) => format!("num {n}"),

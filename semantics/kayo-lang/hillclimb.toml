@@ -939,16 +939,6 @@ file = "corpus/157-ordered-options-bytes-utf8.kayo"
 expect = "ok:tuple(list([tuple(some(int(2)), int(3)), tuple(none, int(7))]), tuple(bytes([1, 255]), str(\"é\\n語🌊\")))"
 
 [[case]]
-id = "choice"
-file = "corpus/choice.kayo"
-expect = "refused:unconstrained"
-
-[[case]]
-id = "choice-condition"
-file = "corpus/choice-condition.kayo"
-expect = "refused:unconstrained"
-
-[[case]]
 id = "158-refuse-negative-measure"
 file = "corpus/158-refuse-negative-measure.kayo"
 expect = "refused:decreases-negative"

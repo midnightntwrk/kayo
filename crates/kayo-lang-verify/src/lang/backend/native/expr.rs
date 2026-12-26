@@ -326,14 +326,6 @@ impl<'a> EmitCtx<'a> {
     pub fn emit_expr(&mut self, expr: &Expr, expected: Option<&TypeExpr>) -> String {
         let tail = std::mem::take(&mut self.in_tail);
         match expr {
-            Expr::Unconstrained(ty) => {
-                let result = ty
-                    .repr()
-                    .as_ref()
-                    .or(expected)
-                    .map_or_else(|| "_".to_owned(), |t| rust_type(t, self.types));
-                format!(r#"Err::<{result}, &'static str>("unconstrained")?"#)
-            }
             Expr::Int(n, _) => rust_int_lit(*n, expected.or(expr.ty().repr().as_ref())),
             Expr::BigInt(n, _) => wide_literal(n, expected.or(expr.ty().repr().as_ref())),
             Expr::Float(crate::lang::core_ir::FloatWidth::F32, bits, _) => {

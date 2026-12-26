@@ -13,18 +13,18 @@ use super::policy::{
     CompiledFormatPolicy, RootSpace, TF_DEFAULT_NO_SPACE_AFTER, TF_DEFAULT_NO_SPACE_BEFORE,
     TF_SPACE_AFTER, TF_SPACE_BEFORE, TF_TIGHT_AFTER, TF_TIGHT_BEFORE,
 };
-use crate::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::lint::{
+use kayo_lang_core::lang::cst::{GRAMMAR_EOF_KIND, GrammarCstResult};
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::lint::{
     GIANT_ATOM_MIN_LEN, LintTextEdit, SMASHED_LINE_MAX_CHARS, SmashedLineLint,
     collect_fmt_off_byte_ranges_arena, comment_toggles_fmt, update_fmt_off_from_arena_child,
     update_fmt_off_interior_node,
 };
-use crate::lang::syntax_tree::{
+use kayo_lang_core::lang::syntax_tree::{
     ARENA_NO_LR_STATE, ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, TokenId,
     offset_to_line_col,
 };
-use crate::lang::trivia::TriviaKind;
+use kayo_lang_core::lang::trivia::TriviaKind;
 
 const INDENT_WIDTH: usize = 4;
 
@@ -1946,12 +1946,13 @@ pub(crate) fn verify_grammar_cst_idempotent<'a>(
         return Ok(lowerer.sink.lints);
     }
     let (second, _, _) = format_grammar_cst_once(rt, cst, policy, expected, mutant, false);
-    Err(crate::lang::fmt::oracle::first_diff_line(expected, &second))
+    Err(crate::oracle::first_diff_line(expected, &second))
 }
 
 /// Zero-String-allocation `smashed-line` arena linter via sound shallow steerable-spine pruning
 /// + streaming `LintOnlySink` (100% parity with `format_grammar_cst_once.lints`!).
-pub(crate) fn lint_arena_smashed_lines(
+#[doc(hidden)]
+pub fn lint_arena_smashed_lines(
     rt: &CompiledGrammarRuntime,
     cst: &GrammarCstResult,
     policy: &CompiledFormatPolicy,

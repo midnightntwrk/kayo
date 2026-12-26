@@ -15,15 +15,15 @@ use super::policy::{
     ProdFormatInfo, TF_SPACE_AFTER, TF_SPACE_BEFORE, TF_SPACE_INSIDE_OPEN, TF_TIGHT_AFTER,
     TF_TIGHT_BEFORE, TF_TIGHT_INSIDE_OPEN,
 };
-use crate::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GrammarCstResult};
-use crate::lang::fmt::lint::{
+use kayo_lang_core::lang::cst::{GRAMMAR_EOF_KIND, GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GrammarCstResult};
+use crate::lint::{
     SMASHED_LINE_MAX_CHARS, SMASHED_LIST_MIN_ITEMS, arena_token_leading_fmt_toggle,
     child_contains_fmt_on_toggle, update_fmt_off_from_arena_child,
 };
-use crate::lang::syntax_tree::{
+use kayo_lang_core::lang::syntax_tree::{
     ARENA_NO_TOKEN, ArenaChild, NodeId, SyntaxArena, SyntaxKind, TokenId,
 };
-use crate::lang::trivia::TriviaKind;
+use kayo_lang_core::lang::trivia::TriviaKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LowerListMode {
@@ -405,7 +405,7 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
         }
         if t.has_trailing_comment()
             && let Some(b) =
-                crate::lang::fmt::lint::arena_token_trailing_fmt_toggle(self.arena, tok)
+                crate::lint::arena_token_trailing_fmt_toggle(self.arena, tok)
         {
             self.hint_fmt_off = b;
         }
@@ -1518,7 +1518,7 @@ impl<'a, O: OpSink> Lowerer<'a, O> {
 /// formatting inserts at most 1 space per inter-token gap (`last_tok - first_tok`), plus at most
 /// 1 space per comment gap when `n.has_comments()`.
 #[inline]
-pub(super) fn single_line_max_rendered_width(n: &crate::lang::syntax_tree::ArenaNode) -> usize {
+pub(super) fn single_line_max_rendered_width(n: &kayo_lang_core::lang::syntax_tree::ArenaNode) -> usize {
     let gaps = if n.first_tok == ARENA_NO_TOKEN || n.last_tok == ARENA_NO_TOKEN {
         0
     } else {

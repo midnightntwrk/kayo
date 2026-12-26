@@ -4854,10 +4854,6 @@ impl<'a> TypeChecker<'a, '_> {
                 let spawns = (ns.as_str(), op.as_str()) == ("Pool", "spawn");
                 self.apply_args(sig, es, scope, expected, sp, spawns)?
             }
-            Expr::Unconstrained(ty, _) => {
-                self.validate_type_expr(ty, sp)?;
-                self.ty(ty)
-            }
             Expr::Call {
                 callee,
                 args,

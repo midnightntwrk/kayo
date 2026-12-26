@@ -1291,9 +1291,6 @@ pub struct HookFnSig {
     pub params: Vec<Param>,
     /// Return type.
     pub ret_ty: TypeExpr,
-    /// `#[functional]`: the operation is a deterministic function of its arguments, so it may
-    /// appear in the condition of a rule-local `requires … else` / `let … else` clause.
-    pub functional: bool,
     /// Source span.
     pub span: Span,
 }
@@ -2364,8 +2361,6 @@ pub enum BinOp {
 /// Expression AST node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum Expr {
-    /// Explicit symbolic choice.
-    Unconstrained(TypeExpr, Span),
     /// `()`
     Unit(Span),
     /// Integer literal.
@@ -2763,7 +2758,6 @@ impl Expr {
     pub const fn span(&self) -> Span {
         match self {
             Self::Unit(s)
-            | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
             | Self::Float(_, s)
@@ -2808,7 +2802,6 @@ impl Expr {
     pub(crate) const fn span_mut(&mut self) -> &mut Span {
         match self {
             Self::Unit(s)
-            | Self::Unconstrained(_, s)
             | Self::Int(_, s)
             | Self::BigInt(_, s)
             | Self::Float(_, s)
@@ -2916,7 +2909,6 @@ impl NodeIdStamper {
         self.stamp(expr.span_mut());
         match expr {
             Expr::Unit(_)
-            | Expr::Unconstrained(..)
             | Expr::Int(..)
             | Expr::BigInt(..)
             | Expr::Float(..)
@@ -3323,8 +3315,7 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)
         | Expr::Bool(..)
         | Expr::Str(..)
         | Expr::None(_)
-        | Expr::Var(..)
-        | Expr::Unconstrained(..) => {}
+        | Expr::Var(..) => {}
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)
@@ -3432,8 +3423,7 @@ pub(crate) fn for_each_expr_child_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)
 )]
 pub fn for_each_expr_child(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
     match expr {
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(_, _)
         | Expr::BigInt(_, _)
         | Expr::Float(_, _)
@@ -3992,7 +3982,6 @@ impl<'a> DepthWalk<'a> {
             | Expr::Str(..)
             | Expr::Var(..)
             | Expr::None(_) => {}
-            Expr::Unconstrained(ty, span) => self.ty(ty, next, *span),
             Expr::Some(x, _)
             | Expr::Ok(x, _)
             | Expr::Err(x, _)

@@ -1038,12 +1038,17 @@ dependencies = [
 name = "kayo-lang-eval"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kayo-budget",
+ "kayo-cas-core",
  "kayo-hooks",
  "kayo-lang-core",
+ "kayo-lang-fmt",
  "kayo-native-rt",
  "kayo-par",
+ "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -1056,9 +1061,11 @@ dependencies = [
  "kayo-hooks",
  "kayo-lang-core",
  "kayo-lang-eval",
+ "kayo-lang-fmt",
  "kayo-lang-verify",
  "kayo-par",
  "kayo-process",
+ "kayo-smt-ir",
  "kayo-symbolic",
  "kayo-verify",
  "regex-automata",
@@ -1068,6 +1075,20 @@ dependencies = [
  "thiserror",
  "toml",
  "wast",
+]
+
+[[package]]
+name = "kayo-lang-fmt"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kayo-lang-core",
+ "kayo-par",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1093,10 +1114,12 @@ dependencies = [
  "kayo-kore",
  "kayo-lang-core",
  "kayo-lang-eval",
+ "kayo-lang-fmt",
  "kayo-lang-kore",
  "kayo-native-rt",
  "kayo-par",
  "kayo-process",
+ "kayo-smt-ir",
  "kayo-symbolic",
  "kayo-telemetry",
  "kayo-verify",
@@ -1130,6 +1153,16 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "kayo-smt-ir"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kayo-lang-core",
+ "kayo-native-rt",
+ "serde",
 ]
 
 [[package]]

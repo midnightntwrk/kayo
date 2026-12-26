@@ -1,20 +1,18 @@
 #![forbid(unsafe_code)]
-//! Pluggable independent-decoder vector driver registry and external JSONL/WIT command adapter.
+//! Pluggable independent-decoder vector driver registry.
 //!
 //! Domain-specific vector decoders (`wasm`, `mir`, `evm`) live outside `kayo-lang-flow` in
-//! independent adapter crates (or external WIT/JSONL subprocesses via `driver = "command"`) so
-//! vector decoders remain strictly disjoint from the specifications under test.
+//! independent adapter crates so vector decoders remain strictly disjoint from the specifications
+//! under test.
 
 use crate::lang::compare::CanonicalOutcome;
-use crate::lang::core_eval::NormativeLimits;
-use crate::lang::flow::{EXTERNAL_ORACLE_TIMEOUT, PreparedVector, VectorProjection};
+use crate::lang::flow::PreparedVector;
 use crate::lang::span::LangError;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 
-/// Independent vector decoder + outcome projector for a `FLOW.toml` `[spec] driver = "<name>"`.
+/// Independent vector decoder + outcome projector for a `hillclimb.toml` `[spec] driver = "<name>"`.
 pub trait VectorDriver: Send + Sync {
     /// Decodes `vec_path` into runnable [`PreparedVector`] entries for `id`.
     ///
@@ -58,7 +56,7 @@ pub fn lookup_vector_driver(name: &str) -> Option<Arc<dyn VectorDriver>> {
 }
 
 /// Driver names handled inside `kayo-lang-flow` without the [`VectorDriver`] registry.
-pub const INLINE_VECTOR_DRIVERS: [&str; 3] = ["kayo-tests", "source", "command"];
+pub const INLINE_VECTOR_DRIVERS: [&str; 2] = ["kayo-tests", "source"];
 
 /// Driver names registered by the `kayo-flow-adapters` crate (`--features flow-adapters`).
 pub const FLOW_ADAPTER_DRIVERS: [&str; 3] = ["wasm", "mir", "evm"];
@@ -91,103 +89,11 @@ fn unregistered_driver_detail(name: &str) -> String {
         format!("adapter {name} requires a kayo build with --features flow-adapters")
     } else {
         format!(
-            "vector driver `{name}` is not registered (known adapters: {}; or use `driver = \"command\"`)",
+            "vector driver `{name}` is not registered (known inline drivers: {}; adapters: {})",
+            INLINE_VECTOR_DRIVERS.join(", "),
             FLOW_ADAPTER_DRIVERS.join(", ")
         )
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct CommandDriverResponse {
-    vectors: Vec<CommandDriverVector>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CommandDriverVector {
-    id: String,
-    #[serde(default)]
-    kayo_test_src: String,
-    test_name: String,
-    #[serde(default)]
-    oracle_outcome: Option<String>,
-    #[serde(default)]
-    pinned_expect: Option<String>,
-    #[serde(default)]
-    projection: Option<String>,
-}
-
-/// Invokes an external JSONL/WIT vector-decoder command (`driver = "command"`, `driver_cmd = [...]`)
-/// to decode `vec_path` disjoint from the spec under test.
-///
-/// Protocol:
-/// - Writes one JSON line: `{"action":"prepare","id":...,"file":...,"oracle":...}\n`
-/// - Reads one JSON line: `{"vectors":[{"id":...,"kayo_test_src":...,"test_name":...,"oracle_outcome":...}]}\n`
-///
-/// # Errors
-/// Returns [`LangError`] on missing `driver_cmd`, spawn/I/O error, non-zero exit, or invalid JSON.
-pub fn prepare_command_vectors(
-    cmd: &[String],
-    id: &str,
-    vec_path: &Path,
-    oracle_kind: &str,
-) -> Result<Vec<PreparedVector>, LangError> {
-    let (program, args) = cmd.split_first().ok_or_else(|| LangError::Backend {
-        backend: "flow-adapter",
-        detail: "driver = \"command\" requires non-empty `[spec] driver_cmd = [...]`".to_owned(),
-    })?;
-    let req = serde_json::json!({
-        "action": "prepare",
-        "id": id,
-        "file": vec_path.display().to_string(),
-        "oracle": oracle_kind,
-    });
-    let mut line = serde_json::to_string(&req).map_err(|e| LangError::Backend {
-        backend: "flow-adapter",
-        detail: e.to_string(),
-    })?;
-    line.push('\n');
-    let out = kayo_process::ProcessSpec::new(program)
-        .args(args)
-        .stdin_bytes(line)
-        .timeout(EXTERNAL_ORACLE_TIMEOUT)
-        .run()
-        .map_err(|e| LangError::Backend {
-            backend: "flow-adapter",
-            detail: format!("driver_cmd `{program}` failed: {e}"),
-        })?;
-    if !out.success() {
-        return Err(LangError::Backend {
-            backend: "flow-adapter",
-            detail: format!("driver_cmd `{program}` exited with {}", out.status),
-        });
-    }
-    let stdout = out.stdout_lossy();
-    let resp_line = stdout.lines().next().unwrap_or_default();
-    let parsed: CommandDriverResponse =
-        serde_json::from_str(resp_line.trim()).map_err(|e| LangError::Backend {
-            backend: "flow-adapter",
-            detail: format!("invalid driver_cmd JSON response: {e}"),
-        })?;
-    Ok(parsed
-        .vectors
-        .into_iter()
-        .map(|v| {
-            let projection = match v.projection.as_deref() {
-                Some("source") => VectorProjection::SourceOutcome,
-                _ => VectorProjection::Raw,
-            };
-            PreparedVector {
-                id: v.id,
-                kayo_test_src: v.kayo_test_src,
-                test_name: v.test_name,
-                oracle_outcome: v.oracle_outcome,
-                oracle_phase: None,
-                pinned_expect: v.pinned_expect,
-                projection,
-                limits: NormativeLimits::DEFAULT,
-            }
-        })
-        .collect())
 }
 
 #[cfg(test)]

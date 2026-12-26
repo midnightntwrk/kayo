@@ -7,12 +7,12 @@
 
 use super::lint::{arena_token_leading_fmt_toggle, update_fmt_off_from_arena_child};
 use super::{FormatError, format_source, format_source_with_lints, parse_kayo_cst};
-use crate::lang::ast::{Program, TopItem};
-use crate::lang::cst::GrammarCstResult;
-use crate::lang::hash::canon_surface;
-use crate::lang::parser::parse_program;
-use crate::lang::span::{LangError, Span};
-use crate::lang::syntax_tree::{ArenaChild, NodeId, SyntaxArena};
+use kayo_lang_core::lang::ast::{Program, TopItem};
+use kayo_lang_core::lang::cst::GrammarCstResult;
+use kayo_lang_core::lang::hash::canon_surface;
+use kayo_lang_core::lang::parser::parse_program;
+use kayo_lang_core::lang::span::{LangError, Span};
+use kayo_lang_core::lang::syntax_tree::{ArenaChild, NodeId, SyntaxArena};
 
 /// Compiler-verified cleanup (`FMT-8` / Bug #13 fix): expands every [`super::SmashedLineLint`]
 /// single-line steerable list to fixed point (supporting nested & undelimited steerable lists via
@@ -189,12 +189,12 @@ pub fn sort_imports(src: &str) -> Result<(String, bool), FormatError> {
 
 fn node_contains_fmt_off_toggle(arena: &SyntaxArena, node: NodeId) -> bool {
     let nd = arena.node(node);
-    if !nd.has_comments() || nd.first_tok == crate::lang::syntax_tree::ARENA_NO_TOKEN {
+    if !nd.has_comments() || nd.first_tok == kayo_lang_core::lang::syntax_tree::ARENA_NO_TOKEN {
         return false;
     }
     let src = arena.source();
     for idx in (nd.first_tok as usize)..=(nd.last_tok as usize) {
-        let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        let tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
         if arena
             .token_leading(tid)
             .iter()
@@ -366,11 +366,11 @@ fn sort_single_import_node(
     let nd = arena.node(node);
     let mut mod_key = String::new();
     let mut items_key = String::new();
-    if nd.first_tok != crate::lang::syntax_tree::ARENA_NO_TOKEN {
+    if nd.first_tok != kayo_lang_core::lang::syntax_tree::ARENA_NO_TOKEN {
         let mut saw_import = false;
         let mut in_braces = false;
         for idx in (nd.first_tok as usize)..=(nd.last_tok as usize) {
-            let txt = arena.token_text(crate::lang::syntax_tree::TokenId(
+            let txt = arena.token_text(kayo_lang_core::lang::syntax_tree::TokenId(
                 u32::try_from(idx).unwrap_or(u32::MAX),
             ));
             if !saw_import {
@@ -445,7 +445,7 @@ fn rebuild_sorted_opt_import_list(
     list_node: NodeId,
 ) -> Option<(String, String)> {
     let nd = arena.node(list_node);
-    if nd.first_tok == crate::lang::syntax_tree::ARENA_NO_TOKEN {
+    if nd.first_tok == kayo_lang_core::lang::syntax_tree::ARENA_NO_TOKEN {
         return None;
     }
     let first = nd.first_tok as usize;
@@ -455,7 +455,7 @@ fn rebuild_sorted_opt_import_list(
     let mut close_idx = None;
     let mut names: Vec<&str> = Vec::new();
     for idx in first..=last {
-        let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        let tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
         let txt = arena.token_text(tid);
         if txt == "{" && open_idx.is_none() {
             open_idx = Some(idx);
@@ -476,13 +476,13 @@ fn rebuild_sorted_opt_import_list(
     let raw_full = arena.node_full_text(list_node);
     let is_multiline = raw_full.contains('\n');
     let has_trailing_comma = close_idx > open_idx + 1
-        && arena.token_text(crate::lang::syntax_tree::TokenId(
+        && arena.token_text(kayo_lang_core::lang::syntax_tree::TokenId(
             u32::try_from(close_idx - 1).unwrap_or(u32::MAX),
         )) == ",";
 
     let (node_start, _) = arena.node_full_range(list_node);
-    let open_tid = crate::lang::syntax_tree::TokenId(u32::try_from(open_idx).unwrap_or(u32::MAX));
-    let close_tid = crate::lang::syntax_tree::TokenId(u32::try_from(close_idx).unwrap_or(u32::MAX));
+    let open_tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(open_idx).unwrap_or(u32::MAX));
+    let close_tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(close_idx).unwrap_or(u32::MAX));
     let (_, open_text_end) = arena.token_trimmed_range(open_tid);
     let (close_text_start, _) = arena.token_trimmed_range(close_tid);
     let (_, close_full_end) = arena.token_full_range(close_tid);
@@ -509,12 +509,12 @@ fn rebuild_sorted_opt_import_list(
 }
 
 fn verify_world1_invariance(before_src: &str, after_src: &str) -> Result<(), FormatError> {
-    if let Ok(c_before) = crate::lang::elaborate_spec(before_src) {
-        let c_after = crate::lang::elaborate_spec(after_src).map_err(|err| {
+    if let Ok(c_before) = kayo_lang_core::lang::elaborate_spec(before_src) {
+        let c_after = kayo_lang_core::lang::elaborate_spec(after_src).map_err(|err| {
             FormatError::ReparseFailed(format!("cleanup broke elaboration: {err}"))
         })?;
-        let d_before = crate::lang::core_hash::compute_digest_table(&c_before).world1_digest;
-        let d_after = crate::lang::core_hash::compute_digest_table(&c_after).world1_digest;
+        let d_before = kayo_lang_core::lang::core_hash::compute_digest_table(&c_before).world1_digest;
+        let d_after = kayo_lang_core::lang::core_hash::compute_digest_table(&c_after).world1_digest;
         if d_before != d_after {
             return Err(FormatError::AstDigestMismatch {
                 before: d_before.to_string(),

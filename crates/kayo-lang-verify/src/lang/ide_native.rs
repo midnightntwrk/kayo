@@ -9,8 +9,8 @@ use kayo_budget::NormativeLimits;
 use kayo_lang_core::lang::core_ir::{
     CoreGrammar, CoreProgram, DeclNamespace, IntWidth, Param, TypeExpr,
 };
-use kayo_lang_core::lang::ide::IdeHover;
-use kayo_lang_core::lang::ide_contract::{
+use kayo_lang_eval::lang::ide::IdeHover;
+use kayo_lang_eval::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeProviderError, IdeSemanticOutput, IdeSemanticProvider,
 };
 use kayo_lang_core::lang::manifest::IdeManifestSpec;

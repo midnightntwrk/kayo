@@ -8,20 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::lang::corpus::CorpusSource;
+use kayo_lang_core::lang::corpus::CorpusSource;
 
-/// Callback type for resolving source-driver corpus files from a `hillclimb.toml` / `FLOW.toml`.
+/// Callback type for resolving source-driver corpus files from a `hillclimb.toml`.
 pub type CorpusFilesResolver = fn(&Path) -> Option<Vec<PathBuf>>;
-
-static CORPUS_FILES_RESOLVER: OnceLock<CorpusFilesResolver> = OnceLock::new();
-
-/// Registers an external manifest corpus-file resolver (injected by `kayo-lang-flow` / `kayo-cli`).
-pub fn register_corpus_files_resolver(resolver: CorpusFilesResolver) {
-    let _ = CORPUS_FILES_RESOLVER.set(resolver);
-}
 
 /// Per-run manifest exclusion checker eliminating repeated `hillclimb.toml` reads and per-file
 /// `canonicalize` / ancestor `stat` syscalls when formatting directories in `kayo fmt`.
@@ -31,6 +23,9 @@ pub fn register_corpus_files_resolver(resolver: CorpusFilesResolver) {
 /// stale cache.
 #[derive(Debug, Default)]
 pub struct SourceCorpusExclusionCache {
+    /// Optional external manifest corpus-file resolver injected directly by caller.
+    #[cfg(not(target_arch = "wasm32"))]
+    resolver: Option<CorpusFilesResolver>,
     /// Ancestor manifest path -> cached excluded canonical files & dirs.
     #[cfg(not(target_arch = "wasm32"))]
     manifests: BTreeMap<PathBuf, Option<ManifestExclusions>>,
@@ -48,10 +43,27 @@ struct ManifestExclusions {
 }
 
 impl SourceCorpusExclusionCache {
-    /// Creates an empty exclusion cache.
+    /// Creates an empty exclusion cache using the built-in minimal manifest parser.
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            resolver: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            manifests: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dir_lookup: BTreeMap::new(),
+        }
+    }
+
+    /// Creates an empty exclusion cache backed by an explicit caller-provided manifest resolver.
+    #[must_use]
+    pub const fn with_resolver(resolver: CorpusFilesResolver) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let _ = resolver;
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            resolver: Some(resolver),
             #[cfg(not(target_arch = "wasm32"))]
             manifests: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -128,7 +140,7 @@ impl SourceCorpusExclusionCache {
             let mut found = Vec::new();
             let mut cur = Some(canon.as_path());
             while let Some(dir) = cur {
-                for name in ["hillclimb.toml", "HILLCLIMB.toml", "FLOW.toml"] {
+                for name in ["hillclimb.toml", "HILLCLIMB.toml"] {
                     let cand = dir.join(name);
                     if cand.is_file() {
                         found.push(cand);
@@ -151,7 +163,7 @@ impl SourceCorpusExclusionCache {
         for manifest_path in manifest_paths {
             if !self.manifests.contains_key(&manifest_path) {
                 let mdir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-                let loaded = load_manifest_exclusions(&manifest_path, mdir);
+                let loaded = load_manifest_exclusions(&manifest_path, mdir, self.resolver);
                 self.manifests.insert(manifest_path.clone(), loaded);
             }
             if self
@@ -225,10 +237,14 @@ fn resolve_manifest_member(manifest_dir: &Path, rel: &str) -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_manifest_exclusions(manifest_path: &Path, manifest_dir: &Path) -> Option<ManifestExclusions> {
+fn load_manifest_exclusions(
+    manifest_path: &Path,
+    manifest_dir: &Path,
+    resolver: Option<CorpusFilesResolver>,
+) -> Option<ManifestExclusions> {
     let mut files = BTreeSet::new();
     let mut dirs = Vec::new();
-    if let Some(resolver) = CORPUS_FILES_RESOLVER.get()
+    if let Some(resolver) = resolver
         && let Some(resolved_files) = resolver(manifest_path)
     {
         for f in resolved_files {

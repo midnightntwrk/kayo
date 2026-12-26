@@ -49,7 +49,11 @@ use super::ide_contract::{CancelToken, IdeProviderError, TryLawRequest, TryLawVe
 use super::instantiate::{InstantiationSpec, has_index_params, with_const_args};
 use super::parser::parse_program;
 use super::slice::SliceProfile;
-use super::smt_ir::{Law, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
+use super::smt_ir::{Law, Plan, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION};
+
+fn lower_smt_plan(core: &CoreProgram) -> Plan {
+    Plan::lower(core).0
+}
 use super::span::{LangError, Span};
 use super::u256::KayoU256;
 
@@ -523,7 +527,8 @@ fn hoisted(program: Cow<'_, CoreProgram>) -> Result<Cow<'_, CoreProgram>, LangEr
     if members.is_empty() {
         return Ok(program);
     }
-    let mut taken: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+    let smt_plan = lower_smt_plan(&program);
+    let mut taken: BTreeSet<&str> = smt_plan.laws.iter().map(|l| l.name.as_str()).collect();
     if let Some(dup) = members.iter().find(|l| !taken.insert(l.name.as_str())) {
         return Err(LangError::Backend {
             backend: "z3-prove",
@@ -807,8 +812,7 @@ impl EffectLawRewriter<'_> {
     fn rewrite_expr(&self, expr: &mut Expr) -> Result<(), LangError> {
         use super::core_ir::{CalleeTarget, CoreGenericArg, QualTarget, QueryClause};
         match expr {
-            Expr::Unconstrained(ty)
-            | Expr::Unit(ty)
+            Expr::Unit(ty)
             | Expr::Int(_, ty)
             | Expr::BigInt(_, ty)
             | Expr::Float(_, _, ty)
@@ -1379,7 +1383,7 @@ pub fn z3_slice(
     }
     let sliced = core.try_slice(roots, SliceProfile::Z3)?;
     let names = |p: &CoreProgram| -> BTreeSet<String> {
-        p.smt.laws.iter().map(|l| l.name.clone()).collect()
+        lower_smt_plan(p).laws.into_iter().map(|l| l.name).collect()
     };
     let hooks = |p: &CoreProgram| -> BTreeSet<String> {
         p.hooks.iter().map(|h| h.name.clone()).collect()
@@ -1508,9 +1512,10 @@ pub fn lookup_cached_law_verdicts(
         z3_identity: resolved_z3_identity(),
     };
     let assumed = assumed_premises(&program);
+    let smt_plan = lower_smt_plan(&program);
     let non_vacuity = lookup_cached_non_vacuity(&ctx, &program, &assumed);
     let mut out = BTreeMap::new();
-    for law in program.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
+    for law in smt_plan.laws.iter().filter(|l| !assumed.contains(&l.name)) {
         let key = z3_law_cache_key(&ctx, law);
         let Ok(Some(mut entry)) = lookup_cached_law_verdict(cache, &key) else {
             continue;
@@ -1570,12 +1575,13 @@ fn lookup_cached_non_vacuity(
     core: &CoreProgram,
     assumed: &BTreeSet<String>,
 ) -> BTreeMap<String, Option<NonVacuity>> {
+    let core_plan = lower_smt_plan(core);
     let WitnessPlan {
         synthetic,
         owners,
         counts,
         settled,
-    } = WitnessPlan::new(core, &core.smt.laws, assumed);
+    } = WitnessPlan::new(core, &core_plan.laws, assumed);
     let mut out: BTreeMap<String, Option<NonVacuity>> = settled
         .into_iter()
         .map(|(name, v)| (name, Some(v)))
@@ -1601,7 +1607,8 @@ fn lookup_cached_non_vacuity(
         .iter()
         .map(|(name, n)| (name.clone(), vec![CachedMutant::NotLowered; *n]))
         .collect();
-    for law in &program.smt.laws {
+    let program_plan = lower_smt_plan(&program);
+    for law in &program_plan.laws {
         if let Some((owner, i)) = owners.get(&law.name)
             && let Some(slot) = premises.get_mut(owner).and_then(|v| v.get_mut(*i))
         {
@@ -1693,7 +1700,7 @@ fn prove_core_laws_impl_rlimit(
     assumed: &BTreeSet<String>,
     rlimit: Option<u64>,
 ) -> Result<ProveReport, LangError> {
-    if core.semantic_digest != core.smt.digest || core.compute_world1_digest() != core.smt.digest {
+    if core.semantic_digest != core.compute_world1_digest() {
         return Err(LangError::Backend {
             backend: "z3-prove",
             detail: "unsealed program changed after type checking".into(),
@@ -1721,9 +1728,9 @@ fn prove_with_session(
     rlimit: Option<u64>,
 ) -> Result<ProveReport, LangError> {
     let effective_rlimit = rlimit.unwrap_or(Z3_DEFAULT_RLIMIT);
+    let smt = lower_smt_plan(core);
     let mut report = ProveReport {
-        total: core
-            .smt
+        total: smt
             .laws
             .iter()
             .filter(|l| !assumed.contains(&l.name))
@@ -1737,11 +1744,11 @@ fn prove_with_session(
         overlaps: vec![],
         bounds_safe: 0,
         bounds_warnings: vec![],
-        unsupported_bounds: core.smt.unsupported_bounds.clone(),
+        unsupported_bounds: smt.unsupported_bounds.clone(),
         non_vacuous: BTreeMap::new(),
     };
 
-    for law in core.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
+    for law in smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
         let cache_key = ctx.map(|c| z3_law_cache_key_with_rlimit(c, law, effective_rlimit));
 
         let (entry, hit) = if let (Some(c), Some(key)) = (ctx, cache_key.as_ref())
@@ -1770,7 +1777,7 @@ fn prove_with_session(
     let verdicts = non_vacuity_with_rlimit(session, ctx, core, assumed, rlimit)?;
     report.fold_non_vacuity(&verdicts);
 
-    for pair in &core.smt.pairs {
+    for pair in &smt.pairs {
         let (status, detail) = if pair.syntactic_disjoint {
             (
                 OverlapZ3Status::Disjoint,
@@ -1811,7 +1818,7 @@ fn prove_with_session(
         });
     }
 
-    for (location, query) in &core.smt.bounds {
+    for (location, query) in &smt.bounds {
         for (op, smt) in query.bounds() {
             let (outcome, hit) = cached_query(session, ctx, Z3ObligationClass::Bound, &smt)?;
             report.cache_hits += usize::from(hit);
@@ -2270,8 +2277,7 @@ fn is_bool(ty: &CoreTy) -> bool {
 #[expect(clippy::too_many_lines, reason = "one arm per Core expression form")]
 fn core_children(e: &Expr, f: &mut dyn FnMut(&Expr)) -> bool {
     match e {
-        Expr::Unconstrained(_)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)
@@ -2994,12 +3000,13 @@ fn non_vacuity_with_rlimit(
     assumed: &BTreeSet<String>,
     rlimit: Option<u64>,
 ) -> Result<BTreeMap<String, NonVacuity>, LangError> {
+    let core_plan = lower_smt_plan(core);
     let WitnessPlan {
         synthetic,
         owners,
         counts,
         mut settled,
-    } = WitnessPlan::new(core, &core.smt.laws, assumed);
+    } = WitnessPlan::new(core, &core_plan.laws, assumed);
     if synthetic.is_empty() {
         return Ok(settled);
     }
@@ -3019,7 +3026,8 @@ fn non_vacuity_with_rlimit(
         .iter()
         .map(|(name, n)| (name.clone(), vec![None; *n]))
         .collect();
-    for law in &program.smt.laws {
+    let program_plan = lower_smt_plan(&program);
+    for law in &program_plan.laws {
         if let Some((owner, i)) = owners.get(&law.name) {
             let verdict = premise_verdict(session, ctx, law, *i, rlimit)?;
             if let Some(slot) = premises.get_mut(owner).and_then(|v| v.get_mut(*i)) {
@@ -4327,7 +4335,8 @@ pub fn try_law_on_core_with_context(
     }
 
     let program = z3_program(&combined).map_err(|e| IdeProviderError::SpecError(e.to_string()))?;
-    let Some(smt_law) = program.smt.laws.iter().find(|l| l.name == effective_name) else {
+    let smt_plan = lower_smt_plan(&program);
+    let Some(smt_law) = smt_plan.laws.iter().find(|l| l.name == effective_name) else {
         return Ok(TryLawVerdict {
             status: "unknown".to_owned(),
             detail: Some("law was not lowered to SMT".to_owned()),
@@ -4406,8 +4415,8 @@ fn apply_try_law_non_vacuity(
     if cancel.is_cancelled() {
         return Err(IdeProviderError::Cancelled);
     }
-    let assumed_others: BTreeSet<String> = program
-        .smt
+    let smt_plan = lower_smt_plan(program);
+    let assumed_others: BTreeSet<String> = smt_plan
         .laws
         .iter()
         .filter(|l| l.name != effective_name)
@@ -4491,8 +4500,9 @@ fn parse_transient_law(law_expr: &str) -> Result<ast::LawDecl, IdeProviderError>
 
 fn fresh_try_law_name(core: &CoreProgram) -> String {
     let base = "__kayo_try_law";
+    let smt_plan = lower_smt_plan(core);
     let taken = |name: &str| {
-        core.laws.iter().any(|l| l.name == name) || core.smt.laws.iter().any(|l| l.name == name)
+        core.laws.iter().any(|l| l.name == name) || smt_plan.laws.iter().any(|l| l.name == name)
     };
     if !taken(base) {
         return base.to_owned();
@@ -4858,7 +4868,6 @@ fn stub_iface_decl(iface: &super::core_ir::CoreIface, kind: ast::IfaceKind) -> a
                 name: f.name.clone(),
                 params: stub_params(&f.params),
                 ret_ty: f.ret_ty.erased_states(),
-                functional: false,
                 span: sp,
             })
             .collect(),
@@ -5020,7 +5029,7 @@ mod tests {
         LawProofEntry, LawProofStatus, ProveCache, ReplayOutcome, Z3_DEFAULT_RLIMIT, Z3_ENC_VERSION,
         Z3_RESET_FRAMING, Z3Outcome, Z3QueryOutcomeKey, Z3Session, cached_query,
         deterministic_script, discharge, lookup_cached_law_verdict, lookup_cached_outcome,
-        parse_z3_model, replay_counterexample_in_core_eval,
+        lower_smt_plan, parse_z3_model, replay_counterexample_in_core_eval,
         prove_core_laws_with_z3, prove_core_laws_with_z3_cached, query_frame, run_z3,
         smt_part_digest, split_goal, store_cached_law_verdict, store_cached_outcome,
         z3_available, z3_law_cache_key, z3_query_cache_key, z3_spawns_on_this_thread,
@@ -5063,20 +5072,21 @@ mod tests {
 
     /// Every SMT script a full `prove_core_laws_with_z3` batch may submit for `core`.
     fn obligation_scripts(core: &CoreProgram) -> Vec<String> {
+        let smt = lower_smt_plan(core);
         let mut out = Vec::new();
-        for law in &core.smt.laws {
+        for law in &smt.laws {
             for (_, query) in law.cases.iter().flatten() {
                 out.extend(query.intermediate_safety());
                 out.push(query.script());
                 out.extend(query.premises_only_script());
             }
         }
-        for pair in &core.smt.pairs {
+        for pair in &smt.pairs {
             if let Some(query) = &pair.query {
                 out.push(query.script());
             }
         }
-        for (_, query) in &core.smt.bounds {
+        for (_, query) in &smt.bounds {
             out.extend(query.bounds().into_iter().map(|(_, smt)| smt));
         }
         out
@@ -5143,7 +5153,8 @@ mod tests {
         let core = elaborate_spec(MIXED_SPEC).expect("mixed fixture");
         let scripts = obligation_scripts(&core);
         assert!(scripts.len() >= 8, "{} scripts", scripts.len());
-        assert!(!core.smt.pairs.is_empty() && !core.smt.bounds.is_empty());
+        let smt = lower_smt_plan(&core);
+        assert!(!smt.pairs.is_empty() && !smt.bounds.is_empty());
         let rlimit = format!("(set-option :rlimit {Z3_DEFAULT_RLIMIT})");
         for script in &scripts {
             let frame = query_frame(script);
@@ -5183,7 +5194,7 @@ mod tests {
             }
         }
         let law_core = elaborate_spec("law l: forall x: Int . x == x;").expect("law fixture");
-        let law_key = z3_law_cache_key(&ctx, &law_core.smt.laws[0]);
+        let law_key = z3_law_cache_key(&ctx, &lower_smt_plan(&law_core).laws[0]);
         for status in [LawProofStatus::Unknown, LawProofStatus::ToolError] {
             let entry = LawProofEntry {
                 name: "l".into(),
@@ -5273,14 +5284,14 @@ mod tests {
             .iter()
             .filter(|l| matches!(l.status, LawProofStatus::Proved | LawProofStatus::Refuted))
             .count();
-        let solver_overlaps = core
-            .smt
+        let smt = lower_smt_plan(&core);
+        let solver_overlaps = smt
             .pairs
             .iter()
             .filter(|p| !p.syntactic_disjoint && p.query.is_some())
             .count();
-        let bound_queries: usize = core.smt.bounds.iter().map(|(_, q)| q.bounds().len()).sum();
-        assert_eq!(decided_laws, core.smt.laws.len());
+        let bound_queries: usize = smt.bounds.iter().map(|(_, q)| q.bounds().len()).sum();
+        assert_eq!(decided_laws, smt.laws.len());
         assert!(solver_overlaps > 0, "fixture must exercise solver overlaps");
         assert!(bound_queries > 0, "fixture must exercise bounds");
 
@@ -5381,7 +5392,7 @@ mod tests {
         )
         .expect("fixture");
         let report = prove_core_laws_with_z3(&core).expect("prove");
-        assert_eq!(report.unsupported_bounds, core.smt.unsupported_bounds);
+        assert_eq!(report.unsupported_bounds, lower_smt_plan(&core).unsupported_bounds);
         assert_eq!(report.unsupported_bounds, ["fn total"]);
     }
 
@@ -5524,7 +5535,7 @@ mod tests {
         }
         let core = elaborate_spec("law claim: forall x: Int. x == x;").expect("true law");
         let weaker = elaborate_spec("law claim: forall x: Int. x > 10;").expect("false law");
-        let entry = discharge(&mut Z3Session::new(), &core, &weaker.smt.laws[0]).expect("z3");
+        let entry = discharge(&mut Z3Session::new(), &core, &lower_smt_plan(&weaker).laws[0]).expect("z3");
         assert_eq!(entry.status, LawProofStatus::Unknown, "{entry:?}");
         assert!(
             entry.detail.as_deref().is_some_and(|d| d.contains("spurious model")),
@@ -5539,7 +5550,7 @@ mod tests {
         }
         let core = elaborate_spec("law claim: forall x: Option<Int>. x == x;").expect("option law");
         let scalar = elaborate_spec("law claim: forall x: Int. x > 10;").expect("scalar law");
-        let entry = discharge(&mut Z3Session::new(), &core, &scalar.smt.laws[0]).expect("z3");
+        let entry = discharge(&mut Z3Session::new(), &core, &lower_smt_plan(&scalar).laws[0]).expect("z3");
         assert_eq!(entry.status, LawProofStatus::Unknown, "{entry:?}");
         assert!(
             entry.detail.as_deref().is_some_and(|d| d.contains("replay: unavailable")),
@@ -6028,7 +6039,8 @@ law b_law: forall x: U64. add(0, x) == x using arith@"1.0.0";
     fn law_group_members_are_z3_obligations_on_both_paths() {
         let core = elaborate_spec(PER_LAW_GROUPS).expect("law groups");
         let program = z3_program(&core).expect("z3 program");
-        let names: Vec<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let smt = lower_smt_plan(&program);
+        let names: Vec<&str> = smt.laws.iter().map(|l| l.name.as_str()).collect();
         assert!(names.contains(&"arith::add_comm") && names.contains(&"arith::bad"));
         assert!(!names.iter().any(|n| *n == "arith::p" || *n == "arith::q"));
         let roots = [(DeclNamespace::Law, "a_law".to_owned())];
@@ -6151,7 +6163,8 @@ law b_law: forall x: U64. add(0, x) == x using arith@"1.0.0";
         let program = z3_program(&core).expect("z3_program accepts machine : Eff");
         let assumed = assumed_premises(&program);
         assert!(assumed.contains("Eff::bad"), "{assumed:?}");
-        let smt_names: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let smt = lower_smt_plan(&program);
+        let smt_names: BTreeSet<&str> = smt.laws.iter().map(|l| l.name.as_str()).collect();
         let hoisted_ping = abi_law_name("Ping", "Both", "abi_ok");
         assert!(smt_names.contains(hoisted_ping.as_str()), "{smt_names:?}");
         assert!(!smt_names.contains(abi_law_name("Eff", "M", "bad").as_str()));
@@ -6198,9 +6211,10 @@ law keeps: forall [a, b] in Lanes::steps. a.tapes.n == b.tapes.n;
             .expect("instances");
         let program = z3_program(&core).expect("instantiated");
         assert!(program.machines.iter().all(|m| m.generic_params.is_empty()));
-        let names: Vec<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let smt = lower_smt_plan(&program);
+        let names: Vec<&str> = smt.laws.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["keeps__2", "keeps__4"]);
-        assert!(program.smt.laws.iter().all(|l| l.cases.is_some()), "{names:?}");
+        assert!(smt.laws.iter().all(|l| l.cases.is_some()), "{names:?}");
         let open = elaborate_spec(lanes).expect("template only");
         let err = z3_program(&open).expect_err("no closed instance").to_string();
         assert!(err.contains("no closed instance"), "{err}");
@@ -6322,9 +6336,9 @@ fn g<const N: Nat >= 2>() -> Int {{ 6 / (if (f::<N>() >= {bound}) {{ 1 }} else {
         };
         for bound in [2, 3] {
             let program = core(bound);
-            assert!(program.smt.unsupported_bounds.is_empty());
+            assert!(lower_smt_plan(&program).unsupported_bounds.is_empty());
             let lowered = z3_program(&program).expect("open functions stay open");
-            assert!(lowered.smt.bounds.iter().any(|(location, _)| location == "fn g"));
+            assert!(lower_smt_plan(&lowered).bounds.iter().any(|(location, _)| location == "fn g"));
             if z3_available() {
                 let report = prove_core_laws_with_z3(&program).expect("z3");
                 assert_eq!(report.bounds_warnings.is_empty(), bound == 2, "{report:?}");
@@ -6378,7 +6392,8 @@ machine N : A<Bool> {
     fn abi_laws_are_hoisted_once_per_implementing_machine_and_reach_z3() {
         let core = elaborate_spec(ABI_LAWS).expect("abi fixture");
         let program = z3_program(&core).expect("hoisted");
-        let names: BTreeSet<&str> = program.smt.laws.iter().map(|l| l.name.as_str()).collect();
+        let smt = lower_smt_plan(&program);
+        let names: BTreeSet<&str> = smt.laws.iter().map(|l| l.name.as_str()).collect();
         for m in ["M", "N"] {
             for law in ["bogus", "sound"] {
                 assert!(names.contains(abi_law_name("A", m, law).as_str()), "{names:?}");
@@ -6451,10 +6466,11 @@ law fine: forall x: U64 . (x > 5 ==> x > 4) && (x < 3 ==> x < 4) && x >= 0;",
         let core = crate::lang::elaborate_project_or_path(&path).expect("corpus 15 loads");
         assert_ne!(core.decl_modules, crate::lang::ast::DeclModules::default());
         let program = z3_program(&core).expect("hoisted abi laws reseal");
+        let smt = lower_smt_plan(&program);
         assert!(
-            program.smt.laws.iter().any(|l| l.name.ends_with("::inc_grows")),
+            smt.laws.iter().any(|l| l.name.ends_with("::inc_grows")),
             "{:?}",
-            program.smt.laws.iter().map(|l| &l.name).collect::<Vec<_>>()
+            smt.laws.iter().map(|l| &l.name).collect::<Vec<_>>()
         );
         if !z3_available() {
             return;
@@ -6707,7 +6723,8 @@ law plain: forall x: U64. x + 0 == x;",
             z3_identity: resolved_z3_identity(),
         };
         let assumed = assumed_premises(&program);
-        for law in program.smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
+        let smt = lower_smt_plan(&program);
+        for law in smt.laws.iter().filter(|l| !assumed.contains(&l.name)) {
             let key = z3_law_cache_key(&ctx, law);
             store_cached_law_verdict(
                 &partial_cache,
@@ -6783,7 +6800,7 @@ pub machine BrokenAudit : SecurityAudit {
         // World-1 z3_program still skips Effect handler hoisting (TV2-03 isolation invariant).
         let w1 = z3_program(&core).expect("z3_program");
         assert!(
-            !w1.smt.laws.iter().any(|l| l.name == effect_handler_law_name("SecurityAudit", "GoodAudit", "bounded_bonus")),
+            !lower_smt_plan(&w1).laws.iter().any(|l| l.name == effect_handler_law_name("SecurityAudit", "GoodAudit", "bounded_bonus")),
             "World-1 z3_program must not hoist effect handler laws"
         );
 

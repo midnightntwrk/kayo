@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Formatter-specific metamorphic sweeps built on the shared [`crate::lang::grammar_gen`] engine
+//! Formatter-specific metamorphic sweeps built on the shared [`kayo_lang_core::lang::grammar_gen`] engine
 //! (`FMT-30b` / `GGEN-1`):
 //! 1. Purdom '72 production coverage + universal delimiter-break sweep,
 //! 2. DFA+LR 2-/3-token merge-hazard & steerable context-product sweep,
@@ -7,22 +7,22 @@
 
 use std::collections::BTreeSet;
 
-use crate::lang::cst::parse_grammar_cst_with_runtime;
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::generic::{
+use kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime;
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::generic::{
     CompiledFormatPolicy, PF_MAYBE_STEERABLE, format_parsed_with_runtime,
 };
-use crate::lang::fmt::metamorphic::{
+use crate::metamorphic::{
     MetamorphicOpResult, check_resilient_invariants, detect_block_comment_delims,
     detect_line_comment_prefix, verify_metamorphic_candidate_purdom,
 };
-pub(crate) use crate::lang::grammar_gen::PurdomSynthesisReport;
-use crate::lang::syntax_tree::NodeId;
+pub(crate) use kayo_lang_core::lang::grammar_gen::PurdomSynthesisReport;
+use kayo_lang_core::lang::syntax_tree::NodeId;
 
 /// Synthesizes minimal Purdom '72 sentences covering all reachable productions of `rt` with a
 /// trailing newline when the grammar skips newlines (delegates to shared `lang::grammar_gen`).
 pub(crate) fn synthesize_purdom_report(rt: &CompiledGrammarRuntime) -> PurdomSynthesisReport {
-    crate::lang::grammar_gen::synthesize_purdom_report(rt, true)
+    kayo_lang_core::lang::grammar_gen::synthesize_purdom_report(rt, true)
 }
 
 /// Operator 7 (`FMT-30b`): Purdom '72 Production Coverage + Universal Delimiter-Break Sweep.
@@ -182,14 +182,14 @@ pub(crate) fn op_dfa_lr_merge_hazard_sweep(
             .filter_map(|(i, t)| (t.text_len > 0).then_some(i))
             .collect();
         for (pos, win) in non_empty.windows(2).enumerate() {
-            let t0 = parsed.arena.token_text(crate::lang::syntax_tree::TokenId(
+            let t0 = parsed.arena.token_text(kayo_lang_core::lang::syntax_tree::TokenId(
                 u32::try_from(win[0]).unwrap_or(0),
             ));
-            let t1 = parsed.arena.token_text(crate::lang::syntax_tree::TokenId(
+            let t1 = parsed.arena.token_text(kayo_lang_core::lang::syntax_tree::TokenId(
                 u32::try_from(win[1]).unwrap_or(0),
             ));
             let t2 = non_empty.get(pos + 2).map(|&idx| {
-                parsed.arena.token_text(crate::lang::syntax_tree::TokenId(
+                parsed.arena.token_text(kayo_lang_core::lang::syntax_tree::TokenId(
                     u32::try_from(idx).unwrap_or(0),
                 ))
             });

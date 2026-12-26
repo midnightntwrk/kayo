@@ -12,20 +12,20 @@
 //! 8. DFA/LR merge-hazard sweep
 //! 9. Negative & adversarial trivia sweep
 
-use crate::lang::cst::{EbnfListKind, GrammarCstResult, GrammarProdMeta, parse_grammar_cst_with_runtime};
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
-use crate::lang::fmt::generic::{
+use kayo_lang_core::lang::cst::{EbnfListKind, GrammarCstResult, GrammarProdMeta, parse_grammar_cst_with_runtime};
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
+use crate::generic::{
     CompiledFormatPolicy, GenericFormatDetailed, PF_MAYBE_STEERABLE,
     format_grammar_cst_once, format_grammar_range, format_grammar_resilient, format_grammar_source,
     format_parsed_with_runtime, format_range_from_parsed, format_resilient_from_parsed,
     lint_arena_smashed_lines,
 };
-use crate::lang::fmt::oracle::{
+use crate::oracle::{
     check_comment_attachment_fidelity_arena, check_resilient_token_preservation_arena,
     check_verbatim_regions_fidelity_arena, synthesize_crlf_from_arena,
 };
-use crate::lang::grammar_lr::CfgSym;
-use crate::lang::syntax_tree::NodeId;
+use kayo_lang_core::lang::grammar_lr::CfgSym;
+use kayo_lang_core::lang::syntax_tree::NodeId;
 use std::sync::OnceLock;
 
 /// Verdict of one universal metamorphic operator.
@@ -210,16 +210,16 @@ pub(crate) fn verify_metamorphic_candidate_purdom(
         ));
     }
     if verify_kayo_parser
-        && let Ok(prog_before) = crate::lang::parser::parse_program(src)
+        && let Ok(prog_before) = kayo_lang_core::lang::parser::parse_program(src)
     {
-        let prog_after = crate::lang::parser::parse_program(&det.formatted).map_err(|e| {
+        let prog_after = kayo_lang_core::lang::parser::parse_program(&det.formatted).map_err(|e| {
             format!(
                 "formatted output rejected by rust parser: {e}\n{}",
                 det.formatted
             )
         })?;
-        let d_before = crate::lang::hash::canon_surface(&prog_before);
-        let d_after = crate::lang::hash::canon_surface(&prog_after);
+        let d_before = kayo_lang_core::lang::hash::canon_surface(&prog_before);
+        let d_after = kayo_lang_core::lang::hash::canon_surface(&prog_after);
         if d_before != d_after {
             return Err(format!("canon_surface drifted ({d_before} != {d_after})"));
         }
@@ -253,14 +253,14 @@ fn verify_metamorphic_candidate(
         ));
     }
     if verify_kayo_parser {
-        let prog_before = crate::lang::parser::parse_program(src).map_err(|e| {
+        let prog_before = kayo_lang_core::lang::parser::parse_program(src).map_err(|e| {
             format!("syntax.kayo accepted input that rust parser rejected: {e}")
         })?;
-        let prog_after = crate::lang::parser::parse_program(&det.formatted).map_err(|e| {
+        let prog_after = kayo_lang_core::lang::parser::parse_program(&det.formatted).map_err(|e| {
             format!("formatted output rejected by rust parser: {e}\n{}", det.formatted)
         })?;
-        let d_before = crate::lang::hash::canon_surface(&prog_before);
-        let d_after = crate::lang::hash::canon_surface(&prog_after);
+        let d_before = kayo_lang_core::lang::hash::canon_surface(&prog_before);
+        let d_after = kayo_lang_core::lang::hash::canon_surface(&prog_after);
         if d_before != d_after {
             return Err(format!("canon_surface drifted ({d_before} != {d_after})"));
         }
@@ -1070,7 +1070,7 @@ struct DeclList {
     ordinal: usize,
     nonterm: String,
     /// Kind and trimmed source span of each declaration, in order.
-    items: Vec<(crate::lang::syntax_tree::SyntaxKind, std::ops::Range<usize>)>,
+    items: Vec<(kayo_lang_core::lang::syntax_tree::SyntaxKind, std::ops::Range<usize>)>,
 }
 
 /// Lists directly under the outermost node of `cst` that has any, whose text is only
@@ -1369,7 +1369,7 @@ fn collect_top_decls(cst: &GrammarCstResult, node: NodeId, out: &mut Vec<NodeId>
     }
 }
 
-fn build_parent_kind_map(arena: &crate::lang::syntax_tree::SyntaxArena) -> Vec<u16> {
+fn build_parent_kind_map(arena: &kayo_lang_core::lang::syntax_tree::SyntaxArena) -> Vec<u16> {
     let mut parent_kind = vec![0u16; arena.nodes.len()];
     for (p_idx, p_node) in arena.nodes.iter().enumerate() {
         let pid = NodeId(u32::try_from(p_idx).unwrap_or(0));
@@ -1388,12 +1388,12 @@ fn build_parent_kind_map(arena: &crate::lang::syntax_tree::SyntaxArena) -> Vec<u
 fn find_steerable_break_point(
     parsed: &GrammarCstResult,
     src: &str,
-    first_tok: crate::lang::syntax_tree::TokenId,
-    last_tok: crate::lang::syntax_tree::TokenId,
+    first_tok: kayo_lang_core::lang::syntax_tree::TokenId,
+    last_tok: kayo_lang_core::lang::syntax_tree::TokenId,
     sep: &str,
 ) -> Option<(bool, usize, Option<String>)> {
     for tid_u32 in first_tok.0..=last_tok.0 {
-        let tid = crate::lang::syntax_tree::TokenId(tid_u32);
+        let tid = kayo_lang_core::lang::syntax_tree::TokenId(tid_u32);
         if parsed.arena.token_text(tid) == sep {
             let t = parsed.arena.token(tid);
             let pos = (t.text_start + t.text_len) as usize;
@@ -1404,7 +1404,7 @@ fn find_steerable_break_point(
     }
     // Cardinality-1 delimited probe: break right after immediately preceding open delim!
     let prev_idx = first_tok.0.checked_sub(1)?;
-    let open_tid = crate::lang::syntax_tree::TokenId(prev_idx);
+    let open_tid = kayo_lang_core::lang::syntax_tree::TokenId(prev_idx);
     if !matches!(parsed.arena.token_text(open_tid), "(" | "[" | "{" | "<") {
         return None;
     }
@@ -1418,7 +1418,7 @@ fn find_steerable_break_point(
         .map_or("", |hi| {
             parsed
                 .arena
-                .token_text(crate::lang::syntax_tree::TokenId(hi))
+                .token_text(kayo_lang_core::lang::syntax_tree::TokenId(hi))
         })
         .to_owned();
     Some((true, pos, Some(head)))
@@ -1670,7 +1670,7 @@ fn op_format_range_boundary_sweep(
 #[expect(clippy::too_many_lines, reason = "exercises four distinct synthetic non-C grammars end-to-end")]
 fn op_adversarial_non_c_synthetic_suite() -> MetamorphicOpResult {
     const ID: &str = "metamorphic::adversarial-non-c-dsls";
-    type SyntheticEntry = (&'static str, crate::lang::core_ir::CoreGrammar, &'static str);
+    type SyntheticEntry = (&'static str, kayo_lang_core::lang::core_ir::CoreGrammar, &'static str);
     static SYNTHETIC_GRAMMARS: OnceLock<Result<Vec<SyntheticEntry>, String>> = OnceLock::new();
 
     let compiled_entries = SYNTHETIC_GRAMMARS.get_or_init(|| {
@@ -1988,9 +1988,9 @@ grammar DLang: DLex <-> DProg {
 
         let mut out = Vec::with_capacity(specs.len());
         for &(label, spec_src, grammar_name, sample_input) in specs {
-            let parsed_prog = crate::lang::parser::parse_program(spec_src)
+            let parsed_prog = kayo_lang_core::lang::parser::parse_program(spec_src)
                 .map_err(|e| format!("synthetic DSL `{label}` failed to parse: {e}"))?;
-            let compiled = crate::lang::check_and_elaborate(&parsed_prog)
+            let compiled = kayo_lang_core::lang::check::check_and_elaborate(&parsed_prog)
                 .map_err(|e| format!("synthetic DSL `{label}` failed to elaborate: {e}"))?;
             let g = compiled
                 .grammars
@@ -2171,7 +2171,7 @@ mod tests {
     #[test]
     fn suite_without_usable_corpus_sources_does_not_pass() {
         for corpus in [Vec::new(), vec![" \n".to_owned()], vec!["}{".to_owned()]] {
-            let suite = crate::lang::fmt::run_kayo_metamorphic_suite(&corpus);
+            let suite = crate::run_kayo_metamorphic_suite(&corpus);
             assert_ne!(suite.verdict(), MetamorphicVerdict::Pass, "{corpus:?}");
             assert!(suite.passed() < suite.total(), "{corpus:?}: {suite:?}");
             for id in [
@@ -2187,10 +2187,10 @@ mod tests {
     }
 
     fn isolation(spec: &str, sources: &[&str]) -> MetamorphicOpResult {
-        let core = crate::lang::elaborate_spec(spec).expect("grammar");
+        let core = kayo_lang_core::lang::elaborate_spec(spec).expect("grammar");
         let g = &core.grammars[0];
         let rt = g.runtime_cache.runtime(g);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        let policy = crate::generic::cached_format_policy_for(g);
         op_decl_isolation_monotonicity(&rt, &policy, sources, false)
     }
 
@@ -2232,10 +2232,10 @@ grammar Headered: HLex <-> Doc {
     #[test]
     fn header_only_probes_compare_the_commented_declaration() {
         let spec = HEADERED.replace("SUFFIX", "");
-        let core = crate::lang::elaborate_spec(&spec).expect("grammar");
+        let core = kayo_lang_core::lang::elaborate_spec(&spec).expect("grammar");
         let g = &core.grammars[0];
         let rt = g.runtime_cache.runtime(g);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        let policy = crate::generic::cached_format_policy_for(g);
         let frames = collect_framed_decls(&rt, &policy, &["[x] item a{p} item b{}"]);
         let [(frame, decls)] = frames.as_slice() else {
             panic!("one frame");
@@ -2285,10 +2285,10 @@ grammar Nested: HLex <-> Doc {
 }
 "#;
         let src = "module m { item a{p} item b{} }";
-        let core = crate::lang::elaborate_spec(spec).expect("grammar");
+        let core = kayo_lang_core::lang::elaborate_spec(spec).expect("grammar");
         let g = &core.grammars[0];
         let rt = g.runtime_cache.runtime(g);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(g);
+        let policy = crate::generic::cached_format_policy_for(g);
         let frames = collect_framed_decls(&rt, &policy, &[src]);
         let [(_, decls)] = frames.as_slice() else {
             panic!("one frame");

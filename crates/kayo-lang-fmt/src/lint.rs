@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::lang::span::Span;
-use crate::lang::syntax_tree::{ARENA_NO_TOKEN, ArenaChild, SyntaxArena, TokenId};
+use kayo_lang_core::lang::span::Span;
+use kayo_lang_core::lang::syntax_tree::{ARENA_NO_TOKEN, ArenaChild, SyntaxArena, TokenId};
 
 /// Shared thresholds for the structural anti-smashing lint (`kayo-lang` & generic DSLs).
 pub(crate) const SMASHED_LIST_MIN_ITEMS: usize = 4;
@@ -246,7 +246,7 @@ pub(crate) fn update_fmt_off_from_arena_child(
 /// trailing trivia, which are handled by the caller and `pending_trailing` respectively).
 pub(crate) fn update_fmt_off_interior_node(
     arena: &SyntaxArena,
-    node: crate::lang::syntax_tree::NodeId,
+    node: kayo_lang_core::lang::syntax_tree::NodeId,
     mut state: bool,
 ) -> bool {
     if !arena.has_fmt_toggle {

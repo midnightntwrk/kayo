@@ -2143,8 +2143,7 @@ fn list_elem(ty: Option<&CoreTy>) -> Option<&CoreTy> {
 /// Mutable access to the checked result type of `e` (mirrors [`Expr::ty`]).
 fn ty_mut(e: &mut Expr) -> &mut CoreTy {
     match e {
-        Expr::Unconstrained(result_ty)
-        | Expr::Unit(.., result_ty)
+        Expr::Unit(.., result_ty)
         | Expr::Int(.., result_ty)
         | Expr::BigInt(.., result_ty)
         | Expr::Float(.., result_ty)

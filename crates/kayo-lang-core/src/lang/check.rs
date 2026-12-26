@@ -41,8 +41,6 @@ struct PrePass {
     mapping_names: BTreeSet<String>,
     scanner_machines: BTreeMap<String, MachineDecl>,
     enum_variants: BTreeMap<String, BTreeSet<String>>,
-    /// `(effect, op)` pairs annotated `#[functional]`.
-    functional_ops: BTreeSet<(String, String)>,
     /// `fn`s whose body or precondition (transitively) is not functional.
     non_functional_fns: BTreeSet<String>,
     /// Rule names that some machine declares with a (transitively) non-functional body.
@@ -58,7 +56,6 @@ fn collect_prepass(program: &Program) -> PrePass {
         mapping_names: BTreeSet::new(),
         scanner_machines: BTreeMap::new(),
         enum_variants: BTreeMap::new(),
-        functional_ops: BTreeSet::new(),
         non_functional_fns: BTreeSet::new(),
         non_functional_rules: BTreeSet::new(),
     };
@@ -75,9 +72,6 @@ fn collect_prepass(program: &Program) -> PrePass {
             }
             TopItem::Effect(h) => {
                 pre.decl_hooks.insert(h.name.clone());
-                for f in h.fns.iter().filter(|f| f.functional) {
-                    pre.functional_ops.insert((h.name.clone(), f.name.clone()));
-                }
             }
             TopItem::Machine(m) => {
                 pre.machine_names.insert(m.name.clone());
@@ -3727,8 +3721,7 @@ fn check_world1_expr(
             check(inner, *span)?;
             handlers.iter().try_for_each(|(_, h)| check(h, *span))
         }
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(_, _)
         | Expr::BigInt(_, _)
         | Expr::Float(_, _)
@@ -3744,14 +3737,12 @@ fn expr_any(expr: &Expr, hit: &dyn Fn(&Expr) -> bool) -> bool {
     super::ast::expr_any(expr, hit)
 }
 
-/// `true` when `expr` denotes a function of its free variables: no `unconstrained` value, no
-/// effect operation lacking `#[functional]`, and no call of a non-functional `fn`.
+/// `true` when `expr` denotes a function of its free variables: no effect operation and no call
+/// of a non-functional `fn` or machine rule.
 fn expr_is_functional(expr: &Expr, pre: &PrePass) -> bool {
     !expr_any(expr, &|e| match e {
-        Expr::Unconstrained(..) | Expr::MachineRun { .. } => true,
-        Expr::QualCall { ns, op, .. } => {
-            pre.decl_hooks.contains(ns) && !pre.functional_ops.contains(&(ns.clone(), op.clone()))
-        }
+        Expr::MachineRun { .. } => true,
+        Expr::QualCall { ns, .. } => pre.decl_hooks.contains(ns),
         Expr::Call { callee, .. } => pre.non_functional_fns.contains(callee),
         Expr::MethodCall { method, .. } => {
             pre.non_functional_rules.contains(method)
@@ -3868,7 +3859,7 @@ fn validate_else_clauses(
                 "else-condition-not-functional",
                 sp,
                 format!(
-                    "the condition of else clause {k} in rule `{}` (or an earlier clause) is not functional; mark effect operations `#[functional]` or remove `unconstrained`",
+                    "the condition of else clause {k} in rule `{}` (or an earlier clause) is not functional; remove effect operations from the condition and earlier clauses",
                     rule.name
                 ),
             ));

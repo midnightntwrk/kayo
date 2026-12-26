@@ -1384,8 +1384,7 @@ impl<'a> Flow<'a> {
                 self.bind_tested("`is` pattern test", pat, &s)
             }
             Expr::StructLit { base, fields, .. } => self.eval_struct_lit(base.as_deref(), fields),
-            Expr::Unconstrained(..)
-            | Expr::Unit(..)
+            Expr::Unit(..)
             | Expr::Int(..)
             | Expr::BigInt(..)
             | Expr::Float(..)

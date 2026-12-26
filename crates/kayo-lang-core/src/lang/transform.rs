@@ -652,8 +652,7 @@ fn collect_expr_edits(
     edits: &mut Vec<TextEdit>,
 ) {
     match expr {
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)

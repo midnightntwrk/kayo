@@ -4,11 +4,11 @@
 //! typing alone does not narrow a literal. Only runtime coercion sites do that.
 //! The emitter below this boundary can see only closed expressions and queries.
 
-use super::core_ir::CoreTy as Ty;
-use super::core_ir::{
+use kayo_lang_core::lang::core_ir::CoreTy as Ty;
+use kayo_lang_core::lang::core_ir::{
     BinOp, Expr, FieldPat, LawBody, Param, Pat, RuleDecl, StatePat, TypeExpr, UnOp, WhereClause,
 };
-use super::core_ir::{
+use kayo_lang_core::lang::core_ir::{
     ConstNatExpr, CoreGenericArg, CoreGenericParam, CoreMachine, CoreProgram, FloatWidth, FnEffects,
     IntWidth, OverlapSummary,
 };
@@ -19,7 +19,7 @@ mod emit;
 pub mod prims;
 #[doc(hidden)]
 pub mod properties;
-use super::core_ir::BuiltinOp as B;
+use kayo_lang_core::lang::core_ir::BuiltinOp as B;
 use FloatWidth as FW;
 use IntWidth as W;
 use SmtExpr as E;
@@ -546,7 +546,7 @@ impl<'a> Lower<'a> {
     /// one argument of the declared kind for every const parameter.
     fn const_args(
         &self,
-        f: &super::core_ir::FnDecl,
+        f: &kayo_lang_core::lang::core_ir::FnDecl,
         args: &[CoreGenericArg],
     ) -> Option<BTreeMap<String, E>> {
         if !f.generic_params.iter().any(CoreGenericParam::is_const_nat) {
@@ -598,7 +598,7 @@ impl<'a> Lower<'a> {
 
     fn inline(
         &mut self,
-        f: &super::core_ir::FnDecl,
+        f: &kayo_lang_core::lang::core_ir::FnDecl,
         result: &Ty,
         nats: BTreeMap<String, E>,
         args: &[Expr],
@@ -801,7 +801,7 @@ impl<'a> Lower<'a> {
                 v.expr()?
             }
             Expr::Const(n, _) => {
-                let super::core_ir::CoreConst { ty, value, .. } =
+                let kayo_lang_core::lang::core_ir::CoreConst { ty, value, .. } =
                     self.core.consts.iter().find(|c| c.name == *n)?;
                 self.lower_to_smt_ir(value, &Scope::new(), depth)?
                     .coerce(ty)?
@@ -1030,7 +1030,7 @@ impl<'a> Lower<'a> {
                 return self.observe(format!("fn:{callee}"), args, &f.ret_ty, env, depth);
             }
             Expr::QualCall { target, .. }
-                if let Some(label) = super::resolve::undef_label(target) =>
+                if let Some(label) = kayo_lang_core::lang::resolve::undef_label(target) =>
             {
                 let value = match ty {
                     Ty::Int(w) => E::IntLit("0".into(), *w),
@@ -1120,8 +1120,7 @@ impl<'a> Lower<'a> {
                 return self.application("tuple2".to_owned(), vec![la, lb], SmtSort::Int(W::Int));
             }
             Expr::ConstParam { name, .. } => self.nats.get(name)?.clone(),
-            Expr::Unconstrained(_)
-            | Expr::Unit(..)
+            Expr::Unit(..)
             | Expr::Tuple(..)
             | Expr::Quantifier { .. }
             | Expr::Ok(..)
@@ -1406,7 +1405,7 @@ impl<'a> Lower<'a> {
                 }
                 if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
                     && let Some(vdecl) = edecl.variants.iter().find(|v| v.name == *variant)
-                    && let super::core_ir::VariantKind::Tuple(ts) = &vdecl.kind
+                    && let kayo_lang_core::lang::core_ir::VariantKind::Tuple(ts) = &vdecl.kind
                 {
                     for (i, (a, t)) in args.iter().zip(ts).enumerate() {
                         self.bind_projected_pattern(a, t, &format!("{path}.{i}"), bindings);
@@ -1421,7 +1420,7 @@ impl<'a> Lower<'a> {
             } => {
                 if let Some(edecl) = self.core.enums.iter().find(|e| e.name == *enum_name)
                     && let Some(vdecl) = edecl.variants.iter().find(|v| v.name == *variant)
-                    && let super::core_ir::VariantKind::Struct(fs) = &vdecl.kind
+                    && let kayo_lang_core::lang::core_ir::VariantKind::Struct(fs) = &vdecl.kind
                 {
                     for fp in fields {
                         match fp {
@@ -1530,7 +1529,7 @@ impl<'a> Lower<'a> {
                             .guards
                             .push(tag.equal(E::IntLit(vidx.to_string(), W::Int)));
                     }
-                    if let super::core_ir::VariantKind::Tuple(ts) = &vdecl.kind {
+                    if let kayo_lang_core::lang::core_ir::VariantKind::Tuple(ts) = &vdecl.kind {
                         for (i, (a, t)) in args.iter().zip(ts).enumerate() {
                             let s = scalar(t).unwrap_or(SmtSort::Int(W::Int));
                             if let Some(proj) = self.application(
@@ -1568,7 +1567,7 @@ impl<'a> Lower<'a> {
                             .guards
                             .push(tag.equal(E::IntLit(vidx.to_string(), W::Int)));
                     }
-                    if let super::core_ir::VariantKind::Struct(fs) = &vdecl.kind {
+                    if let kayo_lang_core::lang::core_ir::VariantKind::Struct(fs) = &vdecl.kind {
                         for fp in fields {
                             match fp {
                                 FieldPat::Named(k, p) => {
@@ -1999,7 +1998,7 @@ impl<'a> Lower<'a> {
             Expr::QualCall {
                 builtin: None,
                 owner:
-                    Some(super::core_ir::CtorOwner::Enum | super::core_ir::CtorOwner::MachineState),
+                    Some(kayo_lang_core::lang::core_ir::CtorOwner::Enum | kayo_lang_core::lang::core_ir::CtorOwner::MachineState),
                 args,
                 ..
             } => {
@@ -2201,7 +2200,7 @@ impl<'a> Lower<'a> {
     fn law(
         core: &'a CoreProgram,
         machines: &[CoreMachine],
-        law: &super::core_ir::CoreLaw,
+        law: &kayo_lang_core::lang::core_ir::CoreLaw,
     ) -> Option<Vec<(String, Query)>> {
         let mut ctx = Self::new(core);
         let (params, body) = match &law.body {
@@ -2637,7 +2636,7 @@ fn has_checked_arithmetic(e: &Expr) -> bool {
         return true;
     }
     let mut found = false;
-    super::core_ir::for_each_child(e, &mut |child| found |= has_checked_arithmetic(child));
+    kayo_lang_core::lang::core_ir::for_each_child(e, &mut |child| found |= has_checked_arithmetic(child));
     found
 }
 
@@ -2706,7 +2705,7 @@ impl Plan {
                     if s.input.is_some() || s.has_input_parens {
                         continue;
                     }
-                    if super::core_ir::rules_provably_disjoint(r, s) {
+                    if kayo_lang_core::lang::core_ir::rules_provably_disjoint(r, s) {
                         overlaps.proven_disjoint += 1;
                         continue;
                     }
@@ -2749,7 +2748,16 @@ impl Plan {
                 cases,
             });
         }
-        for hook in core.hooks.iter().filter(|h| h.generic_params.is_empty()) {
+        for hook in &core.hooks {
+            if !hook.generic_params.is_empty() {
+                for law in &hook.laws {
+                    plan.laws.push(Law {
+                        name: format!("{}::{}", hook.name, law.name),
+                        cases: None,
+                    });
+                }
+                continue;
+            }
             for law in &hook.laws {
                 plan.laws.push(Law {
                     name: format!("{}::{}", hook.name, law.name),
@@ -2790,7 +2798,7 @@ impl Plan {
                     if s.input.is_some() || s.has_input_parens {
                         continue;
                     }
-                    if super::core_ir::rules_provably_disjoint(r, s) {
+                    if kayo_lang_core::lang::core_ir::rules_provably_disjoint(r, s) {
                         overlaps.proven_disjoint += 1;
                         continue;
                     }
@@ -2849,7 +2857,7 @@ fn expr_has_try(expr: &Expr) -> bool {
         return true;
     }
     let mut found = false;
-    super::core_ir::for_each_child(expr, &mut |child| {
+    kayo_lang_core::lang::core_ir::for_each_child(expr, &mut |child| {
         if !found && expr_has_try(child) {
             found = true;
         }
@@ -3211,10 +3219,10 @@ fn lower_rule_window_let(c: &mut Lower<'_>, p: &Pat, e: &Expr, scope: &mut Scope
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::core_ir::VarId;
+    use kayo_lang_core::lang::core_ir::VarId;
 
     fn elaborate(src: &str) -> CoreProgram {
-        crate::lang::elaborate_spec(src).expect("valid spec")
+        kayo_lang_core::lang::elaborate_spec(src).expect("valid spec")
     }
 
     fn var(id: u32, name: &str) -> VarId {
@@ -3230,7 +3238,7 @@ mod tests {
             if let Expr::Call { generic_args, .. } = e {
                 generic_args.clear();
             }
-            crate::lang::core_ir::for_each_child_mut(e, &mut erase);
+            kayo_lang_core::lang::core_ir::for_each_child_mut(e, &mut erase);
         }
         let core = elaborate(
             "fn f<const N: Nat >= 2>() -> Int { N }\n\
@@ -3272,7 +3280,7 @@ mod tests {
                fn sum(b: Bool, x: U8) -> U8 { if b { undef("no_sum") } else { x + 1 } }
                law total: forall b: Bool. b ==> pick(b) == 7;"#,
         );
-        let plan = &core.smt;
+        let (plan, _) = Plan::lower(&core);
         let law = plan.laws.iter().find(|l| l.name == "total").expect("law");
         let script = law.cases.as_ref().expect("lowered")[0].1.script();
         let refusal = "neg_index"
@@ -3519,5 +3527,22 @@ mod tests {
         let pair = Lower::pair(&core);
         assert!(pair.shared.is_some());
         assert!(!pair.allow_bitwise);
+    }
+
+    #[test]
+    fn generic_effect_laws_are_surfaced_as_unlowered_never_silently_dropped() {
+        let core = elaborate(
+            "pub effect Put<T> {
+                 fn put(v: T) -> T;
+                 law echo: forall v: T. put(v) == v;
+             }",
+        );
+        let (plan, _) = Plan::lower(&core);
+        let law = plan
+            .laws
+            .iter()
+            .find(|l| l.name == "Put::echo")
+            .expect("generic effect law must be surfaced instead of silently dropped");
+        assert!(law.cases.is_none(), "open generic effect law must remain unlowered (Unknown)");
     }
 }

@@ -32,7 +32,6 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         return stop;
     }
     match expr {
-        Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => {
             w.last_node_id.set(None);
             EvalFlow::Ok(Val::Unit)
@@ -1303,10 +1302,10 @@ pub(super) fn eval_call_expr(
                         {
                             return EvalFlow::Refused("parse-cst-unsupported-grammar".to_owned());
                         }
-                        let Some(tree) = crate::lang::cst::cst_tree_from_green(g, src) else {
+                        let Some(tree) = crate::lang::cst::parse_ast_with_spans(g, src) else {
                             return EvalFlow::Ok(Val::None);
                         };
-                        let text = crate::lang::cst::unparse_cst(&tree);
+                        let text = src.as_ref().to_owned();
                         {
                             let mut ghits = w.grammar_hits.borrow_mut();
                             for prod_key in tree.fired_productions {
@@ -1928,8 +1927,7 @@ impl LocalUses {
                 }
                 s.hook_binds(hook_binds);
             }),
-            Expr::Unconstrained(_)
-            | Expr::ConstParam { .. }
+            Expr::ConstParam { .. }
             | Expr::Unit(_)
             | Expr::Int(..)
             | Expr::BigInt(..)

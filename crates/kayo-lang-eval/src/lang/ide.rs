@@ -13,40 +13,40 @@ use std::sync::{Arc, OnceLock};
 use kayo_cas_core::ArtifactCache;
 use serde::{Deserialize, Serialize};
 
-use crate::lang::ast::{
+use kayo_lang_core::lang::ast::{
     ElseItem, Expr, GenericParam, GrammarItem, GrammarItemDecl, HookBind, LawBody, LawDecl,
     MachineItem, Pat, Program, QueryClause, RuleDecl, StateExpr, StatePat, TopItem, WhereClause,
 };
-use crate::lang::check::{check_and_elaborate, check_and_elaborate_with_options};
-use crate::lang::core_hash::CoreDigestTable;
-use crate::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
-use crate::lang::cst::{
+use kayo_lang_core::lang::check::{check_and_elaborate, check_and_elaborate_with_options};
+use kayo_lang_core::lang::core_hash::CoreDigestTable;
+use kayo_lang_core::lang::core_ir::{CoreGrammar, CoreProgram, DeclKey, DeclNamespace};
+use kayo_lang_core::lang::cst::{
     GRAMMAR_ERROR_KIND, GRAMMAR_NT_BASE, GRAMMAR_ROOT_KIND, GrammarCstResult, RepairedOffsetMap,
     expected_terminals_at, extract_resilient_source_view_from_parsed, parse_grammar_cst_resilient,
     parse_grammar_cst_with_options,
 };
-pub use crate::lang::cst::CompletionCandidate;
+pub use kayo_lang_core::lang::cst::CompletionCandidate;
 pub use crate::lang::ide_contract::{
     CancelToken, IdeCapabilities, IdeCodeLens, IdeInlayHint, IdeProviderError, IdeRef,
     IdeRelatedInfo, IdeSemanticOutput, IdeSemanticProvider, IdeVerifyOverlayProvider,
     TryLawRequest, TryLawVerdict,
 };
-use crate::lang::desugar::desugar_program;
-use crate::lang::diagnostics::lookup_diagnostic;
-use crate::lang::fmt::{
+use kayo_lang_core::lang::desugar::desugar_program;
+use kayo_lang_core::lang::diagnostics::lookup_diagnostic;
+use kayo_lang_fmt::{
     FormatError, LintTextEdit, format_kayo_range_from_parsed, format_kayo_resilient_from_parsed,
     lint_kayo_smashed_lines, parse_kayo_cst, sort_imports,
 };
-use crate::lang::parser::parse_program;
-use crate::lang::resolve::{
+use kayo_lang_core::lang::parser::parse_program;
+use kayo_lang_core::lang::resolve::{
     Declarations, LocalBinderSite, OccurrenceKind, ResolvedIndex, ResolvedOccurrence,
     ResolvedTarget, collect_field_pat_spans, collect_pat_spans, resolve as resolve_program_strict,
     resolve_program_index,
 };
-use crate::lang::span::{LangError, Span};
-use crate::lang::syntax_tree::NodeId;
-use crate::lang::token::{TokenKind, lex as lex_kayo};
-use crate::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
+use kayo_lang_core::lang::span::{LangError, Span};
+use kayo_lang_core::lang::syntax_tree::NodeId;
+use kayo_lang_core::lang::token::{TokenKind, lex as lex_kayo};
+use kayo_lang_core::lang::transform::{BlastRadiusReport, measure_blast_radius, reverse_cone};
 
 /// Verdict for a single `law` obligation discharged by Z3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,7 +692,7 @@ impl WorkspaceEngine {
         let entry_mode = link
             .path
             .as_deref()
-            .map_or(crate::lang::LoadMode::World1, |p| {
+            .map_or(kayo_lang_core::lang::LoadMode::World1, |p| {
                 load_mode_for_entry(p, self.confined_root.as_deref())
             });
         let mut has_imports = false;
@@ -706,7 +706,7 @@ impl WorkspaceEngine {
             };
             has_imports = true;
             if let Some(entry_path) = link.path.as_deref()
-                && let Some(resolved_path) = crate::lang::resolve_import_path_for_file(
+                && let Some(resolved_path) = kayo_lang_core::lang::resolve_import_path_for_file(
                     entry_path,
                     package,
                     module,
@@ -820,7 +820,7 @@ impl WorkspaceEngine {
         entry: &Path,
         entry_src: &str,
         pending: Option<&DocumentSnapshot>,
-    ) -> Result<(Program, Vec<crate::lang::LoadedSource>, CoreProgram), LangError> {
+    ) -> Result<(Program, Vec<kayo_lang_core::lang::LoadedSource>, CoreProgram), LangError> {
         let mut overrides = BTreeMap::new();
         for doc in self.docs.values().chain(pending) {
             if let Some(path) = &doc.link.path {
@@ -829,7 +829,7 @@ impl WorkspaceEngine {
         }
         overrides.insert(entry.to_path_buf(), entry_src.to_owned());
         let mode = load_mode_for_entry(entry, self.confined_root.as_deref());
-        crate::lang::load_and_elaborate_with_sources_confined_and_mode(
+        kayo_lang_core::lang::load_and_elaborate_with_sources_confined_and_mode(
             entry,
             &overrides,
             self.confined_root.as_deref(),
@@ -1460,7 +1460,7 @@ impl WorkspaceEngine {
                     if !names.is_empty() && !names.iter().any(|n| n == old_name) {
                         return false;
                     }
-                    let target = crate::lang::resolve_import_path_for_file(
+                    let target = kayo_lang_core::lang::resolve_import_path_for_file(
                         open_path,
                         package.as_deref(),
                         module,
@@ -1523,7 +1523,7 @@ impl WorkspaceEngine {
                 if !names.is_empty() && !names.iter().any(|n| n == old_name) {
                     continue;
                 }
-                if let Some(resolved) = crate::lang::resolve_import_path_for_file(
+                if let Some(resolved) = kayo_lang_core::lang::resolve_import_path_for_file(
                     canon,
                     package.as_deref(),
                     module,
@@ -1547,7 +1547,7 @@ impl WorkspaceEngine {
                 } else if watched.iter().any(|w| {
                     w.file_stem().and_then(std::ffi::OsStr::to_str) == Some(module.as_str())
                 }) {
-                    let imports_watched = match crate::lang::load_program_and_sources_confined_with_mode(
+                    let imports_watched = match kayo_lang_core::lang::load_program_and_sources_confined_with_mode(
                         canon,
                         &BTreeMap::new(),
                         self.confined_root.as_deref(),
@@ -1740,7 +1740,7 @@ impl WorkspaceEngine {
                 && let Some(path) = holder.link.path.as_deref()
             {
                 let mode = load_mode_for_entry(path, self.confined_root.as_deref());
-                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
+                let (prog, sources) = kayo_lang_core::lang::load_program_and_sources_confined_with_mode(
                     path,
                     &post_overrides,
                     self.confined_root.as_deref(),
@@ -1785,7 +1785,7 @@ impl WorkspaceEngine {
                 .ok_or_else(|| format!("missing edited program for `{}`", disk.uri))?;
             let disk_mode = load_mode_for_entry(disk_path, self.confined_root.as_deref());
             let (pre_program, pre_link) = if program_has_imports(&pre_partial) {
-                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
+                let (prog, sources) = kayo_lang_core::lang::load_program_and_sources_confined_with_mode(
                     disk_path,
                     &pre_overrides,
                     self.confined_root.as_deref(),
@@ -1809,7 +1809,7 @@ impl WorkspaceEngine {
             };
             let pre_resolved = resolve_program_index(&pre_program);
             let (post_program, post_link) = if program_has_imports(post_partial) {
-                let (prog, sources) = crate::lang::load_program_and_sources_confined_with_mode(
+                let (prog, sources) = kayo_lang_core::lang::load_program_and_sources_confined_with_mode(
                     disk_path,
                     &post_overrides,
                     self.confined_root.as_deref(),
@@ -2502,29 +2502,29 @@ fn enclosing_manifest_dir(entry: &Path, confined_root: Option<&Path>) -> Option<
         .map(Path::to_path_buf)
 }
 
-fn load_mode_for_entry(entry: &Path, confined_root: Option<&Path>) -> crate::lang::LoadMode {
+fn load_mode_for_entry(entry: &Path, confined_root: Option<&Path>) -> kayo_lang_core::lang::LoadMode {
     let canon_entry = canonical_or_raw(entry);
     let Some(manifest_dir) = enclosing_manifest_dir(&canon_entry, confined_root) else {
-        return crate::lang::LoadMode::World1;
+        return kayo_lang_core::lang::LoadMode::World1;
     };
-    let Ok(manifest) = crate::lang::manifest::KayoManifest::load(&manifest_dir) else {
-        return crate::lang::LoadMode::World1;
+    let Ok(manifest) = kayo_lang_core::lang::manifest::KayoManifest::load(&manifest_dir) else {
+        return kayo_lang_core::lang::LoadMode::World1;
     };
     if manifest
         .tools
         .values()
         .any(|p| canonical_or_raw(&manifest.root_dir.join(p)) == canon_entry)
     {
-        crate::lang::LoadMode::Tool
+        kayo_lang_core::lang::LoadMode::Tool
     } else {
-        crate::lang::LoadMode::World1
+        kayo_lang_core::lang::LoadMode::World1
     }
 }
 
 fn workspace_link_for_loaded(
     entry: &Path,
     program: &Program,
-    sources: &[crate::lang::LoadedSource],
+    sources: &[kayo_lang_core::lang::LoadedSource],
 ) -> WorkspaceLink {
     let root = program
         .modules
@@ -2820,7 +2820,7 @@ impl LocalCallShadowWalker<'_, '_> {
         }
     }
 
-    fn else_arm(&mut self, arm: &crate::lang::ast::ElseArm) {
+    fn else_arm(&mut self, arm: &kayo_lang_core::lang::ast::ElseArm) {
         for item in &arm.items {
             match item {
                 ElseItem::Let(p, e, _) => {
@@ -3073,8 +3073,7 @@ impl LocalCallShadowWalker<'_, '_> {
                     self.expr(r);
                 }
             }
-            Expr::Unconstrained(..)
-            | Expr::Unit(_)
+            Expr::Unit(_)
             | Expr::Int(_, _)
             | Expr::BigInt(_, _)
             | Expr::Float(_, _)
@@ -3102,11 +3101,11 @@ fn is_valid_ident(s: &str) -> bool {
     matches!(
         lex_kayo(s).as_deref(),
         Ok([
-            crate::lang::token::Token {
+            kayo_lang_core::lang::token::Token {
                 kind: TokenKind::Ident(ident),
                 ..
             },
-            crate::lang::token::Token {
+            kayo_lang_core::lang::token::Token {
                 kind: TokenKind::Eof,
                 ..
             }
@@ -3444,7 +3443,7 @@ fn find_item<'p>(
     name: &str,
 ) -> Option<&'p TopItem> {
     let is_target = |item: &&TopItem| {
-        crate::lang::resolve::decl_key(item).is_some_and(|(ns, n)| ns == namespace && n == name)
+        kayo_lang_core::lang::resolve::decl_key(item).is_some_and(|(ns, n)| ns == namespace && n == name)
     };
     if let Some(m) = program.modules.iter().find(|m| m.id == module) {
         return program.items.get(m.items.clone())?.iter().find(is_target);
@@ -3501,7 +3500,7 @@ fn error_is_local(entry: &Path, entry_src: &str, err: &LangError) -> bool {
     error_origin(err).map_or_else(
         || {
             err.span()
-                .is_none_or(|sp| crate::lang::diagnostics::span_matches_source(entry_src, sp))
+                .is_none_or(|sp| kayo_lang_core::lang::diagnostics::span_matches_source(entry_src, sp))
         },
         |origin| canonical_or_raw(Path::new(&origin)) == entry,
     )
@@ -3797,7 +3796,7 @@ fn recover_healthy_top_items(src: &str, cst: &GrammarCstResult) -> (Program, Opt
         items: Vec::new(),
         tests: Vec::new(),
         modules: Vec::new(),
-        decl_modules: crate::lang::ast::DeclModules::default(),
+        decl_modules: kayo_lang_core::lang::ast::DeclModules::default(),
         pub_decls: BTreeSet::new(),
     };
     (empty, None)
@@ -3880,12 +3879,12 @@ fn extract_kayo_symbols(src: LineText<'_>, cst: &GrammarCstResult) -> Vec<IdeSym
         };
         let (ns, ne) = arena.node_trimmed_range(node);
         let nd = arena.node(node);
-        if nd.first_tok == crate::lang::syntax_tree::ARENA_NO_TOKEN {
+        if nd.first_tok == kayo_lang_core::lang::syntax_tree::ARENA_NO_TOKEN {
             continue;
         }
         let mut saw_decl_kw = false;
         for idx in (nd.first_tok as usize)..=(nd.last_tok as usize) {
-            let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+            let tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
             let txt = arena.token_text(tid);
             if !saw_decl_kw {
                 if txt == kind_label {
@@ -4807,9 +4806,9 @@ fn parse_tier0(grammar: &CoreGrammar, text: &str, index: &LineIndex) -> CachedCs
     let cst_symbols = collect_generic_symbols(src, &parsed);
     if parsed.is_ok() {
         let rt = grammar.runtime_cache.runtime(grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
+        let policy = kayo_lang_fmt::generic::cached_format_policy_for(grammar);
         let tier0_diagnostics =
-            crate::lang::fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, text)
+            kayo_lang_fmt::generic::lint_arena_smashed_lines(&rt, &parsed, &policy, text)
                 .into_iter()
                 .map(|lint| IdeDiagnostic {
                     range: IdeRange::from_bytes(src, lint.start, lint.end),
@@ -5459,9 +5458,9 @@ impl GenericDslEngine {
             return Err("document formatting requires a parsed CST".to_owned());
         };
         let rt = grammar.runtime_cache.runtime(grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
+        let policy = kayo_lang_fmt::generic::cached_format_policy_for(grammar);
         Ok(
-            crate::lang::fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, cst)
+            kayo_lang_fmt::generic::format_resilient_from_parsed(&rt, &policy, &doc.text, cst)
                 .formatted,
         )
     }
@@ -5496,8 +5495,8 @@ impl GenericDslEngine {
             .offset(&doc.text, end_line, end_col)
             .unwrap_or(doc.text.len());
         let rt = grammar.runtime_cache.runtime(grammar);
-        let policy = crate::lang::fmt::generic::cached_format_policy_for(grammar);
-        let Some((es, ee, new_text)) = crate::lang::fmt::generic::format_range_from_parsed(
+        let policy = kayo_lang_fmt::generic::cached_format_policy_for(grammar);
+        let Some((es, ee, new_text)) = kayo_lang_fmt::generic::format_range_from_parsed(
             &rt, &policy, &doc.text, cst, start_byte, end_byte,
         ) else {
             return Ok(None);
@@ -6023,7 +6022,7 @@ fn demo(x: Int) -> Int {
 
     #[test]
     fn line_index_agrees_with_linear_conversions_on_every_offset() {
-        use crate::lang::syntax_tree::{offset_to_line_col, offset_to_utf16_line_col};
+        use kayo_lang_core::lang::syntax_tree::{offset_to_line_col, offset_to_utf16_line_col};
         for text in [
             "",
             "abc",
@@ -6269,7 +6268,7 @@ grammar Arith: Lex <-> Expr {
     }
 }
 "#;
-        crate::lang::elaborate_spec(spec)
+        kayo_lang_core::lang::elaborate_spec(spec)
             .expect("elaborate arith grammar")
             .into_data()
             .grammars
@@ -6919,7 +6918,7 @@ grammar Stmts: Lex <-> StmtList {
     }
 }
 "#;
-        crate::lang::elaborate_spec(spec)
+        kayo_lang_core::lang::elaborate_spec(spec)
             .expect("elaborate stmt list grammar")
             .into_data()
             .grammars

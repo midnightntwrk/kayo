@@ -111,7 +111,7 @@ law reflexive: forall n: U8. n == n;
 
 #[test]
 fn advisory_measurements_are_visible_and_never_count_as_gates() {
-    let spec = "partial fn pick() -> Int { unconstrained<Int>() }";
+    let spec = "partial fn pick() -> Int { pick() }";
     let report = audit_spec(spec, "allowed_effects=[]");
     pass(&report);
     assert!(report.soundness_ok);
@@ -140,7 +140,7 @@ fn advisory_measurements_are_visible_and_never_count_as_gates() {
     for (key, evidence) in [
         ("allowed_effects", "0 external effect(s)"),
         ("totality", "1 partial fn(s): pick"),
-        ("determinism", "1 unconstrained<T>(), 0 machines"),
+        ("determinism", "0 unconstrained<T>(), 0 machines"),
         ("progress", "not applicable (0 machines)"),
         ("step_complexity", "not applicable (0 machines)"),
         ("codec_policy", "0 mappings, 0 grammar(s)"),
@@ -216,16 +216,6 @@ fn strict_and_ordered_dispatch() {
         &overlap,
         "determinism='strict'\ndeterminism_overrides={Boxed='ordered'}",
     ));
-    let choice = CLEAN.replace("n => 0", "n => unconstrained<U8>()");
-    for req in [strict, "determinism='ordered'"] {
-        fail(&audit_spec(&choice, req), "determinism", "unconstrained");
-    }
-    pass(&audit_spec(&choice, "determinism='any'"));
-    fail(
-        &audit_spec("law uncertain: unconstrained<Bool>();", strict),
-        "determinism",
-        "unconstrained choice in law uncertain",
-    );
 }
 
 #[test]
@@ -742,12 +732,6 @@ fn progress_requires_completed_transitions() {
 
 #[test]
 fn declaration_kinds_and_typed_costs() {
-    let collision = "const f: Int = 0; fn f() -> Int { unconstrained<Int>() } machine M { tapes { x: Int } rule r { x: _ => f() } }";
-    fail(
-        &audit_spec(collision, "determinism='strict'"),
-        "determinism",
-        "unconstrained",
-    );
     let reverse =
         "machine Work { tapes { xs: List<Int> } rule reverse() { xs: ys => List::reverse(ys) } }";
     fail(

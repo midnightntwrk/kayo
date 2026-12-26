@@ -14,14 +14,14 @@ use std::sync::{Arc, OnceLock};
 use super::generic::{CompiledFormatPolicy, static_user_production_coverage_keys};
 #[cfg(test)]
 use super::generic::{legacy_ctor_production_labels, reachable_terminal_pairs};
-use crate::lang::core_ir::{Assoc, CoreFormatSpec, CoreGrammar};
-use crate::lang::cst::GrammarProdMeta;
-use crate::lang::cst_runtime::CompiledGrammarRuntime;
+use kayo_lang_core::lang::core_ir::{Assoc, CoreFormatSpec, CoreGrammar};
+use kayo_lang_core::lang::cst::GrammarProdMeta;
+use kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime;
 #[cfg(test)]
-use crate::lang::cst_runtime::build_chain_class_terms;
+use kayo_lang_core::lang::cst_runtime::build_chain_class_terms;
 #[cfg(test)]
-use crate::lang::grammar_lr::compile_token_dfa;
-use crate::lang::grammar_lr::{
+use kayo_lang_core::lang::grammar_lr::compile_token_dfa;
+use kayo_lang_core::lang::grammar_lr::{
     CfgAction, CfgGrammar, CfgNonTerm, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
     ResolvedConflictCell, ResolvedConflictKind, TokenDfa, TokenDfaState,
 };
@@ -110,7 +110,7 @@ pub(crate) fn kayo_lang_fmt_policy_blake3_header() -> &'static str {
 pub fn grammar_tables_digest(g: &CoreGrammar) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"kayo-lang-static-tables:v1\0");
-    h.update(crate::lang::core_hash::canon_core_grammar(g).as_bytes());
+    h.update(kayo_lang_core::lang::core_hash::canon_core_grammar(g).as_bytes());
     h.update(b"\0policy=");
     h.update(g.fmt_policy_blake3().as_bytes());
     *h.finalize().as_bytes()
@@ -812,7 +812,7 @@ mod tests {
     fn kayo_lang_grammar_is_conflict_free_lalr1() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
-        let core = crate::lang::elaborate_project_or_path(&spec_path)
+        let core = kayo_lang_core::lang::elaborate_project_or_path(&spec_path)
             .expect("elaborate self-hosted kayo-lang spec");
         let kayo_lang = core
             .grammars
@@ -843,7 +843,7 @@ mod tests {
     fn kayo_lang_static_tables_are_fresh_and_match_syntax_kayo() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
-        let core = crate::lang::elaborate_project_or_path(&spec_path)
+        let core = kayo_lang_core::lang::elaborate_project_or_path(&spec_path)
             .expect("elaborate self-hosted kayo-lang spec");
         let kayo_lang = core
             .grammars
@@ -853,7 +853,7 @@ mod tests {
 
         let encoded = encode_kayo_lang_tables(kayo_lang);
         let bin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/lang/fmt/kayo_lang_tables.bin");
+            .join("src/kayo_lang_tables.bin");
 
         if std::env::var_os("UPDATE_KAYO_TABLES").is_some() {
             std::fs::write(&bin_path, &encoded).expect("write kayo_lang_tables.bin");
@@ -876,7 +876,7 @@ mod tests {
             KAYO_LANG_TABLES_BIN,
             committed_expected.as_slice(),
             "kayo_lang_tables.bin is stale relative to semantics/kayo-lang/spec/syntax.kayo! \
-             Regenerate with: UPDATE_KAYO_TABLES=1 cargo test -p kayo-lang-core --lib kayo_lang_static_tables_are_fresh_and_match_syntax_kayo"
+             Regenerate with: UPDATE_KAYO_TABLES=1 cargo test -p kayo-lang-fmt --lib kayo_lang_static_tables_are_fresh_and_match_syntax_kayo"
         );
         let decoded = decode_kayo_lang_tables(&encoded).expect("decode tables");
         let fresh = kayo_lang.runtime_cache.runtime(kayo_lang);
@@ -929,7 +929,7 @@ mod tests {
     fn klt3_and_klt4_decode_to_identical_chain_classes() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
-        let core = crate::lang::elaborate_project_or_path(&spec_path)
+        let core = kayo_lang_core::lang::elaborate_project_or_path(&spec_path)
             .expect("elaborate self-hosted kayo-lang spec");
         let kayo_lang = core
             .grammars

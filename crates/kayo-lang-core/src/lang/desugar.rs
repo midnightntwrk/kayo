@@ -918,8 +918,7 @@ fn collect_expr_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>
                 collect_state_pat_idents(&arm.state_pat, out);
             }
         }
-        Expr::Unconstrained(..)
-        | Expr::Unit(_)
+        Expr::Unit(_)
         | Expr::Int(..)
         | Expr::BigInt(..)
         | Expr::Float(..)
@@ -1190,7 +1189,6 @@ fn desugar_pipe(lhs: Expr, rhs: &Expr, sp: Span) -> Result<Expr, LangError> {
 )]
 pub fn desugar_expr(expr: &Expr) -> Result<Expr, LangError> {
     Ok(match expr {
-        Expr::Unconstrained(t, s) => Expr::Unconstrained(t.clone(), *s),
         Expr::Unit(s) => Expr::Unit(*s),
         Expr::Int(n, s) => Expr::Int(*n, *s),
         Expr::BigInt(n, s) => Expr::BigInt(n.clone(), *s),
@@ -1983,7 +1981,6 @@ pub(crate) fn edit_expr(expr: &mut Expr, edit: &Edits<'_>) {
         | Expr::Str(..)
         | Expr::None(_) => {}
         Expr::Var(..) => (edit.variable)(expr),
-        Expr::Unconstrained(t, _) => (edit.ty)(t),
         Expr::Some(e, _)
         | Expr::Ok(e, _)
         | Expr::Err(e, _)

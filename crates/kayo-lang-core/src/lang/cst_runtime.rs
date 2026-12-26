@@ -19,7 +19,6 @@ use std::sync::{Arc, OnceLock};
 use crate::lang::val::Val;
 use crate::lang::core_ir::{CoreGrammar, GrammarItem, GrammarRhs, TypeExpr};
 use crate::lang::cst::{EbnfListKind, GrammarProdMeta, PrecArity};
-use crate::lang::fmt::generic::CompiledFormatPolicy;
 use crate::lang::grammar_lr::{
     CfgAction, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, ResolvedConflictKind, TokenDfa,
     cached_lalr1_table, compile_token_dfa, parse_int_token_for_type,
@@ -37,27 +36,27 @@ use crate::lang::trivia::TriviaKind;
 
 /// Slice descriptor of leading or trailing [`ArenaTrivia`] pushed into [`SyntaxArena::trivia`].
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ArenaTriviaSpan {
-    pub(crate) start: u32,
-    pub(crate) len: u32,
-    pub(crate) byte_start: u32,
-    pub(crate) byte_len: u32,
-    pub(crate) flags: u8,
+pub struct ArenaTriviaSpan {
+    pub start: u32,
+    pub len: u32,
+    pub byte_start: u32,
+    pub byte_len: u32,
+    pub flags: u8,
 }
 
 /// Dense `[state * 256 + byte]` byte-level DFA with 1-byte `start_bytes` fast-reject.
 /// Dense `[state * 256 + byte]` byte-level DFA with 1-byte `start_bytes` fast-reject and compact
 /// `u16` state indices (`u16::MAX` = dead, halving L1/L2 cache footprint).
 #[derive(Debug, Clone)]
-pub(crate) struct FastDfa {
-    pub(super) start: u16,
-    pub(super) accept: Vec<bool>,
-    pub(super) trans: Vec<u16>,
-    pub(crate) start_bytes: [bool; 256],
+pub struct FastDfa {
+    pub start: u16,
+    pub accept: Vec<bool>,
+    pub trans: Vec<u16>,
+    pub start_bytes: [bool; 256],
 }
 
 impl FastDfa {
-    pub(crate) fn from_token_dfa(dfa: &TokenDfa) -> Self {
+    pub fn from_token_dfa(dfa: &TokenDfa) -> Self {
         let n = dfa.states.len();
         let mut accept = Vec::with_capacity(n);
         let mut trans = vec![u16::MAX; n * 256];
@@ -88,7 +87,7 @@ impl FastDfa {
 
     /// Returns `true` if no transition in this DFA consumes any non-ASCII byte (`>= 0x80`).
     #[inline]
-    pub(crate) fn is_ascii_only(&self) -> bool {
+    pub fn is_ascii_only(&self) -> bool {
         let num_states = self.accept.len();
         for st in 0..num_states {
             let row = &self.trans[st * 256 + 128..(st + 1) * 256];
@@ -100,7 +99,7 @@ impl FastDfa {
     }
 
     /// Returns a 256-entry table marking every byte that has at least one live transition in this DFA.
-    pub(crate) fn active_bytes(&self) -> [bool; 256] {
+    pub fn active_bytes(&self) -> [bool; 256] {
         let mut out = [false; 256];
         let num_states = self.accept.len();
         for st in 0..num_states {
@@ -116,7 +115,7 @@ impl FastDfa {
 
     /// Returns `true` if stepping `bytes` from `self.start` stays in a live (non-dead) DFA state.
     #[inline]
-    pub(crate) fn is_live_prefix(&self, bytes: &[u8]) -> bool {
+    pub fn is_live_prefix(&self, bytes: &[u8]) -> bool {
         let Some(&first) = bytes.first() else {
             return false;
         };
@@ -136,7 +135,7 @@ impl FastDfa {
 
     /// Returns the longest non-empty byte prefix of `bytes` accepted by this DFA.
     #[inline]
-    pub(crate) fn longest_prefix(&self, bytes: &[u8]) -> Option<usize> {
+    pub fn longest_prefix(&self, bytes: &[u8]) -> Option<usize> {
         let first = *bytes.first()?;
         if !self.start_bytes[usize::from(first)] {
             return None;
@@ -162,7 +161,7 @@ impl FastDfa {
     /// `//[^\n]*\n?` where `\n` enters a sink accepting state with no outgoing transitions —
     /// `FMT-30a`).
     #[inline]
-    pub(crate) fn accepts_interior_newline(&self) -> bool {
+    pub fn accepts_interior_newline(&self) -> bool {
         let num_states = self.accept.len();
         let bi = usize::from(b'\n');
         (0..num_states).any(|st| {
@@ -177,7 +176,7 @@ impl FastDfa {
 
     /// Synthesizes a short, readable, valid UTF-8 token accepted by this DFA that is NOT in
     /// `forbidden` (used by Purdom '72 grammar-driven sentence generation).
-    pub(crate) fn find_shortest_accepted(
+    pub fn find_shortest_accepted(
         &self,
         forbidden: &BTreeSet<String>,
     ) -> Option<String> {
@@ -242,7 +241,7 @@ impl FastDfa {
     /// DFA state (e.g. `"\"a"`, `"/*"`, `"0x"`, `"1."`), for universal negative lexer testing.
     /// Prefers length >= 2 prefixes when reachable so multi-character incomplete tokens like
     /// `"0x"` or `"0."` are not shadowed by single-digit `"0"`.
-    pub(crate) fn find_non_accepting_prefix(&self) -> Option<String> {
+    pub fn find_non_accepting_prefix(&self) -> Option<String> {
         use std::collections::VecDeque;
 
         const PREFERRED_BYTES: &[u8] = b"\"/*01x.a-({<!#$%&'+=:;?@\\^_|~";
@@ -297,7 +296,7 @@ impl FastDfa {
 
 /// Compact `Copy` LR action returned by [`CompiledGrammarRuntime::action`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PackedAction {
+pub enum PackedAction {
     Error,
     Accept,
     Shift(u32),
@@ -312,12 +311,12 @@ const ACT_REDUCE_BIT: u32 = 0x8000_0000;
 
 /// Inline-stored active literal candidate (zero heap indirection for literals `<= 16` bytes!).
 #[derive(Debug, Clone)]
-pub(crate) struct InlineLit {
-    pub(crate) bytes: [u8; 16],
-    pub(crate) len: u8,
-    pub(crate) ends_word: bool,
-    pub(crate) tid: u16,
-    pub(crate) overflow: Option<Box<str>>,
+pub struct InlineLit {
+    pub bytes: [u8; 16],
+    pub len: u8,
+    pub ends_word: bool,
+    pub tid: u16,
+    pub overflow: Option<Box<str>>,
 }
 
 impl InlineLit {
@@ -334,7 +333,7 @@ impl InlineLit {
 /// Per-`lex_class` deduplicated scanning table with `O(1)` first-byte literal buckets and
 /// `O(1)` first-byte active-token bitmask (eliminates scanning irrelevant literals & DFAs!).
 #[derive(Debug, Clone)]
-pub(crate) struct LexClassTable {
+pub struct LexClassTable {
     /// `(start, len)` slice inside `lits` for ASCII first byte `0..128` (longest-first per byte).
     lit_buckets: [(u16, u16); 128],
     lits: Vec<InlineLit>,
@@ -346,21 +345,21 @@ pub(crate) struct LexClassTable {
 
 /// Compiled `#[skip]` comment DFA used by both `skip_trivia_fast` and Zero-Drop trivia splitting.
 #[derive(Debug, Clone)]
-pub(crate) struct SkipCommentDfa {
-    pub(crate) dfa: FastDfa,
-    pub(crate) is_block: bool,
+pub struct SkipCommentDfa {
+    pub dfa: FastDfa,
+    pub is_block: bool,
 }
 
 /// Compiled active lexical token class for context-aware scanning.
 #[derive(Debug, Clone)]
-pub(crate) struct CompiledTokDfa {
-    pub(crate) tid: u16,
-    pub(crate) dfa: FastDfa,
+pub struct CompiledTokDfa {
+    pub tid: u16,
+    pub dfa: FastDfa,
 }
 
 /// Pre-indexed `Val` constructor kind per terminal ID.
 #[derive(Debug, Clone)]
-pub(crate) enum TokenValKind {
+pub enum TokenValKind {
     Eof,
     Str,
     Bool,
@@ -369,65 +368,65 @@ pub(crate) enum TokenValKind {
 
 /// Compiled runtime bundle built once per [`CoreGrammar`].
 #[derive(Debug)]
-pub(crate) struct CompiledGrammarRuntime {
-    pub(crate) table: Arc<LrTable>,
-    pub(crate) num_terms: usize,
-    pub(crate) num_nonterms: usize,
-    pub(crate) actions: Vec<u32>,
-    pub(crate) gotos: Vec<u16>,
-    pub(crate) lex_classes: Vec<LexClassTable>,
-    pub(crate) tok_dfas: Vec<CompiledTokDfa>,
-    pub(crate) lex_class: Vec<u32>,
+pub struct CompiledGrammarRuntime {
+    pub table: Arc<LrTable>,
+    pub num_terms: usize,
+    pub num_nonterms: usize,
+    pub actions: Vec<u32>,
+    pub gotos: Vec<u16>,
+    pub lex_classes: Vec<LexClassTable>,
+    pub tok_dfas: Vec<CompiledTokDfa>,
+    pub lex_class: Vec<u32>,
     /// Per state `f`: interned class of every terminal valid in any state that can precede `f`
     /// in a non-consuming reduce chain (`Pred*(f)`, including `f`), indexing `lex_classes`.
-    pub(crate) chain_class: Vec<u32>,
+    pub chain_class: Vec<u32>,
     /// Per state: `chain_class[f] != lex_class[f]`.
-    pub(crate) chain_widens: Vec<bool>,
+    pub chain_widens: Vec<bool>,
     /// Interned class of every non-empty literal and every lexical token in the grammar.
-    pub(crate) universal_class: u32,
-    pub(crate) has_implicit_ws_skip: bool,
-    pub(crate) has_ws_skip: bool,
-    pub(crate) ws_skips: Vec<FastDfa>,
-    pub(crate) comment_skips: Vec<SkipCommentDfa>,
-    pub(crate) comment_start_bytes: [bool; 256],
-    pub(crate) token_val_kinds: Vec<TokenValKind>,
-    pub(crate) prod_meta: Arc<Vec<GrammarProdMeta>>,
-    pub(crate) merge_hazards: BTreeSet<String>,
+    pub universal_class: u32,
+    pub has_implicit_ws_skip: bool,
+    pub has_ws_skip: bool,
+    pub ws_skips: Vec<FastDfa>,
+    pub comment_skips: Vec<SkipCommentDfa>,
+    pub comment_start_bytes: [bool; 256],
+    pub token_val_kinds: Vec<TokenValKind>,
+    pub prod_meta: Arc<Vec<GrammarProdMeta>>,
+    pub merge_hazards: BTreeSet<String>,
     /// Fast 256-entry prefilter: `true` iff `b` starts any string in `merge_hazards`.
     hazard_start_bytes: [bool; 256],
     /// Fast 256-entry prefilter: `true` iff `b` starts any `tok_dfas` regex token.
     tok_start_bytes: [bool; 256],
-    pub(crate) sync_terms: BTreeSet<usize>,
+    pub sync_terms: BTreeSet<usize>,
     /// Canonical resolved precedence/associativity conflict keys `(key, kind)`.
-    pub(crate) resolved_conflict_keys: Vec<(String, ResolvedConflictKind)>,
+    pub resolved_conflict_keys: Vec<(String, ResolvedConflictKind)>,
     /// Lookup from `(lr_state, lookahead_tid)` to index in `resolved_conflict_keys`.
-    pub(crate) resolved_conflict_map: BTreeMap<(u32, u16), usize>,
+    pub resolved_conflict_map: BTreeMap<(u32, u16), usize>,
     /// Precomputed exact LR(0) kernel-item owner nonterminal per LR state for `lr_error::<G>::<NT>`.
-    pub(crate) state_error_nt: Vec<String>,
+    pub state_error_nt: Vec<String>,
     /// Parallel to `comment_skips`: `true` iff the comment DFA can start with ASCII space or tab.
-    pub(crate) comment_overlaps_ws: Vec<bool>,
+    pub comment_overlaps_ws: Vec<bool>,
     /// `true` iff byte `b` is accepted as a 1-byte literal or lexical token anywhere in the grammar.
-    pub(crate) single_byte_valid_in_grammar: [bool; 256],
+    pub single_byte_valid_in_grammar: [bool; 256],
     /// Precomputed unshadowed non-accepting DFA prefix token/comment names.
-    pub(crate) non_accepting_prefix_allowed: BTreeSet<String>,
+    pub non_accepting_prefix_allowed: BTreeSet<String>,
     /// Precomputed LALR(1)-formable multi-character merge hazards (excluding `NonAssocError`).
-    pub(crate) formable_merge_hazards_set: BTreeSet<String>,
+    pub formable_merge_hazards_set: BTreeSet<String>,
     /// Populated when any token lacks a compiled explicit [`TokenDfa`] (e.g. >4096 explicit DFA
     /// states), so CST parsing / formatting fails closed instead of silently dropping the token.
-    pub(crate) unsupported_dfa_error: Option<String>,
+    pub unsupported_dfa_error: Option<String>,
 }
 
 impl CompiledGrammarRuntime {
     /// Builds the compiled runtime tables once from `g` and its cached [`LrTable`].
     #[must_use]
-    pub(crate) fn build(g: &CoreGrammar) -> Arc<Self> {
+    pub fn build(g: &CoreGrammar) -> Arc<Self> {
         let table = cached_lalr1_table(g);
         Self::build_from_table(g, table)
     }
 
     /// Builds the compiled runtime tables from an already-constructed (or AOT-loaded) [`LrTable`].
     #[must_use]
-    pub(crate) fn build_from_table(g: &CoreGrammar, table: Arc<LrTable>) -> Arc<Self> {
+    pub fn build_from_table(g: &CoreGrammar, table: Arc<LrTable>) -> Arc<Self> {
         let num_states = table.actions.len();
         let num_terms = table.cfg.terms.len();
         let num_nonterms = table.cfg.nonterms.len();
@@ -510,7 +509,7 @@ impl CompiledGrammarRuntime {
     /// (`KLT3`) recomputes them from `table` with [`build_chain_class_terms`].
     #[must_use]
     #[expect(clippy::too_many_lines, reason = "rebuilds dense LR runtime tables and caches from static KLT4 parts")]
-    pub(crate) fn from_static_parts(
+    pub fn from_static_parts(
         table: Arc<LrTable>,
         skip_dfas: Vec<(TokenDfa, String, String, bool)>,
         active_tok_dfas: Vec<(u16, TokenDfa)>,
@@ -638,7 +637,7 @@ impl CompiledGrammarRuntime {
     /// grammar's compiled lexical/comment/hazard tables, letting Pass 2 return `false` in 1 L1 load.
     #[must_use]
     #[expect(clippy::too_many_lines, reason = "Pass-0 static merge-safety matrix prover over Lit/Tok pairs")]
-    pub(crate) fn build_pair_merge_safe_matrix(&self) -> Vec<bool> {
+    pub fn build_pair_merge_safe_matrix(&self) -> Vec<bool> {
         struct TokMergeInfo {
             is_ascii: bool,
             overlaps_comment_start: bool,
@@ -759,7 +758,7 @@ impl CompiledGrammarRuntime {
     #[inline]
     #[must_use]
     #[expect(clippy::too_many_lines, reason = "exact 3-stage lexer merge check (word, hazard, comment, single-pass Tok DFA)")]
-    pub(crate) fn tokens_merge_under_lexer(
+    pub fn tokens_merge_under_lexer(
         &self,
         prev: &str,
         next: &str,
@@ -971,7 +970,7 @@ impl CompiledGrammarRuntime {
     /// unknown ([`ARENA_NO_LR_STATE`], including lex-switched tokens) or `prev` has no real
     /// terminal.
     #[must_use]
-    pub(crate) fn tokens_merge_in_chain(
+    pub fn tokens_merge_in_chain(
         &self,
         prev_state: u16,
         prev_tid: u16,
@@ -1033,7 +1032,7 @@ impl CompiledGrammarRuntime {
 
     /// Returns the resolved precedence/associativity conflict key triggered by `(state, tid)`, if any.
     #[inline]
-    pub(crate) fn resolved_conflict_at(&self, state: usize, tid: usize) -> Option<&str> {
+    pub fn resolved_conflict_at(&self, state: usize, tid: usize) -> Option<&str> {
         if self.resolved_conflict_map.is_empty() {
             return None;
         }
@@ -1048,7 +1047,7 @@ impl CompiledGrammarRuntime {
     /// Returns all positive precedence/associativity conflict keys (excluding `NonAssocReject`,
     /// which requires syntax-error refusal cases rather than valid parses).
     #[must_use]
-    pub(crate) fn positive_resolved_conflict_keys(&self) -> Vec<String> {
+    pub fn positive_resolved_conflict_keys(&self) -> Vec<String> {
         self.resolved_conflict_keys
             .iter()
             .filter(|(_, kind)| *kind != ResolvedConflictKind::NonAssocReject)
@@ -1057,7 +1056,7 @@ impl CompiledGrammarRuntime {
     }
 
     #[inline]
-    pub(crate) fn action(&self, state: usize, tid: usize) -> PackedAction {
+    pub fn action(&self, state: usize, tid: usize) -> PackedAction {
         let raw = self
             .actions
             .get(state * self.num_terms + tid)
@@ -1075,7 +1074,7 @@ impl CompiledGrammarRuntime {
     }
 
     #[inline]
-    pub(crate) fn goto(&self, state: usize, lhs: usize) -> Option<usize> {
+    pub fn goto(&self, state: usize, lhs: usize) -> Option<usize> {
         let v = *self.gotos.get(state * self.num_nonterms + lhs)?;
         (v != u16::MAX).then_some(usize::from(v))
     }
@@ -1084,7 +1083,7 @@ impl CompiledGrammarRuntime {
     /// or validly executes a `Reduce -> Goto -> ... -> Shift` chain on a cloned stack without
     /// hitting `Error`, `Accept`, stack underflow, or a missing `Goto`.
     #[must_use]
-    pub(crate) fn terminal_can_shift_from_stack(&self, state_stack: &[usize], tid: usize) -> bool {
+    pub fn terminal_can_shift_from_stack(&self, state_stack: &[usize], tid: usize) -> bool {
         const MAX_REDUCE_STEPS: usize = 64;
         let Some(&top) = state_stack.last() else {
             return false;
@@ -1129,7 +1128,7 @@ impl CompiledGrammarRuntime {
     /// `0..self.num_terms` order that can validly shift from `state_stack` (directly or after
     /// simulated reductions).
     #[must_use]
-    pub(crate) fn valid_next_terminals(&self, state_stack: &[usize]) -> Vec<usize> {
+    pub fn valid_next_terminals(&self, state_stack: &[usize]) -> Vec<usize> {
         let mut out = Vec::new();
         for tid in 0..self.num_terms {
             let skip = match &self.table.cfg.terms[tid] {
@@ -1148,7 +1147,7 @@ impl CompiledGrammarRuntime {
 
     /// Collects all literal terminal strings declared in this grammar.
     #[must_use]
-    pub(crate) fn all_grammar_literals(&self) -> BTreeSet<String> {
+    pub fn all_grammar_literals(&self) -> BTreeSet<String> {
         let mut lits = BTreeSet::new();
         for term in &self.table.cfg.terms {
             if let CfgTerm::Lit(lit) = term
@@ -1163,7 +1162,7 @@ impl CompiledGrammarRuntime {
     /// Synthesizes a short, DFA-valid token string for `tid` (avoiding collisions with
     /// `forbidden_lits` for lexical token classes).
     #[must_use]
-    pub(crate) fn synthesize_terminal_text(
+    pub fn synthesize_terminal_text(
         &self,
         tid: usize,
         forbidden_lits: &BTreeSet<String>,
@@ -1184,14 +1183,14 @@ impl CompiledGrammarRuntime {
 
     /// Zero-allocation fast trivia skipper honoring `g.tokens` `#[skip]` specs.
     #[inline]
-    pub(crate) fn skip_trivia_fast(&self, src: &str, pos: usize) -> usize {
+    pub fn skip_trivia_fast(&self, src: &str, pos: usize) -> usize {
         self.skip_trivia_fast_flagged(src, pos).0
     }
 
     /// Skips trivia starting at `pos` and returns `(new_pos, had_non_ws)` so callers can take the
     /// pure-whitespace arena fast path when no comment token was matched.
     #[inline]
-    pub(crate) fn skip_trivia_fast_flagged(&self, src: &str, mut pos: usize) -> (usize, bool) {
+    pub fn skip_trivia_fast_flagged(&self, src: &str, mut pos: usize) -> (usize, bool) {
         let bytes = src.as_bytes();
         let len = bytes.len();
         let mut had_non_ws = false;
@@ -1242,7 +1241,7 @@ impl CompiledGrammarRuntime {
     /// Scans the next token starting at already-skipped offset `tok_start` in LR `state`.
     /// Returns `(tid, tok_end)` with zero heap allocations.
     #[inline]
-    pub(crate) fn scan_token_at(
+    pub fn scan_token_at(
         &self,
         state: usize,
         src: &str,
@@ -1254,7 +1253,7 @@ impl CompiledGrammarRuntime {
     /// Scans the next token at `tok_start` in interned lex class `class` (an index into
     /// `lex_classes`, such as `lex_class[s]`, `chain_class[s]`, or `universal_class`).
     #[inline]
-    pub(crate) fn scan_token_in_class(
+    pub fn scan_token_in_class(
         &self,
         class: u32,
         src: &str,
@@ -1360,7 +1359,7 @@ impl CompiledGrammarRuntime {
     /// Skips trivia from `pos` and scans the next token in `state`.
     /// Returns `(tid, tok_start, tok_end)` with zero heap allocations.
     #[inline]
-    pub(crate) fn scan_next_token_fast(
+    pub fn scan_next_token_fast(
         &self,
         state: usize,
         src: &str,
@@ -1373,7 +1372,7 @@ impl CompiledGrammarRuntime {
 
     /// Converts a scanned token slice into a [`Val`] for AST reduction.
     #[inline]
-    pub(crate) fn token_val(&self, tid: usize, text: &str) -> Option<Val> {
+    pub fn token_val(&self, tid: usize, text: &str) -> Option<Val> {
         match self.token_val_kinds.get(tid)? {
             TokenValKind::Eof => Some(Val::Unit),
             TokenValKind::Str => Some(Val::str(text)),
@@ -1389,7 +1388,7 @@ impl CompiledGrammarRuntime {
     /// Zero-allocation typed-token range validator matching `CoreEval`, `Native`, and `Lean`
     /// (`U8`..`U256`, `I64`, `Int`, `Bool`).
     #[inline]
-    pub(crate) fn token_val_is_valid(&self, tid: usize, text: &str) -> bool {
+    pub fn token_val_is_valid(&self, tid: usize, text: &str) -> bool {
         match self.token_val_kinds.get(tid) {
             Some(TokenValKind::Int(ty)) => parse_int_token_for_type(ty, text).is_some(),
             Some(TokenValKind::Bool) => matches!(text, "true" | "false"),
@@ -1401,7 +1400,7 @@ impl CompiledGrammarRuntime {
     /// Returns `true` when `src[pos..]` starts an unterminated `/*` block comment declared by a
     /// `#[skip]` block-comment DFA (matching `grammar_has_slash_star_block_comment`).
     #[inline]
-    pub(crate) fn has_unterminated_block_comment_at(&self, src: &str, pos: usize) -> bool {
+    pub fn has_unterminated_block_comment_at(&self, src: &str, pos: usize) -> bool {
         let rest = &src.as_bytes()[pos.min(src.len())..];
         if !rest.starts_with(b"/*") {
             return false;
@@ -1414,7 +1413,7 @@ impl CompiledGrammarRuntime {
     }
 
     /// Zero-allocation arena trivia emitter for leading-only gaps (e.g. file start `0..first_tok`).
-    pub(crate) fn push_leading_trivia_arena(
+    pub fn push_leading_trivia_arena(
         &self,
         src: &str,
         gap_start: usize,
@@ -1446,7 +1445,7 @@ impl CompiledGrammarRuntime {
 
     /// Zero-allocation Roslyn gap partitioner pushing `ArenaTrivia` directly into `out`.
     /// Returns `(prev_trailing, next_leading)` with precomputed token bitflags.
-    pub(crate) fn push_roslyn_gap_arena(
+    pub fn push_roslyn_gap_arena(
         &self,
         src: &str,
         gap_start: usize,
@@ -1673,7 +1672,7 @@ impl CompiledGrammarRuntime {
     /// without causing a whitespace-overlapping `comment_skips` DFA (e.g. `" ?#[^\n]*"`) to
     /// absorb the separator into the comment token on re-parse.
     #[inline]
-    pub(crate) fn comment_sep_before(&self, comment_text: &str) -> &'static str {
+    pub fn comment_sep_before(&self, comment_text: &str) -> &'static str {
         if comment_text
             .as_bytes()
             .first()
@@ -1919,35 +1918,41 @@ fn push_roslyn_ws_only_arena(
 #[derive(Clone, Default)]
 pub struct CoreGrammarCache {
     runtime: Arc<OnceLock<Arc<CompiledGrammarRuntime>>>,
-    format_policy: Arc<OnceLock<Arc<CompiledFormatPolicy>>>,
+    format_policy: Arc<OnceLock<Arc<dyn std::any::Any + Send + Sync>>>,
     fmt_policy_hash: Arc<OnceLock<String>>,
     default_ggen: Arc<OnceLock<Arc<crate::lang::grammar_gen::GrammarGenCorpus>>>,
 }
 
 impl CoreGrammarCache {
-    pub(crate) fn runtime(&self, g: &CoreGrammar) -> Arc<CompiledGrammarRuntime> {
+    #[doc(hidden)]
+    pub fn runtime(&self, g: &CoreGrammar) -> Arc<CompiledGrammarRuntime> {
         Arc::clone(
             self.runtime
                 .get_or_init(|| CompiledGrammarRuntime::build(g)),
         )
     }
 
-    pub(crate) fn format_policy(
+    #[doc(hidden)]
+    pub fn format_policy<T: Send + Sync + 'static>(
         &self,
         g: &CoreGrammar,
-        build: impl FnOnce(&CoreGrammar, &CompiledGrammarRuntime) -> CompiledFormatPolicy,
-    ) -> Arc<CompiledFormatPolicy> {
-        Arc::clone(self.format_policy.get_or_init(|| {
+        build: impl FnOnce(&CoreGrammar, &CompiledGrammarRuntime) -> T,
+    ) -> Arc<T> {
+        let any = self.format_policy.get_or_init(|| {
             let rt = self.runtime(g);
             Arc::new(build(g, &rt))
-        }))
+        });
+        Arc::clone(any)
+            .downcast::<T>()
+            .expect("CoreGrammarCache format_policy type mismatch")
     }
 
-    pub(crate) fn fmt_policy_hash(&self, compute: impl FnOnce() -> String) -> &str {
+    #[doc(hidden)]
+    pub fn fmt_policy_hash(&self, compute: impl FnOnce() -> String) -> &str {
         self.fmt_policy_hash.get_or_init(compute).as_str()
     }
 
-    pub(crate) fn default_ggen(
+    pub fn default_ggen(
         &self,
         build: impl FnOnce() -> crate::lang::grammar_gen::GrammarGenCorpus,
     ) -> Arc<crate::lang::grammar_gen::GrammarGenCorpus> {
@@ -2298,7 +2303,7 @@ struct LexTables {
 /// `A -> α` from `q` through the action/goto tables reaches `p` with `Reduce(A -> α)` in
 /// `actions[p]`. The union is a monotone fixpoint, so reduce cycles terminate.
 #[must_use]
-pub(crate) fn build_chain_class_terms(table: &LrTable) -> Vec<Vec<u16>> {
+pub fn build_chain_class_terms(table: &LrTable) -> Vec<Vec<u16>> {
     let n = table.actions.len();
     let num_terms = table.cfg.terms.len();
     let words = num_terms.div_ceil(64).max(1);

@@ -3,7 +3,9 @@
 //! [`kayo_lang_core`] and [`kayo_lang_eval`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{core_eval, eval_spec, ide_provider, project, tool_registry};
+pub use kayo_lang_eval::lang::{core_eval, eval_spec, ide, ide_contract, ide_provider, project, tool_registry};
+pub use kayo_lang_fmt as fmt;
+pub use kayo_smt_ir as smt_ir;
 
 pub mod adapter_proto;
 pub mod backend;
@@ -172,6 +174,7 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
         } else {
             Some(proj.manifest.name.as_str())
         };
+        backend::check_generic_effects(&proj.core, "tooling")?;
         return Ok(backend::tooling::emit_wit_package(&proj.core, pkg));
     }
     let entry = if input.is_dir() {
@@ -180,6 +183,7 @@ pub fn emit_wit_for_path(input: &Path) -> Result<Option<String>, LangError> {
         input.to_path_buf()
     };
     let (_, core) = load_and_elaborate_with_overrides(&entry, &std::collections::BTreeMap::new())?;
+    backend::check_generic_effects(&core, "tooling")?;
     let stem = entry.file_stem().and_then(|s| s.to_str());
     Ok(backend::tooling::emit_wit_package(&core, stem))
 }

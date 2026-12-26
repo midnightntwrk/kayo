@@ -3,7 +3,10 @@
 
 use crate::CliError;
 use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
-use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
+use kayo_dsl::lang::backend::lean::{
+    certify,
+    certify::{CertificateEvidence, EvidenceGrade},
+};
 use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_process::{ProcessSpec, run as run_process};
 use serde::Serialize;
@@ -17,6 +20,8 @@ struct CertifyReport {
     schema: &'static str,
     machine: String,
     out: PathBuf,
+    grade: String,
+    stationary: bool,
     evidence: String,
     scope: &'static str,
     steps: usize,
@@ -31,6 +36,42 @@ struct CertifyReport {
     summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+const fn attained_grade(
+    initial: EvidenceGrade,
+    stationary: bool,
+    built: bool,
+    audited: bool,
+) -> EvidenceGrade {
+    if audited {
+        if stationary {
+            EvidenceGrade::ClosedKernelP2
+        } else {
+            EvidenceGrade::AuditedTrace
+        }
+    } else if built {
+        EvidenceGrade::CompiledTrace
+    } else {
+        initial
+    }
+}
+
+const fn grade_summary(grade: EvidenceGrade) -> &'static str {
+    match grade {
+        EvidenceGrade::ExecutableAgreement => {
+            "executable agreement only (Lean proofs not yet built or audited)"
+        }
+        EvidenceGrade::CompiledTrace => {
+            "generated trace and encoding theorems compiled (not yet audited)"
+        }
+        EvidenceGrade::AuditedTrace => {
+            "bridge isolation, emission, and trace dependencies passed audit"
+        }
+        EvidenceGrade::ClosedKernelP2 => {
+            "source-bound P2 theorem passed kernel and dependency audit"
+        }
+    }
 }
 
 /// Options for certifying the first test run of a machine.
@@ -75,9 +116,6 @@ pub(super) fn run(args: &CertifyArgs, json: bool) -> Result<bool, CliError> {
         }
     };
     let evidence_label = format!("{:?}", bundle.evidence);
-    if !json {
-        println!("Evidence {evidence_label} ({scope})");
-    }
     let finish = |ok: bool,
                   changed_files: usize,
                   built: bool,
@@ -86,11 +124,15 @@ pub(super) fn run(args: &CertifyArgs, json: bool) -> Result<bool, CliError> {
                   error: Option<String>|
      -> Result<bool, CliError> {
         let elapsed = start.elapsed();
+        let grade = attained_grade(bundle.grade, bundle.stationary, built, audited);
+        let grade_label = format!("{grade:?}");
         if json {
             let report = CertifyReport {
                 schema: "kayo-lean-certify/1",
                 machine: args.machine.clone(),
                 out: args.out.clone(),
+                grade: grade_label,
+                stationary: bundle.stationary,
                 evidence: evidence_label.clone(),
                 scope,
                 steps: bundle.steps,
@@ -105,12 +147,19 @@ pub(super) fn run(args: &CertifyArgs, json: bool) -> Result<bool, CliError> {
                 error,
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            println!(
+                "Grade {grade_label} ({}; scope: {evidence_label} — {scope})",
+                grade_summary(grade)
+            );
         }
         Ok(ok)
     };
     if args.require_effect_composition && bundle.evidence != CertificateEvidence::EffectComposition
     {
-        let msg = "Compositional effect-handler certificate required".to_owned();
+        let msg = format!(
+            "Compositional effect-handler certificate required (got scope {evidence_label})"
+        );
         if !json {
             eprintln!("{msg}");
         }
@@ -240,5 +289,30 @@ mod tests {
         assert!(!parse(&[]).expect("generate only").paranoid);
         assert!(parse(&["--paranoid"]).is_err());
         assert!(parse(&["--build", "--paranoid"]).is_err());
+    }
+
+    #[test]
+    fn attained_grade_reflects_build_audit_and_stationary_status() {
+        use super::{EvidenceGrade, attained_grade};
+        assert_eq!(
+            attained_grade(EvidenceGrade::ExecutableAgreement, false, false, false),
+            EvidenceGrade::ExecutableAgreement
+        );
+        assert_eq!(
+            attained_grade(EvidenceGrade::ExecutableAgreement, true, false, false),
+            EvidenceGrade::ExecutableAgreement
+        );
+        assert_eq!(
+            attained_grade(EvidenceGrade::ExecutableAgreement, false, true, false),
+            EvidenceGrade::CompiledTrace
+        );
+        assert_eq!(
+            attained_grade(EvidenceGrade::ExecutableAgreement, false, true, true),
+            EvidenceGrade::AuditedTrace
+        );
+        assert_eq!(
+            attained_grade(EvidenceGrade::ExecutableAgreement, true, true, true),
+            EvidenceGrade::ClosedKernelP2
+        );
     }
 }

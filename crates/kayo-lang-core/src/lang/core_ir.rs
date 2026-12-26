@@ -73,7 +73,9 @@ impl IntWidth {
         })
     }
 
-    pub(crate) const fn binary(self, rhs: Self) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn binary(self, rhs: Self) -> Self {
         if matches!(self, Self::Int) { rhs } else { self }
     }
 
@@ -613,7 +615,7 @@ pub struct CoreGrammar {
     /// Lazy compiled runtime + formatting policy cache (excluded from serialization, equality,
     /// and World-1 hashing).
     #[serde(skip)]
-    pub(crate) runtime_cache: crate::lang::cst_runtime::CoreGrammarCache,
+    #[doc(hidden)] pub runtime_cache: crate::lang::cst_runtime::CoreGrammarCache,
 }
 
 impl CoreGrammar {
@@ -881,9 +883,6 @@ pub enum RecursionClass {
 /// Core-IR invariants and recomputes `semantic_digest`, effects, recursion classes, and SMT plans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CoreProgramData {
-    #[doc(hidden)]
-    #[serde(skip)]
-    pub smt: super::smt_ir::Plan,
     /// World-1 BLAKE3 hex semantic digest (excludes World-2 queries and tests!).
     pub semantic_digest: String,
     /// Struct declarations.
@@ -1001,7 +1000,6 @@ impl CoreProgramData {
             }
         }
         let Self {
-            smt: _,
             semantic_digest: _,
             structs: _,
             enums: _,
@@ -1267,7 +1265,7 @@ impl CoreProgram {
 
     fn seal_with_table(
         mut data: CoreProgramData,
-        build_smt_plan: bool,
+        _build_smt_plan: bool,
         precomputed: Option<super::core_hash::CoreDigestTable>,
         inherited: Option<Arc<BTreeMap<String, RecursionClass>>>,
     ) -> Result<Self, super::LangError> {
@@ -1358,11 +1356,7 @@ impl CoreProgram {
                 ),
             ));
         }
-        (sealed.data.smt, sealed.data.overlaps) = if build_smt_plan {
-            super::smt_ir::Plan::lower(&sealed)
-        } else {
-            super::smt_ir::Plan::lower_overlaps_only(&sealed)
-        };
+        sealed.data.overlaps = super::analyze::compute_syntactic_overlaps(&sealed.data);
         super::lower::eval_and_seal_consts(&sealed)?;
         Ok(sealed)
     }
@@ -1697,13 +1691,10 @@ mod reseal_without_smt_plan_tests {
         };
         let full = base.try_reseal(edit).expect("full reseal");
         let light = base.try_reseal_without_smt_plan(edit).expect("light reseal");
-        assert!(!full.smt.laws.is_empty() && !full.smt.pairs.is_empty());
-        assert!(light.smt.laws.is_empty() && light.smt.pairs.is_empty());
-        assert!(light.smt.bounds.is_empty());
         assert_ne!(light.semantic_digest, base.semantic_digest);
         assert_eq!(light.compute_world1_digest(), full.compute_world1_digest());
         assert_eq!(light.overlaps, full.overlaps);
-        assert_eq!(light.try_reseal(|_| ()).expect("restore the plan"), full);
+        assert_eq!(light, full);
 
         let invalid = |d: &mut super::CoreProgramData| {
             let duplicate = d.fns[0].clone();

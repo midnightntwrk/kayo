@@ -621,7 +621,7 @@ impl SyntaxArena {
     /// existing node `id` from its current children, exactly as [`Self::push_node`] would.
     ///
     /// Children must already be up to date. The node's `ARENA_FLAG_HAS_ERROR` bit is kept.
-    pub(crate) fn refresh_node(&mut self, id: NodeId, fallback_offset: usize) {
+    #[doc(hidden)] pub fn refresh_node(&mut self, id: NodeId, fallback_offset: usize) {
         let n = self.nodes[id.0 as usize];
         let is_error = (n.flags & ARENA_FLAG_HAS_ERROR) != 0;
         self.nodes[id.0 as usize] =
@@ -979,88 +979,6 @@ mod tests {
             utf16_pos_to_line_col(src, line0, col0_utf16),
             (line, col_scalar)
         );
-    }
-
-    #[test]
-    fn arena_roslyn_trivia_ownership_keeps_trailing_comments_pinned_and_lossless() {
-        let src = "// header\nfn f() -> Int {\n    let x = 1; // keep on x\n\n    // before y\n    let y = 2;\n    x + y\n}\n// eof\n";
-        let cst = crate::lang::fmt::parse_kayo_cst(src);
-        assert!(cst.is_ok());
-        assert_eq!(cst.arena.full_text(), src);
-
-        let semi_id = cst
-            .arena
-            .tokens
-            .iter()
-            .enumerate()
-            .find_map(|(i, t)| {
-                let tid = TokenId(u32::try_from(i).expect("token index fits u32"));
-                (t.text_len > 0
-                    && cst.arena.token_text(tid) == ";"
-                    && cst
-                        .arena
-                        .token_trailing(tid)
-                        .iter()
-                        .any(|tr| tr.text(src) == "// keep on x"))
-                .then_some(tid)
-            })
-            .expect("`;` owns trailing `// keep on x`");
-        let next_let = TokenId(semi_id.0 + 1);
-        assert_eq!(cst.arena.token_text(next_let), "let");
-        assert!(
-            cst.arena
-                .token_leading(next_let)
-                .iter()
-                .any(|tr| tr.text(src) == "// before y"),
-            "`let` owns leading `// before y`"
-        );
-        let eof = TokenId(u32::try_from(cst.arena.tokens.len() - 1).expect("eof index fits u32"));
-        assert!(
-            cst.arena
-                .token_leading(eof)
-                .iter()
-                .any(|tr| tr.text(src) == "// eof"),
-            "EOF owns `// eof`"
-        );
-    }
-
-    #[test]
-    fn arena_preserves_forty_thousand_comments_in_one_gap() {
-        const N: usize = 40_000;
-        let mut src = String::from("fn f() -> Int {\n    0\n");
-        for i in 0..N {
-            src.push_str("    // c");
-            src.push_str(&i.to_string());
-            src.push('\n');
-        }
-        src.push_str("}\n");
-        let cst = crate::lang::fmt::parse_kayo_cst(&src);
-        assert!(cst.is_ok(), "{:?}", cst.diagnostics.first());
-        assert_eq!(cst.arena.full_text(), src);
-
-        let close = cst
-            .arena
-            .tokens
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, t)| {
-                let tid = TokenId(u32::try_from(i).expect("token index fits u32"));
-                (t.text_len > 0 && cst.arena.token_text(tid) == "}").then_some(tid)
-            })
-            .expect("closing `}`");
-        let leading = cst.arena.token_leading(close);
-        assert!(leading.len() > usize::from(u16::MAX), "gap must exceed the old u16 item cap");
-        let comments: Vec<&str> = leading
-            .iter()
-            .filter(|tr| tr.is_comment())
-            .map(|tr| tr.text(&src))
-            .collect();
-        assert_eq!(comments.len(), N);
-        assert_eq!(comments.first().copied(), Some("// c0"));
-        assert_eq!(comments.last().copied(), Some("// c39999"));
-        assert_eq!(cst.arena.comment_texts().len(), N);
-        assert!(cst.arena.token(close).has_leading_comment());
     }
 
     #[test]

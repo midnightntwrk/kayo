@@ -1,0 +1,17 @@
+[package]
+name = "kayo-smt-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Pure closed-SSA SMT-IR lowering and SMT-LIB2 emission for kayo-lang Core-IR"
+
+[dependencies]
+blake3 = { workspace = true }
+kayo-lang-core = { workspace = true }
+kayo-native-rt = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

@@ -233,7 +233,7 @@ fn source_driver_corpus_exclusion_protects_corpus_but_allows_spec() {
 fn full_corpus_and_spec_differential_parity_against_syntax_kayo() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let spec_path = repo_root.join("semantics/kayo-lang/spec/kayo.toml");
-    let core = crate::lang::elaborate_project_or_path(&spec_path)
+    let core = kayo_lang_core::lang::elaborate_project_or_path(&spec_path)
         .expect("elaborate self-hosted kayo-lang spec");
     let kayo_lang = core
         .grammars
@@ -274,7 +274,7 @@ fn full_corpus_and_spec_differential_parity_against_syntax_kayo() {
                 continue;
             }
         };
-        let gen_cst = crate::lang::cst::parse_grammar_cst_with_options(kayo_lang, &src, false);
+        let gen_cst = kayo_lang_core::lang::cst::parse_grammar_cst_with_options(kayo_lang, &src, false);
         if !gen_cst.is_ok() {
             let diag = gen_cst
                 .diagnostics
@@ -284,7 +284,7 @@ fn full_corpus_and_spec_differential_parity_against_syntax_kayo() {
             continue;
         }
         checked += 1;
-        match crate::lang::cst::format_grammar_source(kayo_lang, &src) {
+        match crate::generic::format_grammar_source(kayo_lang, &src) {
             Ok(gen_fmt) if gen_fmt == aot_fmt => {
                 matched += 1;
             }
@@ -372,7 +372,7 @@ fn metamorphic_prefix_truncation_and_token_deletion_are_lossless_and_idempotent(
     // 2. Single-token deletion sweep over every non-trivia token.
     let full_cst = parse_kayo_cst(sample);
     for idx in 0..full_cst.arena.tokens.len() {
-        let tid = crate::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
+        let tid = kayo_lang_core::lang::syntax_tree::TokenId(u32::try_from(idx).unwrap_or(u32::MAX));
         let (ts, te) = full_cst.arena.token_trimmed_range(tid);
         if ts >= te {
             continue;
@@ -533,7 +533,7 @@ grammar NonC: NonCLex <-> Prog {
     }
 }
 "#;
-    let core = crate::lang::elaborate_spec(spec).expect("elaborate NonC DSL");
+    let core = kayo_lang_core::lang::elaborate_spec(spec).expect("elaborate NonC DSL");
     let g = &core.grammars[0];
     let src = concat!(
         "-- leading dash comment\n",
@@ -542,7 +542,7 @@ grammar NonC: NonCLex <-> Prog {
         "let  x = ( a : b : );\n",
         "let  y = a  ||  b ;\n",
     );
-    let out = crate::lang::cst::format_grammar_source(g, src).expect("format NonC DSL");
+    let out = crate::generic::format_grammar_source(g, src).expect("format NonC DSL");
     assert!(out.contains("-- leading dash comment\n"), "dash comment dropped:\n{out}");
     assert!(out.contains("alias bar; -- trailing dash\n"), "trailing dash dropped:\n{out}");
     // `Use` + `Alias` share one `group` family -> packed with single newline; blank line before `Let`!
@@ -566,9 +566,9 @@ grammar MergeG: MLex <-> M {
     }
 }
 "#;
-    let core_m = crate::lang::elaborate_spec(merge_spec).expect("elaborate MergeG");
+    let core_m = kayo_lang_core::lang::elaborate_spec(merge_spec).expect("elaborate MergeG");
     let gm = &core_m.grammars[0];
-    let out_m = crate::lang::cst::format_grammar_source(gm, "| | foo bar\n").expect("format MergeG");
+    let out_m = crate::generic::format_grammar_source(gm, "| | foo bar\n").expect("format MergeG");
     assert!(
         out_m.starts_with("| |"),
         "maximal-munch guard must prevent `|` + `|` merging into `||`, got: {out_m:?}"
@@ -676,11 +676,11 @@ fn formatter_2d_and_metamorphic_suite_on_kayo_lang() {
 
 #[test]
 fn fmt_preserves_canon_surface_on_elaboratable_and_unelaboratable_corpus() {
-    use crate::lang::hash::canon_surface_source;
+    use kayo_lang_core::lang::hash::canon_surface_source;
     // Unelaboratable type-error / unknown-symbol file MUST still format and preserve canon_surface.
     let unelaboratable = "pub fn broken(x: MissingType) -> Int { unknown_fn(x) + 1 }\ntest t { broken(0) }\n";
     assert!(
-        crate::lang::elaborate_spec(unelaboratable).is_err(),
+        kayo_lang_core::lang::elaborate_spec(unelaboratable).is_err(),
         "fixture must be unelaboratable"
     );
     let formatted = format_source(unelaboratable).expect("format unelaboratable file");
@@ -764,7 +764,7 @@ grammar OLang: OLex <-> OExpr {
     }
 }
 "#;
-    let core_o = crate::lang::elaborate_spec(ocaml_float_spec).expect("elaborate OLang");
+    let core_o = kayo_lang_core::lang::elaborate_spec(ocaml_float_spec).expect("elaborate OLang");
     let go = &core_o.grammars[0];
     let o_out = super::format_grammar_source(go, "( * 1 . 0 )\n").expect("OLang format");
     assert!(
@@ -915,7 +915,7 @@ grammar OLang: OLex <-> OExpr {
 #[test]
 fn full_corpus_steerable_multiline_perturbation_passes_5_oracle() {
     use super::generic::{PF_EBNF_SEP, PF_STEERABLE};
-    use crate::lang::syntax_tree::{NodeId, TokenId};
+    use kayo_lang_core::lang::syntax_tree::{NodeId, TokenId};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../semantics/kayo-lang/corpus");
     let policy = super::kayo_lang_policy();
@@ -1067,14 +1067,14 @@ fn fmt31_lr_state_merge_guard_closes_nested_generics_and_keeps_tuple_chains() {
         "`t.0 .1` stays separated so `lexer.rs` does not lex `0.1` as a FloatLit"
     );
     assert!(
-        crate::lang::parse_program(&chain_fmt).is_ok(),
+        kayo_lang_core::lang::parser::parse_program(&chain_fmt).is_ok(),
         "formatted tuple chain must parse in Rust parser"
     );
 }
 
 #[test]
 fn fmt31_lr_driver_never_reports_ok_without_ast() {
-    use crate::lang::cst::parse_grammar_cst_with_runtime;
+    use kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime;
 
     let eng = super::kayo_lang_engine();
     for src in [
@@ -1093,7 +1093,7 @@ fn fmt31_lr_driver_never_reports_ok_without_ast() {
 
 #[test]
 fn fmt31_trivia_only_rebuild_matches_full_reparse() {
-    use crate::lang::cst::{parse_grammar_cst_with_runtime, rebuild_cst_for_trivia_rewrite};
+    use kayo_lang_core::lang::cst::{parse_grammar_cst_with_runtime, rebuild_cst_for_trivia_rewrite};
 
     let eng = super::kayo_lang_engine();
     let cases = [
@@ -1177,9 +1177,9 @@ fn fmt30a_p0_machine_init_newline_dfa_block_comment_and_sep_oracle() {
         ("Haskell block comment", "\\{-(?:[^-]|-+[^-}])*-+\\}", true),
     ];
     for (label, pat, expect_block) in dfa_cases {
-        let dfa = crate::lang::grammar_lr::compile_token_dfa(pat)
+        let dfa = kayo_lang_core::lang::grammar_lr::compile_token_dfa(pat)
             .unwrap_or_else(|e| panic!("compile_token_dfa `{label}`: {e}"));
-        let fast = crate::lang::cst_runtime::FastDfa::from_token_dfa(&dfa);
+        let fast = kayo_lang_core::lang::cst_runtime::FastDfa::from_token_dfa(&dfa);
         assert_eq!(
             fast.accepts_interior_newline(),
             expect_block,
@@ -1210,9 +1210,9 @@ grammar SemiLang: SemiLex <-> Prog {
     }
 }
 "#;
-    let core = crate::lang::elaborate_spec(semi_spec).expect("elaborate SemiLang");
+    let core = kayo_lang_core::lang::elaborate_spec(semi_spec).expect("elaborate SemiLang");
     let g = &core.grammars[0];
-    let rt = crate::lang::cst_runtime::CompiledGrammarRuntime::build(g);
+    let rt = kayo_lang_core::lang::cst_runtime::CompiledGrammarRuntime::build(g);
     let pol = super::generic::CompiledFormatPolicy::from_grammar(g, &rt);
     assert!(
         pol.separators().contains(";") && !pol.separators().contains(","),
@@ -1454,7 +1454,8 @@ fn fmt30_trailing_optional_ebnf_sep_lists_synthesize_trailing_sep_without_steera
 
     use super::GenericFmtMutantKind as M;
     use super::{FmtDirectiveKind, FmtTriviaShape};
-    use crate::lang::cst::{EbnfListKind, format_grammar_source, parse_grammar_cst_resilient};
+    use kayo_lang_core::lang::cst::{EbnfListKind, parse_grammar_cst_resilient};
+    use crate::generic::format_grammar_source;
 
     let spec = r#"
 enum Item { N(Str) }
@@ -1475,7 +1476,7 @@ grammar TrailSep: TrailLex <-> Doc {
     }
 }
 "#;
-    let core = crate::lang::elaborate_spec(spec).expect("elaborate TrailSep DSL");
+    let core = kayo_lang_core::lang::elaborate_spec(spec).expect("elaborate TrailSep DSL");
     let g = &core.grammars[0];
 
     let rt = g.runtime_cache.runtime(g);
@@ -1602,7 +1603,7 @@ grammar VLang: VLex <-> VProg {
     }
 }
 "#;
-    let vcore = crate::lang::elaborate_spec(verb_spec).expect("elaborate VLang");
+    let vcore = kayo_lang_core::lang::elaborate_spec(verb_spec).expect("elaborate VLang");
     let vg = &vcore.grammars[0];
     let v_src = "// kayo-fmt: off\nkeep   a;\n// kayo-fmt: on\nraw   b;\nkeep   c;\n";
     let v_out = super::format_grammar_source(vg, v_src).expect("VLang format");
@@ -1689,7 +1690,7 @@ grammar WordSepLang: WLex <-> WProg {
     }
 }
 "#;
-    let wcore = crate::lang::elaborate_spec(word_sep_spec).expect("elaborate WordSepLang");
+    let wcore = kayo_lang_core::lang::elaborate_spec(word_sep_spec).expect("elaborate WordSepLang");
     let wg = &wcore.grammars[0];
     let w_out = super::format_grammar_source(wg, "alpha and\nbeta\n").expect("WordSepLang format");
     assert!(
@@ -1725,7 +1726,7 @@ grammar TwoBraceLang: TBLex <-> TB {
     }
 }
 "#;
-    let tbcore = crate::lang::elaborate_spec(two_brace_spec).expect("elaborate TwoBraceLang");
+    let tbcore = kayo_lang_core::lang::elaborate_spec(two_brace_spec).expect("elaborate TwoBraceLang");
     let tbg = &tbcore.grammars[0];
     let tb_out = super::format_grammar_source(tbg, "{ alpha,\nbeta } { x; y; }\n")
         .expect("TwoBraceLang format");
@@ -1762,7 +1763,7 @@ grammar StrictArgsLang: SALex <-> Call {
     }
 }
 "#;
-    let ntcore = crate::lang::elaborate_spec(no_trail_spec).expect("elaborate StrictArgsLang");
+    let ntcore = kayo_lang_core::lang::elaborate_spec(no_trail_spec).expect("elaborate StrictArgsLang");
     let ntg = &ntcore.grammars[0];
     let nt_out = super::format_grammar_source(ntg, "(alpha,\nbeta)\n")
         .expect("StrictArgsLang must not synthesize illegal trailing comma");
@@ -1793,12 +1794,12 @@ grammar TopPipeLang: PLex <-> PProg {
     }
 }
 "#;
-    let pcore = crate::lang::elaborate_spec(pipe_spec).expect("elaborate TopPipeLang");
+    let pcore = kayo_lang_core::lang::elaborate_spec(pipe_spec).expect("elaborate TopPipeLang");
     let pg = &pcore.grammars[0];
     let crammed_pipe = "aaaaaaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbbbbbbbbbbbbbbb | cccccccccccccccccccccccccccc | dddddddddddddddddddddddddddd | eeeeeeeeeeeeeeeeeeeeeeeeeeee";
     let p_rt = pg.runtime_cache.runtime(pg);
     let p_pol = super::generic::cached_format_policy_for(pg);
-    let p_cst = crate::lang::cst::parse_grammar_cst_with_runtime(&p_rt, crammed_pipe, false);
+    let p_cst = kayo_lang_core::lang::cst::parse_grammar_cst_with_runtime(&p_rt, crammed_pipe, false);
     let (_, _, p_full) =
         super::generic::format_grammar_cst_once(&p_rt, &p_cst, &p_pol, crammed_pipe, None, false);
     let p_fast = super::generic::lint_arena_smashed_lines(&p_rt, &p_cst, &p_pol, crammed_pipe);
@@ -1839,7 +1840,7 @@ grammar ChainLeftLang: CLLex <-> CLProg {
     }
 }
 "#;
-    let clcore = crate::lang::elaborate_spec(chain_left_spec).expect("elaborate ChainLeftLang");
+    let clcore = kayo_lang_core::lang::elaborate_spec(chain_left_spec).expect("elaborate ChainLeftLang");
     let clg = &clcore.grammars[0];
     let cl_out = super::format_grammar_source(clg, "foo\n. bar\nbaz\n").expect("ChainLeftLang");
     assert!(
@@ -1855,9 +1856,9 @@ grammar ChainLeftLang: CLLex <-> CLProg {
 #[test]
 fn formatter_verbatim_interior_fmt_off_and_recursive_list_trailing_sep() {
     let src = include_str!(
-        "../../../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo"
+        "../../../semantics/kayo-lang/corpus/grammar-tiers/tier-a-unparse-and-fmt-edges.kayo"
     );
-    let core = crate::lang::elaborate_spec(src).expect("elaborate tier-a-unparse-and-fmt-edges");
+    let core = kayo_lang_core::lang::elaborate_spec(src).expect("elaborate tier-a-unparse-and-fmt-edges");
     let dsl = core
         .grammars
         .iter()
@@ -1913,9 +1914,9 @@ fn formatter_verbatim_interior_fmt_off_and_recursive_list_trailing_sep() {
     // 4. Undelimited steerable list (`PipeDoc`) stays single-line when terminated by `\n`,
     //    AND `in RowDoc { tight_around "|"; }` applies identically at <= 140 AND > 140 chars!
     let pipe_spec = include_str!(
-        "../../../../../semantics/kayo-lang/corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
+        "../../../semantics/kayo-lang/corpus/fmt/trailing-block-fmt-off-and-scopes.out.kayo"
     );
-    let pipe_core = crate::lang::elaborate_spec(pipe_spec).expect("elaborate PipeDoc");
+    let pipe_core = kayo_lang_core::lang::elaborate_spec(pipe_spec).expect("elaborate PipeDoc");
     let pipe_g = pipe_core
         .grammars
         .iter()
@@ -2021,7 +2022,7 @@ grammar LineDsl : LineLex <-> LineMod {
     format { line LineMod::Prog.stmts; }
 }
 "#;
-    let line_core = crate::lang::elaborate_spec(line_dsl_spec).expect("elaborate LineDsl");
+    let line_core = kayo_lang_core::lang::elaborate_spec(line_dsl_spec).expect("elaborate LineDsl");
     let line_g = line_core
         .grammars
         .iter()
@@ -2056,8 +2057,9 @@ grammar LineDsl : LineLex <-> LineMod {
             "[spec]\ndriver = \"source\"\n[[case]]\nid = \"c1\"\nfile = \"corpus/nested/case.kayo\"\n",
         )
         .expect("write hillclimb.toml");
-        // Empty nested FLOW.toml must NOT shadow ancestor hillclimb.toml!
-        std::fs::write(corpus_dir.join("FLOW.toml"), "[spec]\n").expect("write nested FLOW.toml");
+        // Empty nested hillclimb.toml must NOT shadow ancestor hillclimb.toml!
+        std::fs::write(corpus_dir.join("hillclimb.toml"), "[spec]\n")
+            .expect("write nested hillclimb.toml");
         let target = corpus_dir.join("case.kayo");
         std::fs::write(&target, "test t { 1 }\n").expect("write target");
         let link = outside_dir.join("link.kayo");
@@ -2066,7 +2068,7 @@ grammar LineDsl : LineLex <-> LineMod {
         let mut cache = super::SourceCorpusExclusionCache::new();
         assert!(
             cache.is_excluded(&target),
-            "nested empty FLOW.toml must not shadow ancestor source-driver hillclimb.toml"
+            "nested empty hillclimb.toml must not shadow ancestor source-driver hillclimb.toml"
         );
         assert!(
             cache.is_excluded(&link),
@@ -2148,7 +2150,7 @@ grammar InlineDsl : InlineLex <-> InlineMod {
     }
 }
 "#;
-    let inline_core = crate::lang::elaborate_spec(inline_dsl_spec).expect("elaborate InlineDsl");
+    let inline_core = kayo_lang_core::lang::elaborate_spec(inline_dsl_spec).expect("elaborate InlineDsl");
     let inline_g = inline_core
         .grammars
         .iter()
@@ -2194,7 +2196,7 @@ grammar WsCommentG : WsCommentLex <-> Doc {
     }
 }
 "#;
-    let ws_core = crate::lang::elaborate_spec(ws_comment_spec).expect("elaborate WsCommentG");
+    let ws_core = kayo_lang_core::lang::elaborate_spec(ws_comment_spec).expect("elaborate WsCommentG");
     let ws_g = ws_core
         .grammars
         .iter()
@@ -2284,8 +2286,8 @@ machine ToyGeneric<T> : IdeCore, Formatter<T> [HookX] emits Ev {
         formatted, expected,
         "unexpected canonical TV2 formatting:\n{formatted}"
     );
-    let parsed_orig = crate::lang::parse_program(messy).expect("Rust parser accepts messy TV2");
-    let parsed_fmt = crate::lang::parse_program(&formatted).expect("Rust parser accepts formatted TV2");
+    let parsed_orig = kayo_lang_core::lang::parser::parse_program(messy).expect("Rust parser accepts messy TV2");
+    let parsed_fmt = kayo_lang_core::lang::parser::parse_program(&formatted).expect("Rust parser accepts formatted TV2");
     assert_eq!(parsed_orig.items.len(), parsed_fmt.items.len());
 
     // Trailing comma on multi-interface machine header also round-trips idempotently.
@@ -2294,5 +2296,167 @@ machine ToyGeneric<T> : IdeCore, Formatter<T> [HookX] emits Ev {
     let trailing_fmt2 =
         super::format_source(&trailing_fmt).expect("reformat trailing comma ifaces");
     assert_eq!(trailing_fmt, trailing_fmt2, "trailing comma ifaces must be idempotent");
-    let _ = crate::lang::parse_program(&trailing_fmt).expect("Rust parser accepts formatted trailing ifaces");
+    let _ = kayo_lang_core::lang::parser::parse_program(&trailing_fmt).expect("Rust parser accepts formatted trailing ifaces");
+}
+
+#[test]
+fn arena_roslyn_trivia_ownership_keeps_trailing_comments_pinned_and_lossless() {
+    use kayo_lang_core::lang::syntax_tree::TokenId;
+    let src = "// header\nfn f() -> Int {\n    let x = 1; // keep on x\n\n    // before y\n    let y = 2;\n    x + y\n}\n// eof\n";
+    let cst = parse_kayo_cst(src);
+    assert!(cst.is_ok());
+    assert_eq!(cst.arena.full_text(), src);
+
+    let semi_id = cst
+        .arena
+        .tokens
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| {
+            let tid = TokenId(u32::try_from(i).expect("token index fits u32"));
+            (t.text_len > 0
+                && cst.arena.token_text(tid) == ";"
+                && cst
+                    .arena
+                    .token_trailing(tid)
+                    .iter()
+                    .any(|tr| tr.text(src) == "// keep on x"))
+            .then_some(tid)
+        })
+        .expect("`;` owns trailing `// keep on x`");
+    let next_let = TokenId(semi_id.0 + 1);
+    assert_eq!(cst.arena.token_text(next_let), "let");
+    assert!(
+        cst.arena
+            .token_leading(next_let)
+            .iter()
+            .any(|tr| tr.text(src) == "// before y"),
+        "`let` owns leading `// before y`"
+    );
+    let eof = TokenId(u32::try_from(cst.arena.tokens.len() - 1).expect("eof index fits u32"));
+    assert!(
+        cst.arena
+            .token_leading(eof)
+            .iter()
+            .any(|tr| tr.text(src) == "// eof"),
+        "EOF owns `// eof`"
+    );
+}
+
+#[test]
+fn arena_preserves_forty_thousand_comments_in_one_gap() {
+    use kayo_lang_core::lang::syntax_tree::TokenId;
+    const N: usize = 40_000;
+    let mut src = String::from("fn f() -> Int {\n    0\n");
+    for i in 0..N {
+        src.push_str("    // c");
+        src.push_str(&i.to_string());
+        src.push('\n');
+    }
+    src.push_str("}\n");
+    let cst = parse_kayo_cst(&src);
+    assert!(cst.is_ok(), "{:?}", cst.diagnostics.first());
+    assert_eq!(cst.arena.full_text(), src);
+
+    let close = cst
+        .arena
+        .tokens
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, t)| {
+            let tid = TokenId(u32::try_from(i).expect("token index fits u32"));
+            (t.text_len > 0 && cst.arena.token_text(tid) == "}").then_some(tid)
+        })
+        .expect("closing `}`");
+    let leading = cst.arena.token_leading(close);
+    assert!(leading.len() > usize::from(u16::MAX), "gap must exceed the old u16 item cap");
+    let comments: Vec<&str> = leading
+        .iter()
+        .filter(|tr| tr.is_comment())
+        .map(|tr| tr.text(&src))
+        .collect();
+    assert_eq!(comments.len(), N);
+    assert_eq!(comments.first().copied(), Some("// c0"));
+    assert_eq!(comments.last().copied(), Some("// c39999"));
+    assert_eq!(cst.arena.comment_texts().len(), N);
+    assert!(cst.arena.token(close).has_leading_comment());
+}
+
+#[test]
+fn v2_headers_and_generics_format_canonically() {
+    let v2 = "pub   refinement Lift<S1:StepAbi,S2:StepAbi,R:S1=>S2>:System<S1>=>System<S2>{map=R;allow_undef={div_zero};}using g@\"1.0.0\" except {a,b};\n\
+              machine M<const N:Nat>:Abi<N + 1>[Bus]{}\n";
+    let want = "pub refinement Lift<S1: StepAbi, S2: StepAbi, R: S1 => S2> : System<S1> => System<S2> {\n    map = R;\n    allow_undef = { div_zero };\n} using g@\"1.0.0\" except { a, b };\n\nmachine M<const N: Nat> : Abi<N + 1> [Bus] {}\n";
+    assert_eq!(format_source(v2).expect("formats"), want);
+
+    let generics = "struct Boxed<T,> {}\n\n\
+                    abi A<T, const N: Nat >= 1,> {}\n\n\
+                    machine M<T,> {}\n\n\
+                    fn g() -> Int {\n    f::<U8, 3,>()\n}\n";
+    let messy = generics.replace(", ", ",").replace(" {}", "{}");
+    assert_eq!(format_source(&messy).expect("formats"), generics);
+    assert_eq!(format_source(generics).expect("reformats"), generics);
+
+    let crash = "refinement R:A=>B{map=m;crash={persist=disk.power_loss;faults=disk . crash_faults;barrier=disk.sync_all;reboot=Scan;};}";
+    let crash_want = "refinement R : A => B {\n    map = m;\n    crash = {\n        persist = disk.power_loss;\n        faults = disk.crash_faults;\n        barrier = disk.sync_all;\n        reboot = Scan;\n    };\n}\n";
+    assert_eq!(format_source(crash).expect("formats"), crash_want);
+}
+
+#[test]
+fn generic_grammar_formatting_preserves_comments_angles_and_brace_free_layouts() {
+    use kayo_lang_core::lang::elaborate_spec;
+    let ml_spec = r#"
+enum MlMod { Mod(List<MlDecl>) }
+enum MlDecl { Val(Str, MlExpr) }
+enum MlExpr {
+    Var(Str),
+    Int(Int),
+    Add(MlExpr, MlExpr),
+    Let(Str, MlExpr, MlExpr),
+    If(MlExpr, MlExpr, MlExpr),
+}
+tokens MlLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+    Ident: Str = "[a-zA-Z_][a-zA-Z0-9_]*",
+}
+grammar MiniML: MlLex <-> MlMod {
+    MlMod { decls:MlDecl* <-> MlMod::Mod(decls); }
+    MlDecl { "val" Ident(n) "=" body:MlExpr ";" <-> MlDecl::Val(n, body); }
+    MlExpr {
+        Num(n) <-> MlExpr::Int(n);
+        Ident(x) <-> MlExpr::Var(x);
+        a "+" b <-> MlExpr::Add(a, b);
+        "let" Ident(x) "=" val:MlExpr "in" body:MlExpr <-> MlExpr::Let(x, val, body);
+        "if" c:MlExpr "then" then_br:MlExpr "else" else_br:MlExpr <-> MlExpr::If(c, then_br, else_br);
+        precedence { left MlExpr::Add; right MlExpr::Let, MlExpr::If; }
+    }
+    format {
+        blank_line MlMod::Mod.decls;
+        indent MlExpr::Let.body, MlExpr::If.then_br, MlExpr::If.else_br;
+        tight_before ";";
+    }
+}
+"#;
+    let core = elaborate_spec(ml_spec).expect("elaborate MiniML");
+    let g = &core.grammars[0];
+    let messy = "val  f  =  let  x  =  1  in  if  x  then  x  +  1  else  2 ;  val  g  =  3 ;\n";
+    let out = crate::generic::format_grammar_source(g, messy).expect("format MiniML");
+    assert!(out.contains("let x = 1 in\n    if x then\n        x + 1\n    else\n        2"), "{out}");
+    assert!(out.contains(";\n\nval g = 3;\n"), "{out}");
+    assert!(!crate::generic::reachable_terminal_pairs(g).is_empty());
+
+    let fmt32_spec = r#"
+enum Ty { Name(Str), App(Str, Ty), Shr(Str, Str) }
+tokens Lex { #[skip] Ws = "[ \t\r\n]+", Ident: Str = "[A-Za-z]+", }
+grammar G: Lex <-> Ty {
+    Ident(n) <-> Ty::Name(n);
+    Ident(n) "<" t ">" <-> Ty::App(n, t);
+    Ident(a) ">>" Ident(b) <-> Ty::Shr(a, b);
+}
+"#;
+    let g32 = &elaborate_spec(fmt32_spec).expect("fmt32").grammars[0];
+    let out32 = crate::generic::format_grammar_source(g32, "A<B<C> >\n").expect("format");
+    assert!(out32.contains("> >"), "closing angles must stay split: {out32:?}");
 }

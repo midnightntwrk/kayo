@@ -5,10 +5,10 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use kayo_lang_core::lang::ide::{
+use kayo_lang_eval::lang::ide::{
     GenericDslEngine, IdeDiagnostic, IdeRange, IdeSeverity, WorkspaceEngine,
 };
-use kayo_lang_core::lang::ide_contract::IdeSemanticProvider;
+use kayo_lang_eval::lang::ide_contract::IdeSemanticProvider;
 use kayo_lang_core::lang::manifest::{IdeManifestSpec, KayoManifest};
 use kayo_lang_eval::lang::core_eval::{EvalOutcome, eval_program_all_tests};
 use kayo_lang_eval::lang::ide_provider::{CoreEvalIdeProvider, ide_hooks_use_span_of};

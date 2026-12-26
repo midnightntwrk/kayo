@@ -61,10 +61,6 @@ struct Issues {
 impl Issues {
     fn scan(&mut self, expr: &Expr, known: &BTreeMap<String, Self>) {
         match expr {
-            Expr::Unconstrained(_) => {
-                self.direct_choices += 1;
-                self.choices.insert("unconstrained<T>()".into());
-            }
             Expr::ListFold { .. } => {
                 self.unbounded.insert("List::fold".into());
             }
