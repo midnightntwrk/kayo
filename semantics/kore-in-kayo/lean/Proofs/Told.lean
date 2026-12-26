@@ -43,14 +43,16 @@ theorem axiom_bodies_skip {s : KoreSentence} (hs : ToldInert s) (a b : List Kore
 
 theorem units_of_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_units_of (a ++ s :: b) = __kayo_fn_units_of (a ++ b) := by
-  cases s <;> simp only [ToldInert] at hs <;>
-    simp (disch := skip_fold) only [__kayo_fn_units_of, pure_bind, foldlM_skip_id]
+  simp only [__kayo_fn_units_of, pure_bind]
+  rw [foldlM_skip_id]
+  cases s <;> simp only [ToldInert] at hs <;> skip_fold
 
 theorem covering_values_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_covering_values (a ++ s :: b) = __kayo_fn_covering_values (a ++ b) := by
   funext bodies
-  cases s <;> simp only [ToldInert] at hs <;>
-    simp (disch := skip_fold) only [__kayo_fn_covering_values, pure_bind, foldlM_skip_id]
+  simp only [__kayo_fn_covering_values, pure_bind]
+  rw [foldlM_skip_id]
+  cases s <;> simp only [ToldInert] at hs <;> skip_fold
 
 theorem sole_member_sets_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_sole_member_sets (a ++ s :: b) = __kayo_fn_sole_member_sets (a ++ b) := by
@@ -60,20 +62,34 @@ theorem sole_member_sets_skip {s : KoreSentence} (hs : ToldInert s) (a b : List 
 theorem unread_generator_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_unread_generator (a ++ s :: b) = __kayo_fn_unread_generator (a ++ b) := by
   funext bodies
-  cases s <;> simp only [ToldInert] at hs
-  all_goals
-    simp only [__kayo_fn_unread_generator, prog_pure_bind]
-    rw [foldlM_skip_prog, foldlM_skip_prog]
-    rotate_left
-    · skip_fold
-    · skip_fold
-    simp (disch := skip_fold) only [foldlM_skip_prog]
+  simp only [__kayo_fn_unread_generator, prog_pure_bind]
+  rw [foldlM_skip_prog]
+  · congr 2
+    funext ofany
+    rw [foldlM_skip_prog]
+    · congr 1
+      funext unital
+      congr 1
+      funext covers
+      congr 1
+      funext both
+      cases both
+      · rw [foldlM_skip_prog]
+        cases s <;> simp only [ToldInert] at hs <;> skip_fold
+      · rfl
+    · cases s <;> simp only [ToldInert] at hs <;> skip_fold
+  · cases s <;> simp only [ToldInert] at hs <;> skip_fold
 
 theorem hook_valued_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_hook_valued (a ++ s :: b) = __kayo_fn_hook_valued (a ++ b) := by
   funext bodies
-  cases s <;> simp only [ToldInert] at hs <;>
-    simp (disch := skip_fold) only [__kayo_fn_hook_valued, prog_pure_bind, foldlM_skip_prog]
+  simp only [__kayo_fn_hook_valued, prog_pure_bind]
+  rw [foldlM_skip_prog]
+  · congr 2
+    funext hooked
+    rw [foldlM_skip_prog]
+    cases s <;> simp only [ToldInert] at hs <;> skip_fold
+  · cases s <;> simp only [ToldInert] at hs <;> skip_fold
 
 theorem told_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) (e : KoreEnd) :
     __kayo_fn_told (a ++ s :: b) e = __kayo_fn_told (a ++ b) e := by
