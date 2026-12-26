@@ -1,0 +1,94 @@
+import kv_disk::{KvDisk, SyncScope, apply_all};
+import cas_store::{
+    CasAbi,
+    CasSpec,
+    PinRead,
+    blob_key,
+    decode_opt,
+    encode_u8,
+    read_disk_pin,
+    spec_pin_read,
+    unwrap_u8,
+};
+
+pub machine CasBuggyPinNoSync : CasAbi {
+    tapes {
+        disk: KvDisk,
+        pending_blob: Option<U8>,
+    }
+
+    states {
+        Ready,
+        RegisterRoot,
+        SyncRoot,
+    }
+
+    rule pin(v: U8): Ready -> RegisterRoot {
+        disk: d => d1,
+        pending_blob: _ => Option::Some(v),
+    } where {
+        let (d1, _) = d.put(blob_key(v), encode_u8(v));
+    }
+
+    rule register_root: RegisterRoot -> SyncRoot {
+        disk: d => d1,
+        pending_blob: pb => Option::None,
+    } where {
+        let (d1, _) = d.put("gcroot:main", encode_u8(unwrap_u8(pb)));
+    }
+
+    rule sync_root: SyncRoot -> Ready {
+        disk: d => d.sync(SyncScope::Key("gcroot:main")),
+    }
+
+    rule gc_sweep(): Ready -> Ready {
+        disk: d => d,
+    }
+
+    rule read_pinned() -> PinRead: Ready -> Ready {
+        disk: d => d2,
+    } where {
+        let (d1, root) = d.get("gcroot:main");
+        let (d2, res) = match decode_opt(root) {
+            Option::None => (d1, PinRead::Unpinned),
+            Option::Some(v) => {
+                let (d_next, blob) = d1.get(blob_key(v));
+                let out = match decode_opt(blob) {
+                    Option::Some(stored) => if stored == v {
+                        PinRead::Present(v)
+                    } else {
+                        PinRead::Dangling
+                    },
+                    Option::None => PinRead::Dangling,
+                };
+                (d_next, out)
+            },
+        };
+        res
+    }
+}
+
+pub fn cas_buggy_pin_abs(i: Trace<CasBuggyPinNoSync>, s: Trace<CasSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is CasBuggyPinNoSync::Ready && read_disk_pin(m) == spec_pin_read(s.last.tapes.pinned)
+}
+
+pub refinement CasBuggyPinNoSyncRefinesCas : CasBuggyPinNoSync => CasSpec {
+    map = cas_buggy_pin_abs;
+    observes = { pin, gc_sweep, read_pinned };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
+}
+
+test cas_buggy_pin_no_sync_run {
+    let spec = CasSpec::init({ pinned: Option::None }).pin(10);
+    let buggy = CasBuggyPinNoSync::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+    }).pin(10).resume();
+    assert(cas_buggy_pin_abs(buggy, spec));
+    buggy.read_pinned()
+}

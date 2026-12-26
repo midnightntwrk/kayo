@@ -1,0 +1,351 @@
+import kv_disk::{KvDisk, PendingWrite, SyncScope, apply_all, apply_mask, lww_faults};
+
+pub enum PinRead {
+    Unpinned,
+    Present(U8),
+    Dangling,
+}
+
+pub abi CasAbi {
+    rule pin(v: U8);
+    rule gc_sweep();
+    rule read_pinned() -> PinRead;
+}
+
+pub machine CasSpec : CasAbi {
+    tapes {
+        pinned: Option<U8>,
+    }
+
+    rule pin(v: U8) {
+        pinned: _ => Option::Some(v),
+    }
+
+    rule gc_sweep() {
+        pinned: p => p,
+    }
+
+    rule read_pinned() -> PinRead {
+        pinned: p,
+    } where {
+        spec_pin_read(p)
+    }
+}
+
+pub fn spec_pin_read(p: Option<U8>) -> PinRead {
+    match p {
+        Option::None => PinRead::Unpinned,
+        Option::Some(v) => PinRead::Present(v),
+    }
+}
+
+pub fn encode_u8(v: U8) -> Bytes {
+    Bytes::from_list([v])
+}
+
+pub fn decode_opt(b: Option<Bytes>) -> Option<U8> {
+    match b {
+        Option::None => Option::None,
+        Option::Some(bs) => Option::Some(Bytes::get_or(bs, 0, 0)),
+    }
+}
+
+pub fn unwrap_u8(o: Option<U8>) -> U8 {
+    match o {
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+}
+
+pub fn blob_key(v: U8) -> Str {
+    "blob:" ++ U8::to_str(v)
+}
+
+pub fn read_disk_pin(m: Map<Str, Bytes>) -> PinRead {
+    match decode_opt(Map::get(m, "gcroot:main")) {
+        Option::None => PinRead::Unpinned,
+        Option::Some(v) => match decode_opt(Map::get(m, blob_key(v))) {
+            Option::Some(stored) => if stored == v {
+                PinRead::Present(v)
+            } else {
+                PinRead::Dangling
+            },
+            Option::None => PinRead::Dangling,
+        },
+    }
+}
+
+pub machine CasDurablePin : CasAbi {
+    tapes {
+        disk: KvDisk,
+        pending_blob: Option<U8>,
+    }
+
+    states {
+        Ready,
+        SyncBlobAndDir,
+        RegisterRoot,
+        SyncRoot,
+    }
+
+    rule pin(v: U8): Ready -> SyncBlobAndDir {
+        disk: d => d1,
+        pending_blob: _ => Option::Some(v),
+    } where {
+        let (d1, _) = d.put(blob_key(v), encode_u8(v));
+    }
+
+    rule sync_blob_and_dir: SyncBlobAndDir -> RegisterRoot {
+        disk: d => d.sync_all(),
+    }
+
+    rule register_root: RegisterRoot -> SyncRoot {
+        disk: d => d1,
+        pending_blob: pb => Option::None,
+    } where {
+        let (d1, _) = d.put("gcroot:main", encode_u8(unwrap_u8(pb)));
+    }
+
+    rule sync_root: SyncRoot -> Ready {
+        disk: d => d.sync(SyncScope::Key("gcroot:main")),
+    }
+
+    rule gc_sweep(): Ready -> Ready {
+        disk: d => d,
+    }
+
+    rule read_pinned() -> PinRead: Ready -> Ready {
+        disk: d => d2,
+    } where {
+        let (d1, root) = d.get("gcroot:main");
+        let (d2, res) = match decode_opt(root) {
+            Option::None => (d1, PinRead::Unpinned),
+            Option::Some(v) => {
+                let (d_next, blob) = d1.get(blob_key(v));
+                let out = match decode_opt(blob) {
+                    Option::Some(stored) => if stored == v {
+                        PinRead::Present(v)
+                    } else {
+                        PinRead::Dangling
+                    },
+                    Option::None => PinRead::Dangling,
+                };
+                (d_next, out)
+            },
+        };
+        res
+    }
+}
+
+pub fn cas_durable_pin_abs(i: Trace<CasDurablePin>, s: Trace<CasSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is CasDurablePin::Ready && read_disk_pin(m) == spec_pin_read(s.last.tapes.pinned)
+}
+
+pub refinement CasDurablePinRefinesCas : CasDurablePin => CasSpec {
+    map = cas_durable_pin_abs;
+    observes = { pin, gc_sweep, read_pinned };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
+}
+
+pub machine CasGcSweepOrder : CasAbi {
+    tapes {
+        disk: KvDisk,
+        pending_blob: Option<U8>,
+        stale_blob: Option<U8>,
+    }
+
+    states {
+        BootScanLease,
+        BootClearLease,
+        BootSyncLease,
+        Ready,
+        WriteBlob,
+        SyncBlobDir,
+        RegisterRoot,
+        SyncRoot,
+        ReleaseLease,
+        SyncReleaseLease,
+        GcSweepBlob,
+        GcSyncSweep,
+    }
+
+    rule boot_scan_lease: BootScanLease -> if lease is Option::None { Ready } else { BootClearLease } {
+        disk: d => d1,
+    } where {
+        let (d1, lease) = d.get("lease:pin");
+    }
+
+    rule boot_clear_lease: BootClearLease -> BootSyncLease {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.del("lease:pin");
+    }
+
+    rule boot_sync_lease: BootSyncLease -> Ready {
+        disk: d => d.sync(SyncScope::Key("lease:pin")),
+    }
+
+    rule pin(v: U8): Ready -> WriteBlob {
+        disk: d => d2,
+        pending_blob: _ => Option::Some(v),
+        stale_blob: s => match decode_opt(old_root) {
+            Option::Some(prev) => if prev == v { s } else { Option::Some(prev) },
+            Option::None => s,
+        },
+    } where {
+        let (d1, old_root) = d.get("gcroot:main");
+        let (d2, _) = d1.put("lease:pin", encode_u8(1));
+    }
+
+    rule write_blob: WriteBlob -> SyncBlobDir {
+        disk: d => d1,
+        pending_blob: pb,
+    } where {
+        let v = unwrap_u8(pb);
+        let (d1, _) = d.put(blob_key(v), encode_u8(v));
+    }
+
+    rule sync_blob_dir: SyncBlobDir -> RegisterRoot {
+        disk: d => d.sync_all(),
+    }
+
+    rule register_root: RegisterRoot -> SyncRoot {
+        disk: d => d1,
+        pending_blob: pb => Option::None,
+    } where {
+        let (d1, _) = d.put("gcroot:main", encode_u8(unwrap_u8(pb)));
+    }
+
+    rule sync_root: SyncRoot -> ReleaseLease {
+        disk: d => d.sync(SyncScope::Key("gcroot:main")),
+    }
+
+    rule release_lease: ReleaseLease -> SyncReleaseLease {
+        disk: d => d1,
+    } where {
+        let (d1, _) = d.del("lease:pin");
+    }
+
+    rule sync_release_lease: SyncReleaseLease -> Ready {
+        disk: d => d.sync(SyncScope::Key("lease:pin")),
+    }
+
+    rule gc_sweep(): Ready -> if can_sweep { GcSweepBlob } else { Ready } {
+        disk: d => d2,
+        stale_blob: s,
+    } where {
+        let (d1, lease) = d.get("lease:pin");
+        let (d2, root) = d1.get("gcroot:main");
+        let can_sweep = match lease {
+            Option::Some(_) => false,
+            Option::None => match s {
+                Option::None => false,
+                Option::Some(stale) => decode_opt(root) != Option::Some(stale),
+            },
+        };
+    }
+
+    rule gc_sweep_blob: GcSweepBlob -> GcSyncSweep {
+        disk: d => d1,
+        stale_blob: s => Option::None,
+    } where {
+        let (d1, _) = d.del(blob_key(unwrap_u8(s)));
+    }
+
+    rule gc_sync_sweep: GcSyncSweep -> Ready {
+        disk: d => d.sync_all(),
+    }
+
+    rule read_pinned() -> PinRead: Ready -> Ready {
+        disk: d => d2,
+    } where {
+        let (d1, root) = d.get("gcroot:main");
+        let (d2, res) = match decode_opt(root) {
+            Option::None => (d1, PinRead::Unpinned),
+            Option::Some(v) => {
+                let (d_next, blob) = d1.get(blob_key(v));
+                let out = match decode_opt(blob) {
+                    Option::Some(stored) => if stored == v {
+                        PinRead::Present(v)
+                    } else {
+                        PinRead::Dangling
+                    },
+                    Option::None => PinRead::Dangling,
+                };
+                (d_next, out)
+            },
+        };
+        res
+    }
+}
+
+pub fn cas_gc_sweep_abs(i: Trace<CasGcSweepOrder>, s: Trace<CasSpec>) -> Bool {
+    let m = apply_all(i.last.tapes.disk.durable, i.last.tapes.disk.pending);
+    i.last.state is CasGcSweepOrder::Ready && read_disk_pin(m) == spec_pin_read(s.last.tapes.pinned)
+}
+
+pub refinement CasGcSweepOrderRefinesCas : CasGcSweepOrder => CasSpec {
+    map = cas_gc_sweep_abs;
+    observes = { pin, gc_sweep, read_pinned };
+    crash = {
+        persist = disk.power_loss;
+        faults = disk.crash_faults;
+        barrier = disk.sync_all;
+    };
+}
+
+fn cas_crash_images(durable: Map<Str, Bytes>, pending: List<PendingWrite>) -> List<Map<Str, Bytes>> {
+    List::map(lww_faults(pending), |f| apply_mask(durable, pending, f.keep_mask))
+}
+
+test cas_durable_pin_survives_crashes {
+    let t1 = CasDurablePin::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+    }).pin(10).resume();
+    let imgs1 = cas_crash_images(t1.last.tapes.disk.durable, t1.last.tapes.disk.pending);
+    let ok1 = List::fold(imgs1, true, |acc, d| acc && read_disk_pin(d) == PinRead::Present(10));
+    assert(ok1);
+    let t2 = t1.pin(20).resume();
+    let imgs2 = cas_crash_images(t2.last.tapes.disk.durable, t2.last.tapes.disk.pending);
+    let ok2 = List::fold(imgs2, true, |acc, d| acc && read_disk_pin(d) == PinRead::Present(20));
+    assert(ok2);
+    t2.read_pinned()
+}
+
+test cas_gc_sweep_preserves_live_root {
+    let t = CasGcSweepOrder::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume().pin(10).resume().pin(20).resume().gc_sweep().resume();
+    let m = apply_all(t.last.tapes.disk.durable, t.last.tapes.disk.pending);
+    assert(read_disk_pin(m) == PinRead::Present(20));
+    assert(!Map::contains(m, blob_key(10)));
+    assert(Map::contains(m, blob_key(20)));
+    t.read_pinned()
+}
+
+test cas_fresh_boots_match_spec {
+    let spec0 = CasSpec::init({ pinned: Option::None });
+    let d0 = CasDurablePin::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+    });
+    let g0 = CasGcSweepOrder::init({
+        disk: KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 }),
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume();
+    assert(cas_durable_pin_abs(d0, spec0));
+    assert(cas_gc_sweep_abs(g0, spec0));
+    let spec1 = spec0.pin(7);
+    assert(cas_durable_pin_abs(d0.pin(7).resume(), spec1));
+    assert(cas_gc_sweep_abs(g0.pin(7).resume().gc_sweep().resume(), spec1));
+    spec1.read_pinned()
+}
