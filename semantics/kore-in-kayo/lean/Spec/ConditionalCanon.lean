@@ -15,6 +15,7 @@ public import Spec.HooksCanon
 public import Spec.LooseCanon
 public import Spec.MatchingCanon
 public import Spec.MintWidthCanon
+public import Spec.NormalizeCanon
 public import Spec.OverloadCanon
 public import Spec.RefuteCanon
 public import Spec.RefuteHooksCanon

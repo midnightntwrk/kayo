@@ -14,6 +14,7 @@ public import Spec.HooksDecls
 public import Spec.LooseDecls
 public import Spec.MatchingDecls
 public import Spec.MintWidthDecls
+public import Spec.NormalizeDecls
 public import Spec.OverloadDecls
 public import Spec.RefuteDecls
 public import Spec.RefuteHooksDecls

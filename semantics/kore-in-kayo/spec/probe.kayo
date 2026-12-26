@@ -1160,12 +1160,6 @@ fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
             }
         } else if has_end(fixed) && !leaves_ticket(plain) && !(n.unsure && leaves_ticket(old)) && naming_alone(n) && !no_model(a.base) && blocks_only(written, plain) {
             written
-        } else if n.unsure && n.none == [] && n.valued == [] && !n.free && end_known(plain) && written == KoreEnd::Unsupported(UNDECIDED_MATCH) {
-            KoreEnd::Open(cite(n.ids, if t.steps > 0 && !is_given(a.rs, BLOCKS) && List::fold(t.loose_hook, false, |acc, f| acc || !Set::contains(t.valued, f)) {
-                [T03]
-            } else {
-                []
-            }))
         } else if n.unsure {
             old
         } else if n.none != [] {

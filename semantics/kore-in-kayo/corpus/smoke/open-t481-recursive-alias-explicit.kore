@@ -1,0 +1,16 @@
+#run M #explicit () {
+a{}()
+
+}
+[]
+module M
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}(), injective{}()]
+  alias loop{}(S{}) : S{} where loop{}(X:S{}) := loop{}(X:S{}) []
+  axiom{R} \exists{R}(Val:S{}, \equals{S{}, R}(Val:S{}, a{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:S{}, \equals{S{}, R}(Val:S{}, b{}())) [functional{}()]
+  axiom{} \not{S{}}(\and{S{}}(a{}(), b{}())) [constructor{}()]
+  axiom{} \rewrites{S{}}(a{}(), loop{}(b{}())) []
+  axiom{} \or{S{}}(a{}(), b{}(), \bottom{S{}}()) [constructor{}()]
+endmodule []

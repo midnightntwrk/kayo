@@ -81,6 +81,9 @@ Spec/MintWidthCanon.lean
 Spec/MintWidthCmp.lean
 Spec/MintWidthDecls.lean
 Spec/Normalize.lean
+Spec/NormalizeCanon.lean
+Spec/NormalizeCmp.lean
+Spec/NormalizeDecls.lean
 Spec/Overload.lean
 Spec/OverloadCanon.lean
 Spec/OverloadCmp.lean

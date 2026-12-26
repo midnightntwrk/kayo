@@ -29,6 +29,7 @@ pub enum Q {
 pub enum Spread {
     NoVal,
     One,
+    TotalOne,
     Nan(Int, Int),
     Zero(Int, Int),
     AnyNan(Int, Int),
@@ -1256,16 +1257,19 @@ pub fn round_of(rs: Map<Str, Str>, x: FP, p: Int, e: Int) -> Option<FD> {
 }
 
 pub fn to_integer(x: FP) -> Option<FD> {
-    match number(fp_v(x)) {
-        Option::None => Option::None,
-        Option::Some(q) => {
-            let s = qadd(q, qhalf());
-            let n = qfloor(s);
-            if qlt(qi(n), s) && qlt(s, qi(n + 1)) {
-                Option::Some(FD::I(n))
-            } else {
-                Option::None
-            }
+    match fp_v(x) {
+        FV::Nan => spread(Spread::TotalOne),
+        _ => match number(fp_v(x)) {
+            Option::None => Option::None,
+            Option::Some(q) => {
+                let s = qadd(q, qhalf());
+                let n = qfloor(s);
+                if qlt(qi(n), s) && qlt(s, qi(n + 1)) {
+                    Option::Some(FD::I(n))
+                } else {
+                    Option::None
+                }
+            },
         },
     }
 }
@@ -1611,8 +1615,14 @@ pub fn integral(rs: Map<Str, Str>, key: Str, x: FP) -> Option<FD> {
 
 pub fn floor_endpoint(rs: Map<Str, Str>, x: FP) -> Option<FD> {
     match fp_v(x) {
-        FV::Inf(b) => if ends(rs) && rd_is(rs, "float-floor-infinity", "signed-limits") {
-            got(finf(fp_p(x), fp_e(x), b))
+        FV::Inf(b) => if ends(rs) {
+            if rd_is(rs, "float-floor-infinity", "signed-limits") {
+                got(finf(fp_p(x), fp_e(x), b))
+            } else if rd_is(rs, "float-floor-infinity", "nan-and-negative-zero") {
+                spread(Spread::Nan(fp_p(x), fp_e(x)))
+            } else {
+                Option::None
+            }
         } else {
             Option::None
         },
@@ -2723,6 +2733,8 @@ pub fn one_nan(rs: Map<Str, Str>, key: Str, a: FD) -> Option<FD> {
                 spread(Spread::Nan(p, e))
             } else if key == "FLOAT.neg" && rd_is(rs, "float-neg-nan", "neg-nan") {
                 spread(Spread::Nan(p, e))
+            } else if integral_key(key) {
+                spread(Spread::TotalOne)
             } else if (key == "FLOAT.log" || key == "FLOAT.tan" || key == "FLOAT.asin" || key == "FLOAT.acos") && binary64(p, e) {
                 nan_or_none(rs, "float-transcendental-nan-operand", "nan-propagates", "nan-no-value", 53, 11)
             } else {
@@ -3005,6 +3017,22 @@ pub partial fn codes_text(cs: List<Int>, acc: Str) -> Option<Str> {
     }
 }
 
+pub fn form_rejected(rs: Map<Str, Str>, raw: Raw) -> Bool {
+    let form = match raw {
+        Raw::Dec(f, _, _) => f,
+        Raw::Scaled(f, _, _, _) => f,
+        _ => FORM_BOTH,
+    };
+    if form == FORM_BOTH {
+        false
+    } else {
+        match Map::get(rs, "float-literal-forms") {
+            Option::Some(v) => (v == "productions" || v == "prose-form") && !form_enabled(rs, form),
+            Option::None => false,
+        }
+    }
+}
+
 pub fn from_string(rs: Map<Str, Str>, cs: List<Int>) -> Option<FD> {
     match codes_text(cs, "") {
         Option::None => spread(Spread::NoVal),
@@ -3012,20 +3040,25 @@ pub fn from_string(rs: Map<Str, Str>, cs: List<Int>) -> Option<FD> {
             spread(Spread::NoVal)
         } else {
             match lexical(t) {
+                Option::None => spread(Spread::NoVal),
                 Option::Some((p, e, Raw::RNan)) => if rd_is(rs, "float-nan-literal-identity", "one-positive-nan") {
                     got(FP::FP(p, e, FV::Nan))
                 } else {
                     spread(Spread::Nan(p, e))
                 },
-                _ => match parse_scaled(true, rs, t) {
-                    Option::Some(x) => if is_nan_v(fp_v(x)) {
-                        Option::None
-                    } else if is_zero_v(fp_v(x)) && !written(rs) {
-                        spread(Spread::Zero(fp_p(x), fp_e(x)))
-                    } else {
-                        got(x)
-                    },
-                    Option::None => Option::None,
+                Option::Some((_, _, raw)) => if form_rejected(rs, raw) {
+                    spread(Spread::NoVal)
+                } else {
+                    match parse_scaled(true, rs, t) {
+                        Option::Some(x) => if is_nan_v(fp_v(x)) {
+                            Option::None
+                        } else if is_zero_v(fp_v(x)) && !written(rs) {
+                            spread(Spread::Zero(fp_p(x), fp_e(x)))
+                        } else {
+                            got(x)
+                        },
+                        Option::None => Option::None,
+                    }
                 },
             }
         },
@@ -3325,8 +3358,17 @@ pub fn emit_data(th: Theory, r: KoreSort, d: FD) -> FloatOut {
     }
 }
 
-pub fn fl_settle(th: Theory, r: KoreSort, app: KorePattern, args: List<KorePattern>, d: FD) -> FloatOut {
+pub fn total_spread_domain(dom: Option<Str>) -> Bool {
+    dom == Option::Some(FLOAT) || dom == Option::Some("INT.Int") || dom == Option::Some("BOOL.Bool")
+}
+
+pub fn fl_settle(th: Theory, f: Str, r: KoreSort, app: KorePattern, args: List<KorePattern>, d: FD) -> FloatOut {
     match d {
+        FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dv_domain(th, r)) {
+            FloatOut::Val(app)
+        } else {
+            FloatOut::Unknown
+        },
         FD::S(k) => if dv_domain(th, r) == Option::Some(FLOAT) && List::len(args) > 0 {
             match k {
                 Spread::NoVal => FloatOut::NoVal,
@@ -3398,7 +3440,7 @@ pub fn float_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
                     [xs, more @ ..] => match fl_answer(th.readings, key, xs) {
                         Option::None => FloatOut::Unknown,
                         Option::Some(a) => if List::fold(more, true, |acc, ys| acc && fl_answer(th.readings, key, ys) == Option::Some(a)) {
-                            fl_settle(th, r, KorePattern::App(KoreApp::App(f, ss, args)), args, a)
+                            fl_settle(th, f, r, KorePattern::App(KoreApp::App(f, ss, args)), args, a)
                         } else {
                             FloatOut::Unknown
                         },

@@ -1,0 +1,23 @@
+#run C3488-FLOATNAN-FLOOR-NAN #explicit () {
+Lblgo{}()
+
+}
+[]
+module C3488-FLOATNAN-FLOOR-NAN
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortF{}) : SortS{} []
+  symbol Lble{}() : SortS{} []
+  hooked-symbol Lblfloor{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.floor")]
+  axiom{R} \exists{R}(Val:SortF{}, \equals{SortF{}, R}(Val:SortF{}, Lblfloor{}(K0:SortF{}))) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortF{}))) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lble{}())) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(X0:SortF{}))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lble{}())) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortF{}), Lble{}())) []
+  axiom{} \implies{SortS{}}(\and{SortS{}}(Lblc{}(X0:SortF{}), Lblc{}(Y0:SortF{})), Lblc{}(\and{SortF{}}(X0:SortF{}, Y0:SortF{}))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lblfloor{}(\dv{SortF{}}("NaN")))) []
+  axiom{} \rewrites{SortS{}}(Lblc{}(\dv{SortF{}}("1.0")), Lble{}()) []
+endmodule []

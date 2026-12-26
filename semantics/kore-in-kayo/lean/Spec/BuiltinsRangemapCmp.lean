@@ -7,6 +7,7 @@ public import Spec.BuiltinsIntCmp
 public import Spec.BuiltinsScalarCmp
 public import Spec.HookViewsCmp
 public import Spec.MintWidthCmp
+public import Spec.NormalizeCmp
 public import Spec.OverloadCmp
 public import Spec.SignatureCmp
 public import Spec.TheoryCmp
@@ -68,11 +69,13 @@ def __kayo_tag_RangeOut : RangeOut → Nat
   | .Val _ => 0
   | .NoVal => 1
   | .Stuck => 2
+  | .Halt _ => 3
 def __kayo_cmp_RangeOut (x y : RangeOut) : Ordering :=
   match x with
   | .Val a0 => match y with | .Val b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_RangeOut y)
   | .NoVal => match y with | .NoVal => Ordering.eq | _ => compare 1 (__kayo_tag_RangeOut y)
   | .Stuck => match y with | .Stuck => Ordering.eq | _ => compare 2 (__kayo_tag_RangeOut y)
+  | .Halt a0 => match y with | .Halt b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_RangeOut y)
 instance : KayoCmp RangeOut := ⟨__kayo_cmp_RangeOut⟩
 instance : BEq RangeOut := ⟨fun x y => __kayo_cmp_RangeOut x y == .eq⟩
 instance : KayoKeyOrd RangeOut := ⟨fun x y => __kayo_cmp_RangeOut x y == .lt⟩

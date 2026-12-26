@@ -1,6 +1,6 @@
-import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
+import ast::{KoreApp, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
 import theory::{Coll, Theory, reading};
-import signature::{SymInfo, lit_body, result_in};
+import signature::{SymInfo, bare, has_attr, lit_body, result_in};
 import domain::{float_literal};
 import values::{coll_items, dv_domain, held, is_coll_ctor, one_way_head, same_value, sort_pats, surely_valued};
 import builtins_int::{HVal, int_literal};
@@ -215,10 +215,34 @@ pub fn value_of(p: KorePattern) -> KorePattern {
     }
 }
 
-fn same_item(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
+fn is_comm_ctor(th: Theory, f: Str) -> Bool {
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), [_, _], _, attrs) => n == f && bare(attrs, "constructor") && bare(attrs, "comm") && !has_attr(attrs, "function"),
+        _ => false,
+    })
+}
+
+fn comm_active(th: Theory) -> Bool {
+    let m = reading(th, "constructor-attribute-meaning");
+    m == Option::Some("constructors-unless-equated") || m == Option::Some("constructors-for-sort")
+}
+
+partial fn comm_same(th: Theory, x: KorePattern, y: KorePattern) -> Bool {
+    match (x, y) {
+        (KorePattern::App(KoreApp::App(f, fs, [x1, x2])), KorePattern::App(KoreApp::App(g, gs, [y1, y2]))) => f == g && fs == gs && is_comm_ctor(th, f) && ((same_item(th, x1, y1) == Option::Some(true) && same_item(th, x2, y2) == Option::Some(true)) || (same_item(th, x1, y2) == Option::Some(true) && same_item(th, x2, y1) == Option::Some(true))),
+        _ => false,
+    }
+}
+
+partial fn same_item(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
     match (same_value(th, x, y), x, y) {
         (Option::None, KorePattern::Dv(s, raw), KorePattern::Dv(t, w)) => if s == t && dv_domain(th, s) == Option::Some("FLOAT.Float") {
             nan_items_same(raw, w)
+        } else {
+            Option::None
+        },
+        (Option::None, _, _) => if comm_active(th) && comm_same(th, x, y) {
+            Option::Some(true)
         } else {
             Option::None
         },
@@ -426,11 +450,19 @@ fn unwritten_make(th: Theory, sorts: List<KoreSort>, r: KoreSort, app: KorePatte
         ([n, i], [m, v]) => match int_arg(th, m) {
             Option::Some(k) => if k < 0 {
                 off_range(th)
-            } else if i == item_sort() && int_domain(th, n) && list_domain(th, r) && surely_valued(th, v) {
+            } else if i == item_sort() && int_domain(th, n) && list_domain(th, r) {
                 match (k, hooked_writers(th, "LIST.unit", [], r)) {
-                    (0, [u]) => CollOut::Val(KorePattern::App(KoreApp::App(u, [], []))),
+                    (0, [u]) => if surely_valued(th, v) {
+                        CollOut::Val(KorePattern::App(KoreApp::App(u, [], [])))
+                    } else {
+                        CollOut::Stuck
+                    },
                     (0, [_, _, ..]) => CollOut::Stuck,
-                    _ => CollOut::Val(app),
+                    _ => if surely_valued(th, v) || !held(th, v) {
+                        CollOut::Val(app)
+                    } else {
+                        CollOut::Stuck
+                    },
                 }
             } else {
                 CollOut::Stuck
@@ -542,10 +574,14 @@ pub partial fn list_parts(th: Theory, p: KorePattern) -> Option<List<KorePattern
         KorePattern::App(KoreApp::App(f, [], ps)) => match (Map::get_or(th.hooks, f, ""), ps) {
             ("LIST.unit", []) => Option::Some([]),
             ("LIST.element", [x]) => Option::Some([x]),
-            ("LIST.make", [_, _]) => if list_count(th, p) == Option::Some(0) {
-                Option::Some([])
-            } else {
-                Option::None
+            ("LIST.make", [_, v]) => match list_count(th, p) {
+                Option::Some(0) => Option::Some([]),
+                Option::Some(1) => if surely_valued(th, v) {
+                    Option::Some([v])
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
             },
             ("LIST.concat", [a, b]) => match (list_parts(th, a), list_parts(th, b)) {
                 (Option::Some(xs), Option::Some(ys)) => Option::Some(List::concat(xs, ys)),
@@ -729,6 +765,10 @@ fn keys_apart(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Optio
     }))
 }
 
+fn comm_overlap(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
+    List::fold(xs, false, |acc, x| acc || List::fold(ys, false, |hit, y| hit || comm_same(th, item_of(x), item_of(y))))
+}
+
 fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePattern>) -> CollOut {
     let verdict = List::fold(xs, Seek::Miss, |acc, x| match acc {
         Seek::Hit(_) => acc,
@@ -740,9 +780,13 @@ fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePatter
     });
     match verdict {
         Seek::Hit(_) => CollOut::NoVal,
-        Seek::Unsure => match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {
-            (true, Option::Some(ns)) => CollOut::Val(needing(write_coll(c, List::concat(xs, ys)), ns)),
-            _ => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
+        Seek::Unsure => if th.explicit && reading(th, "constructor-attribute-meaning") == Option::None && comm_overlap(th, xs, ys) {
+            CollOut::Halt(KoreEnd::Open(["kk:t396-ctor-attribute-alone"]))
+        } else {
+            match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {
+                (true, Option::Some(ns)) => CollOut::Val(needing(write_coll(c, List::concat(xs, ys)), ns)),
+                _ => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
+            }
         },
         Seek::Miss => CollOut::Val(write_coll(c, List::concat(xs, ys))),
     }
@@ -1176,6 +1220,32 @@ fn shares_by_reading(th: Theory, c: Coll, key: Str) -> Bool {
     }
 }
 
+fn made_list_valued(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, [], [m, v])) => Map::get(th.hooks, f) == Option::Some("LIST.make") && surely_valued(th, v) && match int_arg(th, m) {
+            Option::Some(k) => k >= 0,
+            Option::None => false,
+        },
+        _ => false,
+    }
+}
+
+partial fn partial_size_kept(th: Theory, s: KoreSort, p: KorePattern) -> Bool {
+    th.explicit && is_partial(th, s) && !facts_read(th) && match p {
+        KorePattern::App(KoreApp::App(g, [], gargs)) => match Map::get(th.hooks, g) {
+            Option::Some(hk) => is_coll_key(hk) && !is_coll_ctor(hk) && match coll_raw(th, hk, g, gargs) {
+                CollOut::Val(v) => match coll_or_partial(th, s) {
+                    Option::Some(c) => coll_items(c, v) != Option::None,
+                    Option::None => false,
+                },
+                _ => false,
+            },
+            Option::None => false,
+        },
+        _ => false,
+    }
+}
+
 partial fn coll_ops(th: Theory, key: Str, app: KorePattern, sorts: List<KoreSort>, r: KoreSort, args: List<KorePattern>) -> CollOut {
     if key == "LIST.make" {
         match (coll_at(th, r), args) {
@@ -1219,16 +1289,40 @@ partial fn coll_ops(th: Theory, key: Str, app: KorePattern, sorts: List<KoreSort
         match (sorts, args) {
             ([s], [p]) => match arg_items(th, s, p) {
                 Option::Some((c, xs)) => one_coll(th, key, app, r, xs),
-                Option::None => CollOut::Stuck,
+                Option::None => if key == "SET.size" && partial_size_kept(th, s, p) {
+                    CollOut::Val(app)
+                } else {
+                    CollOut::Stuck
+                },
             },
             ([s, t], [p, q]) => match (arg_items(th, s, p), arg_items(th, t, q)) {
                 (Option::Some((c, xs)), Option::Some((_, ys))) => two_colls(th, key, r, c, xs, ys),
+                (Option::Some((_, [])), Option::None) => if key == "LIST.concat" && s == r && t == r && made_list_valued(th, q) {
+                    CollOut::Val(q)
+                } else {
+                    match arg_items(th, s, p) {
+                        Option::Some((c, xs)) => coll_then_item(th, key, c, xs, q, []),
+                        Option::None => CollOut::Stuck,
+                    }
+                },
+                (Option::None, Option::Some((_, []))) => if key == "LIST.concat" && s == r && t == r && made_list_valued(th, p) {
+                    CollOut::Val(p)
+                } else {
+                    CollOut::Stuck
+                },
                 (Option::Some((c, xs)), Option::None) => coll_then_item(th, key, c, xs, q, []),
                 _ => CollOut::Stuck,
             },
             ([s, _, _], [p, q, v]) => match arg_items(th, s, p) {
                 Option::Some((c, xs)) => coll_then_item(th, key, c, xs, q, [v]),
-                Option::None => CollOut::Stuck,
+                Option::None => if key == "LIST.range" {
+                    match (coll_or_partial(th, r), list_parts(th, p), int_arg(th, q), int_arg(th, v)) {
+                        (Option::Some(c), Option::Some(xs), Option::Some(a), Option::Some(b)) => list_range(th, c, List::map(xs, |x| elem_of(c, [x])), a, b),
+                        _ => CollOut::Stuck,
+                    }
+                } else {
+                    CollOut::Stuck
+                },
             },
             ([s, _, _, _], [p, q, n, v]) => match arg_items(th, s, p) {
                 Option::Some((c, xs)) => coll_then_item(th, key, c, xs, q, [n, v]),

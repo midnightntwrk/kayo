@@ -4,6 +4,7 @@ public import Spec.AstCmp
 public import Spec.BuiltinsIntCmp
 public import Spec.HookViewsCmp
 public import Spec.MintWidthCmp
+public import Spec.NormalizeCmp
 public import Spec.SignatureCmp
 
 @[expose] public section

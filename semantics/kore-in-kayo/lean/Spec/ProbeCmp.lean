@@ -18,6 +18,7 @@ public import Spec.HooksCmp
 public import Spec.LooseCmp
 public import Spec.MatchingCmp
 public import Spec.MintWidthCmp
+public import Spec.NormalizeCmp
 public import Spec.OverloadCmp
 public import Spec.PointsCmp
 public import Spec.RefuteCmp

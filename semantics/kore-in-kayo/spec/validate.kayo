@@ -22,6 +22,7 @@ import signature::{
     sentence_patterns,
     sig_of_module,
     sig_table,
+    simplification_attr,
     sort_declared,
     sort_ok,
     subst_sort,
@@ -30,7 +31,7 @@ import signature::{
     unique
 };
 import ast::{KoreApp, KoreDoc, KoreElemVar, KoreHead, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence, KoreSetVar, KoreSort};
-import normalize::{T691, definition_empty_chain, norm_modules, norm_pat};
+import normalize::{T691, dedup_axioms, definition_empty_chain, norm_modules, norm_pat};
 import faults::{definition_fault, fault_code, pat_fault};
 import priority::{resolve_priority, unstated};
 import domain::{outside_domain};
@@ -630,14 +631,29 @@ pub fn recursive_aliases(ss: List<KoreSentence>) -> List<Str> {
     survive(ds, List::map(ds, |(n, _)| n), List::len(ds))
 }
 
+fn applies_any(bad: List<Str>, written: List<KorePattern>) -> Bool {
+    List::len(bad) > 0 && List::fold(written, false, |acc, p| acc || List::fold(references(p), false, |a, n| a || has(bad, n)))
+}
+
 pub fn terminating(ss: List<KoreSentence>, reading: Option<Str>, start: KorePattern) -> Bool {
-    if reading != Option::Some("undefined") {
-        true
-    } else {
-        let bad = recursive_aliases(ss);
-        let written = List::concat([start], List::map(theory_axioms(ss), |(p, _)| p));
-        List::len(bad) == 0 || List::fold(written, true, |acc, p| acc && List::fold(references(p), true, |a, n| a && !has(bad, n)))
+    reading != Option::Some("undefined") || !applies_any(recursive_aliases(ss), List::concat([start], List::map(theory_axioms(ss), |(p, _)| p)))
+}
+
+fn demote_rec_claim(bad: List<Str>, s: KoreSentence) -> KoreSentence {
+    match s {
+        KoreSentence::Axiom(vs, p, attrs) => if simplification_attr(attrs) && applies_any(bad, [p]) {
+            KoreSentence::Claim(vs, p, attrs)
+        } else {
+            s
+        },
+        _ => s,
     }
+}
+
+fn prepare_modules(bad: List<Str>, mods: List<KoreModule>) -> List<KoreModule> {
+    List::map(mods, |m| match m {
+        KoreModule::Module(n, ss, attrs) => KoreModule::Module(n, dedup_axioms(List::map(ss, |s| demote_rec_claim(bad, s))), attrs),
+    })
 }
 
 fn constant(p: KorePattern) -> Bool {
@@ -821,7 +837,13 @@ pub fn admit_request(root: Str, mode: KoreMode, raw: List<KoreReading>, start: K
                             Option::None => if !accepts_readings(rs) {
                                 Result::Err(P1Outcome::Unsupported(READINGS_INADMISSIBLE))
                             } else {
-                                Result::Ok(Admitted::Admitted(nmods, nstart, rs))
+                                let ss = scope_sentences(nmods, root);
+                                let bad = recursive_aliases(ss);
+                                if lookup_reading(mode, rs, "recursive-alias-application") == Option::None && applies_any(bad, List::concat([nstart], List::map(theory_axioms(ss), |(p, _)| p))) {
+                                    Result::Err(P1Outcome::Accept("open:[" ++ T481 ++ "]"))
+                                } else {
+                                    Result::Ok(Admitted::Admitted(prepare_modules(bad, nmods), nstart, rs))
+                                }
                             },
                         }
                     },

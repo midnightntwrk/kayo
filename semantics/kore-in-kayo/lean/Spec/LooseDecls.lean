@@ -9,6 +9,7 @@ public import Spec.BuiltinsScalarDecls
 public import Spec.HookViewsDecls
 public import Spec.MatchingDecls
 public import Spec.MintWidthDecls
+public import Spec.NormalizeDecls
 public import Spec.OverloadDecls
 public import Spec.SignatureDecls
 public import Spec.TheoryDecls

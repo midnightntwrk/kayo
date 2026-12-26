@@ -4,6 +4,7 @@ public import Spec.AstCanon
 public import Spec.BuiltinsIntCanon
 public import Spec.HookViewsCanon
 public import Spec.MintWidthCanon
+public import Spec.NormalizeCanon
 public import Spec.SignatureCanon
 
 @[expose] public section

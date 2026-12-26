@@ -7,6 +7,7 @@ public import Spec.BuiltinsIntCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.HookViewsCanon
 public import Spec.MintWidthCanon
+public import Spec.NormalizeCanon
 public import Spec.OverloadCanon
 public import Spec.SignatureCanon
 public import Spec.TheoryCanon
@@ -54,6 +55,7 @@ def __kayo_canon_RangeOut (x : RangeOut) : String :=
   | .Val a0 => "ctor(RangeOut::Val(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
   | .NoVal => "ctor(RangeOut::NoVal" ++ String.intercalate ", " [] ++ ")"
   | .Stuck => "ctor(RangeOut::Stuck" ++ String.intercalate ", " [] ++ ")"
+  | .Halt a0 => "ctor(RangeOut::Halt(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
 instance : KayoCanon RangeOut := ⟨__kayo_canon_RangeOut⟩
 instance : Repr RangeOut where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Roles (x : Roles) : String :=
