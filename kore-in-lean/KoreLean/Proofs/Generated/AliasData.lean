@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.ModelCheck.Runtime
 import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Registry.Witness

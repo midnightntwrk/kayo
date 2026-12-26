@@ -8,13 +8,6 @@ import KoreLean.Proofs.Generated.Model
 
 namespace KoreLean.Builtin
 
-def noDomains (sig : Signature) : Bool :=
-  sig.sentences.all fun
-    | .sortDecl d => decide (hookName? d.attrs = none ∧
-        d.hasDomainValues = false)
-    | .symbol d => !World.freeDecl d
-    | _ => true
-
 /-- A hookless token sort can still carry an infinite set of domain
     values. Only the lack of a sort hook is needed to discharge the
     inactive graphs for arithmetic, collections and conversions. -/

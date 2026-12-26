@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Primitive.Attributes
 import KoreLean.Builtins.Arithmetic
 
@@ -6,7 +7,6 @@ namespace KoreLean.IntegerModel
 open Builtin
 
 abbrev Declarations := Primitive.Declarations .integer
-abbrev declarationShape := Primitive.declarationShape .integer
 abbrev Steps := KSort → Int → Int → Prop
 abbrev Other := Head → List Int → Int
 

@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Generated
 import KoreLean.Proofs.Generated.Carrier
 import KoreLean.Proofs.ValiditySpecSorting
 
@@ -27,9 +28,6 @@ theorem Frame.transition_sorted_of_source {w : Frame} {d : Definition} {root : S
 namespace GeneratedModel
 
 open TermModel (Term)
-
-def constructors (sig : Signature) : Bool :=
-  sig.declarations.all fun d => bare d.attrs "constructor"
 
 variable {sig : Signature} {V : P1.Spec.Context} {c : Choice} {std : Standard}
 

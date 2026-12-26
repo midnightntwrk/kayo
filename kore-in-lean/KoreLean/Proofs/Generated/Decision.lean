@@ -81,19 +81,6 @@ namespace KoreLean.GeneratedModel
 def standard (ps : Registry.Table) (priority : Choice → Formula → Nat) : Standard :=
   Standard.withoutExtras (Registry.Admissible ps) priority
 
-def staticRules (sig : Signature) : Bool :=
-  sig.rules.all fun r => r.lhs.finalForm && (r.rhs.finalForm && (beforeEnsures r.post r.rhs).finalForm)
-
-/-- These checks suffice even for nonground rules with static patterns. -/
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ unopposed x.signature = true ∧
-    constructors x.signature = true ∧ seeds x.signature = true ∧ staticRules x.signature = true)
-
-/-- A failed recognition gives no verdict. A negative verdict denotes
-    failure of P3 itself and carries no claim about catalogue citations. -/
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
-
 variable {x : Request} {ps : Registry.Table} {w : Frame} {answer : Bool}
 
 theorem static_iff : staticRules w.sig = true ↔ w.StaticRules := by
