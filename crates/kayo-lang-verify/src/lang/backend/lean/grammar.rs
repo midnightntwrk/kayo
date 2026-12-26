@@ -5,9 +5,9 @@
 use super::lean_type;
 use crate::lang::backend::lean::expr::lean_str_lit;
 use crate::lang::core_ir::{CoreGrammar, CoreProgram};
-use crate::lang::core_ir::{GrammarRhs, TypeExpr};
+use crate::lang::core_ir::{GrammarRhs, IntWidth, TypeExpr};
 use crate::lang::grammar_lr::{
-    CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable,
+    CfgAction, CfgGrammar, CfgProd, CfgSym, CfgTerm, EbnfNtKind, LrAction, LrTable, TokenDecoder,
     cached_lalr1_table,
 };
 use std::collections::BTreeMap;
@@ -56,16 +56,20 @@ fn emit_lean_tok_matcher_in_lr(out: &mut String, g: &CoreGrammar) -> Result<(), 
             }
             let _ = writeln!(
                 out,
-                "def tokDfa_{idx} (tok : String) : Bool :=\n  runDfa {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 tok\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  dfaPrefix {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8 bs pos",
-                dfa.start, dfa.start
+                "def tokMatcher_{idx} : TokenMatcher :=\n  dfaMatcher {} \"{state_off}\".toUTF8 \"{trans}\".toUTF8 \"{accept}\".toUTF8",
+                dfa.start
             );
         } else {
             let pat_lit = lean_str_lit(&spec.pattern);
             let _ = writeln!(
                 out,
-                "def tokDfa_{idx} (tok : String) : Bool := !tok.isEmpty && tok == {pat_lit}\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat :=\n  let p := {pat_lit}.toUTF8; if p.size != 0 && bytesStartsWith bs p pos then some p.size else none"
+                "def tokMatcher_{idx} : TokenMatcher := literalMatcher {pat_lit}.toUTF8"
             );
         }
+        let _ = writeln!(
+            out,
+            "def tokDfa_{idx} (tok : String) : Bool := tokMatcher_{idx}.matchesSpec tok\ndef tokPrefix_{idx} (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_{idx}.prefix bs pos"
+        );
     }
     Ok(())
 }
@@ -427,6 +431,7 @@ fn emit_tokens(
     );
     let mut tokens = vec![];
     let mut scan_tokens = vec![];
+    let mut lookahead_tokens = vec![];
     for (idx, spec) in g.tokens.iter().enumerate() {
         let Some(&i) = cfg.tok_to_term.get(&spec.name) else {
             continue;
@@ -435,52 +440,67 @@ fn emit_tokens(
             continue;
         }
         let c = pool.ctor(CfgSym::Term(i));
-        let read = match crate::lang::grammar_lr::token_decoder_for_type(&spec.ty) {
-            crate::lang::grammar_lr::TokenDecoder::Str => {
+        let (read, decoder) = match crate::lang::grammar_lr::token_decoder_for_type(&spec.ty) {
+            TokenDecoder::Str => {
                 if spec.ty == TypeExpr::Unit {
-                    format!("some (.v{c} ())")
+                    (format!("some (.v{c} ())"), ".text".to_owned())
                 } else {
-                    format!("some (.v{c} t)")
+                    (format!("some (.v{c} t)"), ".text".to_owned())
                 }
             }
-            crate::lang::grammar_lr::TokenDecoder::Bool => {
-                format!(r#"if t == "true" then some (.v{c} true) else if t == "false" then some (.v{c} false) else none"#)
-            }
-            crate::lang::grammar_lr::TokenDecoder::Int(crate::lang::core_ir::IntWidth::Int) => {
-                format!("(kayoParseIntTok t).map (fun n => .v{c} n)")
-            }
-            crate::lang::grammar_lr::TokenDecoder::Int(crate::lang::core_ir::IntWidth::I64) => {
+            TokenDecoder::Bool => (
+                format!(
+                    r#"if t == "true" then some (.v{c} true) else if t == "false" then some (.v{c} false) else none"#
+                ),
+                ".bool".to_owned(),
+            ),
+            TokenDecoder::Int(IntWidth::Int) => (
+                format!("(kayoParseIntTok t).map (fun n => .v{c} n)"),
+                ".int none none".to_owned(),
+            ),
+            TokenDecoder::Int(IntWidth::I64) => (
                 format!(
                     "(kayoParseIntTok t).bind (fun n => if -9223372036854775808 ≤ n && n < 9223372036854775808 then some (.v{c} (Int64.ofInt n)) else none)"
-                )
-            }
-            crate::lang::grammar_lr::TokenDecoder::Int(width) => {
+                ),
+                ".int (some 9223372036854775807) (some 9223372036854775808)".to_owned(),
+            ),
+            TokenDecoder::Int(width) => {
                 let n = match width {
-                    crate::lang::core_ir::IntWidth::U256 => "kayoIntToU256 n".to_owned(),
+                    IntWidth::U256 => "kayoIntToU256 n".to_owned(),
                     _ => format!("{}.ofNat n.toNat", lean_type(core, &spec.ty)),
                 };
                 let bound = match width {
-                    crate::lang::core_ir::IntWidth::U256 => "2^256",
-                    crate::lang::core_ir::IntWidth::U8 => "2^8",
-                    crate::lang::core_ir::IntWidth::U16 => "2^16",
-                    crate::lang::core_ir::IntWidth::U32 => "2^32",
+                    IntWidth::U256 => "2^256",
+                    IntWidth::U8 => "2^8",
+                    IntWidth::U16 => "2^16",
+                    IntWidth::U32 => "2^32",
                     _ => "2^64",
                 };
-                format!(
-                    "(kayoParseIntTok t).bind (fun n => if 0 ≤ n && n < {bound} then some (.v{c} ({n})) else none)"
+                (
+                    format!(
+                        "(kayoParseIntTok t).bind (fun n => if 0 ≤ n && n < {bound} then some (.v{c} ({n})) else none)"
+                    ),
+                    format!(".int (some ({bound} - 1)) (some 0)"),
                 )
             }
         };
         tokens.push(format!(
-            "({i}, fun t => if tokDfa_{idx} t then {read} else none)"
+            "({i}, fun t => if tokDfa_{idx} t then readTok_{idx} t else none)"
         ));
-        scan_tokens.push(format!("({i}, tokPrefix_{idx}, fun t => {read})"));
+        let arg = if spec.ty == TypeExpr::Unit { "_" } else { "t" };
+        let _ = writeln!(
+            out,
+            "def readTok_{idx} ({arg} : String) : Option Value := {read}"
+        );
+        scan_tokens.push(format!("({i}, tokPrefix_{idx}, readTok_{idx})"));
+        lookahead_tokens.push(format!("({i}, tokMatcher_{idx}, {decoder}, readTok_{idx})"));
     }
     let _ = writeln!(
         out,
-        "def tokens : List (Nat × (String → Option Value)) := [{}]\ndef scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [{}]",
+        "def tokens : List (Nat × (String → Option Value)) := [{}]\ndef scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [{}]\ndef lookaheadTokens : List (Nat × TokenMatcher × TokenPrefixDecoder × (String → Option Value)) := [{}]",
         tokens.join(", "),
-        scan_tokens.join(", ")
+        scan_tokens.join(", "),
+        lookahead_tokens.join(", ")
     );
 }
 
@@ -513,8 +533,7 @@ fn emit_lr(out: &mut String, core: &CoreProgram, g: &CoreGrammar) -> Result<(), 
         "def reductions : Array (List Value → Option Value) := #[\n  {}\n]",
         rules.join(",\n  ")
     );
-    // Split Parser.lean around token DFAs: b64/readU16/readU24/runDfa come first, then token DFAs,
-    // then tokens list, then parseLoop.
+    // Emit the tables between the matcher definitions and the parser that uses them.
     let parser_src = include_str!("Parser.lean");
     let (parser_head, parser_tail) = parser_src
         .split_once("\ndef choose ")
@@ -540,4 +559,67 @@ fn emit_lr(out: &mut String, core: &CoreProgram, g: &CoreGrammar) -> Result<(), 
         "def __kayo_fn_{n}_lex (src : String) : List String := {n}LR.lex {skip_line_comment} {skip_block_comment} {n}LR.symbols src\ndef __kayo_fn_{n}_parse (ts : List String) : Option {ast_lean} := {n}LR.parse ts\ndef __kayo_fn_{n}_parse_str (src : String) : Option {ast_lean} :=\n  {n}LR.parseStr src\ndef __kayo_fn_{n}_parse_checked (ts : List String) : Outcome (Option {ast_lean}) :=\n  ({n}LR.parseChecked ts).toOutcome\ndef __kayo_fn_{n}_parse_str_checked (src : String) : Outcome (Option {ast_lean}) :=\n  ({n}LR.parseStrChecked src).toOutcome"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn token_list_lookahead_preserves_values_and_splits() {
+        let core = crate::lang::elaborate_spec(
+            r#"
+tokens Lex {
+    Number: U8 = "[-+0-9a-fA-FxX_]+",
+    Flag: Bool = "[a-z]+",
+}
+enum Expr { Num(U8), Bit(Bool) }
+grammar G: Lex <-> Expr {
+    Expr {
+        e:Atom "»" "»" <-> e;
+        e:Atom "6" <-> e;
+        e:Atom "x" <-> e;
+    }
+    Atom -> Expr {
+        Number(n) <-> Expr::Num(n);
+        Flag(b) <-> Expr::Bit(b);
+    }
+}
+test smoke { 0 }
+"#,
+        )
+        .expect("grammar fixture");
+        let mut source = super::super::emit_lean_spec(&core).expect("Lean grammar");
+        source.push_str(
+            r#"
+open KayoSpec
+
+#eval show IO Unit from do
+  let shape (look : Option (Nat × GLR.Value × List String)) := look.map fun (a, _, rest) => (a, rest)
+  for s in [0:20] do
+    for ts in [[], [""], ["»»"], ["»»λ"], ["falsex"], ["256"], ["0x"], ["-0x0", "»»"]] do
+      unless shape (GLR.lookahead s ts) == shape (GLR.lookaheadSpec s ts) do
+        throw (IO.userError s!"lookahead differs in state {s}: {ts}")
+  let numbers : List (List String × UInt8) := [(["256"], 25), (["0xff", "»»"], 255), (["-0x0", "»»"], 0)]
+  for (ts, expected) in numbers do
+    match __kayo_fn_G_parse ts with
+    | some (.Num n) => unless n == expected do throw (IO.userError s!"wrong value for {ts}")
+    | _ => throw (IO.userError s!"expected a number for {ts}")
+  unless __kayo_fn_G_parse ["falsex"] matches some (.Bit false) do
+    throw (IO.userError "expected a boolean prefix")
+"#,
+        );
+        let output = kayo_process::ProcessSpec::new("lean")
+            .env("ELAN_TOOLCHAIN", super::super::TOOLCHAIN)
+            .arg("--stdin")
+            .stdin_bytes(source)
+            .run()
+            .expect("Lean process");
+        assert!(
+            output.success()
+                && !output.stdout_lossy().contains("warning:")
+                && !output.stderr_lossy().contains("warning:"),
+            "{}{}",
+            output.stdout_lossy(),
+            output.stderr_lossy()
+        );
+    }
 }
