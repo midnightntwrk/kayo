@@ -1,0 +1,151 @@
+[[mutation]]
+id = "nullable-fixpoint-single-pass"
+misunderstanding = "Nullable computation stops after one pass instead of iterating to fixed point"
+[[mutation.edit]]
+file = "nullable.kayo"
+find = "nullable_fixpoint(prods, Set::empty(), List::len(prods) + 1)"
+replace = "nullable_fixpoint(prods, Set::empty(), 1)"
+
+[[mutation]]
+id = "nullable-rhs-uses-or-instead-of-and"
+misunderstanding = "Production RHS is marked nullable if any symbol is nullable instead of all symbols"
+[[mutation.edit]]
+file = "nullable.kayo"
+find = "pub fn nullable_seq_bool(a: Bool, b: Bool) -> Bool {\n    a && b\n}"
+replace = "pub fn nullable_seq_bool(a: Bool, b: Bool) -> Bool {\n    a || b\n}"
+
+[[mutation]]
+id = "aycock-horspool-skip-dropped"
+misunderstanding = "Earley predictor omits Aycock-Horspool immediate advance across nullable nonterminals"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "if Set::contains(idx.nulls, nt) {"
+replace = "if false && Set::contains(idx.nulls, nt) {"
+
+[[mutation]]
+id = "sppf-sym-dedup-broken"
+misunderstanding = "SPPF symbol node allocator fails to deduplicate nodes with the same (nt, start, end)"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "    match Map::get(sppf.sym_map, (nt, start, end)) {\n        Option::Some(id) => (id, sppf),"
+replace = "    match Option::None {\n        Option::Some(id) => (id, sppf),"
+
+[[mutation]]
+id = "sppf-inter-dedup-broken"
+misunderstanding = "SPPF intermediate node allocator fails to deduplicate nodes with the same (prod, dot, start, end)"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "    match Map::get(sppf.inter_map, (prod_id, dot, start, end)) {\n        Option::Some(id) => (id, sppf),"
+replace = "    match Option::None {\n        Option::Some(id) => (id, sppf),"
+
+[[mutation]]
+id = "sppf-packed-dedup-broken"
+misunderstanding = "SPPF packed derivation insertion does not deduplicate identical packed entries"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "    if packed_contains(cur, pk) {\n        sppf"
+replace = "    if false && packed_contains(cur, pk) {\n        sppf"
+
+[[mutation]]
+id = "sppf-scan-span-off-by-one"
+misunderstanding = "Earley scanner records col_idx instead of col_idx + 1 as the end span of a scanned token"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "make_node(sppf1, prod, item.dot + 1, item.origin, col_idx, col_idx + 1, item.node, v)"
+replace = "make_node(sppf1, prod, item.dot + 1, item.origin, col_idx, col_idx, item.node, v)"
+
+[[mutation]]
+id = "earley-farthest-col-not-advanced"
+misunderstanding = "Earley column driver fails to advance farthest_col after scanning a token"
+[[mutation.edit]]
+file = "earley.kayo"
+find = "run_columns(idx, toks, n, col_idx + 1, done.next_seeds, prev1, done.sppf, col_idx + 1)"
+replace = "run_columns(idx, toks, n, col_idx + 1, done.next_seeds, prev1, done.sppf, farthest)"
+
+[[mutation]]
+id = "disambig-cycle-poisons-memo"
+misunderstanding = "Disambiguator caches cycle-blocked NodeEval results in memo, poisoning sibling acyclic paths"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "                        let memo_out = if blocked_out == [] {\n                            Map::insert(loop_res.memo, memo_key, res)"
+replace = "                        let memo_out = if true || blocked_out == [] {\n                            Map::insert(loop_res.memo, memo_key, res)"
+
+[[mutation]]
+id = "disambig-prio-filter-dropped"
+misunderstanding = "Disambiguator ignores prio_reject pairs"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if Set::contains(prio_set, (parent_id, child_id)) {\n        true"
+replace = "    } else if false && Set::contains(prio_set, (parent_id, child_id)) {\n        true"
+
+[[mutation]]
+id = "disambig-left-rej-dropped"
+misunderstanding = "Disambiguator ignores left_reject pairs on leftmost slots"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if (slot_pos == 1 || slot_pos == 3) && Set::contains(left_set, (parent_id, child_id)) {\n        true"
+replace = "    } else if false && (slot_pos == 1 || slot_pos == 3) && Set::contains(left_set, (parent_id, child_id)) {\n        true"
+
+[[mutation]]
+id = "disambig-right-rej-dropped"
+misunderstanding = "Disambiguator ignores right_reject pairs on rightmost slots"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if (slot_pos == 2 || slot_pos == 3) && Set::contains(right_set, (parent_id, child_id)) {\n        true"
+replace = "    } else if false && (slot_pos == 2 || slot_pos == 3) && Set::contains(right_set, (parent_id, child_id)) {\n        true"
+
+[[mutation]]
+id = "disambig-assoc-left-right-swapped"
+misunderstanding = "Left and right associativity rejection edges are swapped"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if parent_assoc == 1 {\n        slot_pos == 2\n    } else if flip_assoc(parent_assoc) == 1 {\n        slot_pos == flip_slot_pos(2)"
+replace = "    } else if parent_assoc == 1 {\n        slot_pos == 1\n    } else if flip_assoc(parent_assoc) == 1 {\n        slot_pos == 2"
+
+[[mutation]]
+id = "disambig-nonassoc-allows-right"
+misunderstanding = "Non-associative rule only rejects left nesting and wrongly permits right nesting"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if parent_assoc == 3 {\n        slot_pos == 1 || slot_pos == 2"
+replace = "    } else if parent_assoc == 3 {\n        slot_pos == 1"
+
+[[mutation]]
+id = "disambig-bracket-fails-to-reset-slot"
+misunderstanding = "Bracket productions fail to reset slot priority/assoc filtering"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    if is_bracket {\n        0"
+replace = "    if false && is_bracket {\n        0"
+
+[[mutation]]
+id = "disambig-middle-slot-rejected"
+misunderstanding = "Enclosed middle slots are treated as leftmost outermost slots and wrongly rejected by priority"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    } else if rhs_len > 1 && idx == rhs_len - 1 {\n        2\n    } else {\n        0\n    }"
+replace = "    } else if rhs_len > 1 && idx == rhs_len - 1 {\n        2\n    } else {\n        1\n    }"
+
+[[mutation]]
+id = "disambig-prefer-avoid-inverted"
+misunderstanding = "Prefer and avoid ranks are inverted so avoid beats neutral beats prefer"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "    if prefer && !avoid {\n        1\n    } else if avoid && !prefer {\n        0 - 1"
+replace = "    if prefer && !avoid {\n        0 - 1\n    } else if avoid && !prefer {\n        1"
+
+[[mutation]]
+id = "disambig-cost-tiebreak-inverted"
+misunderstanding = "Cost tie-breaker selects highest cost instead of lowest cost"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "pref1 > pref2 || (pref1 == pref2 && cost1 < cost2)"
+replace = "pref1 > pref2 || (pref1 == pref2 && cost1 > cost2)"
+
+[[mutation]]
+id = "disambig-cost-ignores-subtree-cost"
+misunderstanding = "Alternative cost uses only root production cost and ignores accumulated child subtree cost"
+[[mutation.edit]]
+file = "disambig.kayo"
+find = "cost: prod.cost + c_acc.cost,"
+replace = "cost: prod.cost,"

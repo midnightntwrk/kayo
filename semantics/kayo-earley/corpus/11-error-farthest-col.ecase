@@ -1,0 +1,11 @@
+start 0;
+prod 1 : 0 -> t(1) t(2) t(3) t(4);
+parse [];
+parse [9];
+parse [1];
+parse [1, 9];
+parse [1, 2, 9];
+parse [1, 2, 3, 9];
+parse [1, 2, 3, 4, 9];
+sppf [1, 2, 9];
+sppf [1, 2, 3, 4];

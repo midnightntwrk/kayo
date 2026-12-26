@@ -1,0 +1,3 @@
+start 0;
+prod 1 : 0 -> n(0) t(1) n(0) left, right;
+parse [1];

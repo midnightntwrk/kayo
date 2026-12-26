@@ -1,0 +1,457 @@
+[spec]
+entry = "kayo.toml"
+driver = "source"
+eval = "eval_earley_case"
+
+[[subject]]
+kind = "core-eval"
+jobs = 4
+
+[[subject]]
+kind = "native"
+
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[budget]
+call_fuel = 2_000_000
+call_depth = 512
+machine_steps = 500_000
+time_ms = 15000
+
+[[projection]]
+name = "result"
+kind = "end"
+eval = "eval_earley_case"
+compare = ["result"]
+
+[[projection]]
+name = "static-check"
+kind = "check"
+eval = "check_earley_case"
+compare = ["result"]
+subjects = ["core-eval", "native"]
+
+[[projection]]
+name = "fmt"
+kind = "fmt"
+grammar = "EarleyCase"
+
+[hillclimb]
+title = "General-Purpose Earley Parser with Scott SPPF & Disambiguation"
+grammar_class = "lr1"
+allowed_effects = []
+codec_policy = "roundtrip"
+laws = "all_proved"
+require_fmt = true
+require_fmt_completeness = true
+require_signed_off = false
+fail_on_bounds_warnings = false
+
+# --- Positive Earley + Scott SPPF + Disambiguation Corpus ---
+
+[[case]]
+id = "01-simple-and-empty"
+file = "corpus/01-simple-and-empty.ecase"
+expect = "ok:ok:p1[0..2](t1@0,t2@1);noparse:0;noparse:1;noparse:1;noparse:2;ok:p2[0..0]();noparse:0;"
+
+[[case]]
+id = "02-left-and-right-recursion"
+file = "corpus/02-left-and-right-recursion.ecase"
+expect = "ok:ok:p2[0..1](t2@0);ok:p1[0..3](p2[0..1](t2@0),t1@1,t2@2);ok:p1[0..5](p1[0..3](p2[0..1](t2@0),t1@1,t2@2),t1@3,t2@4);ok:p3[0..5](t2@0,t1@1,p3[2..5](t2@2,t1@3,p4[4..5](t2@4)));"
+
+[[case]]
+id = "03-hidden-left-recursion"
+file = "corpus/03-hidden-left-recursion.ecase"
+expect = "ok:null:[1];ok:p2[0..1](t2@0);ok:p1[0..2](p3[0..0](),p2[0..1](t2@0),t1@1);ok:p1[0..3](p3[0..0](),p1[0..2](p3[0..0](),p2[0..1](t2@0),t1@1),t1@2);null:[1,11,12];ok:p11[0..2](p13[0..0](p14[0..0]()),p14[0..0](),p12[0..1](t2@0),t1@1);"
+
+[[case]]
+id = "04-nullable-chains-and-cycles"
+file = "corpus/04-nullable-chains-and-cycles.ecase"
+expect = "ok:null:[0,1,2,3,4,7,8];ok:p1[0..0](p2[0..0](p3[0..0]()),p4[0..0](),p6[0..0]());ok:p1[0..1](p2[0..0](p3[0..0]()),p4[0..0](),p5[0..1](t1@0));"
+
+[[case]]
+id = "05-cyclic-unit-chains"
+file = "corpus/05-cyclic-unit-chains.ecase"
+expect = "ok:ok:p1[0..1](p4[0..1](t1@0));amb:2;ok:p21[0..1](p24[0..1](t1@0));ok:p32[0..1](t1@0);amb:2;"
+
+[[case]]
+id = "06-ambiguous-arith-and-prio"
+file = "corpus/06-ambiguous-arith-and-prio.ecase"
+expect = "ok:amb:2;amb:2;ok:p1[0..5](p3[0..1](t3@0),t1@1,p2[2..5](p3[2..3](t3@2),t2@3,p3[4..5](t3@4)));ok:p1[0..5](p2[0..3](p3[0..1](t3@0),t2@1,p3[2..3](t3@2)),t1@3,p3[4..5](t3@4));ok:p11[0..7](p11[0..5](p13[0..1](t3@0),t1@1,p12[2..5](p13[2..3](t3@2),t2@3,p13[4..5](t3@4))),t1@5,p13[6..7](t3@6));"
+
+[[case]]
+id = "07-assoc-left-right-nonassoc"
+file = "corpus/07-assoc-left-right-nonassoc.ecase"
+expect = "ok:ok:p1[0..5](p1[0..3](p6[0..1](t9@0),t1@1,p6[2..3](t9@2)),t1@3,p6[4..5](t9@4));ok:p2[0..5](p6[0..1](t9@0),t2@1,p2[2..5](p6[2..3](t9@2),t2@3,p6[4..5](t9@4)));ok:p3[0..3](p6[0..1](t9@0),t3@1,p6[2..3](t9@2));noparse:5;ok:p4[0..5](p1[0..3](p6[0..1](t9@0),t1@1,p6[2..3](t9@2)),t4@3,p6[4..5](t9@4));ok:p1[0..5](p4[0..3](p6[0..1](t9@0),t4@1,p6[2..3](t9@2)),t1@3,p6[4..5](t9@4));ok:p2[0..5](p6[0..1](t9@0),t2@1,p5[2..5](p6[2..3](t9@2),t5@3,p6[4..5](t9@4)));ok:p5[0..5](p6[0..1](t9@0),t5@1,p2[2..5](p6[2..3](t9@2),t2@3,p6[4..5](t9@4)));"
+
+[[case]]
+id = "08-brackets-and-middle-slots"
+file = "corpus/08-brackets-and-middle-slots.ecase"
+expect = "ok:ok:p2[0..7](p3[0..5](t3@0,p1[1..4](p5[1..2](t9@1),t1@2,p5[3..4](t9@3)),t4@4),t2@5,p5[6..7](t9@6));ok:p2[0..13](p3[0..7](t3@0,p3[1..6](t3@1,p1[2..5](p5[2..3](t9@2),t1@3,p5[4..5](t9@4)),t4@5),t4@6),t2@7,p3[8..13](t3@8,p1[9..12](p5[9..10](t9@9),t1@10,p5[11..12](t9@11)),t4@12));ok:p1[0..6](p5[0..1](t9@0),t1@1,p4[2..6](p5[2..3](t9@2),t5@3,p5[4..5](t9@4),t6@5));ok:p4[0..6](p5[0..1](t9@0),t5@1,p1[2..5](p5[2..3](t9@2),t1@3,p5[4..5](t9@4)),t6@5);ok:p6[0..4](t7@0,p1[1..4](p5[1..2](t9@1),t1@2,p5[3..4](t9@3)));"
+
+[[case]]
+id = "09-prefer-avoid-dangling-else"
+file = "corpus/09-prefer-avoid-dangling-else.ecase"
+expect = "ok:ok:p1[0..9](t1@0,t2@1,t3@2,p2[3..9](t1@3,t2@4,t3@5,p3[6..7](t5@6),t4@7,p3[8..9](t5@8)));ok:p1[0..14](t1@0,t2@1,t3@2,p2[3..14](t1@3,t2@4,t3@5,p2[6..12](t1@6,t2@7,t3@8,p3[9..10](t5@9),t4@10,p3[11..12](t5@11)),t4@12,p3[13..14](t5@13)));ok:p13[0..1](t1@0);ok:p12[0..1](t2@0);"
+
+[[case]]
+id = "10-cost-tie-breaking"
+file = "corpus/10-cost-tie-breaking.ecase"
+expect = "ok:ok:p3[0..1](p6[0..1](t1@0));amb:2;ok:p21[0..1](t1@0);"
+
+[[case]]
+id = "11-error-farthest-col"
+file = "corpus/11-error-farthest-col.ecase"
+expect = "ok:noparse:0;noparse:0;noparse:1;noparse:1;noparse:2;noparse:3;noparse:4;sppf:fail:n=3:f=2;sppf:ok:n=7:f=4;"
+
+[[case]]
+id = "12-scaling-polynomial-sppf"
+file = "corpus/12-scaling-polynomial-sppf.ecase"
+expect = "ok:sppf:ok:n=90:f=12;amb:58786;sppf:ok:n=62:f=13;amb:132;"
+
+[[case]]
+id = "13-multi-inter-splits"
+file = "corpus/13-multi-inter-splits.ecase"
+expect = "ok:sppf:ok:n=19:f=4;amb:3;ok:p11[0..4](t1@0,t2@1,t3@2,t4@3);"
+
+[[case]]
+id = "14-fmt-messy"
+file = "corpus/14-fmt-messy.ecase"
+expect = "ok:ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));sppf:ok:n=7:f=3;null:[1,2,3,4,5,6,7,15];noparse:0;sppf:fail:n=0:f=0;ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));"
+
+[[case]]
+id = "14-fmt-canonical"
+file = "corpus/14-fmt-canonical.ecase"
+expect = "ok:ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));sppf:ok:n=7:f=3;null:[1,2,3,4,5,6,7,15];noparse:0;sppf:fail:n=0:f=0;ok:p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2));"
+
+[[case]]
+id = "14b-fmt-smashed"
+file = "corpus/14b-fmt-smashed.ecase"
+expect = "ok:noparse:1;"
+
+[[case]]
+id = "14c-fmt-long-exempt"
+file = "corpus/14c-fmt-long-exempt.ecase"
+expect = "ok:ok:p1[0..1](t1@0);"
+
+[[case]]
+id = "15-fmt-eof-blank"
+file = "corpus/15-fmt-eof-blank.ecase"
+expect = "ok:ok:p1[0..1](t1@0);"
+
+[[case]]
+id = "16-fmt-on-eof"
+file = "corpus/16-fmt-on-eof.ecase"
+expect = "ok:ok:p1[0..1](t1@0);"
+
+[[case]]
+id = "17-equiv-left-assoc-via-rrej"
+file = "corpus/17-equiv-left-assoc-via-rrej.ecase"
+expect = "ok:ok:p1[0..5](p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2)),t1@3,p2[4..5](t2@4));"
+
+[[case]]
+id = "18-equiv-left-assoc-via-attr"
+file = "corpus/18-equiv-left-assoc-via-attr.ecase"
+expect = "ok:ok:p1[0..5](p1[0..3](p2[0..1](t2@0),t1@1,p2[2..3](t2@2)),t1@3,p2[4..5](t2@4));"
+
+[[case]]
+id = "19-distinct-right-assoc"
+file = "corpus/19-distinct-right-assoc.ecase"
+expect = "ok:ok:p1[0..5](p2[0..1](t2@0),t1@1,p1[2..5](p2[2..3](t2@2),t1@3,p2[4..5](t2@4)));"
+
+# --- Negative Static & Grammar Refusal Cases ---
+
+[[case]]
+id = "refuse-duplicate-prod-id"
+file = "corpus/refuse-duplicate-prod-id.ecase"
+expect = "refused:duplicate-prod-id"
+
+[[case]]
+id = "refuse-unknown-prod-prio"
+file = "corpus/refuse-unknown-prod-prio.ecase"
+expect = "refused:unknown-prod-id"
+
+[[case]]
+id = "refuse-unknown-prod-lrej"
+file = "corpus/refuse-unknown-prod-lrej.ecase"
+expect = "refused:unknown-prod-id"
+
+[[case]]
+id = "refuse-unknown-prod-rrej"
+file = "corpus/refuse-unknown-prod-rrej.ecase"
+expect = "refused:unknown-prod-id"
+
+[[case]]
+id = "refuse-missing-start-parse"
+file = "corpus/refuse-missing-start-parse.ecase"
+expect = "refused:missing-start"
+
+[[case]]
+id = "refuse-missing-start-sppf"
+file = "corpus/refuse-missing-start-sppf.ecase"
+expect = "refused:missing-start"
+
+[[case]]
+id = "refuse-conflicting-assoc"
+file = "corpus/refuse-conflicting-assoc.ecase"
+expect = "refused:conflicting-assoc"
+
+[[case]]
+id = "refuse-conflicting-pref"
+file = "corpus/refuse-conflicting-pref.ecase"
+expect = "refused:conflicting-pref"
+
+[[case]]
+id = "refuse-int-overflow"
+file = "corpus/refuse-int-overflow.ecase"
+expect = "refused:int-overflow"
+
+[[case]]
+id = "refuse-syntax-empty"
+file = "corpus/refuse-syntax-empty.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-stmt"
+file = "corpus/refuse-syntax-bad-stmt.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-missing-semi"
+file = "corpus/refuse-syntax-missing-semi.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-rhs"
+file = "corpus/refuse-syntax-bad-rhs.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-sym"
+file = "corpus/refuse-syntax-bad-sym.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-attr"
+file = "corpus/refuse-syntax-bad-attr.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-toklist"
+file = "corpus/refuse-syntax-bad-toklist.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-prio"
+file = "corpus/refuse-syntax-bad-prio.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-bad-char"
+file = "corpus/refuse-syntax-bad-char.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-single-slash"
+file = "corpus/refuse-syntax-single-slash.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-rhs-extra-digit"
+file = "corpus/refuse-syntax-rhs-extra-digit.ecase"
+expect = "refused:parse-error"
+
+[[case]]
+id = "refuse-syntax-tokid-keyword"
+file = "corpus/refuse-syntax-tokid-keyword.ecase"
+expect = "refused:parse-error"
+
+# --- Metamorphic Cross-Case Properties ---
+
+[[property]]
+name = "left-assoc-attr-equiv-rrej"
+description = "Left associativity declared via `left` matches explicit self right-rejection `rrej`"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["17-equiv-left-assoc-via-rrej", "18-equiv-left-assoc-via-attr"]
+
+[[property]]
+name = "left-vs-right-assoc-distinct"
+description = "Left and right associativity produce distinct parse trees on three operands"
+projection = "result"
+relation = "distinct_outputs"
+cases = ["18-equiv-left-assoc-via-attr", "19-distinct-right-assoc"]
+
+[[property]]
+name = "unknown-prod-refusals-equiv"
+description = "Unknown production IDs in prio, lrej, and rrej produce identical refusals"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["refuse-unknown-prod-prio", "refuse-unknown-prod-lrej", "refuse-unknown-prod-rrej"]
+
+[[property]]
+name = "fmt-canonical-fixed-point"
+description = "Canonical formatted .ecase file is a byte-for-byte formatting fixed point"
+projection = "fmt"
+relation = "fixed_point"
+cases = ["14-fmt-canonical"]
+
+[[property]]
+name = "fmt-messy-converges"
+description = "Messy .ecase file formats byte-for-byte to its canonical partner"
+projection = "fmt"
+relation = "equivalent_outputs"
+cases = ["14-fmt-messy", "14-fmt-canonical"]
+
+[[property]]
+name = "fmt-preserves-semantics"
+description = "Messy and canonically formatted .ecase files evaluate identically"
+projection = "result"
+relation = "equivalent_outputs"
+cases = ["14-fmt-messy", "14-fmt-canonical"]
+
+# --- Reasoned Obligations ---
+
+[[obligation]]
+id = "earley-core-recursion-and-errors"
+category = "Earley Chart Parser"
+description = "Handles sequential, empty, left-recursive, right-recursive, and failing inputs with exact farthest column reporting"
+cases = ["01-simple-and-empty", "02-left-and-right-recursion", "11-error-farthest-col"]
+
+[[obligation]]
+id = "nullable-and-hidden-left-recursion"
+category = "Nullable & Aycock-Horspool"
+description = "Fixed-point nullability handles direct epsilons, chains, and cyclic rules; Aycock-Horspool advances cleanly across hidden left recursion"
+cases = ["03-hidden-left-recursion", "04-nullable-chains-and-cycles"]
+
+[[obligation]]
+id = "scott-sppf-sharing-and-cycles"
+category = "Scott SPPF"
+description = "Deduplicated symbol and intermediate SPPF nodes maintain polynomial size on exponential ambiguity and terminate cycle-safely on unit/nullable cycles"
+cases = ["05-cyclic-unit-chains", "12-scaling-polynomial-sppf", "13-multi-inter-splits"]
+
+[[obligation]]
+id = "priority-assoc-brackets-and-slots"
+category = "Disambiguation"
+description = "Slot-aware priority, left/right/nonassoc, lrej/rrej, bracket reset, and enclosed middle-slot preservation disambiguate operator grammars accurately"
+cases = [
+    "06-ambiguous-arith-and-prio",
+    "07-assoc-left-right-nonassoc",
+    "08-brackets-and-middle-slots",
+    "17-equiv-left-assoc-via-rrej",
+    "18-equiv-left-assoc-via-attr",
+    "19-distinct-right-assoc",
+]
+
+[[obligation]]
+id = "prefer-avoid-and-cost-tiebreak"
+category = "Disambiguation"
+description = "Prefer beats neutral beats avoid (including dangling-else), and minimal subtree cost breaks ties cleanly"
+cases = ["09-prefer-avoid-dangling-else", "10-cost-tie-breaking"]
+
+[[obligation]]
+id = "earleycase-formatter-and-trivia"
+category = "Formatter 2D"
+description = "EarleyCase formatter preserves comments, blank lines, smashed lines, tight delimiters, and kayo-fmt: off/on directives"
+cases = ["14-fmt-messy", "14-fmt-canonical", "14b-fmt-smashed", "14c-fmt-long-exempt", "15-fmt-eof-blank", "16-fmt-on-eof"]
+
+[[obligation]]
+id = "static-and-grammar-refusals"
+category = "Fail-Closed Refusals"
+description = "Invalid grammar declarations and malformed .ecase syntax fail closed deterministically"
+refusals = [
+    "duplicate-prod-id",
+    "unknown-prod-id",
+    "missing-start",
+    "conflicting-assoc",
+    "conflicting-pref",
+    "int-overflow",
+    "parse-error",
+]
+cases = [
+    "refuse-duplicate-prod-id",
+    "refuse-unknown-prod-prio",
+    "refuse-unknown-prod-lrej",
+    "refuse-unknown-prod-rrej",
+    "refuse-missing-start-parse",
+    "refuse-missing-start-sppf",
+    "refuse-conflicting-assoc",
+    "refuse-conflicting-pref",
+    "refuse-int-overflow",
+    "refuse-syntax-empty",
+    "refuse-syntax-bad-stmt",
+    "refuse-syntax-missing-semi",
+    "refuse-syntax-bad-rhs",
+    "refuse-syntax-bad-sym",
+    "refuse-syntax-bad-attr",
+    "refuse-syntax-bad-toklist",
+    "refuse-syntax-bad-prio",
+    "refuse-syntax-bad-char",
+    "refuse-syntax-single-slash",
+    "refuse-syntax-rhs-extra-digit",
+    "refuse-syntax-tokid-keyword",
+]
+
+# --- Coverage ---
+
+[coverage]
+depth = 1
+fn_branches = "advisory"
+guard_mcdc = "advisory"
+non_vacuous = "advisory"
+
+[coverage.syntax_paths]
+depth = 2
+scope = ["EarleyCase"]
+
+[coverage.grammar_slots]
+depth = 2
+scope = ["EarleyCase"]
+
+[coverage.grammar_negatives]
+depth = 2
+scope = ["EarleyCase"]
+
+[coverage.lexer_boundaries]
+depth = 2
+
+# --- Host-Side CST Formatter Patterns ---
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-tight-semi"
+description = "Statement terminator `;` with trailing inline comment"
+grammar = "EarleyCase"
+token = { text = ";", trailing = ["trailing_line_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-tight-paren"
+description = "Nonterminal symbol `n(` formats tight without inner space"
+grammar = "EarleyCase"
+prev_token = { text = "n" }
+token = { text = "(" }
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-trailing-fmt-off"
+description = "Trailing `// kayo-fmt: off` directive on `;`"
+grammar = "EarleyCase"
+token = { text = ";", trailing = ["fmt_off_trailing"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-fmt-on-before-comment"
+description = "Own-line `// kayo-fmt: on` immediately before an own-line comment"
+grammar = "EarleyCase"
+token = { leading = ["fmt_on_before_comment"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-eof-blank-line"
+description = "EOF blank lines preserved cleanly"
+grammar = "EarleyCase"
+token = { leading = ["eof_blank_line"] }
+
+[[fmt_pattern]]
+id = "fmt-pat:earley-fmt-on-before-eof"
+description = "Own-line `// kayo-fmt: on` directly before EOF"
+grammar = "EarleyCase"
+token = { leading = ["fmt_on_before_eof"] }

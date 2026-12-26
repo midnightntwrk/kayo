@@ -1,0 +1,82 @@
+import ast::{Prod, SymKind};
+
+pub fn nullable_step_bool(was_null: Bool, rhs_null: Bool) -> Bool {
+    was_null || rhs_null
+}
+
+pub fn nullable_seq_bool(a: Bool, b: Bool) -> Bool {
+    a && b
+}
+
+pub fn nullable_flag_or(a: Int, b: Int) -> Int {
+    if a > 0 || b > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn nullable_flag_and(a: Int, b: Int) -> Int {
+    if a > 0 && b > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn bool_to_flag(b: Bool) -> Int {
+    if b {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn is_nullable_sym(sym: SymKind, nulls: Set<Int>) -> Bool {
+    match sym {
+        SymKind::Term(_) => false,
+        SymKind::NonTerm(nt) => Set::contains(nulls, nt),
+    }
+}
+
+pub fn rhs_is_nullable(rhs: List<SymKind>, nulls: Set<Int>) -> Bool {
+    match rhs {
+        [] => true,
+        [s, rest @ ..] => {
+            let b = nullable_seq_bool(is_nullable_sym(s, nulls), rhs_is_nullable(rest, nulls));
+            nullable_flag_and(bool_to_flag(b), 1) == 1
+        },
+    }
+}
+
+pub fn nullable_step(prods: List<Prod>, nulls: Set<Int>) -> Set<Int> {
+    match prods {
+        [] => nulls,
+        [p, rest @ ..] => {
+            let keep = nullable_step_bool(Set::contains(nulls, p.lhs), rhs_is_nullable(p.rhs, nulls));
+            let next = if nullable_flag_or(bool_to_flag(keep), 0) == 1 {
+                Set::insert(nulls, p.lhs)
+            } else {
+                nulls
+            };
+            nullable_step(rest, next)
+        },
+    }
+}
+
+partial fn nullable_fixpoint(prods: List<Prod>, nulls: Set<Int>, fuel: U64) -> Set<Int> {
+    if fuel == 0 {
+        nulls
+    } else {
+        let next = nullable_step(prods, nulls);
+        if next == nulls {
+            nulls
+        } else {
+            nullable_fixpoint(prods, next, fuel - 1)
+        }
+    }
+}
+
+pub fn compute_nullable(prods: List<Prod>) -> Set<Int> {
+    nullable_fixpoint(prods, Set::empty(), List::len(prods) + 1)
+}

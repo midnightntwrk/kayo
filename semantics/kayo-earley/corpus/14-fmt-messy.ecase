@@ -1,0 +1,42 @@
+// Formatter trivia, directives, multi-line, and all CST constructs
+start   0 ; // trailing comment
+
+prod  1 : 0 -> n( 0 ) t( 1 ) n( 0 )  left ,  prefer ; prod 2 : 0 -> t( 2 )  avoid ,  cost( 1 ) ;
+prod  3 : 0 -> n( 0 ) t( 3 ) n( 0 )  right ,  bracket ;
+prod  4 : 0 -> n( 0 ) t( 4 ) n( 0 )  nonassoc ;
+prod  5 : 1 -> eps  prefer ,  bracket ;
+prod  6 : 2 -> eps  avoid ;
+prod  7 : 3 -> eps  left ;
+prod  8 : 4 -> eps  right ;
+prod  9 : 5 -> eps  nonassoc ;
+prod  10 : 6 -> eps  cost( 0 ) ;
+prod  11 : 7 -> eps  bracket ;
+prod  12 : 8 -> t( 9 )  bracket ,  left ,  cost( 2 ) ,  prefer ;
+prod  13 : 9 -> t( 9 )  right ,  avoid ;
+prod  14 : 10 -> t( 9 )  nonassoc ,  cost( 3 ) ;
+prod  15 : 11 -> t( 9 )  cost( 1 ) ,  nonassoc ;
+prod  16 : 12 -> t( 9 )  cost( 1 ) ,  right ;
+prod  17 : 13 -> t( 9 )  cost( 1 ) ,  avoid ;
+prod  18 : 14 -> t( 9 )  cost( 1 ) ,  bracket ;
+prod  19 : 15 -> eps ;
+prio  3 > 1 ;
+lrej  3 > 4 ;
+rrej  1 > 3 ;
+parse [
+  2 ,
+  // kayo-fmt: off
+  1 ,
+  // kayo-fmt: on
+  2
+] ;
+// kayo-fmt: off
+parse  [  2 ,  1 ,  2  ]  ;
+// kayo-fmt: on
+// comment right after fmt-on
+sppf [ 2 , 1 , 2 ] ; // kayo-fmt: off
+nullable   ;
+// kayo-fmt: on
+parse [ ] ;
+sppf [ ] ;
+parse [2, 1, 2];
+// eof comment

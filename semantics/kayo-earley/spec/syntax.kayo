@@ -1,0 +1,61 @@
+import ast::{EarleyDoc, EarleyStmt, ProdAttr, RhsSpec, SymSpec};
+
+tokens EarleyLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    #[skip] LineComment = "//[^\n]*",
+    Digits: Str = "[0-9]+",
+}
+
+pub grammar EarleyCase: EarleyLex <-> EarleyDoc {
+    EarleyDoc {
+        ss:EarleyStmt+ <-> EarleyDoc::Doc(ss);
+    }
+
+    EarleyStmt {
+        "start" Digits(nt) ";" <-> EarleyStmt::Start(nt);
+        "prod" Digits(id) ":" Digits(lhs) "->" rhs:RhsSpec attrs:{ProdAttr ","}* ";" <-> EarleyStmt::ProdDecl(id, lhs, rhs, attrs);
+        "prio" Digits(p) ">" Digits(c) ";" <-> EarleyStmt::Prio(p, c);
+        "lrej" Digits(p) ">" Digits(c) ";" <-> EarleyStmt::LeftRej(p, c);
+        "rrej" Digits(p) ">" Digits(c) ";" <-> EarleyStmt::RightRej(p, c);
+        "nullable" ";" <-> EarleyStmt::Nullable;
+        "parse" "[" ts:{TokId ","}* "]" ";" <-> EarleyStmt::Parse(ts);
+        "sppf" "[" ts:{TokId ","}* "]" ";" <-> EarleyStmt::Sppf(ts);
+    }
+
+    TokId -> Str {
+        Digits(n) <-> n;
+    }
+
+    RhsSpec {
+        "eps" <-> RhsSpec::Eps;
+        xs:SymSpec+ <-> RhsSpec::Syms(xs);
+    }
+
+    SymSpec {
+        "t" "(" Digits(k) ")" <-> SymSpec::Term(k);
+        "n" "(" Digits(nt) ")" <-> SymSpec::NonTerm(nt);
+    }
+
+    ProdAttr {
+        "left" <-> ProdAttr::Left;
+        "right" <-> ProdAttr::Right;
+        "nonassoc" <-> ProdAttr::NonAssoc;
+        "prefer" <-> ProdAttr::Prefer;
+        "avoid" <-> ProdAttr::Avoid;
+        "bracket" <-> ProdAttr::Bracket;
+        "cost" "(" Digits(c) ")" <-> ProdAttr::Cost(c);
+    }
+
+    format {
+        line EarleyDoc::Doc.ss;
+        tight_before ";";
+        tight_before ",";
+        in SymSpec, ProdAttr {
+            tight_before "(";
+            tight_inside "(" ")";
+        }
+        in EarleyStmt {
+            tight_inside "[" "]";
+        }
+    }
+}

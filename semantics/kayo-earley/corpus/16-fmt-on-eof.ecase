@@ -1,0 +1,5 @@
+// kayo-fmt: off
+start   0 ;
+prod  1 : 0 -> t( 1 ) ;
+parse [ 1 ] ;
+// kayo-fmt: on
