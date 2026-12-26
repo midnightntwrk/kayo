@@ -149,11 +149,41 @@ private def prepare (sig : Signature) (host : Host) (x : Request) : Context :=
   ⟨sig, x.readings, host, { facts sig x.readings with
     evalMode := x.evalMode, unsettled := MInt.unsettled x }⟩
 
+open Exec.Refute in
+private def membership (ctx : Context) (x : Request) : Option (List Entry) := do
+  let w ← Membership.find? ctx x
+  guard (w.check ctx)
+  let others := (Convention.all.filter fun c => c.entry.bears ctx.sig).map fun c =>
+    (c, Context.make (c.without x) ctx.host)
+  let alive := (others.filter fun (_,other) => !vertex other w.sort w.term).map Prod.fst
+  let needed := (alive ++ w.heads.flatMap (Membership.rests others w.sort w.term)).eraseDups
+  return needed.map Convention.entry ++ [.writtenFacts]
+
+private def exhaustion (ctx : Context) (x : Request) : Option (List Entry) := do
+  let s ← ctx.sig.result? x.start
+  let w ← Exhaustion.find? ctx s
+  return (Entry.connectives :: OneElement.resting ctx.host x w.check ++ [Entry.writtenFacts]).eraseDups
+
+private def sharedValue (ctx : Context) (x : Request) : Option (List Entry) := do
+  let w ← SharedValue.find? ctx
+  let proof ← Apartness.evidence ctx w.left w.right
+  return (proof ++ OneElement.resting ctx.host x w.check ++ [Entry.writtenFacts]).eraseDups
+
+private def singlePoint (ctx : Context) (x : Request) : Option (List Entry) := do
+  let r ← ctx.sig.result? x.start
+  let w ← SinglePoint.find? ctx r
+  let proof ← Apartness.evidence ctx w.first.value w.second.value
+  return (proof ++ OneElement.resting ctx.host x w.check ++ [Entry.writtenFacts]).eraseDups
+
+private def packed (ctx : Context) (x : Request) : Option (List Entry) :=
+  if Separation.packed ctx then
+    some (Entry.overloadUncovered :: OneElement.resting ctx.host x Separation.packed ++
+      [Entry.writtenFacts]).eraseDups
+  else none
+
 private def detectPrepared (ctx : Context) (x : Request) : Option End := do
-  let es ← citations ctx <|> Membership.citations ctx.host x <|>
-    Exhaustion.citations ctx.host x <|> SharedValue.citations ctx.host x <|>
-    SinglePoint.citations ctx.host x <|> Separation.packedCitations ctx.host x <|>
-    ListImages.citations ctx <|> ProjectionDomain.citations ctx
+  let es ← citations ctx <|> membership ctx x <|> exhaustion ctx x <|> sharedValue ctx x <|>
+    singlePoint ctx x <|> packed ctx x <|> ListImages.citations ctx <|> ProjectionDomain.citations ctx
   return .noModel (← Refute.citing ctx es)
 
 private def priorPrepared (shape : Bool) (ctx : Context) (x : Request) : Option End := do
@@ -217,5 +247,59 @@ def replay (host : Builtin.Host) (x : Request) (e : End) :=
 
 def detector (text : Gaps.GapSource) (cache : Builtin.Equality.Cache) (host : Builtin.Host) : Detector :=
   fun x fs => detect host x <|> Finals.detect host x fs <|> Gaps.runtimeDetector text cache host x fs
+
+variable {compile : HostCompiler} {x : Request}
+
+def beforeSearchValid (s : Session compile x) : Option End :=
+  let sig := x.signature
+  let prior := priorShape sig
+  let early := earlyShape sig x.start
+  if prior || early then
+    let ctx := s.ctx.get
+    priorPrepared prior ctx x <|> (if early then earlyPrepared compile ctx x else none)
+  else none
+
+theorem beforeSearchValid_eq (s : Session compile x) :
+    beforeSearchValid s = beforeSearch compile x := by
+  rw [beforeSearch_eq_fast, beforeSearchFast, s.valid]
+  unfold beforeSearchValid
+  rw [s.ctx_eq]
+  rfl
+
+def replayValid (s : Session compile x) (e : End) : Bool :=
+  let ctx := s.ctx.get
+  let host := ctx.host
+  detectPrepared ctx x == some e ||
+    ((gate x).isNone && (VacantCast.detect host x == some e || (Stationary.detect host x == some e ||
+      (SetImage.detect host x == some e || (SetImage.sliced host x == some e || HeldImage.detect host x == some e)))))
+
+theorem replayValid_eq (s : Session compile x) (e : End) :
+    replayValid s e = replay (compile x) x e := by
+  rw [replayValid, s.ctx_eq, replay, s.valid]
+  rfl
+
+private def finals (ctx : Context) (x : Request) (fs : List Pat) : Option End := do
+  if Observed.erase ctx fs || CyclicCast.erase ctx fs || HookImages.erase ctx fs then
+    return .finals []
+  guard (Finals.candidate ctx.sig)
+  if let some out := ListFrame.reduce ctx fs then
+    guard (writable x out)
+    return .finals out
+  let out ← Finals.reduce ctx fs
+  guard (writable x [out])
+  return .finals [out]
+
+def detectorPrepared {src : Gaps.GapSource} (s : Session compile x) (p : Gaps.Prepared src x)
+    (cache : Equality.Cache) : Detector :=
+  fun _ fs =>
+    let ctx := s.ctx.get
+    detectPrepared ctx x <|> finals ctx x fs <|> Gaps.detectPrepared p ctx cache fs
+
+theorem detectorPrepared_eq {src : Gaps.GapSource} (s : Session compile x)
+    (p : Gaps.Prepared src x) (cache : Equality.Cache) :
+    detectorPrepared s p cache x = detector src cache (compile x) x := by
+  funext fs
+  simp only [detectorPrepared, s.ctx_eq, contextFor, Gaps.detectPrepared_eq]
+  rfl
 
 end KoreLean.Rulings.Structural

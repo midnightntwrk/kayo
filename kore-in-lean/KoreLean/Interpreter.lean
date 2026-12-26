@@ -116,22 +116,32 @@ def prepare (x : Request) (host : Builtin.Host) : Except End Stepper :=
       if Ground.supports x s then .ok (Ground.step x)
       else symbolic x host s
 
-private def prepareShared (x : Request) (host : Builtin.Host) : Except End Stepper :=
+private def prepareWith (x : Request) (ctx : Thunk Context) : Except End Stepper :=
   let sig := x.signature
-  if sig.rules.isEmpty then
-    let ctx := Thunk.mk fun _ => Context.make x host
-    .ok (stationaryStepPrepared x ctx)
+  if sig.rules.isEmpty then .ok (stationaryStepPrepared x ctx)
   else
     match sig.result? x.start with
     | none => .error (.unsupported "unsupported:invariant-off-sort")
     | some s =>
       if Ground.supports x s then .ok (Ground.step x)
-      else symbolic x host s
+      else match gate x with
+        | some e => .error e
+        | none => match schedule sig s x.readings with
+          | .ok rules => .ok (scopedStep ctx.get s rules)
+          | .error err => .error err
+
+private theorem prepareWith_eq (x : Request) (host : Builtin.Host) (ctx : Thunk Context)
+    (h : ctx.get = Context.make x host) : prepareWith x ctx = prepare x host := by
+  unfold prepareWith prepare
+  rw [stationaryStepPrepared_eq x host ctx h, h]
+  rfl
+
+private def prepareShared (x : Request) (host : Builtin.Host) : Except End Stepper :=
+  prepareWith x (.mk fun _ => Context.make x host)
 
 @[csimp] private theorem prepare_eq_shared : @prepare = @prepareShared := by
   funext x host
-  simp only [prepare, prepareShared]
-  rw [stationaryStepPrepared_eq x host _ rfl]
+  exact (prepareWith_eq x host _ rfl).symm
 
 def outputGap : End := .unsupported "unsupported:unbuilt"
 
@@ -200,9 +210,9 @@ def silent (ctx : Exec.Context) (x : Request) : Bool :=
             | _ => false
     | _ => false
 
-def refineEnd (compile : HostCompiler) (x : Request) (r : Report) : Report := Id.run do
+private def refineWith (audit : Thunk (Option Refutation)) (x : Request) (r : Report) : Report := Id.run do
   if unopposed x.signature then
-    if let some clash := audit? compile x then
+    if let some clash := audit.get then
       return ⟨.noModel clash.ids, .clash clash.cause⟩
   return match r.answer with
   | .unsupported _ =>
@@ -220,6 +230,9 @@ def refineEnd (compile : HostCompiler) (x : Request) (r : Report) : Report := Id
               | some q => ⟨.undetermined Rulings.splitId, .wordRule q⟩
               | none => r
   | _ => r
+
+def refineEnd (compile : HostCompiler) (x : Request) (r : Report) : Report :=
+  refineWith (.mk fun _ => audit? compile x) x r
 
 def retry (compile : HostCompiler) (x : Request) (budget : Nat) (r : Report) : Report :=
   match r.answer, r.evidence with
@@ -355,5 +368,146 @@ private def confirmShared (detect : Detector) (compile : HostCompiler) (x : Requ
 @[csimp] theorem confirm_eq_shared : @confirm = @confirmShared := by
   funext detect compile x r
   exact (confirmPrepared_eq detect (preparation compile x) r).symm
+
+structure Session (compile : HostCompiler) (x : Request) where
+  valid : P1.refusal x = none
+  ctx : Thunk Context
+  ctx_eq : ctx.get = contextFor compile x
+  prepared : Preparation compile x
+  audit : Thunk (Option Refutation)
+  audit_eq : audit.get = audit? compile x
+
+namespace Session
+
+variable {compile : HostCompiler} {x : Request}
+
+def make (compile : HostCompiler) (x : Request) (valid : P1.refusal x = none)
+    (host : Builtin.Host) (h : host = compile x) : Session compile x :=
+  let ctx := Thunk.mk fun _ => Context.make x host
+  have eq : ctx.get = Context.make x (compile x) := by rw [← h]; rfl
+  { valid, ctx, ctx_eq := eq
+    prepared := ⟨.mk fun _ => prepareWith x ctx, prepareWith_eq x _ ctx eq⟩
+    audit := .mk fun _ => auditWith compile x ctx.get
+    audit_eq := congrArg (auditWith compile x) eq }
+
+def run (s : Session compile x) (budget : Nat) : Option Report :=
+  match inconsistent? x.signature with
+  | some f => some ⟨.noModel { first := Rulings.emptyId }, .contradiction f⟩
+  | none =>
+    match if unopposed x.signature then none else s.audit.get with
+    | some r => some ⟨.noModel r.ids, .clash r.cause⟩
+    | none =>
+      match s.prepared.step.get with
+      | .error e => some (diagnostic e)
+      | .ok step => (explore step x.start budget).map (summarize x)
+
+theorem run_eq (s : Session compile x) (budget : Nat) :
+    s.run budget = runValid compile x budget := by
+  simp only [run, runValid, refute?, s.audit_eq, s.prepared.step_eq]
+
+def retryWith (s : Session compile x) (budget : Nat) (r : Report) : Report :=
+  match r.answer, r.evidence with
+  | .unsupported t, .diagnostic =>
+    let id := if t == "unsupported:unbuilt" && silent s.ctx.get x then
+      "unsupported:eq-silent" else t
+    ⟨.unsupported id, .retry budget⟩
+  | .openPoints ids, .diagnostic => ⟨.openPoints ids, .retry budget⟩
+  | _, _ => r
+
+theorem retryWith_eq (s : Session compile x) (budget : Nat) (r : Report) :
+    s.retryWith budget r = retry compile x budget r := by
+  simp only [retryWith, retry, s.ctx_eq]
+
+def finish (s : Session compile x) (budget : Nat) (r : Report) : Report :=
+  s.retryWith budget (if (gate x).isSome then r else refineWith s.audit x r)
+
+theorem finish_eq (s : Session compile x) (budget : Nat) (r : Report) :
+    s.finish budget r = retry compile x budget
+      (if (gate x).isSome then r else refineEnd compile x r) := by
+  simp only [finish, retryWith_eq, refineWith, refineEnd, s.audit_eq]
+  rfl
+
+private def finals : Option Report → List Pat
+  | some ⟨.finals fs, .graph _⟩ => fs
+  | _ => []
+
+private def once (d : Detector) (x : Request) (fs : List Pat)
+    (hit : Thunk (Option End)) : Detector :=
+  fun _ gs => if gs == fs then hit.get else d x gs
+
+private theorem once_eq (d : Detector) (x : Request) (fs : List Pat) :
+    once d x fs (.mk fun _ => d x fs) x = d x := by
+  funext gs
+  unfold once
+  split
+  next same => rw [eq_of_beq same]; rfl
+  next => rfl
+
+private def replay (s : Session compile x) (d : Detector) (r : Report) : Bool :=
+  match r.evidence with
+  | .graph rows =>
+    let source := outputs rows
+    match s.prepared.step.get with
+    | .error _ => false
+    | .ok step => writable x source && check step x.start rows &&
+      match r.answer with
+      | .finals fs => (d x source).getD (.finals source) == .finals fs
+      | e => d x source == some e
+  | .retry n => match r.answer with
+    | .unsupported _ | .openPoints _ =>
+      (s.run n).any fun observed => (s.retryWith n observed).answer == r.answer
+    | _ => false
+  | .clash cause => match r.answer with
+    | .noModel why => s.audit.get == some ⟨why, cause⟩
+    | _ => false
+  | ev => match r.answer, ev with
+    | .unsupported id, .inadmissible =>
+      id == "unsupported:readings-inadmissible" && !Registry.accepts Registry.parameters x.readings
+    | .undetermined id, .split q => id == Rulings.splitId && q.checks x
+    | .undetermined id, .branch q => id == Rulings.splitId && q.checks x
+    | .undetermined id, .unfixed q => id == Rulings.splitId && q.checks x
+    | .undetermined id, .held q => id == Rulings.splitId && q.checks x
+    | .undetermined id, .wordRule q => id == Rulings.splitId && q.checks x
+    | .undetermined id, .loose q => id == Rulings.splitId && q.checks x
+    | .noModel why, .contradiction f =>
+      why.entries == [Rulings.emptyId] && inconsistent? x.signature == some f
+    | _, _ => false
+
+private theorem replay_eq (s : Session compile x) (d e : Detector) (same : d x = e x)
+    (r : Report) : s.replay d r = confirm e compile x r := by
+  rw [← confirmPrepared_eq e s.prepared]
+  obtain ⟨a, ev⟩ := r
+  cases ev with
+  | graph rows =>
+    simp only [replay, confirmPrepared, verifyGraph, s.valid, same]
+    cases s.prepared.step.get <;> rfl
+  | retry | clash =>
+    cases a <;> simp [replay, confirmPrepared, verifyPrepared, verify, s.valid, run_eq,
+      retryWith_eq, runValidPrepared_eq, s.audit_eq]
+  | _ => cases a <;> simp only [replay, confirmPrepared, verifyPrepared, verify, s.valid]
+
+def search (s : Session compile x) (d : Detector) (budget : Nat) :
+    Option Report × (Report → Bool) :=
+  let raw := s.run budget
+  let fs := finals raw
+  let hit := Thunk.mk fun _ => d x fs
+  let cached := once d x fs hit
+  (raw.map (settle cached x), s.replay cached)
+
+theorem search_eq (s : Session compile x) (d e : Detector) (same : d x = e x) (budget : Nat) :
+    s.search d budget = (concludeValid e compile x budget, confirm e compile x) := by
+  unfold search concludeValid
+  rw [← s.run_eq budget]
+  generalize s.run budget = raw
+  let fs := finals raw
+  let hit := Thunk.mk fun _ => d x fs
+  let cached := once d x fs hit
+  have sameAt : cached x = e x := (once_eq d x fs).trans same
+  have settles : settle cached x = settle e x := by
+    funext r
+    simp only [settle, sameAt]
+  exact Prod.ext (congrArg raw.map settles) (funext (s.replay_eq cached e sameAt))
+
+end Session
 
 end KoreLean.Exec

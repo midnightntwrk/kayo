@@ -125,7 +125,7 @@ theorem evaluateWithRequest_request {text root initial : String} {rs : Readings}
     (evaluateWithRequest text root initial rs limit replay mode).2 = some x ↔
       ∃ written request, RuleAliases.read text root initial rs = .ok (.accepted written request) ∧
         x = {request with evalMode := mode} := by
-  unfold evaluateWithRequest
+  unfold evaluateWithRequest evaluateCore
   cases RuleAliases.read text root initial rs with
   | error e => by_cases tag : e.startsWith "kk:" <;> simp [tag]
   | ok parsed =>
@@ -140,9 +140,11 @@ theorem evaluateWithRequest_request {text root initial : String} {rs : Readings}
 theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Option Nat}
     {replay : Bool} {mode : EvalMode} {e : End} (ok : evaluate text root initial rs limit replay mode = .answer e true) :
     SoundFor mode priority rules text root initial rs e := by
-  unfold evaluate at ok
-  split at ok <;> try simp only [Id.run, pure] at ok
-  next id read =>
+  unfold evaluate evaluateCore standardOps at ok
+  generalize read : RuleAliases.read text root initial rs = result at ok
+  cases result with
+  | error id =>
+    dsimp only at ok
     split at ok
     next tag =>
       cases Result.answer.inj ok |>.1
@@ -152,45 +154,50 @@ theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Opt
         split at read <;> contradiction
       next err raw => cases Except.error.inj read; exact .lexical raw tag
     · contradiction
-  · contradiction
-  next id read =>
-    cases Result.answer.inj ok |>.1
-    apply SoundFor.refused
-    apply (surfaceRequest_refused_iff _ _ _ _ _).mp
-    unfold RuleAliases.read at read
-    split at read
-    · split at read
-      · split at read <;> cases Except.ok.inj read
+  | ok parsed =>
+    cases parsed with
+    | unsupported => cases ok
+    | refused id =>
+      dsimp only at ok
+      cases Result.answer.inj ok |>.1
+      apply SoundFor.refused
+      apply (surfaceRequest_refused_iff _ _ _ _ _).mp
+      unfold RuleAliases.read at read
+      split at read
+      · split at read
+        · split at read <;> cases Except.ok.inj read
+        · cases Except.ok.inj read
+      · cases Except.ok.inj read; assumption
       · cases Except.ok.inj read
-    · cases Except.ok.inj read; assumption
-    · cases Except.ok.inj read
-    · contradiction
-  next x a read =>
-    cases Result.answer.inj ok |>.1
-    obtain ⟨src,hx,cause⟩ := RuleAliases.halted read
-    exact .halted src hx cause
-  next x y read =>
-    have src := RuleAliases.source read
-    have valid : P1.Answerable { y with evalMode := mode } := src.2.2.2.2
-    apply SoundFor.accepted (y := y) src.1 valid (RuleAliases.meaning read)
-    split at ok
-    next bad =>
+      · contradiction
+    | halted x a =>
+      dsimp only at ok
+      cases Result.answer.inj ok |>.1
+      obtain ⟨src,hx,cause⟩ := RuleAliases.halted read
+      exact .halted src hx cause
+    | accepted x y =>
+      simp only [Id.run, pure] at ok
+      have src := RuleAliases.source read
+      have valid : P1.Answerable { y with evalMode := mode } := src.2.2.2.2
+      apply SoundFor.accepted (y := y) src.1 valid (RuleAliases.meaning read)
+      split at ok
+      next bad =>
+        rw [← (Result.answer.inj ok).1]
+        exact ⟨Registry.Issuable.reading, .inadmissible (by simpa using bad)⟩
+      split at ok
+      case h_2 => contradiction
+      split at ok
+      · split at ok
+        · cases ok
+        · split at ok <;> cases ok
+      split at ok
+      · rw [← (Result.answer.inj ok).1]
+        exact Structural.replay_sound (std := Split.std Registry.parameters priority)
+          (Backend.deployed_support priority) rules (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
+      split at ok
+      case h_2 => contradiction
       rw [← (Result.answer.inj ok).1]
-      exact ⟨Registry.Issuable.reading, .inadmissible (by simpa using bad)⟩
-    split at ok
-    case h_2 => contradiction
-    split at ok
-    · split at ok
-      · cases ok
-      · split at ok <;> cases ok
-    split at ok
-    · rw [← (Result.answer.inj ok).1]
-      exact Structural.replay_sound (std := Split.std Registry.parameters priority)
-        (Backend.deployed_support priority) rules (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
-    split at ok
-    case h_2 => contradiction
-    rw [← (Result.answer.inj ok).1]
-    exact confirmed priority rules (x := { y with evalMode := mode }) valid (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
+      exact confirmed priority rules (x := { y with evalMode := mode }) valid (Bool.and_eq_true_iff.mp (Result.answer.inj ok).2).2
 
 private theorem retry_answer_eq (host : Exec.HostCompiler) (x : Request) (n m : Nat) (r : Report) :
     (retry host x n r).answer = (retry host x m r).answer := by
@@ -230,7 +237,7 @@ theorem evaluate_stable {text root initial : String} {rs : Readings} {replay : B
     (ok : evaluate text root initial rs (some n) replay mode = .answer e replayed) :
     evaluate text root initial rs (some m) replay mode = .answer e replayed := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
-  unfold evaluate at ok ⊢
+  unfold evaluate evaluateCore standardOps at ok ⊢
   cases hread : RuleAliases.read text root initial rs with
   | error _ => rw [hread] at ok; exact ok
   | ok parsed =>
