@@ -256,15 +256,18 @@ def normalizeEnd? (x : Request) (e : End) : Option End := do
   guard (finals.all fun p => (state? s p).isSome)
   return .finals finals
 
-def agrees (x : Request) (a b : End) : Bool :=
+def agrees? (x : Request) (a b : End) : Option Bool :=
   match normalizeEnd? x a, normalizeEnd? x b with
-  | some l, some r => Agreement.agrees l r
-  | _,_ => false
+  | some l, some r => some (Agreement.agrees l r)
+  | _,_ => none
+
+def agrees (x : Request) (a b : End) : Bool :=
+  (agrees? x a b).getD false
 
 theorem agrees_iff (x : Request) (a b : End) :
     agrees x a b = true ↔ ∃ l r, normalizeEnd? x a = some l ∧ normalizeEnd? x b = some r ∧
       l.Agrees r := by
-  unfold agrees
+  unfold agrees agrees?
   cases normalizeEnd? x a <;> cases normalizeEnd? x b <;> simp [Agreement.agrees_iff]
 
 end KoreLean.Comparison

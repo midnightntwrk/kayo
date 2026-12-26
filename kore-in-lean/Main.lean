@@ -1,7 +1,7 @@
 import KoreLean.ModelCheck
 import KoreLean.Console
 import KoreLean.Printer
-import KoreLean.Agreement
+import KoreLean.Comparison
 import KoreLean.SelfHost.Answer
 import KoreLean.SelfHost.Written
 
@@ -78,7 +78,7 @@ private def endKind : End → String
   | .undetermined _ => "undetermined"
   | .openPoints _ => "open"
   | .refused _ => "refused"
-  | .unsupported _ => "ticket"
+  | .unsupported _ => "unsupported"
 
 private def sanitize (s : String) : String :=
   let s := s.replace "\t" " "
@@ -117,15 +117,24 @@ private def runCase (line : String) : IO String := do
   | .answer act replayed =>
     if !replayed then
       return s!"{cid}\treplay_error\terror\tcertificate replay failed\tfalse\t{dt / 1000}"
-    let ok := Agreement.agrees act expected
-    let st :=
-      if ok then "pass"
-      else match act with
-        | .unsupported _ => "ticket"
-        | .openPoints _ => "open_point"
-        | _ => "mismatch"
+    let raw := Agreement.agrees act expected
+    let normalized := match act, expected with
+      | .finals _, .finals _ =>
+        match Parser.RuleAliases.read text root initial readings with
+        | .ok (.accepted _ x) => Comparison.agrees? {x with evalMode} act expected
+        | _ => none
+      | _, _ => some raw
+    let failure := match act with
+      | .unsupported _ => "ticket"
+      | .openPoints _ => "open_point"
+      | _ => "mismatch"
+    let status := fun ok => if ok == true then "pass" else failure
+    let norm := (normalized.map status).getD "normalization_rejected"
+    let points : Json := match act with
+      | .openPoints ids => .arr (ids.entries.eraseDups.map .str)
+      | _ => .arr []
     let detail := sanitize (CLI.render act)
-    return s!"{cid}\t{st}\t{endKind act}\t{detail}\t{replayed}\t{dt / 1000}"
+    return s!"{cid}\t{status raw}\t{endKind act}\t{detail}\t{replayed}\t{dt / 1000}\t{norm}\t{points.compress}"
 
 private def isPassRow (row : String) : Bool :=
   match row.splitOn "\t" with

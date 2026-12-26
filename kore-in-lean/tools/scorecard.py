@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
-"""Fail-closed differential scorecard runner for KORE-in-Lean over kernel-proved End.Agrees.
-
-Reads TOML metadata only (zero KORE parsing or comparison in Python).
-All KORE parsing, execution, certificate replay, and kernel-proved `Agreement.agrees`
-(`End.Agrees`) comparisons run inside the compiled Lean executable
-`kore-in-lean/.lake/build/bin/kore-lean-corpus`.
-"""
+"""Compare replayed answers under both Lean agreement contracts."""
+import hashlib
 import argparse
 import concurrent.futures
 import json
@@ -213,10 +208,10 @@ def collect_flow_cases(kore_root: Path, rmap: dict, mode_filter: str = "all"):
                 parts = []
                 mapped = []
                 for rid in raw_readings:
-                    if rid in rmap:
-                        mapped.append(rmap[rid])
-                    else:
-                        mapped.append(f"UNMAPPED:{rid}")
+                    if rid not in rmap:
+                        raise ValueError(f"{et_path}: unknown reading {rid}")
+                    assignment = rmap[rid]
+                    mapped.append(assignment)
                     parts.append(rid.removeprefix("kk:").replace("/", ".").replace("#", "."))
                 rel_prog = f"controls/{d.name}/kore-k.{'+'.join(parts)}.toml"
                 kind, payload = extract_end_spec(blk)
@@ -367,10 +362,15 @@ def run_worker(bin_path: Path, cases: list[dict], budget: int, timeout_s: float)
                 continue
 
             parts = out.rstrip("\n").split("\t")
-            if len(parts) == 6:
+            if parts[0] == c["id"] and (
+                (len(parts) == 8 and parts[4] == "true")
+                or (len(parts) == 6 and parts[2] == "error" and parts[1] != "pass")
+            ):
                 rows.append({
                     "id": parts[0],
                     "status": parts[1],
+                    "normalized_status": parts[6] if len(parts) == 8 else parts[1],
+                    "actual_open": json.loads(parts[7]) if len(parts) == 8 else [],
                     "actual_kind": parts[2],
                     "detail": parts[3],
                     "replayed": parts[4] == "true",
@@ -387,10 +387,30 @@ def run_worker(bin_path: Path, cases: list[dict], budget: int, timeout_s: float)
                 })
     finally:
         kill_proc()
+    for c, row in zip(cases, rows, strict=True):
+        row["raw_status"] = row["status"]
+        row.setdefault("normalized_status", row["status"])
+        row["expected_kind"] = c["exp_kind"]
+        expected = set(c["exp_payload"].split(US)) if c["exp_kind"] == "open" else set()
+        actual = set(row.setdefault("actual_open", []))
+        row["expected_open"] = sorted(expected)
+        row["missing_open"] = sorted(expected - actual)
+        row["superfluous_open"] = sorted(actual - expected)
+        if expected or actual:
+            row["open_relation"] = (
+                "equal" if actual == expected else "subset" if actual < expected
+                else "superset" if expected < actual else "disjoint" if actual.isdisjoint(expected)
+                else "overlap"
+            )
     return rows
 
 
 def summarize(title: str, cases: list[dict], results_by_id: dict):
+    for contract in ("raw", "normalized"):
+        summarize_contract(f"{title} {contract}", cases, results_by_id, contract)
+
+
+def summarize_contract(title, cases, results_by_id, contract):
     st_counts = Counter()
     by_exp = defaultdict(Counter)
     replayed_pass = 0
@@ -399,7 +419,7 @@ def summarize(title: str, cases: list[dict], results_by_id: dict):
     mismatches = []
     for c in cases:
         r = results_by_id[c["id"]]
-        st = r["status"]
+        st = r[f"{contract}_status"]
         st_counts[st] += 1
         by_exp[c["exp_kind"]][st] += 1
         if st == "pass" and c["exp_kind"] == "finals":
@@ -436,6 +456,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--suite", choices=["flow", "legacy", "all"], default="all")
     ap.add_argument("--mode", choices=["default", "explicit", "all"], default="all")
+    ap.add_argument("--contract", choices=["raw", "normalized"], default="raw",
+                    help="Select the fail-closed gate. Both scores are always reported.")
     ap.add_argument("--budget", type=int, default=2000)
     ap.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 4))
     ap.add_argument("--timeout", type=float, default=2.0)
@@ -469,7 +491,9 @@ def main():
     elapsed = time.monotonic() - t0
     by_id = {r["id"]: r for r in results}
 
-    print(f"KORE-in-Lean End.Agrees Differential Scorecard (mode={args.mode}, budget={args.budget}, wall={elapsed:.2f}s)")
+    if not all_cases or len(by_id) != len(all_cases):
+        raise ValueError("empty suite or duplicate case IDs")
+    print(f"KORE-in-Lean Differential Scorecard (mode={args.mode}, budget={args.budget}, wall={elapsed:.2f}s)")
     flow_default = [c for c in flow_cases if c["suite"] == "FLOW"]
     flow_explicit = [c for c in flow_cases if c["suite"] == "FLOW-EXPLICIT"]
     if flow_default:
@@ -488,11 +512,19 @@ def main():
 
     unwaived_failures = [
         c for c in all_cases
-        if not c["waived"] and by_id[c["id"]]["status"] != "pass"
+        if not c["waived"] and by_id[c["id"]][f"{args.contract}_status"] != "pass"
     ]
 
     if args.json_out:
+        for c in all_cases:
+            for field in ("def_path", "start_path"):
+                c[field + "_sha256"] = hashlib.sha256(Path(c[field]).read_bytes()).hexdigest()
         payload = {
+            "contract": args.contract,
+            "executable_sha256": hashlib.sha256(bin_path.read_bytes()).hexdigest(),
+            "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=lean_dir, text=True).strip(),
+            "timeout": args.timeout,
+            "workers": n_workers,
             "mode": args.mode,
             "budget": args.budget,
             "wall_seconds": round(elapsed, 3),
@@ -503,7 +535,7 @@ def main():
         args.json_out.write_text(json.dumps(payload, indent=2))
 
     if unwaived_failures and not args.allow_failures:
-        print(f"\nFAIL-CLOSED: {len(unwaived_failures)} unwaived End.Agrees failures", file=sys.stderr)
+        print(f"\nFAIL-CLOSED: {len(unwaived_failures)} unwaived {args.contract} failures", file=sys.stderr)
         sys.exit(1)
 
 
