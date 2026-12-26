@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Generated.AliasData
 import KoreLean.Proofs.Generated.Deployed
 import KoreLean.Rulings.ConditionalProof
 import KoreLean.Proofs.Alternatives
@@ -116,6 +117,10 @@ theorem deployed_sound (p : Choice → Formula → Option Nat) {x : Request} {ye
   next empty =>
     cases Option.some.inj found
     exact iff_of_false Bool.false_ne_true (Exec.inconsistent_sound empty)
+  split at found
+  next ok =>
+    cases Option.some.inj found
+    exact iff_of_true rfl (alias_deployed p ok)
   split at found
   · contradiction
   next seen =>

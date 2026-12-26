@@ -45,6 +45,14 @@ symbol pack{}(I{},B{},T{}) : S{} [constructor{}()]"#
   let pick := r#"hooked-symbol pick{X,Y}(B{},X,Y) : X [function{}(),total{}(),hook{}("KEQUAL.ite")]"#
   deployment "packet conditional" (base ++ packet ++ "\n" ++ pick) value
     [("hook-at-declared-sort","hook-carries")] none
+  let aliasDecl := "alias main{}() : S{} where main{}() := "
+  deployment "data alias" (base ++ "symbol a{}() : S{} []\n" ++ aliasDecl ++ "a{}() []")
+    "main{}()" [] (some true)
+  let text := "[] module TEST " ++ base ++ aliasDecl ++ "\\bottom{S{}}() [] endmodule []"
+  let .ok written := Parser.request text "TEST" "main{}()" [] | throw (IO.userError "empty alias")
+  if ModelCheck.stationaryAliases written then throw (IO.userError "accepted non-data alias")
+  deployment "alias contradiction" (base ++ "symbol a{}() : S{} []\n" ++ aliasDecl ++
+    "a{}() []\naxiom{} \\bottom{S{}}() []") "main{}()" [] (some false)
 
 #print axioms ModelCheck.packet_deployed
 #print axioms ModelCheck.constructor_deployed

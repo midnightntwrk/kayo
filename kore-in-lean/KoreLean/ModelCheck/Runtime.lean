@@ -50,10 +50,26 @@ def find (i : Input) : Option Finding :=
     | none => (Exec.Conflict.audit (Backend.runtime.host i.request) i.request
         (Exec.Refute.queries i.request)).map Finding.clash
 
+def dataNode : Pat → Bool
+  | .app .. | .dv .. => true
+  | _ => false
+
+def aliasData (sig : Signature) : Bool :=
+  sig.sentences.all fun
+    | .ax _ => false
+    | .symbol d => d.attrs.isEmpty
+    | .aliasDecl d l r => !d.hooked && l.checkTree dataNode && r.checkTree dataNode
+    | _ => true
+
+def stationaryAliases (x : Request) : Bool :=
+  decide ((x.signature.sentences.any (· matches .aliasDecl ..)) = true ∧ aliasData x.signature = true ∧
+    Builtin.noDomains x.signature = true ∧ P1.refusal x = none ∧
+    Registry.accepts Registry.parameters x.readings = true)
+
 def deployed (x : Request) : Option Bool :=
   match Exec.inconsistent? x.signature with
   | some _ => some false
-  | none =>
+  | none => if stationaryAliases x then some true else
     match Backend.runtimeModel? Registry.parameters x with
     | none => none
     | some false => some false

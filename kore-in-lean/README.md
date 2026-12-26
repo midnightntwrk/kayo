@@ -19,6 +19,7 @@ Targets:
   Static, unopposed definitions also admit finite constructor terms, singleton carriers under the one-step reading, and hookless tokens when no constructor coverage is required.
   The finite term check accepts uniform nullary seeds for parametric sorts.
   Packet models allow monomorphic, unhooked constructor heads over INT, BOOL and STRING leaves.
+  Stationary definitions with plain symbols, no domains or axioms, and aliases built from applications and literals admit a singleton model.
   A disconnected conditional can yield a proved negative, and unsupported cases return unknown (exit 3).
   `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
 - `kore-lean corpus` streams replayed answers and both comparison results.
