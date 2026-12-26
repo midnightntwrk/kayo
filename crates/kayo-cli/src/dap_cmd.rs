@@ -18,7 +18,7 @@ use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
 use kayo_lang_verify::lang::tool_registry::{
     DiscoveredToolHandler, discover_project_tools, select_handler_for_effect,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::CliError;
@@ -33,32 +33,78 @@ const DEBUG_VIEW_EFFECT: &str = "DebugView";
 const MAX_DAP_HEADER_LINE_BYTES: usize = 8 * 1024;
 const MAX_DAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-const fn locals_var_ref(step_idx: usize) -> u64 {
-    (step_idx as u64).saturating_mul(2).saturating_add(1)
+const VAR_REF_SCOPE_BITS: u32 = 2;
+const VAR_REF_FRAME_BITS: u32 = 9;
+const VAR_REF_STEP_BITS: u32 = 20;
+const MAX_ENCODABLE_STEPS: usize = 1 << VAR_REF_STEP_BITS;
+const MAX_ENCODABLE_FRAMES: usize = 1 << VAR_REF_FRAME_BITS;
+const SCOPE_TAG_LOCALS: u32 = 1;
+const SCOPE_TAG_STATE: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DapScopeKind {
+    Locals,
+    State,
 }
 
-const fn state_var_ref(step_idx: usize) -> u64 {
-    (step_idx as u64).saturating_mul(2).saturating_add(2)
-}
-
-enum DapVarScope {
-    Locals(usize),
-    State(usize),
-}
-
-fn decode_var_ref(var_ref: u64, total_steps: usize) -> Option<DapVarScope> {
-    if var_ref == 0 {
+fn encode_frame_id(step_idx: usize, frame_idx: usize) -> Option<i32> {
+    if step_idx >= MAX_ENCODABLE_STEPS || frame_idx >= MAX_ENCODABLE_FRAMES {
         return None;
     }
-    let idx = usize::try_from((var_ref - 1) / 2).ok()?;
-    if idx >= total_steps {
+    let step_u32 = u32::try_from(step_idx).ok()?;
+    let frame_u32 = u32::try_from(frame_idx).ok()?;
+    let raw = (step_u32 << VAR_REF_FRAME_BITS) | frame_u32;
+    i32::try_from(raw.checked_add(1)?).ok()
+}
+
+fn decode_frame_id(frame_id: i64, total_steps: usize) -> Option<(usize, usize)> {
+    if !(1..=i64::from(i32::MAX)).contains(&frame_id) {
         return None;
     }
-    if var_ref % 2 == 1 {
-        Some(DapVarScope::Locals(idx))
-    } else {
-        Some(DapVarScope::State(idx))
+    let raw = u32::try_from(frame_id - 1).ok()?;
+    let frame_mask = (1_u32 << VAR_REF_FRAME_BITS) - 1;
+    let frame_idx = usize::try_from(raw & frame_mask).ok()?;
+    let step_idx = usize::try_from(raw >> VAR_REF_FRAME_BITS).ok()?;
+    if step_idx >= total_steps {
+        return None;
     }
+    Some((step_idx, frame_idx))
+}
+
+fn encode_var_ref(step_idx: usize, frame_idx: usize, scope: DapScopeKind) -> Option<i32> {
+    if step_idx >= MAX_ENCODABLE_STEPS || frame_idx >= MAX_ENCODABLE_FRAMES {
+        return None;
+    }
+    let step_u32 = u32::try_from(step_idx).ok()?;
+    let frame_u32 = u32::try_from(frame_idx).ok()?;
+    let tag = match scope {
+        DapScopeKind::Locals => SCOPE_TAG_LOCALS,
+        DapScopeKind::State => SCOPE_TAG_STATE,
+    };
+    let raw = (step_u32 << (VAR_REF_FRAME_BITS + VAR_REF_SCOPE_BITS))
+        | (frame_u32 << VAR_REF_SCOPE_BITS)
+        | tag;
+    i32::try_from(raw).ok()
+}
+
+fn decode_var_ref(var_ref: i64, total_steps: usize) -> Option<(usize, usize, DapScopeKind)> {
+    if !(1..=i64::from(i32::MAX)).contains(&var_ref) {
+        return None;
+    }
+    let raw = u32::try_from(var_ref).ok()?;
+    let scope_mask = (1_u32 << VAR_REF_SCOPE_BITS) - 1;
+    let scope = match raw & scope_mask {
+        SCOPE_TAG_LOCALS => DapScopeKind::Locals,
+        SCOPE_TAG_STATE => DapScopeKind::State,
+        _ => return None,
+    };
+    let frame_mask = (1_u32 << VAR_REF_FRAME_BITS) - 1;
+    let frame_idx = usize::try_from((raw >> VAR_REF_SCOPE_BITS) & frame_mask).ok()?;
+    let step_idx = usize::try_from(raw >> (VAR_REF_FRAME_BITS + VAR_REF_SCOPE_BITS)).ok()?;
+    if step_idx >= total_steps {
+        return None;
+    }
+    Some((step_idx, frame_idx, scope))
 }
 
 /// Command-line arguments for `kayo dap`.
@@ -98,12 +144,64 @@ struct TraceStep {
     index: usize,
     rule: String,
     inputs: Value,
+    inputs_json: String,
     events: Option<Value>,
+    events_json: Option<String>,
     state: BTreeMap<String, Value>,
     state_json: String,
 }
 
-/// Snapshot of one trace step enriched with `DebugView::source_span` and `DebugView::locals`.
+/// Source span attached to a DAP stack frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DapSpan {
+    /// Start byte offset (inclusive).
+    pub start: u64,
+    /// End byte offset (exclusive).
+    pub end: u64,
+    /// 1-based line number.
+    pub line: u64,
+    /// 1-based column number.
+    pub col: u64,
+}
+
+/// Local variable entry returned by `DebugView::frames`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DapLocal {
+    /// Variable name.
+    pub name: String,
+    /// Rendered variable value.
+    pub value: String,
+    /// Optional type label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    /// Optional presentation hint kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+}
+
+/// Stack frame returned by `DebugView::frames`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DapFrame {
+    /// Human-readable frame name.
+    pub name: String,
+    /// Optional source URI or path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// Optional content digest for verifying source identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest: Option<String>,
+    /// Optional source span within `uri` (or the default spec source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<DapSpan>,
+    /// Local variables visible in this frame.
+    #[serde(default)]
+    pub locals: Vec<DapLocal>,
+    /// Optional DAP `presentationHint` (`normal`, `label`, `subtle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+}
+
+/// Snapshot of one trace step enriched with `DebugView::frames`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DapStepSnapshot {
     /// Zero-based step index in the trace.
@@ -119,10 +217,8 @@ pub struct DapStepSnapshot {
     pub events: Option<Value>,
     /// State variables at this step (excluding `#meta` and `kayo::*` metadata keys).
     pub state: BTreeMap<String, Value>,
-    /// Result of `DebugView::source_span(step)` (`null` or `{start, end, line, col}`).
-    pub source_span: Value,
-    /// Result of `DebugView::locals(step)` (JSON array of `DapLocal` objects).
-    pub locals: Value,
+    /// Stack frames returned by `DebugView::frames(step)`.
+    pub frames: Vec<DapFrame>,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,6 +262,7 @@ pub struct DapSession {
     handler: DiscoveredToolHandler,
     sandbox: ToolSandbox,
     handler_tapes: Option<Value>,
+    frame_cache: BTreeMap<usize, Vec<DapFrame>>,
     replay_verified: Option<bool>,
 }
 
@@ -204,8 +301,8 @@ fn resolve_dap_source_path(spec_path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn resolve_frame_source_path(source_span: &Value, default_source: Option<&Path>) -> Option<PathBuf> {
-    if let Some(uri) = source_span.get("uri").and_then(Value::as_str) {
+fn resolve_frame_source_path(uri: Option<&str>, default_source: Option<&Path>) -> Option<PathBuf> {
+    if let Some(uri) = uri {
         if let Some(p) = uri_to_local_path(uri)
             && p.is_file()
         {
@@ -299,6 +396,7 @@ impl DapSession {
             handler: selected,
             sandbox: args.sandbox.into(),
             handler_tapes: None,
+            frame_cache: BTreeMap::new(),
             replay_verified,
         }))
     }
@@ -332,6 +430,10 @@ impl DapSession {
             "index": index as u64,
             "rule": step.rule,
             "state_json": step.state_json,
+            "inputs_json": step.inputs_json,
+            "events_json": step.events_json,
+            "incarnation": Value::Null,
+            "universe_id": Value::Null,
         }]))
     }
 
@@ -351,20 +453,38 @@ impl DapSession {
         Ok(outcome.result)
     }
 
-    /// Inspects step `index` by invoking `DebugView::source_span` and `DebugView::locals`.
+    /// Evaluates and caches `DebugView::frames` for step `index`.
     ///
     /// # Errors
     ///
-    /// Returns [`CliError`] if `index` is out of range or tool evaluation fails.
-    pub fn inspect_step(&mut self, index: usize) -> Result<DapStepSnapshot, CliError> {
+    /// Returns [`CliError`] if `index` is out of range, tool evaluation fails, or the
+    /// returned JSON cannot be decoded as `Vec<DapFrame>`.
+    pub fn frames_for_step(&mut self, index: usize) -> Result<&[DapFrame], CliError> {
         if index >= self.steps.len() {
             return Err(CliError::InvalidArgument(format!(
                 "step index {index} out of range (trace has {} state(s))",
                 self.steps.len()
             )));
         }
-        let source_span = self.call_debug_view_rule("source_span", index)?;
-        let locals = self.call_debug_view_rule("locals", index)?;
+        if !self.frame_cache.contains_key(&index) {
+            let raw = self.call_debug_view_rule("frames", index)?;
+            let frames: Vec<DapFrame> = serde_json::from_value(raw).map_err(|err| {
+                CliError::InvalidArgument(format!(
+                    "DebugView::frames returned invalid frame list for step {index}: {err}"
+                ))
+            })?;
+            self.frame_cache.insert(index, frames);
+        }
+        Ok(self.frame_cache.get(&index).map_or(&[], Vec::as_slice))
+    }
+
+    /// Inspects step `index` by invoking (or reading cached) `DebugView::frames`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CliError`] if `index` is out of range or tool evaluation fails.
+    pub fn inspect_step(&mut self, index: usize) -> Result<DapStepSnapshot, CliError> {
+        let frames = self.frames_for_step(index)?.to_vec();
         let step = &self.steps[index];
         Ok(DapStepSnapshot {
             index: step.index,
@@ -373,8 +493,7 @@ impl DapSession {
             inputs: step.inputs.clone(),
             events: step.events.clone(),
             state: step.state.clone(),
-            source_span,
-            locals,
+            frames,
         })
     }
 
@@ -442,7 +561,9 @@ fn parse_trace_step(index: usize, state_val: &Value) -> Result<TraceStep, CliErr
         .get(INPUTS_VAR)
         .cloned()
         .unwrap_or_else(|| Value::Array(Vec::new()));
+    let inputs_json = serde_json::to_string(&inputs)?;
     let events = obj.get(EVENTS_VAR).cloned();
+    let events_json = events.as_ref().map(serde_json::to_string).transpose()?;
     let mut state = BTreeMap::new();
     for (k, v) in obj {
         if k == "#meta" || k == RULE_VAR || k == INPUTS_VAR || k == EVENTS_VAR {
@@ -455,7 +576,9 @@ fn parse_trace_step(index: usize, state_val: &Value) -> Result<TraceStep, CliErr
         index,
         rule,
         inputs,
+        inputs_json,
         events,
+        events_json,
         state,
         state_json,
     })
@@ -475,22 +598,26 @@ fn render_snapshot_text(out: &mut String, snap: &DapStepSnapshot) {
         snap.total_steps.saturating_sub(1),
         snap.rule
     );
-    if !snap.source_span.is_null() {
-        let _ = writeln!(out, "  source_span: {}", snap.source_span);
-    }
-    if let Some(arr) = snap.locals.as_array()
-        && !arr.is_empty()
-    {
-        let _ = writeln!(out, "  locals:");
-        for local in arr {
-            let name = local.get("name").and_then(Value::as_str).unwrap_or("?");
-            let value = local.get("value").and_then(Value::as_str).unwrap_or("");
-            match local.get("ty").and_then(Value::as_str) {
+    for (idx, frame) in snap.frames.iter().enumerate() {
+        let _ = write!(out, "  frame[{idx}]: {}", frame.name);
+        if let Some(uri) = &frame.uri {
+            let _ = write!(out, " ({uri})");
+        }
+        if let Some(span) = &frame.span {
+            let _ = write!(
+                out,
+                " {}:{} ({}..{})",
+                span.line, span.col, span.start, span.end
+            );
+        }
+        let _ = writeln!(out);
+        for local in &frame.locals {
+            match &local.ty {
                 Some(ty) => {
-                    let _ = writeln!(out, "    {name}: {ty} = {value}");
+                    let _ = writeln!(out, "    {}: {ty} = {}", local.name, local.value);
                 }
                 None => {
-                    let _ = writeln!(out, "    {name} = {value}");
+                    let _ = writeln!(out, "    {} = {}", local.name, local.value);
                 }
             }
         }
@@ -515,8 +642,8 @@ fn run_scripted_steps(
         let moved = match lower.as_str() {
             "next" | "step" | "stepover" | "forward" => session.step_next(),
             "back" | "stepback" | "step_back" | "prev" => session.step_back(),
-            "locals" | "variables" | "vars" | "span" | "source_span" | "where" | "stack"
-            | "stacktrace" | "state" | "inspect" => false,
+            "locals" | "variables" | "vars" | "frames" | "span" | "source_span" | "where"
+            | "stack" | "stacktrace" | "state" | "inspect" => false,
             _ => {
                 if let Some(rest) = lower
                     .strip_prefix("goto ")
@@ -712,29 +839,55 @@ fn write_dap_event<W: Write>(
     write_dap_message(writer, &msg)
 }
 
-fn dap_locals_to_variables(locals: &Value) -> Vec<Value> {
-    let Some(items) = locals.as_array() else {
-        return Vec::new();
-    };
-    items
+fn dap_locals_to_variables(locals: &[DapLocal]) -> Vec<Value> {
+    locals
         .iter()
         .map(|item| {
-            let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-            let value = item
-                .get("value")
-                .map_or_else(String::new, |v| {
-                    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
-                });
             let mut obj = serde_json::Map::new();
-            obj.insert("name".to_owned(), json!(name));
-            obj.insert("value".to_owned(), json!(value));
-            if let Some(ty) = item.get("ty").and_then(Value::as_str) {
+            obj.insert("name".to_owned(), json!(item.name));
+            obj.insert("value".to_owned(), json!(item.value));
+            if let Some(ty) = &item.ty {
                 obj.insert("type".to_owned(), json!(ty));
+            }
+            if let Some(hint) = &item.presentation {
+                obj.insert("presentationHint".to_owned(), json!({ "kind": hint }));
             }
             obj.insert("variablesReference".to_owned(), json!(0));
             Value::Object(obj)
         })
         .collect()
+}
+
+fn build_dap_stack_frame(
+    frame_id: i32,
+    name: &str,
+    uri: Option<&str>,
+    span: Option<&DapSpan>,
+    presentation: Option<&str>,
+    default_source: Option<&Path>,
+) -> Value {
+    let mut frame_obj = serde_json::Map::new();
+    frame_obj.insert("id".to_owned(), json!(frame_id));
+    frame_obj.insert("name".to_owned(), json!(name));
+    if let Some(resolved_source) = resolve_frame_source_path(uri, default_source) {
+        let source_name = resolved_source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("main.kayo");
+        frame_obj.insert(
+            "source".to_owned(),
+            json!({
+                "name": source_name,
+                "path": resolved_source.display().to_string(),
+            }),
+        );
+    }
+    frame_obj.insert("line".to_owned(), json!(span.map_or(0, |s| s.line)));
+    frame_obj.insert("column".to_owned(), json!(span.map_or(0, |s| s.col)));
+    if let Some(hint) = presentation {
+        frame_obj.insert("presentationHint".to_owned(), json!(hint));
+    }
+    Value::Object(frame_obj)
 }
 
 fn dap_state_to_variables(step: &TraceStep) -> Vec<Value> {
@@ -759,13 +912,6 @@ fn dap_state_to_variables(step: &TraceStep) -> Vec<Value> {
         }));
     }
     vars
-}
-
-fn step_index_for_frame_id(session: &DapSession, frame_id: Option<u64>) -> usize {
-    match frame_id.and_then(|id| id.checked_sub(1)).and_then(|i| usize::try_from(i).ok()) {
-        Some(idx) if idx < session.total_steps() => idx,
-        _ => session.cursor(),
-    }
 }
 
 /// Runs the Content-Length framed Debug Adapter Protocol JSON-RPC loop against `session`.
@@ -881,53 +1027,62 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
             }
             "stackTrace" => {
                 let idx = session.cursor();
-                match session.inspect_step(idx) {
-                    Ok(snap) => {
-                        let line = snap
-                            .source_span
-                            .get("line")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let col = snap
-                            .source_span
-                            .get("col")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
-                        let mut frame_obj = serde_json::Map::new();
-                        frame_obj.insert("id".to_owned(), json!(idx + 1));
-                        frame_obj.insert(
-                            "name".to_owned(),
-                            json!(format!("step {}: {}", snap.index, snap.rule)),
-                        );
-                        if let Some(resolved_source) =
-                            resolve_frame_source_path(&snap.source_span, session.source_path.as_deref())
-                        {
-                            let source_name = resolved_source
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("main.kayo");
-                            frame_obj.insert(
-                                "source".to_owned(),
-                                json!({
-                                    "name": source_name,
-                                    "path": resolved_source.display().to_string(),
-                                }),
-                            );
+                let default_source = session.source_path.clone();
+                let fallback_name = format!("step {}: {}", idx, session.steps[idx].rule);
+                match session.frames_for_step(idx) {
+                    Ok(frames) => {
+                        let mut stack_frames = Vec::with_capacity(frames.len().max(1));
+                        let mut encode_err: Option<String> = None;
+                        if frames.is_empty() {
+                            if let Some(frame_id) = encode_frame_id(idx, 0) {
+                                stack_frames.push(build_dap_stack_frame(
+                                    frame_id,
+                                    &fallback_name,
+                                    None,
+                                    None,
+                                    None,
+                                    default_source.as_deref(),
+                                ));
+                            } else {
+                                encode_err = Some(format!(
+                                    "step {idx} exceeds encodable DAP frameId range"
+                                ));
+                            }
+                        } else {
+                            for (frame_idx, frame) in frames.iter().enumerate() {
+                                if let Some(frame_id) = encode_frame_id(idx, frame_idx) {
+                                    stack_frames.push(build_dap_stack_frame(
+                                        frame_id,
+                                        &frame.name,
+                                        frame.uri.as_deref(),
+                                        frame.span.as_ref(),
+                                        frame.presentation.as_deref(),
+                                        default_source.as_deref(),
+                                    ));
+                                } else {
+                                    encode_err = Some(format!(
+                                        "frame ({idx}, {frame_idx}) exceeds encodable DAP frameId range"
+                                    ));
+                                    break;
+                                }
+                            }
                         }
-                        frame_obj.insert("line".to_owned(), json!(line));
-                        frame_obj.insert("column".to_owned(), json!(col));
-                        let frame = Value::Object(frame_obj);
-                        write_dap_response(
-                            writer,
-                            &mut seq,
-                            req_seq,
-                            command,
-                            true,
-                            Ok(json!({
-                                "stackFrames": [frame],
-                                "totalFrames": 1,
-                            })),
-                        )?;
+                        if let Some(err) = encode_err {
+                            write_dap_response(writer, &mut seq, req_seq, command, false, Err(err))?;
+                        } else {
+                            let total_frames = stack_frames.len();
+                            write_dap_response(
+                                writer,
+                                &mut seq,
+                                req_seq,
+                                command,
+                                true,
+                                Ok(json!({
+                                    "stackFrames": stack_frames,
+                                    "totalFrames": total_frames,
+                                })),
+                            )?;
+                        }
                     }
                     Err(err) => {
                         write_dap_response(
@@ -942,43 +1097,89 @@ pub fn run_dap_stdio<R: BufRead, W: Write>(
                 }
             }
             "scopes" => {
-                let frame_id = arguments.and_then(|a| a.get("frameId")).and_then(Value::as_u64);
-                let idx = step_index_for_frame_id(session, frame_id);
-                write_dap_response(
-                    writer,
-                    &mut seq,
-                    req_seq,
-                    command,
-                    true,
+                let frame_coords = match arguments.and_then(|a| a.get("frameId")) {
+                    Some(raw_id) => raw_id
+                        .as_i64()
+                        .and_then(|fid| decode_frame_id(fid, session.total_steps()))
+                        .ok_or_else(|| format!("invalid or out-of-range frameId {raw_id}")),
+                    None => Ok((session.cursor(), 0)),
+                };
+                let result = frame_coords.and_then(|(step_idx, frame_idx)| {
+                    let locals_ref = encode_var_ref(step_idx, frame_idx, DapScopeKind::Locals)
+                        .ok_or_else(|| {
+                            format!(
+                                "scope ({step_idx}, {frame_idx}, Locals) exceeds encodable i32 variablesReference range"
+                            )
+                        })?;
+                    let state_ref = encode_var_ref(step_idx, frame_idx, DapScopeKind::State)
+                        .ok_or_else(|| {
+                            format!(
+                                "scope ({step_idx}, {frame_idx}, State) exceeds encodable i32 variablesReference range"
+                            )
+                        })?;
                     Ok(json!({
                         "scopes": [
                             {
                                 "name": "Locals",
-                                "variablesReference": locals_var_ref(idx),
+                                "variablesReference": locals_ref,
                                 "expensive": false,
                             },
                             {
                                 "name": "Trace State",
-                                "variablesReference": state_var_ref(idx),
+                                "variablesReference": state_ref,
                                 "expensive": false,
                             },
                         ],
-                    })),
-                )?;
+                    }))
+                });
+                let ok = result.is_ok();
+                write_dap_response(writer, &mut seq, req_seq, command, ok, result)?;
             }
             "variables" => {
                 let var_ref = arguments
                     .and_then(|a| a.get("variablesReference"))
-                    .and_then(Value::as_u64)
+                    .and_then(Value::as_i64)
                     .unwrap_or(0);
                 let result = match decode_var_ref(var_ref, session.total_steps()) {
-                    Some(DapVarScope::State(idx)) => Ok(json!({
-                        "variables": dap_state_to_variables(&session.steps[idx]),
-                    })),
-                    Some(DapVarScope::Locals(idx)) => session
-                        .call_debug_view_rule("locals", idx)
-                        .map(|locals| json!({ "variables": dap_locals_to_variables(&locals) }))
-                        .map_err(|e| e.to_string()),
+                    Some((step_idx, frame_idx, DapScopeKind::State)) => {
+                        let valid_frame = if frame_idx == 0 {
+                            Ok(())
+                        } else {
+                            session
+                                .frames_for_step(step_idx)
+                                .map_err(|e| e.to_string())
+                                .and_then(|frames| {
+                                    if frame_idx < frames.len() {
+                                        Ok(())
+                                    } else {
+                                        Err(format!(
+                                            "frame index {frame_idx} out of range for step {step_idx}"
+                                        ))
+                                    }
+                                })
+                        };
+                        valid_frame.map(|()| {
+                            json!({
+                                "variables": dap_state_to_variables(&session.steps[step_idx]),
+                            })
+                        })
+                    }
+                    Some((step_idx, frame_idx, DapScopeKind::Locals)) => session
+                        .frames_for_step(step_idx)
+                        .map_err(|e| e.to_string())
+                        .and_then(|frames| {
+                            if frames.is_empty() && frame_idx == 0 {
+                                Ok(json!({ "variables": [] }))
+                            } else if let Some(frame) = frames.get(frame_idx) {
+                                Ok(json!({
+                                    "variables": dap_locals_to_variables(&frame.locals),
+                                }))
+                            } else {
+                                Err(format!(
+                                    "frame index {frame_idx} out of range for step {step_idx}"
+                                ))
+                            }
+                        }),
                     None => Err(format!(
                         "invalid or out-of-range variablesReference {var_ref}"
                     )),
@@ -1201,7 +1402,7 @@ pub machine ToyVm {
 ";
 
     const TOY_DAP_TOOL_SRC: &str = r#"
-import kayo_dap::dap::{DebugView, DapLocal, DapStepInfo};
+import kayo_dap::dap::{DebugView, DapFrame, DapLocal, DapStepInfo};
 
 enum VmLine {
     Op(Str),
@@ -1249,24 +1450,48 @@ fn vm_span(step: DapStepInfo) -> Option<Span> {
     }
 }
 
-fn vm_locals(step: DapStepInfo) -> List<DapLocal> {
-    [
-        new DapLocal {
-            name: "rule",
-            value: step.rule,
-            ty: Option::Some("Str"),
-        },
-        new DapLocal {
-            name: "state",
-            value: step.state_json,
-            ty: Option::Some("Json"),
-        },
-    ]
+fn vm_frames(step: DapStepInfo) -> List<DapFrame> {
+    let inner = new DapFrame {
+        name: "op:" ++ step.rule,
+        uri: Option::None,
+        source_digest: Option::None,
+        span: vm_span(step),
+        locals: [
+            new DapLocal {
+                name: "rule",
+                value: step.rule,
+                ty: Option::Some("Str"),
+                presentation: Option::None,
+            },
+            new DapLocal {
+                name: "inputs",
+                value: step.inputs_json,
+                ty: Option::Some("Json"),
+                presentation: Option::Some("data"),
+            },
+        ],
+        presentation: Option::Some("normal"),
+    };
+    let outer = new DapFrame {
+        name: "ToyVm::main",
+        uri: Option::None,
+        source_digest: Option::None,
+        span: Option::None,
+        locals: [
+            new DapLocal {
+                name: "state",
+                value: step.state_json,
+                ty: Option::Some("Json"),
+                presentation: Option::None,
+            },
+        ],
+        presentation: Option::Some("subtle"),
+    };
+    [inner, outer]
 }
 
 pub machine ToyDap : DebugView {
-    rule source_span = vm_span;
-    rule locals = vm_locals;
+    rule frames = vm_frames;
 }
 "#;
 
@@ -1399,18 +1624,33 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
         assert_eq!(v["inputs"], json!([{ "#bigint": "4" }]));
         assert_eq!(v["state"]["acc"], json!({ "#bigint": "12" }));
         assert_eq!(v["state"]["pc"], json!({ "#bigint": "2" }));
+        let frames = v["frames"].as_array().expect("frames array");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["name"], "op:mul");
         assert_eq!(
-            v["source_span"],
+            frames[0]["span"],
             json!({ "start": 4, "end": 7, "line": 2, "col": 1 })
         );
-        let locals = v["locals"].as_array().expect("locals array");
-        assert_eq!(locals.len(), 2);
-        assert_eq!(locals[0]["name"], "rule");
-        assert_eq!(locals[0]["value"], "mul");
-        assert_eq!(locals[0]["ty"], "Str");
-        assert_eq!(locals[1]["name"], "state");
+        assert_eq!(frames[0]["presentation"], "normal");
+        let locals0 = frames[0]["locals"].as_array().expect("frame 0 locals");
+        assert_eq!(locals0.len(), 2);
+        assert_eq!(locals0[0]["name"], "rule");
+        assert_eq!(locals0[0]["value"], "mul");
+        assert_eq!(locals0[0]["ty"], "Str");
+        assert_eq!(locals0[1]["name"], "inputs");
         assert!(
-            locals[1]["value"]
+            locals0[1]["value"]
+                .as_str()
+                .expect("inputs json")
+                .contains("\"4\"")
+        );
+        assert_eq!(frames[1]["name"], "ToyVm::main");
+        assert_eq!(frames[1]["presentation"], "subtle");
+        let locals1 = frames[1]["locals"].as_array().expect("frame 1 locals");
+        assert_eq!(locals1.len(), 1);
+        assert_eq!(locals1[0]["name"], "state");
+        assert!(
+            locals1[0]["value"]
                 .as_str()
                 .expect("state json")
                 .contains("\"12\"")
@@ -1424,7 +1664,7 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             "--trace",
             itf_path.to_str().expect("itf"),
             "--steps",
-            "next,next,back,locals",
+            "next,next,back,frames",
             "--json",
         ])
         .expect("parse dap --steps");
@@ -1441,16 +1681,16 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
         assert_eq!(trace_steps.len(), 4);
         assert_eq!(trace_steps[0]["index"], 1);
         assert_eq!(trace_steps[0]["rule"], "add");
-        assert_eq!(trace_steps[0]["source_span"]["line"], 1);
+        assert_eq!(trace_steps[0]["frames"][0]["span"]["line"], 1);
         assert_eq!(trace_steps[1]["index"], 2);
         assert_eq!(trace_steps[1]["rule"], "mul");
-        assert_eq!(trace_steps[1]["source_span"]["line"], 2);
+        assert_eq!(trace_steps[1]["frames"][0]["span"]["line"], 2);
         assert_eq!(trace_steps[2]["index"], 1);
         assert_eq!(trace_steps[2]["rule"], "add");
-        assert_eq!(trace_steps[2]["source_span"]["line"], 1);
-        assert_eq!(trace_steps[3]["command"], "locals");
+        assert_eq!(trace_steps[2]["frames"][0]["span"]["line"], 1);
+        assert_eq!(trace_steps[3]["command"], "frames");
         assert_eq!(trace_steps[3]["index"], 1);
-        assert_eq!(trace_steps[3]["locals"][0]["value"], "add");
+        assert_eq!(trace_steps[3]["frames"][0]["locals"][0]["value"], "add");
 
         let mutated = TOY_VM_SRC.replace("acc: a => a + k", "acc: a => a + k + 1");
         std::fs::write(proj.join("src/main.kayo"), mutated).expect("mutate ToyVm");
@@ -1480,16 +1720,27 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             .expect("open session")
             .expect("replay verified");
 
+        let f0_step0 = encode_frame_id(0, 0).expect("frame id (0,0)");
+        let f1_step0 = encode_frame_id(0, 1).expect("frame id (0,1)");
+        let f0_locals0 = encode_var_ref(0, 0, DapScopeKind::Locals).expect("var ref (0,0,Locals)");
+        let f0_state0 = encode_var_ref(0, 0, DapScopeKind::State).expect("var ref (0,0,State)");
+        let f1_locals0 = encode_var_ref(0, 1, DapScopeKind::Locals).expect("var ref (0,1,Locals)");
+        let f0_locals1 = encode_var_ref(1, 0, DapScopeKind::Locals).expect("var ref (1,0,Locals)");
+        let f1_locals1 = encode_var_ref(1, 1, DapScopeKind::Locals).expect("var ref (1,1,Locals)");
+
         let requests = [
             json!({ "seq": 1, "type": "request", "command": "initialize", "arguments": { "adapterID": "kayo" } }),
             json!({ "seq": 2, "type": "request", "command": "launch", "arguments": {} }),
             json!({ "seq": 3, "type": "request", "command": "threads" }),
             json!({ "seq": 4, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
-            json!({ "seq": 5, "type": "request", "command": "scopes", "arguments": { "frameId": 1 } }),
-            json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(0) } }),
+            json!({ "seq": 5, "type": "request", "command": "scopes", "arguments": { "frameId": f0_step0 } }),
+            json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": f0_locals0 } }),
+            json!({ "seq": 15, "type": "request", "command": "scopes", "arguments": { "frameId": f1_step0 } }),
+            json!({ "seq": 16, "type": "request", "command": "variables", "arguments": { "variablesReference": f1_locals0 } }),
             json!({ "seq": 7, "type": "request", "command": "next", "arguments": { "threadId": 1 } }),
             json!({ "seq": 8, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
-            json!({ "seq": 9, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(1) } }),
+            json!({ "seq": 9, "type": "request", "command": "variables", "arguments": { "variablesReference": f0_locals1 } }),
+            json!({ "seq": 17, "type": "request", "command": "variables", "arguments": { "variablesReference": f1_locals1 } }),
             json!({ "seq": 10, "type": "request", "command": "next", "arguments": { "threadId": 1 } }),
             json!({ "seq": 11, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
             json!({ "seq": 12, "type": "request", "command": "stepBack", "arguments": { "threadId": 1 } }),
@@ -1524,29 +1775,43 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
         assert_eq!(resp_for(2)["success"], true);
         assert_eq!(resp_for(3)["body"]["threads"][0]["id"], 1);
 
+        assert_eq!(resp_for(4)["body"]["totalFrames"], 2);
+        assert_eq!(resp_for(4)["body"]["stackFrames"][0]["id"], f0_step0);
         assert_eq!(resp_for(4)["body"]["stackFrames"][0]["line"], 0);
         assert_eq!(
             resp_for(4)["body"]["stackFrames"][0]["name"],
-            "step 0: kayo::init"
+            "op:kayo::init"
+        );
+        assert_eq!(resp_for(4)["body"]["stackFrames"][1]["id"], f1_step0);
+        assert_eq!(resp_for(4)["body"]["stackFrames"][1]["name"], "ToyVm::main");
+        assert_eq!(
+            resp_for(4)["body"]["stackFrames"][1]["presentationHint"],
+            "subtle"
         );
         assert_eq!(resp_for(5)["body"]["scopes"][0]["name"], "Locals");
         assert_eq!(
             resp_for(5)["body"]["scopes"][0]["variablesReference"],
-            locals_var_ref(0)
+            f0_locals0
         );
         assert_eq!(
             resp_for(5)["body"]["scopes"][1]["variablesReference"],
-            state_var_ref(0)
+            f0_state0
         );
         assert_eq!(resp_for(6)["body"]["variables"][0]["name"], "rule");
         assert_eq!(resp_for(6)["body"]["variables"][0]["value"], "kayo::init");
+        assert_eq!(
+            resp_for(15)["body"]["scopes"][0]["variablesReference"],
+            f1_locals0
+        );
+        assert_eq!(resp_for(16)["body"]["variables"][0]["name"], "state");
 
         assert_eq!(resp_for(7)["body"]["index"], 1);
+        assert_eq!(resp_for(8)["body"]["totalFrames"], 2);
         assert_eq!(resp_for(8)["body"]["stackFrames"][0]["line"], 1);
-        assert_eq!(resp_for(8)["body"]["stackFrames"][0]["name"], "step 1: add");
+        assert_eq!(resp_for(8)["body"]["stackFrames"][0]["name"], "op:add");
         assert_eq!(resp_for(9)["body"]["variables"][0]["value"], "add");
         assert!(
-            resp_for(9)["body"]["variables"][1]["value"]
+            resp_for(17)["body"]["variables"][0]["value"]
                 .as_str()
                 .expect("state string")
                 .contains("\"3\"")
@@ -1554,17 +1819,11 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
 
         assert_eq!(resp_for(10)["body"]["index"], 2);
         assert_eq!(resp_for(11)["body"]["stackFrames"][0]["line"], 2);
-        assert_eq!(
-            resp_for(11)["body"]["stackFrames"][0]["name"],
-            "step 2: mul"
-        );
+        assert_eq!(resp_for(11)["body"]["stackFrames"][0]["name"], "op:mul");
 
         assert_eq!(resp_for(12)["body"]["index"], 1);
         assert_eq!(resp_for(13)["body"]["stackFrames"][0]["line"], 1);
-        assert_eq!(
-            resp_for(13)["body"]["stackFrames"][0]["name"],
-            "step 1: add"
-        );
+        assert_eq!(resp_for(13)["body"]["stackFrames"][0]["name"], "op:add");
         assert_eq!(resp_for(14)["success"], true);
     }
 
@@ -1714,7 +1973,6 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             .expect("open session")
             .expect("opened");
 
-        // Expand session trace to 1105 steps so step 1100 would have collided with STATE_SCOPE_BASE.
         session.steps = (0..1105)
             .map(|i| {
                 let mut state = BTreeMap::new();
@@ -1724,7 +1982,9 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
                     index: i,
                     rule: format!("r{i}"),
                     inputs: json!([]),
+                    inputs_json: "[]".to_owned(),
                     events: None,
+                    events_json: None,
                     state,
                     state_json,
                 }
@@ -1732,13 +1992,31 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             .collect();
         session.goto(1100).expect("goto 1100");
 
+        let frame_id_1100_0 = encode_frame_id(1100, 0).expect("frame id (1100,0)");
+        let frame_id_1100_1 = encode_frame_id(1100, 1).expect("frame id (1100,1)");
+        let locals_ref_1100_0 =
+            encode_var_ref(1100, 0, DapScopeKind::Locals).expect("var ref (1100,0,Locals)");
+        let state_ref_1100_0 =
+            encode_var_ref(1100, 0, DapScopeKind::State).expect("var ref (1100,0,State)");
+        let locals_ref_1100_1 =
+            encode_var_ref(1100, 1, DapScopeKind::Locals).expect("var ref (1100,1,Locals)");
+        let oob_step_ref =
+            encode_var_ref(1500, 0, DapScopeKind::Locals).expect("var ref (1500,0,Locals)");
+        let oob_frame_ref =
+            encode_var_ref(1100, 99, DapScopeKind::Locals).expect("var ref (1100,99,Locals)");
+
         let requests = [
-            json!({ "seq": 1, "type": "request", "command": "scopes", "arguments": { "frameId": 1101 } }),
-            json!({ "seq": 2, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_var_ref(1100) } }),
-            json!({ "seq": 3, "type": "request", "command": "variables", "arguments": { "variablesReference": state_var_ref(1100) } }),
+            json!({ "seq": 1, "type": "request", "command": "scopes", "arguments": { "frameId": frame_id_1100_0 } }),
+            json!({ "seq": 2, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_ref_1100_0 } }),
+            json!({ "seq": 3, "type": "request", "command": "variables", "arguments": { "variablesReference": state_ref_1100_0 } }),
             json!({ "seq": 4, "type": "request", "command": "variables", "arguments": { "variablesReference": 0 } }),
-            json!({ "seq": 5, "type": "request", "command": "variables", "arguments": { "variablesReference": 999_999 } }),
-            json!({ "seq": 6, "type": "request", "command": "disconnect", "arguments": {} }),
+            json!({ "seq": 5, "type": "request", "command": "variables", "arguments": { "variablesReference": oob_step_ref } }),
+            json!({ "seq": 6, "type": "request", "command": "scopes", "arguments": { "frameId": frame_id_1100_1 } }),
+            json!({ "seq": 7, "type": "request", "command": "variables", "arguments": { "variablesReference": locals_ref_1100_1 } }),
+            json!({ "seq": 8, "type": "request", "command": "variables", "arguments": { "variablesReference": oob_frame_ref } }),
+            json!({ "seq": 9, "type": "request", "command": "variables", "arguments": { "variablesReference": -1 } }),
+            json!({ "seq": 10, "type": "request", "command": "variables", "arguments": { "variablesReference": i64::from(i32::MAX) + 1 } }),
+            json!({ "seq": 11, "type": "request", "command": "disconnect", "arguments": {} }),
         ];
         let mut input = Vec::new();
         for req in &requests {
@@ -1757,15 +2035,26 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
                 .unwrap_or_else(|| panic!("missing response for request_seq {req_seq}"))
         };
 
-        assert_eq!(resp_for(1)["body"]["scopes"][0]["variablesReference"], json!(2201));
-        assert_eq!(resp_for(1)["body"]["scopes"][1]["variablesReference"], json!(2202));
+        assert_eq!(
+            resp_for(1)["body"]["scopes"][0]["variablesReference"],
+            json!(locals_ref_1100_0)
+        );
+        assert_eq!(
+            resp_for(1)["body"]["scopes"][1]["variablesReference"],
+            json!(state_ref_1100_0)
+        );
+        assert_eq!(
+            resp_for(6)["body"]["scopes"][0]["variablesReference"],
+            json!(locals_ref_1100_1)
+        );
+        assert!(locals_ref_1100_0 >= 1 && state_ref_1100_0 >= 1 && locals_ref_1100_1 >= 1);
+        assert_ne!(locals_ref_1100_0, state_ref_1100_0);
+        assert_ne!(locals_ref_1100_0, locals_ref_1100_1);
 
-        // Locals of step 1100 (NOT Trace State of step 100!).
         let locals_vars = resp_for(2)["body"]["variables"].as_array().expect("locals");
         assert_eq!(locals_vars[0]["name"], json!("rule"));
         assert_eq!(locals_vars[0]["value"], json!("r1100"));
 
-        // Trace State of step 1100.
         let state_vars = resp_for(3)["body"]["variables"].as_array().expect("state");
         assert!(
             state_vars
@@ -1774,9 +2063,189 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             "expected step 1100 state: {state_vars:?}"
         );
 
-        // Invalid & OOB variablesReference must return clean DAP error response (not fallback).
+        let frame1_vars = resp_for(7)["body"]["variables"]
+            .as_array()
+            .expect("frame 1 locals");
+        assert_eq!(frame1_vars[0]["name"], json!("state"));
+        assert!(
+            frame1_vars[0]["value"]
+                .as_str()
+                .expect("frame 1 state json")
+                .contains("1100")
+        );
+
         assert_eq!(resp_for(4)["success"], json!(false));
         assert_eq!(resp_for(5)["success"], json!(false));
+        assert_eq!(resp_for(8)["success"], json!(false));
+        assert_eq!(resp_for(9)["success"], json!(false));
+        assert_eq!(resp_for(10)["success"], json!(false));
+    }
+
+    #[test]
+    fn dap_var_ref_and_frame_id_i32_roundtrip_and_bounds() {
+        let mut seen_refs = std::collections::BTreeSet::new();
+        let mut seen_frames = std::collections::BTreeSet::new();
+        let sample_steps = [0, 1, 7, 1100, MAX_ENCODABLE_STEPS - 1];
+        let sample_frames = [0, 1, 3, MAX_ENCODABLE_FRAMES - 1];
+
+        for &step in &sample_steps {
+            for &frame in &sample_frames {
+                let fid = encode_frame_id(step, frame).expect("valid frame id");
+                assert!(fid >= 1, "frame id must be positive i32: {fid}");
+                assert!(seen_frames.insert(fid), "duplicate frame id {fid}");
+                assert_eq!(
+                    decode_frame_id(i64::from(fid), MAX_ENCODABLE_STEPS),
+                    Some((step, frame))
+                );
+
+                for scope in [DapScopeKind::Locals, DapScopeKind::State] {
+                    let vref = encode_var_ref(step, frame, scope).expect("valid var ref");
+                    assert!(vref >= 1, "var ref must be positive i32: {vref}");
+                    assert!(seen_refs.insert(vref), "duplicate var ref {vref}");
+                    assert_eq!(
+                        decode_var_ref(i64::from(vref), MAX_ENCODABLE_STEPS),
+                        Some((step, frame, scope))
+                    );
+                }
+            }
+        }
+
+        assert_eq!(encode_frame_id(MAX_ENCODABLE_STEPS, 0), None);
+        assert_eq!(encode_frame_id(0, MAX_ENCODABLE_FRAMES), None);
+        assert_eq!(encode_var_ref(MAX_ENCODABLE_STEPS, 0, DapScopeKind::Locals), None);
+        assert_eq!(encode_var_ref(0, MAX_ENCODABLE_FRAMES, DapScopeKind::State), None);
+
+        assert_eq!(decode_var_ref(0, 10), None);
+        assert_eq!(decode_var_ref(-5, 10), None);
+        assert_eq!(decode_var_ref(i64::from(i32::MAX) + 1, MAX_ENCODABLE_STEPS), None);
+        assert_eq!(decode_var_ref(3, 10), None);
+        assert_eq!(decode_var_ref(4, 10), None);
+        assert_eq!(decode_frame_id(0, 10), None);
+        assert_eq!(decode_frame_id(-1, 10), None);
+        assert_eq!(decode_frame_id(i64::from(i32::MAX) + 1, MAX_ENCODABLE_STEPS), None);
+    }
+
+    #[test]
+    fn dap_frames_cached_across_stacktrace_scopes_and_variables() {
+        let (_dir, proj, itf_path) = write_toy_vm_fixture();
+        std::fs::write(
+            proj.join("tools/dap.kayo"),
+            r#"
+import kayo_dap::dap::{DebugView, DapFrame, DapLocal, DapStepInfo};
+
+pub machine CountingDap : DebugView {
+    tapes {
+        calls: U64,
+    }
+    rule frames(step: DapStepInfo) -> List<DapFrame> {
+        calls: c => c + 1,
+    } where {
+        [
+            new DapFrame {
+                name: "top:" ++ step.rule,
+                uri: Option::None,
+                source_digest: Option::None,
+                span: Option::None,
+                locals: [
+                    new DapLocal {
+                        name: "rule",
+                        value: step.rule,
+                        ty: Option::Some("Str"),
+                        presentation: Option::None,
+                    },
+                ],
+                presentation: Option::Some("normal"),
+            },
+            new DapFrame {
+                name: "caller",
+                uri: Option::None,
+                source_digest: Option::None,
+                span: Option::None,
+                locals: [
+                    new DapLocal {
+                        name: "inputs",
+                        value: step.inputs_json,
+                        ty: Option::Some("Json"),
+                        presentation: Option::None,
+                    },
+                ],
+                presentation: Option::Some("subtle"),
+            },
+        ]
+    }
+}
+"#,
+        )
+        .expect("write CountingDap");
+
+        let args = DapArgs {
+            spec: proj,
+            trace: itf_path,
+            tool: Some("dap".to_owned()),
+            handler: Some("CountingDap".to_owned()),
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: None,
+            steps: None,
+            stdio: true,
+        };
+        let mut session = DapSession::open(&args)
+            .expect("open session")
+            .expect("opened");
+
+        let f0_s0 = encode_frame_id(0, 0).expect("fid 0,0");
+        let f1_s0 = encode_frame_id(0, 1).expect("fid 0,1");
+        let l0_s0 = encode_var_ref(0, 0, DapScopeKind::Locals).expect("var 0,0,L");
+        let l1_s0 = encode_var_ref(0, 1, DapScopeKind::Locals).expect("var 0,1,L");
+        let st_s0 = encode_var_ref(0, 0, DapScopeKind::State).expect("var 0,0,S");
+        let l0_s1 = encode_var_ref(1, 0, DapScopeKind::Locals).expect("var 1,0,L");
+
+        let requests_step0 = [
+            json!({ "seq": 1, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
+            json!({ "seq": 2, "type": "request", "command": "scopes", "arguments": { "frameId": f0_s0 } }),
+            json!({ "seq": 3, "type": "request", "command": "scopes", "arguments": { "frameId": f1_s0 } }),
+            json!({ "seq": 4, "type": "request", "command": "variables", "arguments": { "variablesReference": l0_s0 } }),
+            json!({ "seq": 5, "type": "request", "command": "variables", "arguments": { "variablesReference": l1_s0 } }),
+            json!({ "seq": 6, "type": "request", "command": "variables", "arguments": { "variablesReference": st_s0 } }),
+            json!({ "seq": 7, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
+        ];
+        let mut input0 = Vec::new();
+        for req in &requests_step0 {
+            input0.extend(frame_dap(req));
+        }
+        let mut out0 = Vec::new();
+        run_dap_stdio(&mut session, &mut Cursor::new(input0), &mut out0).expect("step 0 dap");
+        assert_eq!(
+            session
+                .handler_tapes
+                .as_ref()
+                .and_then(|t| t.get("calls")),
+            Some(&json!(1)),
+            "DebugView::frames must be invoked exactly once across stackTrace + scopes + variables for step 0"
+        );
+
+        let requests_step1_and_back = [
+            json!({ "seq": 8, "type": "request", "command": "next", "arguments": { "threadId": 1 } }),
+            json!({ "seq": 9, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
+            json!({ "seq": 10, "type": "request", "command": "variables", "arguments": { "variablesReference": l0_s1 } }),
+            json!({ "seq": 11, "type": "request", "command": "stepBack", "arguments": { "threadId": 1 } }),
+            json!({ "seq": 12, "type": "request", "command": "stackTrace", "arguments": { "threadId": 1 } }),
+            json!({ "seq": 13, "type": "request", "command": "variables", "arguments": { "variablesReference": l0_s0 } }),
+        ];
+        let mut input1 = Vec::new();
+        for req in &requests_step1_and_back {
+            input1.extend(frame_dap(req));
+        }
+        let mut out1 = Vec::new();
+        run_dap_stdio(&mut session, &mut Cursor::new(input1), &mut out1).expect("step 1 + back dap");
+        assert_eq!(
+            session
+                .handler_tapes
+                .as_ref()
+                .and_then(|t| t.get("calls")),
+            Some(&json!(2)),
+            "DebugView::frames must be invoked once for step 1 and served from cache after stepBack to step 0"
+        );
     }
 
     #[test]

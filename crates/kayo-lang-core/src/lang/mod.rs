@@ -1789,14 +1789,23 @@ mod package_tests {
 
         let direct = ws.write(
             "direct.kayo",
-            "import kayo_dap::dap::{DebugView, DapStepInfo, DapLocal, DapFrame};\n\
-             fn get_span(_s: DapStepInfo) -> Option<Span> { Option::None }\n\
-             fn get_locals(s: DapStepInfo) -> List<DapLocal> {\n\
-                 [new DapLocal { name: \"rule\", value: s.rule, ty: Option::Some(\"Str\") }]\n\
+            "import kayo_dap::dap::{DebugView, DapStepInfo, DapLocal, DapFrame, all_frames_valid};\n\
+             fn get_frames(s: DapStepInfo) -> List<DapFrame> {\n\
+                 let locals = [\n\
+                     new DapLocal { name: \"rule\", value: s.rule, ty: Option::Some(\"Str\"), presentation: Option::None },\n\
+                     new DapLocal { name: \"inputs\", value: s.inputs_json, ty: Option::Some(\"Json\"), presentation: Option::Some(\"data\") },\n\
+                 ];\n\
+                 [new DapFrame {\n\
+                     name: s.rule,\n\
+                     uri: s.universe_id,\n\
+                     source_digest: s.events_json,\n\
+                     span: Option::None,\n\
+                     locals: locals,\n\
+                     presentation: Option::Some(\"normal\"),\n\
+                 }]\n\
              }\n\
              pub machine SimpleDap : DebugView {\n\
-                 rule source_span = get_span;\n\
-                 rule locals = get_locals;\n\
+                 rule frames = get_frames;\n\
              }\n",
         );
         let (prog, core) = load_and_elaborate_with_overrides(&direct, &BTreeMap::new())
@@ -2225,7 +2234,7 @@ mod tests {
         );
         ws.write(
             "fake-dap/src/dap.kayo",
-            "pub struct DapLocal { name: Str, value: Str, ty: Option<Str> }\n\
+            "pub struct DapLocal { name: Str, value: Str, ty: Option<Str>, presentation: Option<Str> }\n\
              pub fn all_locals_named(xs: List<DapLocal>) -> Bool { false }\n",
         );
         ws.write(
@@ -2236,7 +2245,7 @@ mod tests {
             "lib/src/m.kayo",
             "import kayo_dap::dap::{DapLocal, all_locals_named};\n\
              pub fn go(x: U64) -> Bool {\n\
-                 all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None }])\n\
+                 all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None, presentation: Option::None }])\n\
              }\n",
         );
         ws.write(
@@ -2257,7 +2266,7 @@ mod tests {
             "import crate::main::{entry_go};\n\
              import kayo_dap::dap::{DapLocal, all_locals_named};\n\
              const TOOL_W1_ASSERT_TRUE: U64 = if entry_go(1) { 1 } else { unconstrained<U64>() };\n\
-             const TOOL_DEV_ASSERT_FALSE: U64 = if !all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None }]) { 1 } else { unconstrained<U64>() };\n\
+             const TOOL_DEV_ASSERT_FALSE: U64 = if !all_locals_named([new DapLocal { name: \"v\", value: \"1\", ty: Option::None, presentation: Option::None }]) { 1 } else { unconstrained<U64>() };\n\
              pub fn check_both() -> Bool { entry_go(1) }\n",
         );
 
