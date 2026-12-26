@@ -2719,7 +2719,7 @@ impl<'a> LeanEmitCtx<'a> {
         &mut self,
         trace: &Expr,
         s1: &str,
-        mid: &str,
+        mid: &VarId,
         s2: &str,
         clauses: &[QueryClause],
         then_br: &Expr,
@@ -2742,7 +2742,7 @@ impl<'a> LeanEmitCtx<'a> {
             self.locals.insert(s1.to_owned(), st.clone());
             self.locals.insert(s2.to_owned(), st.clone());
             self.locals
-                .insert(mid.to_owned(), TypeExpr::List(Box::new(st.clone())));
+                .insert(mid.name_hint.clone(), TypeExpr::List(Box::new(st.clone())));
         }
         let saved_monad = self.monad;
         self.monad = LeanMonad::Res;
@@ -2751,11 +2751,18 @@ impl<'a> LeanEmitCtx<'a> {
         self.locals = saved;
         let ee = self.emit_expr(else_br, expected);
         let rs1 = lean_ident(s1);
-        let rmid = lean_ident(mid);
         let rs2 = lean_ident(s2);
+        let (scan, binders) = if temporal_body_reads(mid.id, clauses, then_br) {
+            (
+                "kayoTemporalScan",
+                format!("{rs1} {} {rs2}", self.var_name(mid)),
+            )
+        } else {
+            ("kayoTemporalScanEndpoints", format!("{rs1} {rs2}"))
+        };
         let res = self.fresh("tmres");
         format!(
-            "(do let {vt} ← {et}; let {res} ← KayoLift.kLift (kayoTemporalScan {vt} (fun {rs1} {rmid} {rs2} => {inner})); match {res} with | Option.some v => pure v | Option.none => {ee})"
+            "(do let {vt} ← {et}; let {res} ← KayoLift.kLift ({scan} {vt} (fun {binders} => {inner})); match {res} with | Option.some v => pure v | Option.none => {ee})"
         )
     }
 
@@ -3947,6 +3954,55 @@ pub(super) fn emit_state_expr_lean(
     }
 }
 
+fn pattern_mentions(id: u32, pat: &Pat) -> bool {
+    let mut found = false;
+    for_each_pat_var(pat, &mut |v| found |= v.id == id);
+    found
+}
+
+fn temporal_body_reads(id: u32, clauses: &[QueryClause], result: &Expr) -> bool {
+    clauses.iter().any(|clause| match clause {
+        QueryClause::Requires(cond) => reads_var(id, cond),
+        QueryClause::Let(pat, value) => pattern_mentions(id, pat) || reads_var(id, value),
+        QueryClause::RequiresForall { list_id, pred, .. } => {
+            list_id.id == id || reads_var(id, pred)
+        }
+    }) || reads_var(id, result)
+}
+
+// List sources and equality patterns are not children in the expression traversal.
+fn reads_var(id: u32, expr: &Expr) -> bool {
+    let mut found = match expr {
+        Expr::Var(v, _) | Expr::Quantifier { list_id: v, .. } => v.id == id,
+        Expr::Let { pat, .. } | Expr::IsPat { pat, .. } => pattern_mentions(id, pat),
+        Expr::Match { arms, .. } => arms.iter().any(|(pat, _)| pattern_mentions(id, pat)),
+        Expr::MachineRun {
+            machine,
+            handle_arms,
+            ..
+        } => handle_arms.iter().any(|arm| {
+            arm.captures.iter().any(|v| v.id == id)
+                || pattern_mentions(id, &state_pat_to_pat(machine, &arm.state_pat))
+        }),
+        Expr::TemporalMatch {
+            trace,
+            clauses,
+            then_br,
+            else_br,
+            ..
+        } => {
+            return reads_var(id, trace)
+                || temporal_body_reads(id, clauses, then_br)
+                || reads_var(id, else_br);
+        }
+        _ => false,
+    };
+    crate::lang::core_ir::for_each_child(expr, &mut |child| {
+        found = found || reads_var(id, child);
+    });
+    found
+}
+
 /// Local IDs are allocated outside-in. Later binders with the same hint
 /// are nested shadowing and cannot be free references to an outer binder.
 pub(super) fn captures(v: &crate::lang::core_ir::VarId, body: &Expr) -> bool {
@@ -4223,6 +4279,90 @@ mod tests {
                 "{test}: {legs:?}"
             );
         }
+    }
+
+    fn temporal_scan(clauses: &str, result: &str, endpoints: bool) {
+        let core = crate::lang::elaborate_spec(&format!(
+            "machine M {{
+                tapes {{ n: U8 }}
+                rule tick {{ n: v => v + 1 }} where {{ requires v < 3; }}
+            }}
+            query q(t: Trace<M>) -> Bool {{
+                match (t) {{
+                    [.., a, mid @ .., b, ..] where {{
+                        requires a.tapes.n < b.tapes.n;
+                        {clauses}
+                    }} => {result},
+                    _ => false,
+                }}
+            }}
+            test pairs {{ q(M::run({{ n: 0 }})) }}"
+        ))
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        let call = spec
+            .lines()
+            .find(|line| line.contains("KayoLift.kLift (kayoTemporalScan"))
+            .expect("temporal scan");
+        if endpoints {
+            assert!(
+                call.contains("kayoTemporalScanEndpoints ") && call.contains("(fun a b =>"),
+                "{call}"
+            );
+        } else {
+            assert!(
+                call.contains("kayoTemporalScan ") && call.contains("(fun a mid b =>"),
+                "{call}"
+            );
+        }
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn temporal_unused_middle_uses_endpoints() {
+        temporal_scan("", "true", true);
+    }
+
+    #[test]
+    fn temporal_shadowed_middle_uses_endpoints() {
+        temporal_scan(
+            "let mid = a.tapes.n; requires mid < b.tapes.n;",
+            "true",
+            true,
+        );
+    }
+
+    #[test]
+    fn temporal_guard_and_result_read_middle() {
+        temporal_scan("requires List::len(mid) == 0;", "true", false);
+        temporal_scan("", "List::len(mid) == 0", false);
+        temporal_scan("let n = List::len(mid); requires n == 0;", "true", false);
+    }
+
+    #[test]
+    fn temporal_forall_and_nested_quantifier_read_middle() {
+        temporal_scan("requires forall x in mid. x.tapes.n > 0;", "true", false);
+        temporal_scan("", "!(exists x in mid. x.tapes.n == 0)", false);
+        temporal_scan(
+            "let xs = [a]; requires forall x in xs. List::len(mid) == 0;",
+            "true",
+            false,
+        );
+    }
+
+    #[test]
+    fn temporal_equality_pattern_reads_middle_by_id() {
+        use super::{Expr, Pat, QueryClause, VarId, temporal_body_reads};
+        use crate::lang::core_ir::CoreTy;
+        let mid = VarId {
+            id: 1,
+            name_hint: "mid".into(),
+        };
+        let unit = Expr::Unit(CoreTy::Unit);
+        let pat = Pat::Some(Box::new(Pat::EqVar(mid)));
+        let clauses = [QueryClause::Let(pat, unit.clone())];
+        assert!(temporal_body_reads(1, &clauses, &unit));
+        assert!(!temporal_body_reads(2, &clauses, &unit));
     }
 
     #[test]

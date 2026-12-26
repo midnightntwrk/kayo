@@ -1,5 +1,7 @@
 module
 
+import Std.Data.HashSet.Lemmas
+
 @[expose] public section
 namespace KayoLRAT
 
@@ -76,29 +78,68 @@ theorem nthClause_toList (db : Array Clause) (i : Nat) :
     nthClause db.toList i = db[i]? := by
   rw [nthClause_eq_getElem?, Array.getElem?_toList]
 
-private def checkRupHintsArray (db : @& Array Clause) (falsified : List Lit) : List Nat → Bool
+private def reduceIndexed (falsified : @& Std.HashSet Lit) : Clause → Option (Option Lit)
+  | [] => none
+  | l :: ls =>
+    if falsified.contains l then
+      reduceIndexed falsified ls
+    else
+      match reduceIndexed falsified ls with
+      | none => some (some l)
+      | some (some u) => if litEq l u then some (some u) else some none
+      | some none => some none
+
+private theorem reduceIndexed_eq (fs : List Lit) (s : Std.HashSet Lit)
+    (h : ∀ l, s.contains l = memLit l fs) (c : Clause) :
+    reduceIndexed s c = reduceClause fs c := by
+  induction c with
+  | nil => rfl
+  | cons l ls ih => simp only [reduceIndexed, reduceClause, h, ih]
+
+private def checkHintsIndexed (db : @& Array Clause) (falsified : Std.HashSet Lit) : List Nat → Bool
   | [] => false
   | idx :: rest =>
     match db[idx]? with
     | none => false
     | some c =>
-      match reduceClause falsified c with
+      match reduceIndexed falsified c with
       | none => true
-      | some (some u) => checkRupHintsArray db (negLit u :: falsified) rest
+      | some (some u) => checkHintsIndexed db (falsified.insert (negLit u)) rest
       | some none => false
 
-private theorem checkRupHintsArray_eq (db : Array Clause) (falsified : List Lit) (hints : List Nat) :
-    checkRupHintsArray db falsified hints = checkRupHints db.toList falsified hints := by
-  induction hints generalizing falsified with
+private theorem checkHintsIndexed_eq (db : Array Clause) (fs : List Lit) (s : Std.HashSet Lit)
+    (h : ∀ l, s.contains l = memLit l fs) (hints : List Nat) :
+    checkHintsIndexed db s hints = checkRupHints db.toList fs hints := by
+  induction hints generalizing fs s with
   | nil => rfl
   | cons i rest ih =>
-    simp only [checkRupHintsArray, checkRupHints, nthClause_toList, ih]
+    simp only [checkHintsIndexed, checkRupHints, nthClause_toList, reduceIndexed_eq fs s h]
+    split
+    · rfl
+    split
+    · rfl
+    · apply ih
+      intro l
+      rw [Std.HashSet.contains_insert, h, memLit, BEq.comm]
+      rfl
+    · rfl
+
+private theorem checkRupHintsArray_eq (db : Array Clause) (fs : List Lit) (hints : List Nat) :
+    checkHintsIndexed db (.ofList fs) hints = checkRupHints db.toList fs hints := by
+  apply checkHintsIndexed_eq
+  intro l
+  rw [Std.HashSet.contains_ofList]
+  induction fs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.contains_cons, ih, memLit]
+    rfl
 
 private def checkProofArray (db : Array Clause) : Proof → Bool
   | [] => false
-  | ([], hints) :: _ => checkRupHintsArray db [] hints
+  | ([], hints) :: _ => checkHintsIndexed db (.ofList []) hints
   | (c, hints) :: rest =>
-    if checkRupHintsArray db c hints then
+    if checkHintsIndexed db (.ofList c) hints then
       checkProofArray (db.push c) rest
     else
       false

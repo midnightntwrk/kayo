@@ -8,5 +8,5 @@ emit() {
     else
         unset KAYO_LEAN_LAW_ALIASES
     fi
-    "$kayo" lean emit "$1" --out . --root "$2" --sources-only
+    "$kayo" prove lean emit "$1" --out . --root "$2" --sources-only
 }

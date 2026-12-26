@@ -1,6 +1,7 @@
 module
 
 public import KayoPrelude.V2
+meta import KayoPrelude.KayoLRAT
 
 @[expose] public section
 namespace KayoPrelude.Tests.V2Smoke
@@ -438,5 +439,33 @@ theorem dup_with_falsified_between :
 theorem dup_does_not_mask_two_literals :
     KayoLRAT.checkProof [[(1, true), (2, true), (1, true)], [(1, false)]] [([], [0, 1])] = false := by
   decide +kernel
+
+example : KayoLRAT.checkProof [[]] [] = false := by decide +kernel
+example : KayoLRAT.checkProof [[]] [([], [])] = false := by decide +kernel
+example : KayoLRAT.checkProof [[]] [([], [1, 0])] = false := by decide +kernel
+example : KayoLRAT.checkProof [[]] [([], [0, 1])] = true := by decide +kernel
+example : KayoLRAT.checkProof [[(0, true), (0, false)], []] [([], [0, 1])] = false := by
+  decide +kernel
+
+#guard KayoLRAT.checkProofFast cnf200 proof200
+#guard !KayoLRAT.checkProofFast cnf200 badProof200
+#guard KayoLRAT.checkProofFast dupCnf [([], [0, 1, 2])]
+#guard KayoLRAT.checkProofFast [[(1, true), (3, true), (1, true)], [(3, false)], [(1, false)]]
+  [([], [1, 0, 2])]
+#guard !KayoLRAT.checkProofFast [[(1, true), (2, true), (1, true)], []] [([], [0, 1])]
+#guard !KayoLRAT.checkProofFast [[(0, true), (0, false)], []] [([], [0, 1])]
+#guard !KayoLRAT.checkProofFast [[(1, true)], [(1, true)]] [([], [0, 1])]
+#guard !KayoLRAT.checkProofFast [[]] []
+#guard !KayoLRAT.checkProofFast [[]] [([], [])]
+#guard !KayoLRAT.checkProofFast [[]] [([], [2^100, 0])]
+#guard KayoLRAT.checkProofFast [[]] [([], [0, 2^100])]
+#guard KayoLRAT.checkProofFast [[(2^100, false)], [(2^100, true)]]
+  [([(2^100, false), (2^100, false)], [0]), ([], [1, 2])]
+
+#guard [128, 512, 1024, 4096].all fun n =>
+  let ids := List.range n
+  let db := ids.map (fun i => [(i, true)]) ++ [ids.map (fun i => (i, false))]
+  KayoLRAT.checkProofFast db [([], List.range (n + 1))] &&
+    !KayoLRAT.checkProofFast db [([], ids)]
 
 end KayoPrelude.Tests.V2Smoke
