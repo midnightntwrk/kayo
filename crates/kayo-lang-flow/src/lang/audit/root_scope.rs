@@ -377,4 +377,165 @@ mod tests {
             "{tags:?}"
         );
     }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "end-to-end workspace setup verifying law, grammar, and entry-transform caching")]
+    fn dependency_implication_laws_and_grammars_do_not_leak_and_entry_transforms_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(
+            root,
+            "dep/kayo.toml",
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"m.kayo\"\n",
+        );
+        write(
+            root,
+            "dep/m.kayo",
+            r#"
+pub fn dep_positive(x: Int) -> Bool { x > 0 }
+law dep_imp: forall x: Int. dep_positive(x) ==> x >= 1;
+pub enum DepVal { One(Int) }
+tokens DepLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+pub grammar DepLang: DepLex <-> DepVal {
+    DepVal {
+        "a" n:Num <-> DepVal::One(n);
+    }
+}
+"#,
+        );
+        write(
+            root,
+            "app/kayo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.kayo\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        );
+        write(
+            root,
+            "app/main.kayo",
+            r#"
+import dep::m::{dep_positive};
+enum RootVal { Two(Int) }
+tokens RootLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Num: Int = "[0-9]+",
+}
+grammar RootLang: RootLex <-> RootVal {
+    RootVal {
+        "b" n:Num <-> RootVal::Two(n);
+    }
+}
+fn eval_src(s: Str) -> Str {
+    if dep_positive(1) && s == "b 2" { "ok:2" } else { "refused:bad" }
+}
+"#,
+        );
+        write(root, "b.txt", "b 2");
+        write(
+            root,
+            "hillclimb.toml",
+            r#"
+[spec]
+entry = "app/kayo.toml"
+driver = "source"
+eval = "eval_src"
+
+[hillclimb]
+grammar_class = "lr1"
+
+[coverage]
+non_vacuous = "strict"
+
+[[subject]]
+kind = "core-eval"
+
+[[subject]]
+kind = "native"
+
+[[case]]
+id = "b"
+file = "b.txt"
+expect = "ok:2"
+"#,
+        );
+
+        let cache = crate::lang::cache::MemoryCache::new();
+        let opts = AuditOptions {
+            run_mutations: false,
+            run_prove: false,
+            run_fuzz: true,
+            gate: true,
+            ..AuditOptions::default()
+        };
+        let objects = crate::lang::audit::ObjectOptions {
+            cache: Some(&cache),
+            ..Default::default()
+        };
+        let manifest = root.join("hillclimb.toml");
+        let report =
+            crate::lang::audit::run_audit_with_objects(&manifest, &opts, &objects).expect("audit");
+
+        // 1. Dependency implication law must not leak into unverified_law_antecedents / gate_failures / gaps.
+        assert!(
+            !report
+                .gate_failures
+                .iter()
+                .any(|f| f.contains("dep_imp")),
+            "dependency implication law leaked into gate_failures: {:?}",
+            report.gate_failures
+        );
+        assert!(
+            !report
+                .gaps
+                .iter()
+                .any(|g| g.id.contains("dep_imp")),
+            "dependency implication law leaked into gaps: {:?}",
+            report.gaps
+        );
+
+        // 2. Dependency grammar must not leak into proofs.grammars, GrammarToolingAxis, or GrammarGenParityAxis.
+        let proof_grammars: Vec<&str> = report
+            .proofs
+            .grammars
+            .iter()
+            .map(|g| g.grammar_name.as_str())
+            .collect();
+        assert_eq!(proof_grammars, ["RootLang"]);
+        let tooling_ax = report
+            .axes
+            .iter()
+            .find(|a| a.key == "grammar-tooling")
+            .expect("grammar-tooling axis");
+        assert_eq!((tooling_ax.passed, tooling_ax.total), (1, 1));
+        let gf = report.grammar_fuzz.as_deref().expect("grammar fuzz");
+        assert_eq!(gf.grammars_checked, ["RootLang"]);
+        assert!(report.soundness_ok, "{:?}", report.soundness_failures);
+
+        // 3. Second audit with the same cache hits the `entry-transforms` CAS entry.
+        let report2 =
+            crate::lang::audit::run_audit_with_objects(&manifest, &opts, &objects).expect("warm audit");
+        assert!(report2.cache_hits > 0, "warm run should record CAS hits");
+        assert_eq!(
+            report2.cache_misses, 0,
+            "warm run should have zero misses (including entry-transforms): hits={}, misses={}",
+            report2.cache_hits, report2.cache_misses
+        );
+
+        // 4. When root declares no grammar of its own, dependency grammar must not activate grammar axes.
+        write(
+            root,
+            "app/main.kayo",
+            "import dep::m::{dep_positive};\nfn eval_src(s: Str) -> Str {\n    if dep_positive(1) && s == \"b 2\" { \"ok:2\" } else { \"refused:bad\" }\n}\n",
+        );
+        let report3 =
+            crate::lang::audit::run_audit_with_objects(&manifest, &opts, &objects).expect("no-root-grammar audit");
+        assert!(report3.proofs.grammars.is_empty(), "{:?}", report3.proofs.grammars);
+        assert!(report3.grammar_fuzz.is_none(), "{:?}", report3.grammar_fuzz);
+        assert!(
+            !report3.axes.iter().any(|a| a.key == "grammar-tooling"),
+            "{:?}",
+            report3.axes
+        );
+    }
 }

@@ -1,0 +1,467 @@
+import ast::{
+    DisambigResult,
+    EarleyDoc,
+    EarleyStmt,
+    ForestNode,
+    Grammar,
+    Packed,
+    Pair,
+    ParseForest,
+    ParseTree,
+    Prod,
+    ProdAttr,
+    RhsSpec,
+    SymKind,
+    SymSpec,
+    Token,
+};
+import syntax::{EarleyCase};
+import nullable::{
+    compute_nullable,
+    is_nullable_sym,
+    nullable_flag_and,
+    nullable_flag_or,
+    nullable_seq_bool,
+    nullable_step,
+    nullable_step_bool,
+    rhs_is_nullable,
+};
+import earley::{earley_parse, sppf_node_count, valid_span};
+import disambig::{
+    alt_is_better,
+    assoc_rejects_self,
+    capped_add,
+    capped_mul,
+    earley_disambiguate,
+    flip_assoc,
+    flip_slot_pos,
+    is_prod_rejected,
+    pref_rank,
+    slot_position,
+};
+
+struct AttrAcc {
+    assoc: Int,
+    prefer: Bool,
+    avoid: Bool,
+    bracket: Bool,
+    cost: Int,
+}
+
+struct CaseState {
+    has_start: Bool,
+    start: Int,
+    prods: List<Prod>,
+    prod_ids: Set<Int>,
+    prio_reject: List<(Int, Int)>,
+    left_reject: List<(Int, Int)>,
+    right_reject: List<(Int, Int)>,
+    out: Str,
+}
+
+partial fn parse_nat_loop(s: Str, idx: U64, len: U64, acc: Int) -> Result<Int, Str> {
+    if idx >= len {
+        Result::Ok(acc)
+    } else {
+        match Str::byte_at(s, idx) {
+            Option::Some(b) => if b >= 48 && b <= 57 {
+                let d = U64::to_int(U8::to_u64(b) - 48);
+                if acc > 100000000 {
+                    Result::Err("int-overflow")
+                } else {
+                    parse_nat_loop(s, idx + 1, len, acc * 10 + d)
+                }
+            } else {
+                Result::Err("invalid-int")
+            },
+            Option::None => Result::Err("invalid-int"),
+        }
+    }
+}
+
+fn parse_nat(s: Str) -> Result<Int, Str> {
+    let len = Str::len(s);
+    if len == 0 {
+        Result::Err("invalid-int")
+    } else {
+        parse_nat_loop(s, 0, len, 0)
+    }
+}
+
+fn parse_syms(xs: List<SymSpec>, acc: List<SymKind>) -> Result<List<SymKind>, Str> {
+    match xs {
+        [] => Result::Ok(acc),
+        [SymSpec::Term(ks), rest @ ..] => {
+            let k = parse_nat(ks)?;
+            parse_syms(rest, List::push(acc, SymKind::Term(k)))
+        },
+        [SymSpec::NonTerm(nts), rest @ ..] => {
+            let nt = parse_nat(nts)?;
+            parse_syms(rest, List::push(acc, SymKind::NonTerm(nt)))
+        },
+    }
+}
+
+fn parse_rhs(rhs: RhsSpec) -> Result<List<SymKind>, Str> {
+    match rhs {
+        RhsSpec::Eps => Result::Ok([]),
+        RhsSpec::Syms(xs) => parse_syms(xs, []),
+    }
+}
+
+fn parse_attrs(attrs: List<ProdAttr>, acc: AttrAcc) -> Result<AttrAcc, Str> {
+    match attrs {
+        [] => Result::Ok(acc),
+        [ProdAttr::Left, rest @ ..] => if acc.assoc != 0 && acc.assoc != 1 {
+            Result::Err("conflicting-assoc")
+        } else {
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                assoc: 1,
+            })
+        },
+        [ProdAttr::Right, rest @ ..] => if acc.assoc != 0 && acc.assoc != 2 {
+            Result::Err("conflicting-assoc")
+        } else {
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                assoc: 2,
+            })
+        },
+        [ProdAttr::NonAssoc, rest @ ..] => if acc.assoc != 0 && acc.assoc != 3 {
+            Result::Err("conflicting-assoc")
+        } else {
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                assoc: 3,
+            })
+        },
+        [ProdAttr::Prefer, rest @ ..] => if acc.avoid {
+            Result::Err("conflicting-pref")
+        } else {
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                prefer: true,
+            })
+        },
+        [ProdAttr::Avoid, rest @ ..] => if acc.prefer {
+            Result::Err("conflicting-pref")
+        } else {
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                avoid: true,
+            })
+        },
+        [ProdAttr::Bracket, rest @ ..] => parse_attrs(rest, new AttrAcc {
+            ..acc,
+            bracket: true,
+        }),
+        [ProdAttr::Cost(cs), rest @ ..] => {
+            let c = parse_nat(cs)?;
+            parse_attrs(rest, new AttrAcc {
+                ..acc,
+                cost: c,
+            })
+        },
+    }
+}
+
+fn parse_tokens(ts: List<Str>, pos: Int, acc: List<Token>) -> Result<List<Token>, Str> {
+    match ts {
+        [] => Result::Ok(acc),
+        [ks, rest @ ..] => {
+            let k = parse_nat(ks)?;
+            let tok = new Token {
+                kind: k,
+                text: ks,
+                start: pos,
+                end: pos + 1,
+            };
+            parse_tokens(rest, pos + 1, List::push(acc, tok))
+        },
+    }
+}
+
+fn insert_int_sorted_uniq(x: Int, xs: List<Int>) -> List<Int> {
+    match xs {
+        [] => [x],
+        [y, rest @ ..] => if x == y {
+            xs
+        } else if x < y {
+            List::concat([x], xs)
+        } else {
+            List::concat([y], insert_int_sorted_uniq(x, rest))
+        },
+    }
+}
+
+fn render_int_list(xs: List<Int>) -> Str {
+    match xs {
+        [] => "",
+        [x, rest @ ..] => List::fold(rest, Int::to_str(x), |acc, y| acc ++ "," ++ Int::to_str(y)),
+    }
+}
+
+fn collect_nullable_sorted(prods: List<Prod>, nulls: Set<Int>) -> List<Int> {
+    List::fold(prods, [], |acc, p| if Set::contains(nulls, p.lhs) {
+        insert_int_sorted_uniq(p.lhs, acc)
+    } else {
+        acc
+    })
+}
+
+pub fn render_parse_tree(t: ParseTree) -> Str {
+    match t {
+        ParseTree::Leaf(k, pos) => "t" ++ Int::to_str(k) ++ "@" ++ Int::to_str(pos),
+        ParseTree::Node(pid, s, e, cs) => "p" ++ Int::to_str(pid) ++ "[" ++ Int::to_str(s) ++ ".." ++ Int::to_str(e) ++ "](" ++ render_tree_list(cs) ++ ")",
+    }
+}
+
+fn render_tree_list(ts: List<ParseTree>) -> Str {
+    match ts {
+        [] => "",
+        [t, rest @ ..] => List::fold(rest, render_parse_tree(t), |acc, x| acc ++ "," ++ render_parse_tree(x)),
+    }
+}
+
+pub fn render_disambig_result(r: DisambigResult) -> Str {
+    match r {
+        DisambigResult::Unique(t) => "ok:" ++ render_parse_tree(t),
+        DisambigResult::Ambiguous(n) => "amb:" ++ Int::to_str(n),
+        DisambigResult::NoParse(col) => "noparse:" ++ Int::to_str(col),
+    }
+}
+
+fn state_grammar(st: CaseState) -> Grammar {
+    new Grammar {
+        start: st.start,
+        prods: st.prods,
+        prio_reject: st.prio_reject,
+        left_reject: st.left_reject,
+        right_reject: st.right_reject,
+    }
+}
+
+fn run_stmts(ss: List<EarleyStmt>, st: CaseState, execute: Bool) -> Result<Str, Str> {
+    match ss {
+        [] => Result::Ok(st.out),
+        [EarleyStmt::Start(nts), rest @ ..] => {
+            let nt = parse_nat(nts)?;
+            run_stmts(rest, new CaseState {
+                ..st,
+                has_start: true,
+                start: nt,
+            }, execute)
+        },
+        [EarleyStmt::ProdDecl(ids, lhss, rhs_spec, attr_specs), rest @ ..] => {
+            let id = parse_nat(ids)?;
+            if Set::contains(st.prod_ids, id) {
+                Result::Err("duplicate-prod-id")
+            } else {
+                let lhs = parse_nat(lhss)?;
+                let rhs = parse_rhs(rhs_spec)?;
+                let attrs = parse_attrs(attr_specs, new AttrAcc {
+                    assoc: 0,
+                    prefer: false,
+                    avoid: false,
+                    bracket: false,
+                    cost: 0,
+                })?;
+                let p = new Prod {
+                    id: id,
+                    lhs: lhs,
+                    rhs: rhs,
+                    assoc: attrs.assoc,
+                    prefer: attrs.prefer,
+                    avoid: attrs.avoid,
+                    bracket: attrs.bracket,
+                    cost: attrs.cost,
+                };
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    prods: List::push(st.prods, p),
+                    prod_ids: Set::insert(st.prod_ids, id),
+                }, execute)
+            }
+        },
+        [EarleyStmt::Prio(ps, cs), rest @ ..] => {
+            let p = parse_nat(ps)?;
+            let c = parse_nat(cs)?;
+            if !Set::contains(st.prod_ids, p) || !Set::contains(st.prod_ids, c) {
+                Result::Err("unknown-prod-id")
+            } else {
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    prio_reject: List::push(st.prio_reject, (p, c)),
+                }, execute)
+            }
+        },
+        [EarleyStmt::LeftRej(ps, cs), rest @ ..] => {
+            let p = parse_nat(ps)?;
+            let c = parse_nat(cs)?;
+            if !Set::contains(st.prod_ids, p) || !Set::contains(st.prod_ids, c) {
+                Result::Err("unknown-prod-id")
+            } else {
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    left_reject: List::push(st.left_reject, (p, c)),
+                }, execute)
+            }
+        },
+        [EarleyStmt::RightRej(ps, cs), rest @ ..] => {
+            let p = parse_nat(ps)?;
+            let c = parse_nat(cs)?;
+            if !Set::contains(st.prod_ids, p) || !Set::contains(st.prod_ids, c) {
+                Result::Err("unknown-prod-id")
+            } else {
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    right_reject: List::push(st.right_reject, (p, c)),
+                }, execute)
+            }
+        },
+        [EarleyStmt::Nullable, rest @ ..] => if !execute {
+            run_stmts(rest, st, execute)
+        } else {
+            let nulls = compute_nullable(st.prods);
+            let sorted = collect_nullable_sorted(st.prods, nulls);
+            let seg = "null:[" ++ render_int_list(sorted) ++ "];";
+            run_stmts(rest, new CaseState {
+                ..st,
+                out: st.out ++ seg,
+            }, execute)
+        },
+        [EarleyStmt::Parse(ts), rest @ ..] => if !st.has_start {
+            Result::Err("missing-start")
+        } else {
+            let toks = parse_tokens(ts, 0, [])?;
+            if !execute {
+                run_stmts(rest, st, execute)
+            } else {
+                let g = state_grammar(st);
+                let forest = earley_parse(g, toks);
+                let res = earley_disambiguate(g, forest);
+                let seg = render_disambig_result(res) ++ ";";
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    out: st.out ++ seg,
+                }, execute)
+            }
+        },
+        [EarleyStmt::Sppf(ts), rest @ ..] => if !st.has_start {
+            Result::Err("missing-start")
+        } else {
+            let toks = parse_tokens(ts, 0, [])?;
+            if !execute {
+                run_stmts(rest, st, execute)
+            } else {
+                let g = state_grammar(st);
+                let forest = earley_parse(g, toks);
+                let status = match forest.root {
+                    Option::Some(_) => "ok",
+                    Option::None => "fail",
+                };
+                let seg = "sppf:" ++ status ++ ":n=" ++ Int::to_str(sppf_node_count(forest)) ++ ":f=" ++ Int::to_str(forest.farthest_col) ++ ";";
+                run_stmts(rest, new CaseState {
+                    ..st,
+                    out: st.out ++ seg,
+                }, execute)
+            }
+        },
+    }
+}
+
+fn init_case_state() -> CaseState {
+    new CaseState {
+        has_start: false,
+        start: 0,
+        prods: [],
+        prod_ids: Set::empty(),
+        prio_reject: [],
+        left_reject: [],
+        right_reject: [],
+        out: "",
+    }
+}
+
+pub fn check_earley_case(src: Str) -> Result<Str, Str> {
+    match EarleyCase_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(EarleyDoc::Doc(ss)) => {
+            let _ = run_stmts(ss, init_case_state(), false)?;
+            Result::Ok("ok")
+        },
+    }
+}
+
+pub fn eval_earley_case(src: Str) -> Result<Str, Str> {
+    match EarleyCase_parse_str(src) {
+        Option::None => Result::Err("parse-error"),
+        Option::Some(EarleyDoc::Doc(ss)) => run_stmts(ss, init_case_state(), true),
+    }
+}
+
+law nullable_step_commutative: forall a: Bool, b: Bool. nullable_step_bool(a, b) == nullable_step_bool(b, a);
+
+law nullable_step_idempotent: forall a: Bool. nullable_step_bool(a, a) == a;
+
+law nullable_seq_commutative: forall a: Bool, b: Bool. nullable_seq_bool(a, b) == nullable_seq_bool(b, a);
+
+law nullable_seq_idempotent: forall a: Bool. nullable_seq_bool(a, a) == a;
+
+law nullable_flag_or_monotone: forall w: Int, r: Int. (w == 0 || w == 1) ==> nullable_flag_or(w, r) >= w;
+
+law nullable_flag_or_idempotent: forall w: Int, r: Int. nullable_flag_or(nullable_flag_or(w, r), r) == nullable_flag_or(w, r);
+
+law nullable_flag_or_associative: forall a: Int, b: Int, c: Int. nullable_flag_or(nullable_flag_or(a, b), c) == nullable_flag_or(a, nullable_flag_or(b, c));
+
+law nullable_flag_and_antitone: forall a: Int, b: Int. (a == 0 || a == 1) ==> nullable_flag_and(a, b) <= a;
+
+law nullable_flag_and_associative: forall a: Int, b: Int, c: Int. nullable_flag_and(nullable_flag_and(a, b), c) == nullable_flag_and(a, nullable_flag_and(b, c));
+
+law slot_pos_bracket_is_free: forall idx: Int, rhs_len: Int. slot_position(true, idx, rhs_len) == 0;
+
+law slot_pos_unit_is_both: forall idx: Int. idx == 0 ==> slot_position(false, idx, 1) == 3;
+
+law slot_pos_leftmost: forall rhs_len: Int. rhs_len > 1 ==> slot_position(false, 0, rhs_len) == 1;
+
+law slot_pos_rightmost: forall rhs_len: Int. rhs_len > 1 ==> slot_position(false, rhs_len - 1, rhs_len) == 2;
+
+law slot_pos_middle_is_free: forall idx: Int, rhs_len: Int. (idx > 0 && idx < rhs_len - 1) ==> slot_position(false, idx, rhs_len) == 0;
+
+law span_valid_merge: forall s1: Int, e1: Int, s2: Int, e2: Int. (valid_span(s1, e1) && valid_span(s2, e2) && e1 == s2) ==> valid_span(s1, e2);
+
+law span_empty_valid: forall k: Int. k >= 0 ==> valid_span(k, k);
+
+law flip_assoc_involutive: forall a: Int. flip_assoc(flip_assoc(a)) == a;
+
+law flip_slot_pos_involutive: forall p: Int. flip_slot_pos(flip_slot_pos(p)) == p;
+
+law free_slot_never_rejects: forall pid: Int, assoc: Int, cid: Int. !assoc_rejects_self(pid, assoc, 0, cid);
+
+law unit_slot_never_rejects_assoc: forall pid: Int, assoc: Int, cid: Int. !assoc_rejects_self(pid, assoc, 3, cid);
+
+law assoc_flip_symmetry: forall pid: Int, assoc: Int, pos: Int, cid: Int. assoc_rejects_self(pid, flip_assoc(assoc), flip_slot_pos(pos), cid) == assoc_rejects_self(pid, assoc, pos, cid);
+
+law assoc_reject_requires_same_id: forall pid: Int, assoc: Int, pos: Int, cid: Int. assoc_rejects_self(pid, assoc, pos, cid) ==> pid == cid;
+
+law assoc_reject_requires_outer_edge: forall pid: Int, assoc: Int, pos: Int, cid: Int. assoc_rejects_self(pid, assoc, pos, cid) ==> (pos == 1 || pos == 2);
+
+law pref_rank_bounds: forall pref: Bool, av: Bool. pref_rank(pref, av) >= 0 - 1 && pref_rank(pref, av) <= 1;
+
+law pref_beats_neutral_beats_avoid: pref_rank(true, false) > pref_rank(false, false) && pref_rank(false, false) > pref_rank(false, true);
+
+law alt_quality_asymmetric: forall p1: Int, c1: Int, p2: Int, c2: Int. alt_is_better(p1, c1, p2, c2) ==> !alt_is_better(p2, c2, p1, c1);
+
+law alt_quality_transitive: forall p1: Int, c1: Int, p2: Int, c2: Int, p3: Int, c3: Int. (alt_is_better(p1, c1, p2, c2) && alt_is_better(p2, c2, p3, c3)) ==> alt_is_better(p1, c1, p3, c3);
+
+law capped_add_monotone: forall a: Int, b: Int. (a >= 0 && b >= 0) ==> capped_add(a, b) >= 0 && capped_add(a, b) <= 1000000000;
+
+law capped_mul_monotone: forall a: Int, b: Int. (a >= 0 && b >= 0) ==> capped_mul(a, b) >= 0 && capped_mul(a, b) <= 1000000000;
+
+test smoke_earley {
+    let src = "start 0;\nprod 1 : 0 -> t(1) t(2);\nparse [1, 2];\nparse [1, 3];";
+    assert(eval_earley_case(src) == Result::Ok("ok:p1[0..2](t1@0,t2@1);noparse:1;"));
+    assert(check_earley_case(src) == Result::Ok("ok"));
+    assert(eval_earley_case("bad syntax") == Result::Err("parse-error"))
+}

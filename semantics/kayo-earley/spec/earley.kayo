@@ -1,0 +1,467 @@
+import ast::{ForestNode, Grammar, Packed, Pair, ParseForest, Prod, SymKind, Token};
+import nullable::{compute_nullable};
+
+enum NodeKind {
+    TokK(Int, Int),
+    SymK(Int, Int, Int),
+    InterK(Int, Int, Int, Int),
+}
+
+struct SppfState {
+    next_id: Int,
+    kinds: List<NodeKind>,
+    tok_map: Map<(Int, Int), Int>,
+    sym_map: Map<(Int, Int, Int), Int>,
+    inter_map: Map<(Int, Int, Int, Int), Int>,
+    sym_packed: Map<Int, List<Packed>>,
+    inter_pairs: Map<Int, List<Pair>>,
+}
+
+struct EarleyItem {
+    prod_id: Int,
+    dot: Int,
+    origin: Int,
+    node: Option<Int>,
+}
+
+struct ColState {
+    items: Set<(Int, Int, Int)>,
+    waiting: Map<Int, List<EarleyItem>>,
+    predicted: Set<Int>,
+    completed: Set<(Int, Int)>,
+}
+
+struct ColWork {
+    col: ColState,
+    queue: List<EarleyItem>,
+    next_seeds: List<EarleyItem>,
+    sppf: SppfState,
+}
+
+struct GrammarIndex {
+    prods_by_id: Map<Int, Prod>,
+    prods_by_lhs: Map<Int, List<Prod>>,
+    nulls: Set<Int>,
+}
+
+pub fn valid_span(start: Int, end: Int) -> Bool {
+    start >= 0 && start <= end
+}
+
+pub fn sppf_node_count(forest: ParseForest) -> Int {
+    U64::to_int(List::len(forest.nodes))
+}
+
+fn empty_sppf() -> SppfState {
+    new SppfState {
+        next_id: 0,
+        kinds: [],
+        tok_map: Map::empty(),
+        sym_map: Map::empty(),
+        inter_map: Map::empty(),
+        sym_packed: Map::empty(),
+        inter_pairs: Map::empty(),
+    }
+}
+
+fn empty_col() -> ColState {
+    new ColState {
+        items: Set::empty(),
+        waiting: Map::empty(),
+        predicted: Set::empty(),
+        completed: Set::empty(),
+    }
+}
+
+fn index_grammar(g: Grammar) -> GrammarIndex {
+    let by_id = List::fold(g.prods, Map::empty(), |m, p| Map::insert(m, p.id, p));
+    let by_lhs = List::fold(g.prods, Map::empty(), |m, p| {
+        let cur = Map::get_or(m, p.lhs, []);
+        Map::insert(m, p.lhs, List::push(cur, p))
+    });
+    let nulls = compute_nullable(g.prods);
+    new GrammarIndex {
+        prods_by_id: by_id,
+        prods_by_lhs: by_lhs,
+        nulls: nulls,
+    }
+}
+
+fn packed_contains(ps: List<Packed>, pk: Packed) -> Bool {
+    match ps {
+        [] => false,
+        [h, rest @ ..] => h == pk || packed_contains(rest, pk),
+    }
+}
+
+fn pair_contains(ps: List<Pair>, pr: Pair) -> Bool {
+    match ps {
+        [] => false,
+        [h, rest @ ..] => h == pr || pair_contains(rest, pr),
+    }
+}
+
+fn get_or_create_tok(sppf: SppfState, tok_kind: Int, pos: Int) -> (Int, SppfState) {
+    match Map::get(sppf.tok_map, (tok_kind, pos)) {
+        Option::Some(id) => (id, sppf),
+        Option::None => {
+            let id = sppf.next_id;
+            let sppf1 = new SppfState {
+                ..sppf,
+                next_id: id + 1,
+                kinds: List::push(sppf.kinds, NodeKind::TokK(tok_kind, pos)),
+                tok_map: Map::insert(sppf.tok_map, (tok_kind, pos), id),
+            };
+            (id, sppf1)
+        },
+    }
+}
+
+fn get_or_create_sym(sppf: SppfState, nt: Int, start: Int, end: Int) -> (Int, SppfState) {
+    match Map::get(sppf.sym_map, (nt, start, end)) {
+        Option::Some(id) => (id, sppf),
+        Option::None => {
+            let id = sppf.next_id;
+            let sppf1 = new SppfState {
+                ..sppf,
+                next_id: id + 1,
+                kinds: List::push(sppf.kinds, NodeKind::SymK(nt, start, end)),
+                sym_map: Map::insert(sppf.sym_map, (nt, start, end), id),
+            };
+            (id, sppf1)
+        },
+    }
+}
+
+fn get_or_create_inter(sppf: SppfState, prod_id: Int, dot: Int, start: Int, end: Int) -> (Int, SppfState) {
+    match Map::get(sppf.inter_map, (prod_id, dot, start, end)) {
+        Option::Some(id) => (id, sppf),
+        Option::None => {
+            let id = sppf.next_id;
+            let sppf1 = new SppfState {
+                ..sppf,
+                next_id: id + 1,
+                kinds: List::push(sppf.kinds, NodeKind::InterK(prod_id, dot, start, end)),
+                inter_map: Map::insert(sppf.inter_map, (prod_id, dot, start, end), id),
+            };
+            (id, sppf1)
+        },
+    }
+}
+
+fn add_packed(sppf: SppfState, sym_id: Int, pk: Packed) -> SppfState {
+    let cur = Map::get_or(sppf.sym_packed, sym_id, []);
+    if packed_contains(cur, pk) {
+        sppf
+    } else {
+        new SppfState {
+            ..sppf,
+            sym_packed: Map::insert(sppf.sym_packed, sym_id, List::push(cur, pk)),
+        }
+    }
+}
+
+fn add_pair(sppf: SppfState, inter_id: Int, pr: Pair) -> SppfState {
+    let cur = Map::get_or(sppf.inter_pairs, inter_id, []);
+    if pair_contains(cur, pr) {
+        sppf
+    } else {
+        new SppfState {
+            ..sppf,
+            inter_pairs: Map::insert(sppf.inter_pairs, inter_id, List::push(cur, pr)),
+        }
+    }
+}
+
+fn make_node(sppf: SppfState, prod: Prod, next_dot: Int, origin: Int, split: Int, end: Int, w_opt: Option<Int>, v: Int) -> (Int, SppfState) {
+    let rhs_len = U64::to_int(List::len(prod.rhs));
+    if !valid_span(origin, end) {
+        (0 - 1, sppf)
+    } else if next_dot == 1 && rhs_len > 1 {
+        (v, sppf)
+    } else if next_dot == rhs_len {
+        let (sym_id, sppf1) = get_or_create_sym(sppf, prod.lhs, origin, end);
+        let pk = new Packed {
+            prod_id: prod.id,
+            split: split,
+            left: w_opt,
+            right: Option::Some(v),
+        };
+        (sym_id, add_packed(sppf1, sym_id, pk))
+    } else {
+        let (inter_id, sppf1) = get_or_create_inter(sppf, prod.id, next_dot, origin, end);
+        let sppf2 = match w_opt {
+            Option::Some(w) => add_pair(sppf1, inter_id, new Pair {
+                split: split,
+                left: w,
+                right: v,
+            }),
+            Option::None => sppf1,
+        };
+        (inter_id, sppf2)
+    }
+}
+
+fn make_eps_node(sppf: SppfState, prod: Prod, col_idx: Int) -> (Int, SppfState) {
+    let (sym_id, sppf1) = get_or_create_sym(sppf, prod.lhs, col_idx, col_idx);
+    let pk = new Packed {
+        prod_id: prod.id,
+        split: col_idx,
+        left: Option::None,
+        right: Option::None,
+    };
+    (sym_id, add_packed(sppf1, sym_id, pk))
+}
+
+fn enqueue_item(work: ColWork, item: EarleyItem) -> ColWork {
+    let key = (item.prod_id, item.dot, item.origin);
+    if Set::contains(work.col.items, key) {
+        work
+    } else {
+        let col1 = new ColState {
+            ..work.col,
+            items: Set::insert(work.col.items, key),
+        };
+        new ColWork {
+            ..work,
+            col: col1,
+            queue: List::push(work.queue, item),
+        }
+    }
+}
+
+fn enqueue_seeds(work: ColWork, seeds: List<EarleyItem>) -> ColWork {
+    List::fold(seeds, work, |acc, it| enqueue_item(acc, it))
+}
+
+fn register_waiter(col: ColState, nt: Int, item: EarleyItem) -> ColState {
+    let cur = Map::get_or(col.waiting, nt, []);
+    new ColState {
+        ..col,
+        waiting: Map::insert(col.waiting, nt, List::push(cur, item)),
+    }
+}
+
+fn complete_waiters(idx: GrammarIndex, col_idx: Int, split: Int, sym_id: Int, waiters: List<EarleyItem>, work: ColWork) -> ColWork {
+    List::fold(waiters, work, |acc, w_item| match Map::get(idx.prods_by_id, w_item.prod_id) {
+        Option::None => acc,
+        Option::Some(w_prod) => {
+            let (y, sppf1) = make_node(acc.sppf, w_prod, w_item.dot + 1, w_item.origin, split, col_idx, w_item.node, sym_id);
+            let acc1 = new ColWork {
+                ..acc,
+                sppf: sppf1,
+            };
+            enqueue_item(acc1, new EarleyItem {
+                prod_id: w_item.prod_id,
+                dot: w_item.dot + 1,
+                origin: w_item.origin,
+                node: Option::Some(y),
+            })
+        },
+    })
+}
+
+fn predict_nt(idx: GrammarIndex, col_idx: Int, nt: Int, work: ColWork) -> ColWork {
+    if Set::contains(work.col.predicted, nt) {
+        work
+    } else {
+        let col1 = new ColState {
+            ..work.col,
+            predicted: Set::insert(work.col.predicted, nt),
+        };
+        let work1 = new ColWork {
+            ..work,
+            col: col1,
+        };
+        let ps = Map::get_or(idx.prods_by_lhs, nt, []);
+        List::fold(ps, work1, |acc, p| enqueue_item(acc, new EarleyItem {
+            prod_id: p.id,
+            dot: 0,
+            origin: col_idx,
+            node: Option::None,
+        }))
+    }
+}
+
+fn process_item(idx: GrammarIndex, prev_cols: List<ColState>, col_idx: Int, cur_tok: Option<Token>, item: EarleyItem, work: ColWork) -> ColWork {
+    match Map::get(idx.prods_by_id, item.prod_id) {
+        Option::None => work,
+        Option::Some(prod) => {
+            let rhs_len = U64::to_int(List::len(prod.rhs));
+            if item.dot == rhs_len {
+                let (sym_id, sppf1) = if rhs_len == 0 {
+                    make_eps_node(work.sppf, prod, col_idx)
+                } else {
+                    match item.node {
+                        Option::Some(sid) => (sid, work.sppf),
+                        Option::None => get_or_create_sym(work.sppf, prod.lhs, item.origin, col_idx),
+                    }
+                };
+                let work1 = new ColWork {
+                    ..work,
+                    sppf: sppf1,
+                };
+                let comp_key = (prod.lhs, item.origin);
+                if Set::contains(work1.col.completed, comp_key) {
+                    work1
+                } else {
+                    let col2 = new ColState {
+                        ..work1.col,
+                        completed: Set::insert(work1.col.completed, comp_key),
+                    };
+                    let work2 = new ColWork {
+                        ..work1,
+                        col: col2,
+                    };
+                    let origin_col = if item.origin == col_idx {
+                        work2.col
+                    } else {
+                        List::get_or(prev_cols, Int::to_u64(item.origin), empty_col())
+                    };
+                    let waiters = Map::get_or(origin_col.waiting, prod.lhs, []);
+                    complete_waiters(idx, col_idx, item.origin, sym_id, waiters, work2)
+                }
+            } else {
+                let sym = List::get_or(prod.rhs, Int::to_u64(item.dot), SymKind::Term(0 - 1));
+                match sym {
+                    SymKind::NonTerm(nt) => {
+                        let col1 = register_waiter(work.col, nt, item);
+                        let work1 = new ColWork {
+                            ..work,
+                            col: col1,
+                        };
+                        let work2 = predict_nt(idx, col_idx, nt, work1);
+                        if Set::contains(idx.nulls, nt) {
+                            let (v, sppf1) = get_or_create_sym(work2.sppf, nt, col_idx, col_idx);
+                            let (y, sppf2) = make_node(sppf1, prod, item.dot + 1, item.origin, col_idx, col_idx, item.node, v);
+                            let work3 = new ColWork {
+                                ..work2,
+                                sppf: sppf2,
+                            };
+                            enqueue_item(work3, new EarleyItem {
+                                prod_id: item.prod_id,
+                                dot: item.dot + 1,
+                                origin: item.origin,
+                                node: Option::Some(y),
+                            })
+                        } else {
+                            work2
+                        }
+                    },
+                    SymKind::Term(tk) => match cur_tok {
+                        Option::Some(tok) => if tok.kind == tk {
+                            let (v, sppf1) = get_or_create_tok(work.sppf, tk, col_idx);
+                            let (y, sppf2) = make_node(sppf1, prod, item.dot + 1, item.origin, col_idx, col_idx + 1, item.node, v);
+                            let next_item = new EarleyItem {
+                                prod_id: item.prod_id,
+                                dot: item.dot + 1,
+                                origin: item.origin,
+                                node: Option::Some(y),
+                            };
+                            new ColWork {
+                                ..work,
+                                sppf: sppf2,
+                                next_seeds: List::push(work.next_seeds, next_item),
+                            }
+                        } else {
+                            work
+                        },
+                        Option::None => work,
+                    },
+                }
+            }
+        },
+    }
+}
+
+partial fn drain_queue(idx: GrammarIndex, prev_cols: List<ColState>, col_idx: Int, cur_tok: Option<Token>, work: ColWork) -> ColWork {
+    match work.queue {
+        [] => work,
+        [item, rest @ ..] => {
+            let work1 = new ColWork {
+                ..work,
+                queue: rest,
+            };
+            let work2 = process_item(idx, prev_cols, col_idx, cur_tok, item, work1);
+            drain_queue(idx, prev_cols, col_idx, cur_tok, work2)
+        },
+    }
+}
+
+partial fn run_columns(
+    idx: GrammarIndex,
+    toks: List<Token>,
+    n: Int,
+    col_idx: Int,
+    seeds: List<EarleyItem>,
+    prev_cols: List<ColState>,
+    sppf: SppfState,
+    farthest: Int,
+) -> (SppfState, Int) {
+    let cur_tok = if col_idx < n {
+        Option::Some(List::get_or(toks, Int::to_u64(col_idx), new Token {
+            kind: 0 - 1,
+            text: "",
+            start: 0,
+            end: 0,
+        }))
+    } else {
+        Option::None
+    };
+    let init_work = enqueue_seeds(new ColWork {
+        col: empty_col(),
+        queue: [],
+        next_seeds: [],
+        sppf: sppf,
+    }, seeds);
+    let done = drain_queue(idx, prev_cols, col_idx, cur_tok, init_work);
+    if col_idx == n {
+        (done.sppf, farthest)
+    } else if done.next_seeds == [] {
+        (done.sppf, farthest)
+    } else {
+        let prev1 = List::push(prev_cols, done.col);
+        run_columns(idx, toks, n, col_idx + 1, done.next_seeds, prev1, done.sppf, col_idx + 1)
+    }
+}
+
+fn finalize_nodes_loop(kinds: List<NodeKind>, idx: Int, sym_packed: Map<Int, List<Packed>>, inter_pairs: Map<Int, List<Pair>>, acc: List<ForestNode>) -> List<ForestNode> {
+    match kinds {
+        [] => acc,
+        [k, rest @ ..] => {
+            let node = match k {
+                NodeKind::TokK(tk, pos) => ForestNode::Tok(tk, pos),
+                NodeKind::SymK(nt, s, e) => ForestNode::Sym(nt, s, e, Map::get_or(sym_packed, idx, [])),
+                NodeKind::InterK(pid, d, s, e) => ForestNode::Inter(pid, d, s, e, Map::get_or(inter_pairs, idx, [])),
+            };
+            finalize_nodes_loop(rest, idx + 1, sym_packed, inter_pairs, List::push(acc, node))
+        },
+    }
+}
+
+pub fn earley_parse(g: Grammar, toks: List<Token>) -> ParseForest {
+    let idx = index_grammar(g);
+    let n = U64::to_int(List::len(toks));
+    let start_prods = Map::get_or(idx.prods_by_lhs, g.start, []);
+    let seeds = List::map(start_prods, |p| new EarleyItem {
+        prod_id: p.id,
+        dot: 0,
+        origin: 0,
+        node: Option::None,
+    });
+    let (sppf, farthest) = run_columns(idx, toks, n, 0, seeds, [], empty_sppf(), 0);
+    let root = match Map::get(sppf.sym_map, (g.start, 0, n)) {
+        Option::Some(rid) => if Map::get_or(sppf.sym_packed, rid, []) != [] {
+            Option::Some(rid)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    };
+    let nodes = finalize_nodes_loop(sppf.kinds, 0, sppf.sym_packed, sppf.inter_pairs, []);
+    new ParseForest {
+        nodes: nodes,
+        root: root,
+        farthest_col: farthest,
+    }
+}

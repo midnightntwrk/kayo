@@ -26,9 +26,9 @@ pub use adapter::{
 };
 pub use source::source_corpus_files;
 pub use manifest_v2::{
-    CaseExpectation, CaseScope, CorpusSpec, CoverageScope, DomainExpr, DomainPredicate,
-    DomainResolver, ExpandedCase, MAX_CALL_DEPTH, NormativeBudgetSpec, ScopeSection, SubjectRole,
-    SubjectSpec,
+    CaseExpectation, CaseScope, CheckRelation, CheckSpec, CorpusSpec, CoverageScope, DomainExpr,
+    DomainPredicate, DomainResolver, ExpandedCase, MAX_CALL_DEPTH, NormativeBudgetSpec,
+    ScopeSection, SubjectRole, SubjectSpec,
 };
 pub use source::{Domain, SourceProjection};
 
@@ -314,6 +314,7 @@ const KNOWN_FLOW_TOP_LEVEL_KEYS: &[&str] = &[
     "budget",
     "end",
     "projection",
+    "check",
     "audit",
     "hillclimb",
     "group",
@@ -388,6 +389,9 @@ pub struct KayoFlowManifest {
     /// Named observations of the source driver.
     #[serde(default)]
     pub projection: Vec<SourceProjection>,
+    /// Domain-scoped cross-projection assertions.
+    #[serde(default)]
+    pub check: Vec<CheckSpec>,
     /// Scope of `[coverage]`.
     #[serde(default)]
     pub coverage: CoverageScope,
@@ -418,6 +422,20 @@ impl KayoFlowManifest {
             .as_ref()
             .map_or(NormativeLimits::DEFAULT, KayoFlowBudgetSection::normative_limits);
         entry.budget.map_or(base, |budget| budget.resolve_over(base))
+    }
+
+    /// Resolves the normative limits of `entry` under `projection`, with precedence
+    /// `projection > case > corpus > [budget] > DEFAULT`.
+    #[must_use]
+    pub fn limits_for_projection(
+        &self,
+        entry: &KayoFlowCaseEntry,
+        projection: Option<&SourceProjection>,
+    ) -> NormativeLimits {
+        let base = self.limits_for(entry);
+        projection
+            .and_then(|p| p.budget)
+            .map_or(base, |budget| budget.resolve_over(base))
     }
 
     /// Load and parse a `.kayo` `FLOW.toml` manifest from disk, rejecting unknown top-level keys
@@ -899,6 +917,77 @@ impl KayoFlowCaseReport {
     }
 }
 
+/// Concrete failing or inconclusive witness of a cross-projection `[[check]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossProjectionWitness {
+    /// Corpus case identifier.
+    pub case_id: String,
+    /// Rendered outcome per participating projection name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outcomes: BTreeMap<String, String>,
+    /// Diagnostic describing the disagreement, fault, or incompleteness.
+    pub detail: String,
+}
+
+/// Evaluation result of one domain-scoped cross-projection `[[check]]`.
+///
+/// `total == holds + does_not_hold + inconclusive + gaps + case_waived + skipped`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossProjectionCheckResult {
+    /// Stable check name from `[[check]]`.
+    pub name: String,
+    /// Optional explanation from `[[check]]`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Asserted relation across projections.
+    pub relation: CheckRelation,
+    /// Names of participating projections in manifest order.
+    pub projections: Vec<String>,
+    /// Optional waiver reason from `[[check]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waive: Option<String>,
+    /// Total in-domain cases evaluated by this check.
+    pub total: usize,
+    /// Cases where all participating projections held and satisfied `relation`.
+    pub holds: usize,
+    /// Cases where `relation` failed, a projection failed, or a soundness fault occurred.
+    pub does_not_hold: usize,
+    /// Cases where an outcome was incomplete / inconclusive.
+    pub inconclusive: usize,
+    /// Subset of `does_not_hold` caused by a soundness fault in a participating projection.
+    #[serde(default)]
+    pub soundness_faults: usize,
+    /// Cases at a declared case-level `gap`.
+    #[serde(default)]
+    pub gaps: usize,
+    /// Cases at a declared case-level `waive`.
+    #[serde(default)]
+    pub case_waived: usize,
+    /// Cases where at least one participating projection was skipped.
+    #[serde(default)]
+    pub skipped: usize,
+    /// Check-level waiver is active (never waives a soundness fault).
+    #[serde(default)]
+    pub waived: bool,
+    /// Check-level `waive` is stale because the check now holds on all in-domain cases.
+    #[serde(default)]
+    pub xpass: bool,
+    /// Concrete witnesses for failing and inconclusive cases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witnesses: Vec<CrossProjectionWitness>,
+}
+
+impl CrossProjectionCheckResult {
+    /// Whether this check passes cleanly (no unwaived failures/inconclusives, no soundness
+    /// faults, and no stale check-level waiver).
+    #[must_use]
+    pub const fn is_clean(&self) -> bool {
+        self.soundness_faults == 0
+            && !self.xpass
+            && (self.waived || (self.does_not_hold == 0 && self.inconclusive == 0))
+    }
+}
+
 /// Full baseline report from [`run_kayo_flow`].
 ///
 /// `total == holds + gaps + waived + xpass + skipped + does_not_hold`.
@@ -935,6 +1024,9 @@ pub struct KayoFlowReport {
     pub wall_ms: u64,
     /// Individual case outcomes.
     pub cases: Vec<KayoFlowCaseReport>,
+    /// Domain-scoped cross-projection `[[check]]` results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CrossProjectionCheckResult>,
 }
 
 impl KayoFlowReport {
@@ -947,6 +1039,55 @@ impl KayoFlowReport {
                 name: "non-empty-corpus".to_owned(),
                 determination: kayo_verify::Determination::DoesNotHold,
                 detail: Some("zero vector assertions evaluated".to_owned()),
+            });
+        }
+        for chk in &self.checks {
+            let (determination, detail) = if chk.soundness_faults > 0 {
+                (
+                    kayo_verify::Determination::DoesNotHold,
+                    Some(format!(
+                        "{} soundness fault(s) in cross-projection check `{}`",
+                        chk.soundness_faults, chk.name
+                    )),
+                )
+            } else if chk.xpass {
+                (
+                    kayo_verify::Determination::DoesNotHold,
+                    Some(format!(
+                        "XPass: waived check `{}` now holds on all {} case(s) — remove waive",
+                        chk.name, chk.holds
+                    )),
+                )
+            } else if chk.waived {
+                (
+                    kayo_verify::Determination::Holds,
+                    chk.waive.as_ref().map(|w| format!("waived: {w}")),
+                )
+            } else if chk.does_not_hold > 0 {
+                (
+                    kayo_verify::Determination::DoesNotHold,
+                    Some(format!(
+                        "{} disagreement(s) across [{}]",
+                        chk.does_not_hold,
+                        chk.projections.join(", ")
+                    )),
+                )
+            } else if chk.inconclusive > 0 {
+                (
+                    kayo_verify::Determination::Inconclusive,
+                    Some(format!(
+                        "{} inconclusive case(s) across [{}]",
+                        chk.inconclusive,
+                        chk.projections.join(", ")
+                    )),
+                )
+            } else {
+                (kayo_verify::Determination::Holds, None)
+            };
+            obligations.push(kayo_verify::ObligationOutcome {
+                name: format!("check:{}", chk.name),
+                determination,
+                detail,
             });
         }
         kayo_verify::VerifyLedger::from_counts(
@@ -1004,6 +1145,40 @@ impl KayoFlowReport {
                     c.legs,
                     c.detail.as_deref().unwrap_or("")
                 );
+            }
+        }
+        for chk in &self.checks {
+            let tag = if chk.soundness_faults > 0 {
+                "FAULT"
+            } else if chk.xpass {
+                "XPASS"
+            } else if chk.waived {
+                "WAIVED"
+            } else if chk.does_not_hold > 0 {
+                "FAIL"
+            } else if chk.inconclusive > 0 {
+                "INCONCLUSIVE"
+            } else {
+                "ok"
+            };
+            let _ = writeln!(
+                out,
+                "  CHECK {} [{} {}]: {tag} ({}/{} holds, {} fail, {} inconclusive, {} gaps, {} case_waived, {} skipped)",
+                chk.name,
+                chk.relation,
+                chk.projections.join(" == "),
+                chk.holds,
+                chk.total,
+                chk.does_not_hold,
+                chk.inconclusive,
+                chk.gaps,
+                chk.case_waived,
+                chk.skipped,
+            );
+            if !chk.is_clean() {
+                for w in chk.witnesses.iter().take(10) {
+                    let _ = writeln!(out, "    witness {}: {}", w.case_id, w.detail);
+                }
             }
         }
         out
@@ -1248,9 +1423,8 @@ pub fn prepare_kayo_flow(
                 &vec_path,
             )?
         };
-        let limits = manifest.limits_for(prog);
         for v in &mut prepared {
-            v.limits = limits;
+            v.limits = manifest.limits_for_projection(prog, manifest.projection_for(v));
             if !ids.insert(v.id.clone()) {
                 return Err(source::error(format!("duplicate vector {}", v.id)));
             }
@@ -1711,6 +1885,7 @@ pub(crate) fn run_prepared(
         settle_pinned_entry(entry, &mut cases[start..end]);
         start = end;
     }
+    let checks = evaluate_cross_projection_checks(manifest, loaded, &cases);
     let count = |of: fn(&KayoFlowCaseReport) -> bool| cases.iter().filter(|c| of(c)).count();
     let holds = count(|c| c.holds);
     let waived = count(|c| c.waived);
@@ -1737,8 +1912,348 @@ pub(crate) fn run_prepared(
         xpass,
         wall_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         cases,
+        checks,
     };
     Ok(report)
+}
+
+fn canonical_first_leg_outcome(
+    case: &KayoFlowCaseReport,
+) -> Option<(&str, &ProjectedOutcome, &str)> {
+    for leg in CompareLeg::CANONICAL {
+        let name = leg.as_str();
+        if let (Some(outcome), Some(rendered)) = (case.outcomes.get(name), case.legs.get(name)) {
+            return Some((name, outcome, rendered.as_str()));
+        }
+    }
+    case.outcomes
+        .iter()
+        .find(|(name, _)| name.as_str() != CompareLeg::Tooling.as_str())
+        .and_then(|(name, outcome)| {
+            Some((name.as_str(), outcome, case.legs.get(name)?.as_str()))
+        })
+}
+
+fn format_projected_outcome(outcome: &ProjectedOutcome) -> String {
+    match outcome {
+        ProjectedOutcome::Finished { value } => value.clone(),
+        ProjectedOutcome::Refused {
+            code,
+            phase: Some(RefusalPhase::Static),
+        } => format!("refused:static:{code}"),
+        ProjectedOutcome::Refused {
+            code,
+            phase: Some(RefusalPhase::Runtime),
+        } => format!("refused:runtime:{code}"),
+        ProjectedOutcome::Refused { code, phase: None } => format!("refused:{code}"),
+        ProjectedOutcome::Incomplete { reason } => format!("incomplete:{reason}"),
+    }
+}
+
+fn is_only_incomplete_failure(case: &KayoFlowCaseReport) -> bool {
+    if case.xpass {
+        return false;
+    }
+    let mut saw_incomplete = false;
+    for verdict in case.leg_verdicts.values() {
+        match verdict {
+            LegVerdict::Incomplete { .. } => saw_incomplete = true,
+            LegVerdict::Disagree { .. }
+            | LegVerdict::Error { .. }
+            | LegVerdict::SoundnessFault { .. }
+            | LegVerdict::NotRun { .. } => return false,
+            LegVerdict::Agree
+            | LegVerdict::StaticRefusalAgree
+            | LegVerdict::GapAgree
+            | LegVerdict::NotApplicable => {}
+        }
+    }
+    saw_incomplete
+}
+
+fn rendered_projection_outcomes(
+    participating: &[(&str, Option<&KayoFlowCaseReport>)],
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for &(proj_name, report) in participating {
+        let rendered = match report {
+            None => "<missing>".to_owned(),
+            Some(r) => canonical_first_leg_outcome(r)
+                .map(|(_, outcome, _)| format_projected_outcome(outcome))
+                .or_else(|| {
+                    CompareLeg::CANONICAL
+                        .into_iter()
+                        .find_map(|leg| r.legs.get(leg.as_str()).cloned())
+                })
+                .or_else(|| r.detail.clone())
+                .unwrap_or_else(|| "<no outcome>".to_owned()),
+        };
+        map.insert(proj_name.to_owned(), rendered);
+    }
+    map
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "disjoint 6-bucket cross-projection evaluation with phase-transitivity checks"
+)]
+pub(crate) fn evaluate_cross_projection_checks(
+    manifest: &KayoFlowManifest,
+    loaded: &LoadedFlowSpec,
+    cases: &[KayoFlowCaseReport],
+) -> Vec<CrossProjectionCheckResult> {
+    if manifest.check.is_empty() {
+        return Vec::new();
+    }
+    let mut entry_slices: Vec<(&KayoFlowCaseEntry, &[PreparedVector], &[KayoFlowCaseReport])> =
+        Vec::with_capacity(loaded.vectors.len());
+    let mut start = 0;
+    for (entry, vecs) in &loaded.vectors {
+        let end = start + vecs.len();
+        entry_slices.push((entry, vecs.as_slice(), &cases[start..end]));
+        start = end;
+    }
+    manifest
+        .check
+        .iter()
+        .enumerate()
+        .map(|(ci, check)| {
+            let proj_indices: Vec<(usize, &str)> = check
+                .projections
+                .iter()
+                .filter_map(|name| {
+                    let idx = manifest.projection.iter().position(|p| p.name == *name)?;
+                    Some((idx, name.as_str()))
+                })
+                .collect();
+            let mut total = 0_usize;
+            let mut holds = 0_usize;
+            let mut does_not_hold = 0_usize;
+            let mut inconclusive = 0_usize;
+            let mut soundness_faults = 0_usize;
+            let mut gaps = 0_usize;
+            let mut case_waived = 0_usize;
+            let mut skipped = 0_usize;
+            let mut witnesses = Vec::new();
+
+            for &(entry, vecs, entry_cases) in &entry_slices {
+                if !entry.scope.check(ci) {
+                    continue;
+                }
+                total += 1;
+                let participating: Vec<(&str, Option<&KayoFlowCaseReport>)> = proj_indices
+                    .iter()
+                    .map(|&(pi, proj_name)| {
+                        let report = vecs
+                            .iter()
+                            .zip(entry_cases)
+                            .find(|(v, _)| v.projection == VectorProjection::Named(pi))
+                            .map(|(_, r)| r);
+                        (proj_name, report)
+                    })
+                    .collect();
+
+                // 1. Soundness fault in any participating projection -> does_not_hold + soundness_faults.
+                let faults: Vec<String> = participating
+                    .iter()
+                    .filter_map(|&(proj_name, report)| {
+                        let r = report?;
+                        let mut msgs = Vec::new();
+                        for (leg, verdict) in &r.leg_verdicts {
+                            if let LegVerdict::SoundnessFault { reason } = verdict {
+                                msgs.push(format!(
+                                    "projection `{proj_name}` leg `{leg}`: soundness fault: {reason}"
+                                ));
+                            }
+                        }
+                        (!msgs.is_empty()).then(|| msgs.join("; "))
+                    })
+                    .collect();
+                if !faults.is_empty() {
+                    does_not_hold += 1;
+                    soundness_faults += 1;
+                    witnesses.push(CrossProjectionWitness {
+                        case_id: entry.id.clone(),
+                        outcomes: rendered_projection_outcomes(&participating),
+                        detail: faults.join("; "),
+                    });
+                    continue;
+                }
+
+                // 2. Any participating projection skipped -> skipped (blocks xpass).
+                if participating
+                    .iter()
+                    .any(|(_, report)| report.is_some_and(|r| r.skipped))
+                {
+                    skipped += 1;
+                    continue;
+                }
+
+                // 3. Any missing vector or non-holds/non-gap/non-waived projection.
+                let non_ok: Vec<(&str, Option<&KayoFlowCaseReport>)> = participating
+                    .iter()
+                    .copied()
+                    .filter(|(_, report)| {
+                        report.is_none_or(|r| !(r.holds || r.gap || r.waived))
+                    })
+                    .collect();
+                if !non_ok.is_empty() {
+                    let all_incomplete = non_ok
+                        .iter()
+                        .all(|(_, report)| report.is_some_and(is_only_incomplete_failure));
+                    let details: Vec<String> = non_ok
+                        .iter()
+                        .map(|&(proj_name, report)| match report {
+                            None => format!("projection `{proj_name}` missing vector"),
+                            Some(r) => format!(
+                                "projection `{proj_name}` did not hold ({})",
+                                r.detail.as_deref().unwrap_or("failed")
+                            ),
+                        })
+                        .collect();
+                    if all_incomplete {
+                        inconclusive += 1;
+                    } else {
+                        does_not_hold += 1;
+                    }
+                    witnesses.push(CrossProjectionWitness {
+                        case_id: entry.id.clone(),
+                        outcomes: rendered_projection_outcomes(&participating),
+                        detail: details.join("; "),
+                    });
+                    continue;
+                }
+
+                // 4. Case-level gap -> gaps; case-level waive -> case_waived.
+                if entry.gap_pin().is_some()
+                    || participating
+                        .iter()
+                        .any(|(_, report)| report.is_some_and(|r| r.gap))
+                {
+                    gaps += 1;
+                    continue;
+                }
+                if entry.waive.is_some()
+                    || participating
+                        .iter()
+                        .any(|(_, report)| report.is_some_and(|r| r.waived))
+                {
+                    case_waived += 1;
+                    continue;
+                }
+
+                // 5. All participating projections hold -> compare canonical first-leg ProjectedOutcome.
+                match check.relation {
+                    CheckRelation::Equal => {
+                        let mut reference: Option<(&str, ProjectedOutcome)> = None;
+                        let mut saw_incomplete = false;
+                        let mut incomplete_notes = Vec::new();
+                        let mut mismatch: Option<String> = None;
+
+                        for &(proj_name, report) in &participating {
+                            let r = report.expect("validated present in step 3");
+                            let Some((_, outcome, _)) = canonical_first_leg_outcome(r) else {
+                                saw_incomplete = true;
+                                incomplete_notes.push(format!(
+                                    "projection `{proj_name}` produced no comparable outcome"
+                                ));
+                                continue;
+                            };
+                            if let ProjectedOutcome::Incomplete { reason } = outcome {
+                                saw_incomplete = true;
+                                incomplete_notes.push(format!(
+                                    "projection `{proj_name}` incomplete: {reason}"
+                                ));
+                                continue;
+                            }
+                            if let Some((ref mut ref_name, ref mut ref_outcome)) = reference {
+                                match ref_outcome.compare(outcome) {
+                                    Determination::Holds => {
+                                        if let (
+                                            ProjectedOutcome::Refused { phase, .. },
+                                            ProjectedOutcome::Refused { phase: stated, .. },
+                                        ) = (ref_outcome, outcome)
+                                            && phase.is_none()
+                                            && stated.is_some()
+                                        {
+                                            *phase = *stated;
+                                            *ref_name = proj_name;
+                                        }
+                                    }
+                                    Determination::DoesNotHold => {
+                                        mismatch.get_or_insert_with(|| {
+                                            format!(
+                                                "`{ref_name}` ({}) != `{proj_name}` ({})",
+                                                format_projected_outcome(ref_outcome),
+                                                format_projected_outcome(outcome),
+                                            )
+                                        });
+                                    }
+                                    Determination::Inconclusive => {
+                                        saw_incomplete = true;
+                                    }
+                                }
+                            } else {
+                                reference = Some((proj_name, outcome.clone()));
+                            }
+                        }
+
+                        if let Some(detail) = mismatch {
+                            does_not_hold += 1;
+                            witnesses.push(CrossProjectionWitness {
+                                case_id: entry.id.clone(),
+                                outcomes: rendered_projection_outcomes(&participating),
+                                detail,
+                            });
+                        } else if saw_incomplete {
+                            inconclusive += 1;
+                            let detail = if incomplete_notes.is_empty() {
+                                "incomplete outcome".to_owned()
+                            } else {
+                                incomplete_notes.join("; ")
+                            };
+                            witnesses.push(CrossProjectionWitness {
+                                case_id: entry.id.clone(),
+                                outcomes: rendered_projection_outcomes(&participating),
+                                detail,
+                            });
+                        } else {
+                            holds += 1;
+                        }
+                    }
+                }
+            }
+
+            let waived = check.waive.is_some()
+                && soundness_faults == 0
+                && (does_not_hold > 0 || inconclusive > 0);
+            let xpass = check.waive.is_some()
+                && soundness_faults == 0
+                && does_not_hold == 0
+                && inconclusive == 0
+                && skipped == 0
+                && holds > 0;
+
+            CrossProjectionCheckResult {
+                name: check.name.clone(),
+                description: check.description.clone(),
+                relation: check.relation,
+                projections: check.projections.clone(),
+                waive: check.waive.clone(),
+                total,
+                holds,
+                does_not_hold,
+                inconclusive,
+                soundness_faults,
+                gaps,
+                case_waived,
+                skipped,
+                waived,
+                xpass,
+                witnesses,
+            }
+        })
+        .collect()
 }
 
 /// Execute a `MUTATIONS.toml` campaign over a `.kayo` `FLOW.toml` specification.
@@ -1985,13 +2500,15 @@ pub(crate) fn grade_curated(
     }
 }
 
-/// Whether a baseline case can kill a mutant on `leg`: it holds, and `leg` ran on it.
+/// Whether a baseline case can kill a mutant on `leg`: it holds, and `leg` or an oracle
+/// produced a baseline outcome on it.
 fn kills_on(baseline: &KayoFlowCaseReport, leg: CompareLeg) -> bool {
     baseline.holds
         && !matches!(
             baseline.leg_verdicts.get(leg.as_str()),
             Some(LegVerdict::NotApplicable)
         )
+        && (baseline.legs.contains_key(leg.as_str()) || baseline.oracle.is_some())
 }
 
 /// Case selection and ordering of a mutation hunt.

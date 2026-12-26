@@ -1,0 +1,101 @@
+pub enum SymKind {
+    Term(Int),
+    NonTerm(Int),
+}
+
+pub struct Prod {
+    id: Int,
+    lhs: Int,
+    rhs: List<SymKind>,
+    assoc: Int,
+    prefer: Bool,
+    avoid: Bool,
+    bracket: Bool,
+    cost: Int,
+}
+
+pub struct Grammar {
+    start: Int,
+    prods: List<Prod>,
+    prio_reject: List<(Int, Int)>,
+    left_reject: List<(Int, Int)>,
+    right_reject: List<(Int, Int)>,
+}
+
+pub struct Token {
+    kind: Int,
+    text: Str,
+    start: Int,
+    end: Int,
+}
+
+pub struct Packed {
+    prod_id: Int,
+    split: Int,
+    left: Option<Int>,
+    right: Option<Int>,
+}
+
+pub struct Pair {
+    split: Int,
+    left: Int,
+    right: Int,
+}
+
+pub enum ForestNode {
+    Tok(Int, Int),
+    Sym(Int, Int, Int, List<Packed>),
+    Inter(Int, Int, Int, Int, List<Pair>),
+}
+
+pub struct ParseForest {
+    nodes: List<ForestNode>,
+    root: Option<Int>,
+    farthest_col: Int,
+}
+
+pub enum ParseTree {
+    Leaf(Int, Int),
+    Node(Int, Int, Int, List<ParseTree>),
+}
+
+pub enum DisambigResult {
+    Unique(ParseTree),
+    Ambiguous(Int),
+    NoParse(Int),
+}
+
+pub enum SymSpec {
+    Term(Str),
+    NonTerm(Str),
+}
+
+pub enum RhsSpec {
+    Eps,
+    Syms(List<SymSpec>),
+}
+
+pub enum ProdAttr {
+    Left,
+    Right,
+    NonAssoc,
+    Prefer,
+    Avoid,
+    Bracket,
+    Cost(Str),
+}
+
+pub enum EarleyStmt {
+    Start(Str),
+    ProdDecl(Str, Str, RhsSpec, List<ProdAttr>),
+    Prio(Str, Str),
+    LeftRej(Str, Str),
+    RightRej(Str, Str),
+    Nullable,
+    Parse(List<Str>),
+    Sppf(List<Str>),
+}
+
+pub enum EarleyDoc {
+    Doc(List<EarleyStmt>),
+}

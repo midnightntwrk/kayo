@@ -52,6 +52,9 @@ pub struct SourceProjection {
     /// Projected result fields.
     #[serde(default)]
     pub compare: Vec<String>,
+    /// Optional normative limit overrides for vectors of this projection.
+    #[serde(default)]
+    pub budget: Option<super::NormativeBudgetSpec>,
 }
 
 pub(super) fn error(detail: String) -> LangError {

@@ -1,0 +1,18 @@
+{
+  "backend": "llvm",
+  "cache_key": "ca39d1249593fa60ac8cf95d998d86566f7905666568a93eeb715511fd572fdc",
+  "definition_kore_sha256": "fdc2b54de658a0b409bc5a6bbe05f37c8710183090dea47f1ee54282b8e1f851",
+  "exec_wall_s": 0.699,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.646,
+  "main_module": "PROF",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortMsg{}, SortKItem{}}(LblfromConcrete'Unds'PROF-CONC'Unds'Msg{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))\n",
+  "output_pretty": "<k>\n  fromConcrete ~> .K\n</k>\n",
+  "peak_rss_mb": 410.45,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:00Z",
+  "wall_s": 3.418
+}

@@ -1,0 +1,2158 @@
+import k_ast::{
+    ok_str,
+    KAssoc,
+    KAttr,
+    KBackendProfile,
+    KBubbleKind,
+    KFile,
+    KImport,
+    KModule,
+    KPriorityBlock,
+    KProd,
+    KResolvedProd,
+    KSentence,
+    KSortRef,
+    KSyntaxBody,
+    KSyntaxItem,
+};
+import sort_dag::{
+    SortDag,
+    add_sort,
+    add_subsort,
+    add_synonym,
+    canonical_sort_name,
+    empty_sort_dag,
+    finalize_sort_dag,
+    is_ascii_digit_byte,
+    monomorphize_parametric_sorts,
+    resolve_synonym,
+};
+
+pub struct AssocGroup {
+    assoc: KAssoc,
+    prod_ids: List<Int>,
+}
+
+pub struct BuiltinSortEntry {
+    sort_name: Str,
+    hook: Option<Str>,
+    unit: Option<Str>,
+    element: Option<Str>,
+    concat: Option<Str>,
+    update: Option<Str>,
+}
+
+pub struct BuiltinHookEntry {
+    module_name: Str,
+    label: Str,
+    sort: Str,
+    arg_sorts: List<Str>,
+    hook: Str,
+    is_total: Bool,
+}
+
+pub struct PreludeRegistry {
+    sorts: Map<Str, BuiltinSortEntry>,
+    hooks: Map<Str, BuiltinHookEntry>,
+    modules: List<Str>,
+}
+
+pub struct ResolvedEnv {
+    main_module: Str,
+    syntax_module: Str,
+    profile: KBackendProfile,
+    visible_modules: List<KModule>,
+    syntax_modules: List<KModule>,
+    semantic_modules: List<KModule>,
+    module_visible_imports: Map<Str, List<Str>>,
+    sort_dag: SortDag,
+    productions: List<KResolvedProd>,
+    productions_by_label: Map<Str, List<Int>>,
+    priority_pairs: List<(Int, Int)>,
+    assoc_groups: List<AssocGroup>,
+    left_assoc_pairs: List<(Int, Int)>,
+    right_assoc_pairs: List<(Int, Int)>,
+    lexical_macros: Map<Str, Str>,
+    custom_layout: List<Str>,
+    prelude: PreludeRegistry,
+}
+
+pub fn should_export_import(is_root: Bool, import_is_public: Bool, module_is_private: Bool) -> Bool {
+    is_root || (import_is_public && !module_is_private)
+}
+
+law export_import_policy_exact: forall is_root: Bool, pub_imp: Bool, priv_mod: Bool. should_export_import(is_root, pub_imp, priv_mod) == (is_root || (pub_imp && !priv_mod));
+
+pub fn should_exclude_for_profile(is_concrete_profile: Bool, has_concrete: Bool, has_symbolic: Bool, has_haskell: Bool, has_semantic_sentences: Bool) -> Bool {
+    let excluded_by_tag = if is_concrete_profile {
+        has_symbolic || has_haskell
+    } else {
+        has_concrete
+    };
+    excluded_by_tag && has_semantic_sentences
+}
+
+law profile_exclusion_requires_semantic_and_matching_tag: forall is_c: Bool, hc: Bool, hs: Bool, hh: Bool, sem: Bool. should_exclude_for_profile(is_c, hc, hs, hh, sem) == (sem && ((is_c && (hs || hh)) || (!is_c && hc)));
+
+pub fn assoc_forbids_left(assoc: KAssoc) -> Bool {
+    match assoc {
+        KAssoc::Left => true,
+        KAssoc::NonAssoc => true,
+        _ => false,
+    }
+}
+
+pub fn assoc_forbids_right(assoc: KAssoc) -> Bool {
+    match assoc {
+        KAssoc::Right => true,
+        KAssoc::NonAssoc => true,
+        _ => false,
+    }
+}
+
+pub fn is_ws_byte(b: Int) -> Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+law ws_byte_is_ascii_whitespace: forall b: Int. is_ws_byte(b) == (b == 9 || b == 10 || b == 13 || b == 32);
+
+fn sref(name: Str) -> KSortRef {
+    new KSortRef { name: name, params: [] }
+}
+
+fn sref1(name: Str, arg: Str) -> KSortRef {
+    new KSortRef { name: name, params: [sref(arg)] }
+}
+
+fn kattr(key: Str) -> KAttr {
+    new KAttr { key: key, value: Option::None }
+}
+
+fn kattr_val(key: Str, val: Str) -> KAttr {
+    new KAttr { key: key, value: Option::Some(val) }
+}
+
+fn imp_pub(name: Str) -> KSentence {
+    KSentence::Import(new KImport { is_public: true, module_name: name })
+}
+
+fn imp_priv(name: Str) -> KSentence {
+    KSentence::Import(new KImport { is_public: false, module_name: name })
+}
+
+fn syn_sort(name: Str, attrs: List<KAttr>) -> KSentence {
+    KSentence::Syntax([], sref(name), KSyntaxBody::SortDecl(attrs))
+}
+
+fn syn_subsort(sup: Str, sub: Str) -> KSentence {
+    KSentence::Syntax([], sref(sup), KSyntaxBody::Productions([
+        new KPriorityBlock {
+            assoc: KAssoc::None,
+            prods: [new KProd { items: [KSyntaxItem::NonTerminal(Option::None, sref(sub))], attrs: [] }],
+        },
+    ]))
+}
+
+fn syn_token(sort_name: Str, rx: Str) -> KSentence {
+    KSentence::Syntax([], sref(sort_name), KSyntaxBody::Productions([
+        new KPriorityBlock {
+            assoc: KAssoc::None,
+            prods: [new KProd { items: [KSyntaxItem::Regex(rx)], attrs: [kattr("token")] }],
+        },
+    ]))
+}
+
+fn syn_hook_fn(sort_name: Str, sym: Str, args: List<Str>, hook_name: Str, is_total: Bool) -> KSentence {
+    let items = List::concat([KSyntaxItem::Terminal(sym), KSyntaxItem::Terminal("(")], List::concat(List::map(args, |a| KSyntaxItem::NonTerminal(Option::None, sref(a))), [KSyntaxItem::Terminal(")")]));
+    let base_attrs = [kattr("function"), kattr_val("symbol", sym), kattr_val("hook", hook_name)];
+    let attrs = if is_total {
+        List::push(base_attrs, kattr("total"))
+    } else {
+        base_attrs
+    };
+    KSentence::Syntax([], sref(sort_name), KSyntaxBody::Productions([
+        new KPriorityBlock {
+            assoc: KAssoc::None,
+            prods: [new KProd { items: items, attrs: attrs }],
+        },
+    ]))
+}
+
+fn syn_fn_call(sort_name: Str, fn_name: Str, sym: Str, args: List<Str>, hook_opt: Option<Str>, is_total: Bool) -> KSentence {
+    let arg_items = match args {
+        [] => [],
+        [first, rest @ ..] => List::fold(rest, [KSyntaxItem::NonTerminal(Option::None, sref(first))], |acc, a| List::push(List::push(acc, KSyntaxItem::Terminal(",")), KSyntaxItem::NonTerminal(Option::None, sref(a)))),
+    };
+    let items = List::concat([KSyntaxItem::Terminal(fn_name), KSyntaxItem::Terminal("(")], List::push(arg_items, KSyntaxItem::Terminal(")")));
+    let a0 = [kattr("function"), kattr_val("symbol", sym)];
+    let a1 = match hook_opt {
+        Option::Some(hk) => List::push(a0, kattr_val("hook", hk)),
+        Option::None => a0,
+    };
+    let attrs = if is_total {
+        List::push(a1, kattr("total"))
+    } else {
+        a1
+    };
+    KSentence::Syntax([], sref(sort_name), KSyntaxBody::Productions([
+        new KPriorityBlock {
+            assoc: KAssoc::None,
+            prods: [new KProd { items: items, attrs: attrs }],
+        },
+    ]))
+}
+
+fn mk_module(name: Str, sentences: List<KSentence>) -> KModule {
+    new KModule { name: name, attrs: [], sentences: sentences }
+}
+
+pub fn builtin_prelude_modules() -> List<KModule> {
+    let sort_k = mk_module("SORT-K", [
+        syn_sort("K", []),
+    ]);
+    let basic_k = mk_module("BASIC-K", [
+        imp_pub("SORT-K"),
+        syn_sort("KItem", []),
+        syn_subsort("K", "KItem"),
+    ]);
+    let k_mod = mk_module("K", [imp_pub("BASIC-K")]);
+    let kast_mod = mk_module("KAST", [imp_pub("BASIC-K"), imp_pub("STRING"), imp_pub("BOOL")]);
+    let ml_syntax = mk_module("ML-SYNTAX", [imp_pub("SORT-K")]);
+    let default_layout = mk_module("DEFAULT-LAYOUT", [
+        KSentence::Syntax([], sref("#Layout"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd { items: [KSyntaxItem::Regex("[\\ \\t\\r\\n]+")], attrs: [] },
+                    new KProd { items: [KSyntaxItem::Regex("//[^\\n\\r]*")], attrs: [] },
+                    new KProd { items: [KSyntaxItem::Regex("/\\*([^*]|\\*+[^*/])*\\*+/")], attrs: [] },
+                ],
+            },
+        ])),
+    ]);
+    let sort_bool = mk_module("SORT-BOOL", [
+        syn_sort("Bool", [kattr_val("hook", "BOOL.Bool")]),
+    ]);
+    let bool_syntax = mk_module("BOOL-SYNTAX", [
+        syn_sort("Bool", [kattr_val("hook", "BOOL.Bool")]),
+        syn_token("Bool", "true|false"),
+    ]);
+    let bool_mod = mk_module("BOOL", [
+        imp_pub("BOOL-SYNTAX"),
+        syn_hook_fn("Bool", "notBool_", ["Bool"], "BOOL.not", true),
+        syn_hook_fn("Bool", "_andBool_", ["Bool", "Bool"], "BOOL.and", true),
+        syn_hook_fn("Bool", "_andThenBool_", ["Bool", "Bool"], "BOOL.andThen", true),
+        syn_hook_fn("Bool", "_xorBool_", ["Bool", "Bool"], "BOOL.xor", true),
+        syn_hook_fn("Bool", "_orBool_", ["Bool", "Bool"], "BOOL.or", true),
+        syn_hook_fn("Bool", "_orElseBool_", ["Bool", "Bool"], "BOOL.orElse", true),
+        syn_hook_fn("Bool", "_impliesBool_", ["Bool", "Bool"], "BOOL.implies", true),
+        syn_hook_fn("Bool", "_==Bool_", ["Bool", "Bool"], "BOOL.eq", true),
+        syn_hook_fn("Bool", "_=/=Bool_", ["Bool", "Bool"], "BOOL.ne", true),
+    ]);
+    let unsigned_int_syntax = mk_module("UNSIGNED-INT-SYNTAX", [
+        syn_sort("Int", [kattr_val("hook", "INT.Int")]),
+        syn_token("Int", "[0-9]+"),
+    ]);
+    let int_syntax = mk_module("INT-SYNTAX", [
+        imp_pub("UNSIGNED-INT-SYNTAX"),
+        syn_token("Int", "[+-]?[0-9]+"),
+    ]);
+    let int_mod = mk_module("INT", [
+        imp_pub("INT-SYNTAX"),
+        imp_pub("BOOL"),
+        syn_hook_fn("Int", "_+Int_", ["Int", "Int"], "INT.add", true),
+        syn_hook_fn("Int", "_-Int_", ["Int", "Int"], "INT.sub", true),
+        syn_hook_fn("Int", "_*Int_", ["Int", "Int"], "INT.mul", true),
+        syn_hook_fn("Int", "_/Int_", ["Int", "Int"], "INT.tdiv", false),
+        syn_hook_fn("Int", "_%Int_", ["Int", "Int"], "INT.tmod", false),
+        syn_hook_fn("Int", "_divInt_", ["Int", "Int"], "INT.ediv", false),
+        syn_hook_fn("Int", "_modInt_", ["Int", "Int"], "INT.emod", false),
+        syn_hook_fn("Int", "_^Int_", ["Int", "Int"], "INT.pow", false),
+        KSentence::Syntax([], sref("Int"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::Left,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("^%Int"),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                    ],
+                    attrs: [kattr("function"), kattr("left"), kattr_val("symbol", "_^%Int_"), kattr_val("hook", "INT.powmod")],
+                }],
+            },
+        ])),
+        syn_hook_fn("Int", "~Int_", ["Int"], "INT.not", true),
+        syn_hook_fn("Int", "absInt", ["Int"], "INT.abs", true),
+        syn_hook_fn("Int", "minInt", ["Int", "Int"], "INT.min", true),
+        syn_hook_fn("Int", "maxInt", ["Int", "Int"], "INT.max", true),
+        syn_hook_fn("Int", "log2Int", ["Int"], "INT.log2", false),
+        syn_hook_fn("Int", "_&Int_", ["Int", "Int"], "INT.and", true),
+        syn_hook_fn("Int", "_|Int_", ["Int", "Int"], "INT.or", true),
+        syn_hook_fn("Int", "_xorInt_", ["Int", "Int"], "INT.xor", true),
+        syn_hook_fn("Int", "_<<Int_", ["Int", "Int"], "INT.shl", false),
+        syn_hook_fn("Int", "_>>Int_", ["Int", "Int"], "INT.shr", false),
+        syn_hook_fn("Int", "bitRangeInt", ["Int", "Int", "Int"], "INT.bitRange", false),
+        syn_hook_fn("Int", "signExtendBitRangeInt", ["Int", "Int", "Int"], "INT.signExtendBitRange", false),
+        syn_hook_fn("Bool", "_<Int_", ["Int", "Int"], "INT.lt", true),
+        syn_hook_fn("Bool", "_<=Int_", ["Int", "Int"], "INT.le", true),
+        syn_hook_fn("Bool", "_>Int_", ["Int", "Int"], "INT.gt", true),
+        syn_hook_fn("Bool", "_>=Int_", ["Int", "Int"], "INT.ge", true),
+        syn_hook_fn("Bool", "_==Int_", ["Int", "Int"], "INT.eq", true),
+        syn_hook_fn("Bool", "_=/=Int_", ["Int", "Int"], "INT.ne", true),
+    ]);
+    let string_syntax = mk_module("STRING-SYNTAX", [
+        syn_sort("String", [kattr_val("hook", "STRING.String")]),
+        syn_token("String", "\"([^\"\\\\]|\\\\.)*\""),
+    ]);
+    let string_mod = mk_module("STRING", [
+        imp_pub("STRING-SYNTAX"),
+        imp_pub("INT"),
+        imp_pub("BOOL"),
+        syn_hook_fn("String", "_+String_", ["String", "String"], "STRING.concat", true),
+        syn_hook_fn("Int", "lengthString", ["String"], "STRING.length", true),
+        syn_hook_fn("String", "substrString", ["String", "Int", "Int"], "STRING.substr", true),
+        syn_hook_fn("Int", "findString", ["String", "String", "Int"], "STRING.find", true),
+        syn_hook_fn("Int", "rfindString", ["String", "String", "Int"], "STRING.rfind", true),
+        syn_hook_fn("Int", "findChar", ["String", "String", "Int"], "STRING.findChar", true),
+        syn_hook_fn("Int", "rfindChar", ["String", "String", "Int"], "STRING.rfindChar", true),
+        syn_hook_fn("Int", "ordChar", ["String"], "STRING.ord", true),
+        syn_hook_fn("String", "chrChar", ["Int"], "STRING.chr", true),
+        syn_hook_fn("Int", "String2Int", ["String"], "STRING.string2int", false),
+        syn_hook_fn("String", "Int2String", ["Int"], "STRING.int2string", true),
+        syn_hook_fn("Int", "String2Base", ["String", "Int"], "STRING.string2base", false),
+        syn_hook_fn("String", "Base2String", ["Int", "Int"], "STRING.base2string", false),
+        syn_hook_fn("String", "replaceAll", ["String", "String", "String"], "STRING.replaceAll", true),
+        syn_hook_fn("String", "replaceFirst", ["String", "String", "String"], "STRING.replaceFirst", true),
+        syn_hook_fn("String", "replace", ["String", "String", "String", "Int"], "STRING.replace", false),
+        syn_hook_fn("Int", "countAllOccurrences", ["String", "String"], "STRING.countAllOccurrences", true),
+        syn_hook_fn("Bool", "_<String_", ["String", "String"], "STRING.lt", true),
+        syn_hook_fn("Bool", "_<=String_", ["String", "String"], "STRING.le", true),
+        syn_hook_fn("Bool", "_>String_", ["String", "String"], "STRING.gt", true),
+        syn_hook_fn("Bool", "_>=String_", ["String", "String"], "STRING.ge", true),
+        syn_hook_fn("Bool", "_==String_", ["String", "String"], "STRING.eq", true),
+        syn_hook_fn("Bool", "_=/=String_", ["String", "String"], "STRING.ne", true),
+    ]);
+    let k_equal_syntax = mk_module("K-EQUAL-SYNTAX", [
+        imp_pub("BOOL-SYNTAX"),
+        imp_pub("BASIC-K"),
+    ]);
+    let k_equal_mod = mk_module("K-EQUAL", [
+        imp_pub("K-EQUAL-SYNTAX"),
+        imp_pub("BOOL"),
+        syn_hook_fn("Bool", "_==K_", ["K", "K"], "KEQUAL.eq", true),
+        syn_hook_fn("Bool", "_=/=K_", ["K", "K"], "KEQUAL.ne", true),
+        syn_hook_fn("K", "if_then_else_fi", ["Bool", "K", "K"], "KEQUAL.ite", true),
+    ]);
+    let set_mod = mk_module("SET", [
+        imp_pub("BASIC-K"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        syn_sort("Set", [
+            kattr_val("hook", "SET.Set"),
+            kattr_val("unit", ".Set"),
+            kattr_val("element", "SetItem"),
+            kattr_val("concat", "_Set_"),
+        ]),
+        syn_hook_fn("Set", ".Set", [], "SET.unit", true),
+        syn_hook_fn("Set", "SetItem", ["KItem"], "SET.element", true),
+        syn_hook_fn("Set", "_Set_", ["Set", "Set"], "SET.concat", false),
+        syn_hook_fn("Set", "_|Set_", ["Set", "Set"], "SET.union", true),
+        syn_hook_fn("Set", "_&Set_", ["Set", "Set"], "SET.intersection", true),
+        syn_hook_fn("Set", "_-Set_", ["Set", "Set"], "SET.difference", true),
+        syn_hook_fn("Bool", "Set:in", ["KItem", "Set"], "SET.in", true),
+        syn_hook_fn("Bool", "_<=Set_", ["Set", "Set"], "SET.inclusion", true),
+        syn_hook_fn("Int", "sizeSet", ["Set"], "SET.size", true),
+        syn_hook_fn("KItem", "Set:choice", ["Set"], "SET.choice", false),
+    ]);
+    let list_mod = mk_module("LIST", [
+        imp_pub("BASIC-K"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        syn_sort("List", [
+            kattr_val("hook", "LIST.List"),
+            kattr_val("unit", ".List"),
+            kattr_val("element", "ListItem"),
+            kattr_val("concat", "_List_"),
+        ]),
+        syn_hook_fn("List", ".List", [], "LIST.unit", true),
+        syn_hook_fn("List", "ListItem", ["KItem"], "LIST.element", true),
+        syn_hook_fn("List", "_List_", ["List", "List"], "LIST.concat", true),
+        syn_hook_fn("KItem", "List:get", ["List", "Int"], "LIST.get", false),
+        syn_hook_fn("List", "List:set", ["List", "Int", "KItem"], "LIST.update", false),
+        syn_fn_call("List", "range", "List:range", ["List", "Int", "Int"], Option::Some("LIST.range"), false),
+        syn_hook_fn("Int", "sizeList", ["List"], "LIST.size", true),
+        syn_hook_fn("Bool", "List:in", ["KItem", "List"], "LIST.in", true),
+        syn_hook_fn("List", "makeList", ["Int", "KItem"], "LIST.make", false),
+        syn_hook_fn("List", "updateList", ["List", "Int", "List"], "LIST.updateAll", false),
+        syn_hook_fn("List", "fillList", ["List", "Int", "Int", "KItem"], "LIST.fill", false),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::Terminal("size"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [kattr("function"), kattr_val("symbol", "sizeMInt"), kattr_val("hook", "LIST.sizeMInt")],
+                }],
+            },
+        ])),
+    ]);
+    let map_mod = mk_module("MAP", [
+        imp_pub("BASIC-K"),
+        imp_priv("BOOL-SYNTAX"),
+        imp_priv("INT-SYNTAX"),
+        imp_priv("SET"),
+        imp_priv("LIST"),
+        syn_sort("Map", [
+            kattr_val("hook", "MAP.Map"),
+            kattr_val("unit", ".Map"),
+            kattr_val("element", "_|->_"),
+            kattr_val("concat", "_Map_"),
+            kattr_val("update", "Map:update"),
+        ]),
+        syn_hook_fn("Map", ".Map", [], "MAP.unit", true),
+        syn_hook_fn("Map", "_|->_", ["KItem", "KItem"], "MAP.element", true),
+        syn_hook_fn("Map", "_Map_", ["Map", "Map"], "MAP.concat", false),
+        syn_hook_fn("KItem", "Map:lookup", ["Map", "KItem"], "MAP.lookup", false),
+        syn_hook_fn("KItem", "Map:lookupOrDefault", ["Map", "KItem", "KItem"], "MAP.lookupOrDefault", true),
+        syn_hook_fn("Map", "Map:update", ["Map", "KItem", "KItem"], "MAP.update", true),
+        syn_hook_fn("Map", "Map:remove", ["Map", "KItem"], "MAP.remove", true),
+        syn_hook_fn("Set", "keys", ["Map"], "MAP.keys", true),
+        syn_hook_fn("List", "keys_list", ["Map"], "MAP.keys_list", true),
+        syn_hook_fn("List", "values", ["Map"], "MAP.values", true),
+        syn_hook_fn("Bool", "_in_keys(_)", ["KItem", "Map"], "MAP.in_keys", true),
+        syn_hook_fn("Int", "sizeMap", ["Map"], "MAP.size", true),
+        syn_hook_fn("Map", "updateMap", ["Map", "Map"], "MAP.updateAll", true),
+        syn_hook_fn("Map", "removeAll", ["Map", "Set"], "MAP.removeAll", true),
+        syn_hook_fn("KItem", "Map:choice", ["Map"], "MAP.choice", false),
+    ]);
+    let float_syntax = mk_module("FLOAT-SYNTAX", [
+        syn_sort("Float", [kattr_val("hook", "FLOAT.Float")]),
+        syn_token("Float", "([+-]?[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?|[+-]?Infinity|NaN)([pP][0-9]+[xX][0-9]+)?"),
+    ]);
+    let float_mod = mk_module("FLOAT", [
+        imp_pub("FLOAT-SYNTAX"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        imp_pub("STRING"),
+        syn_hook_fn("Float", "_+Float_", ["Float", "Float"], "FLOAT.add", true),
+        syn_hook_fn("Float", "_-Float_", ["Float", "Float"], "FLOAT.sub", true),
+        syn_hook_fn("Float", "_*Float_", ["Float", "Float"], "FLOAT.mul", true),
+        syn_hook_fn("Float", "_/Float_", ["Float", "Float"], "FLOAT.div", true),
+        syn_hook_fn("Float", "_%Float_", ["Float", "Float"], "FLOAT.rem", true),
+        syn_hook_fn("Float", "--Float_", ["Float"], "FLOAT.neg", true),
+        syn_hook_fn("Float", "absFloat", ["Float"], "FLOAT.abs", true),
+        syn_hook_fn("Float", "roundFloat", ["Float", "Int", "Int"], "FLOAT.round", false),
+        syn_hook_fn("Float", "floorFloat", ["Float"], "FLOAT.floor", true),
+        syn_hook_fn("Float", "ceilFloat", ["Float"], "FLOAT.ceil", true),
+        syn_hook_fn("Float", "truncFloat", ["Float"], "FLOAT.trunc", true),
+        syn_hook_fn("Float", "rootFloat", ["Float", "Int"], "FLOAT.root", false),
+        syn_fn_call("Float", "sqrtFloat", "sqrtFloat", ["Float"], Option::None, false),
+        syn_hook_fn("Float", "minFloat", ["Float", "Float"], "FLOAT.min", false),
+        syn_hook_fn("Float", "maxFloat", ["Float", "Float"], "FLOAT.max", false),
+        syn_hook_fn("Float", "maxValueFloat", ["Int", "Int"], "FLOAT.maxValue", false),
+        syn_hook_fn("Float", "minValueFloat", ["Int", "Int"], "FLOAT.minValue", false),
+        syn_hook_fn("Float", "Int2Float", ["Int", "Int", "Int"], "FLOAT.int2float", false),
+        syn_hook_fn("Int", "Float2Int", ["Float"], "FLOAT.float2int", false),
+        syn_hook_fn("Int", "precisionFloat", ["Float"], "FLOAT.precision", true),
+        syn_hook_fn("Int", "exponentBitsFloat", ["Float"], "FLOAT.exponentBits", true),
+        syn_hook_fn("Bool", "isNaN", ["Float"], "FLOAT.isNaN", true),
+        syn_fn_call("Bool", "isInfinite", "isInfinite", ["Float"], Option::None, true),
+        syn_hook_fn("Bool", "_<Float_", ["Float", "Float"], "FLOAT.lt", true),
+        syn_hook_fn("Bool", "_<=Float_", ["Float", "Float"], "FLOAT.le", true),
+        syn_hook_fn("Bool", "_>Float_", ["Float", "Float"], "FLOAT.gt", true),
+        syn_hook_fn("Bool", "_>=Float_", ["Float", "Float"], "FLOAT.ge", true),
+        syn_hook_fn("Bool", "_==Float_", ["Float", "Float"], "FLOAT.eq", true),
+        KSentence::Syntax([], sref("Bool"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::NonAssoc,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Float")),
+                        KSyntaxItem::Terminal("=/=Float"),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Float")),
+                    ],
+                    attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "_=/=Float_")],
+                }],
+            },
+        ])),
+    ]);
+    let bytes_syntax = mk_module("BYTES-SYNTAX", [
+        syn_sort("Bytes", [kattr_val("hook", "BYTES.Bytes")]),
+        syn_token("Bytes", "b\"([^\"\\\\]|\\\\.)*\""),
+    ]);
+    let bytes_mod = mk_module("BYTES", [
+        imp_pub("BYTES-SYNTAX"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        imp_pub("STRING"),
+        syn_sort("Endianness", []),
+        syn_sort("Signedness", []),
+        KSentence::Syntax([], sref("Endianness"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd { items: [KSyntaxItem::Terminal("LE")], attrs: [kattr_val("symbol", "littleEndianBytes")] },
+                    new KProd { items: [KSyntaxItem::Terminal("BE")], attrs: [kattr_val("symbol", "bigEndianBytes")] },
+                ],
+            },
+        ])),
+        KSentence::Syntax([], sref("Signedness"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd { items: [KSyntaxItem::Terminal("Signed")], attrs: [kattr_val("symbol", "signedBytes")] },
+                    new KProd { items: [KSyntaxItem::Terminal("Unsigned")], attrs: [kattr_val("symbol", "unsignedBytes")] },
+                ],
+            },
+        ])),
+        syn_hook_fn("Bytes", ".Bytes", [], "BYTES.empty", true),
+        syn_hook_fn("Bytes", "_+Bytes_", ["Bytes", "Bytes"], "BYTES.concat", true),
+        syn_hook_fn("Int", "lengthBytes", ["Bytes"], "BYTES.length", true),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::Terminal("lengthBytes"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Bytes")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [
+                        kattr("function"),
+                        kattr("total"),
+                        kattr_val("symbol", "lengthBytes(_)_BYTES-HOOKED_MInt_Bytes"),
+                        kattr_val("hook", "BYTES.lengthMInt"),
+                    ],
+                }],
+            },
+        ])),
+        syn_hook_fn("Int", "Bytes:get", ["Bytes", "Int"], "BYTES.get", false),
+        syn_hook_fn("Bytes", "Bytes:set", ["Bytes", "Int", "Int"], "BYTES.update", false),
+        syn_hook_fn("Bytes", "substrBytes", ["Bytes", "Int", "Int"], "BYTES.substr", false),
+        syn_hook_fn("Bytes", "padRightBytes", ["Bytes", "Int", "Int"], "BYTES.padRight", true),
+        syn_hook_fn("Bytes", "padLeftBytes", ["Bytes", "Int", "Int"], "BYTES.padLeft", true),
+        syn_hook_fn("Bytes", "reverseBytes", ["Bytes"], "BYTES.reverse", true),
+        syn_hook_fn("Bytes", "replaceAtBytes", ["Bytes", "Int", "Bytes"], "BYTES.replaceAt", false),
+        syn_hook_fn("Int", "Bytes2Int", ["Bytes", "Endianness", "Signedness"], "BYTES.bytes2int", true),
+        syn_hook_fn("Bytes", "Int2Bytes", ["Int", "Int", "Endianness"], "BYTES.int2bytes", true),
+        syn_fn_call("Bytes", "Int2Bytes", "Int2BytesNoLen", ["Int", "Endianness", "Signedness"], Option::None, true),
+        syn_hook_fn("String", "Bytes2String", ["Bytes"], "BYTES.bytes2string", true),
+        syn_hook_fn("Bytes", "String2Bytes", ["String"], "BYTES.string2bytes", true),
+    ]);
+    let bytes_kore_mod = mk_module("BYTES-KORE", [imp_pub("BYTES")]);
+    let int_symbolic_mod = mk_module("INT-SYMBOLIC", [imp_pub("INT")]);
+    let map_symbolic_mod = mk_module("MAP-SYMBOLIC", [imp_pub("MAP")]);
+    let collections_mod = mk_module("COLLECTIONS", [imp_pub("LIST"), imp_pub("SET"), imp_pub("MAP")]);
+    let mint_syntax = mk_module("MINT-SYNTAX", [
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::SortDecl([kattr_val("hook", "MINT.MInt")])),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd { items: [KSyntaxItem::Regex("[+-]?[0-9]+[pP][0-9]+")], attrs: [kattr("token"), kattr_val("prec", "2")] }],
+            },
+        ])),
+    ]);
+    let mint_mod = mk_module("MINT", [
+        imp_pub("MINT-SYNTAX"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        KSentence::Syntax(["Width"], sref("Int"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("MInt2Unsigned"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "MInt2Unsigned"), kattr_val("hook", "MINT.uvalue")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("MInt2Signed"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "MInt2Signed"), kattr_val("hook", "MINT.svalue")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("bitwidthMInt"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "bitwidthMInt"), kattr_val("hook", "MINT.bitwidth")],
+                    },
+                ],
+            },
+        ])),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("Int2MInt"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "Int2MInt"), kattr_val("hook", "MINT.integer")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("addMInt"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "addMInt"), kattr_val("hook", "MINT.add")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("subMInt"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "subMInt"), kattr_val("hook", "MINT.sub")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("mulMInt"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref1("MInt", "Width")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("total"), kattr_val("symbol", "mulMInt"), kattr_val("hook", "MINT.mul")],
+                    },
+                ],
+            },
+        ])),
+    ]);
+    let json_syntax = mk_module("JSON-SYNTAX", [
+        imp_pub("STRING-SYNTAX"),
+        imp_pub("INT-SYNTAX"),
+        imp_pub("BOOL-SYNTAX"),
+        imp_pub("FLOAT-SYNTAX"),
+        syn_sort("JSON", []),
+        syn_sort("JSONKey", []),
+        syn_sort("JSONList", []),
+        syn_sort("JSONObject", []),
+        syn_subsort("JSON", "String"),
+        syn_subsort("JSON", "Int"),
+        syn_subsort("JSON", "Bool"),
+        syn_subsort("JSON", "Float"),
+        syn_subsort("JSON", "JSONList"),
+        syn_subsort("JSON", "JSONObject"),
+        syn_subsort("JSONKey", "String"),
+    ]);
+    let json_mod = mk_module("JSON", [
+        imp_pub("JSON-SYNTAX"),
+        imp_pub("STRING"),
+        imp_pub("INT"),
+        imp_pub("BOOL"),
+        imp_pub("FLOAT"),
+        syn_hook_fn("JSON", "String2JSON", ["String"], "JSON.string2json", false),
+        syn_hook_fn("String", "JSON2String", ["JSON"], "JSON.json2string", true),
+    ]);
+    let rangemap_mod = mk_module("RANGEMAP", [
+        imp_pub("BASIC-K"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        syn_sort("RangeMap", [
+            kattr_val("hook", "RANGEMAP.RangeMap"),
+            kattr_val("unit", ".RangeMap"),
+            kattr_val("element", "_r|->_"),
+            kattr_val("concat", "_RangeMap_"),
+        ]),
+        syn_hook_fn("RangeMap", ".RangeMap", [], "RANGEMAP.unit", true),
+        syn_hook_fn("RangeMap", "_r|->_", ["KItem", "KItem"], "RANGEMAP.element", true),
+        syn_hook_fn("RangeMap", "_RangeMap_", ["RangeMap", "RangeMap"], "RANGEMAP.concat", false),
+        syn_hook_fn("KItem", "RangeMap:lookup", ["RangeMap", "KItem"], "RANGEMAP.lookup", false),
+        syn_hook_fn("KItem", "RangeMap:lookupOrDefault", ["RangeMap", "KItem", "KItem"], "RANGEMAP.lookupOrDefault", true),
+        syn_hook_fn("RangeMap", "RangeMap:update", ["RangeMap", "KItem", "KItem"], "RANGEMAP.update", true),
+        syn_hook_fn("RangeMap", "RangeMap:remove", ["RangeMap", "KItem"], "RANGEMAP.remove", true),
+        syn_hook_fn("Bool", "RangeMap:in_keys", ["KItem", "RangeMap"], "RANGEMAP.in_keys", true),
+        syn_hook_fn("Int", "sizeRangeMap", ["RangeMap"], "RANGEMAP.size", true),
+    ]);
+    let id_syntax = mk_module("ID-SYNTAX", [
+        syn_sort("Id", [kattr("token")]),
+        syn_token("Id", "[A-Za-z\\_][A-Za-z0-9\\_]*"),
+    ]);
+    let id_mod = mk_module("ID", [
+        imp_pub("ID-SYNTAX"),
+        imp_pub("STRING"),
+        syn_hook_fn("String", "Id2String", ["Id"], "STRING.token2string", true),
+        syn_hook_fn("Id", "String2Id", ["String"], "STRING.string2token", true),
+    ]);
+    let kvar_syntax = mk_module("KVAR-SYNTAX", [
+        imp_pub("ID-SYNTAX"),
+        syn_sort("KVar", [kattr("token")]),
+        syn_subsort("Id", "KVar"),
+    ]);
+    let kvar_mod = mk_module("KVAR", [
+        imp_pub("KVAR-SYNTAX"),
+        imp_pub("ID"),
+    ]);
+    let k_io_mod = mk_module("K-IO", [
+        imp_pub("INT"),
+        imp_pub("STRING"),
+        imp_pub("LIST"),
+        syn_sort("IOError", []),
+        syn_sort("IOInt", []),
+        syn_sort("IOString", []),
+        syn_subsort("IOInt", "Int"),
+        syn_subsort("IOInt", "IOError"),
+        syn_subsort("IOString", "String"),
+        syn_subsort("IOString", "IOError"),
+        syn_hook_fn("IOInt", "#open", ["String", "String"], "IO.open", false),
+        syn_hook_fn("IOInt", "#tell", ["Int"], "IO.tell", false),
+        syn_hook_fn("IOInt", "#getc", ["Int"], "IO.getc", false),
+        syn_hook_fn("IOString", "#read", ["Int", "Int"], "IO.read", false),
+        syn_hook_fn("K", "#close", ["Int"], "IO.close", false),
+        syn_hook_fn("K", "#seek", ["Int", "Int"], "IO.seek", false),
+        syn_hook_fn("K", "#putc", ["Int", "Int"], "IO.putc", false),
+        syn_hook_fn("K", "#write", ["Int", "String"], "IO.write", false),
+        syn_hook_fn("KItem", "#system", ["String"], "IO.system", false),
+    ]);
+    let substitution_mod = mk_module("SUBSTITUTION", [
+        imp_pub("BASIC-K"),
+        imp_pub("KVAR"),
+        imp_pub("MAP"),
+        imp_pub("SET"),
+        imp_pub("BOOL"),
+    ]);
+    let domains_syntax = mk_module("DOMAINS-SYNTAX", [
+        imp_pub("ID-SYNTAX"),
+        imp_pub("UNSIGNED-INT-SYNTAX"),
+        imp_pub("INT-SYNTAX"),
+        imp_pub("BOOL-SYNTAX"),
+        imp_pub("STRING-SYNTAX"),
+        imp_pub("FLOAT-SYNTAX"),
+        imp_pub("BYTES-SYNTAX"),
+    ]);
+    let domains_mod = mk_module("DOMAINS", [
+        imp_pub("DOMAINS-SYNTAX"),
+        imp_pub("BASIC-K"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
+        imp_pub("STRING"),
+        imp_pub("FLOAT"),
+        imp_pub("BYTES"),
+        imp_pub("MAP"),
+        imp_pub("SET"),
+        imp_pub("LIST"),
+        imp_pub("K-EQUAL"),
+        imp_pub("ID"),
+    ]);
+    let array_syntax = mk_module("ARRAY-SYNTAX", [
+        imp_priv("LIST"),
+        syn_sort("Array", []),
+        KSentence::Syntax([], sref("KItem"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                        KSyntaxItem::Terminal("["),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("]"),
+                    ],
+                    attrs: [kattr("function")],
+                }],
+            },
+        ])),
+        KSentence::Syntax([], sref("Array"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal("["),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal("<-"),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal("]"),
+                        ],
+                        attrs: [kattr("function"), kattr_val("symbol", "_[_<-_]")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal("["),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal("<-"),
+                            KSyntaxItem::Terminal("undef"),
+                            KSyntaxItem::Terminal("]"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("updateArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("fillArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                ],
+            },
+        ])),
+        KSentence::Syntax([], sref("Bool"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("in_keys"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [kattr("function"), kattr("total")],
+                }],
+            },
+        ])),
+    ]);
+    let array_in_k = mk_module("ARRAY-IN-K", [
+        imp_pub("ARRAY-SYNTAX"),
+        imp_priv("LIST"),
+        imp_priv("K-EQUAL"),
+        imp_priv("INT"),
+        imp_priv("BOOL"),
+        KSentence::Syntax([], sref("Array"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("makeArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("public")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("arr"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [],
+                    },
+                ],
+            },
+        ])),
+    ]);
+    let array_symbolic = mk_module("ARRAY-SYMBOLIC", [imp_pub("ARRAY-IN-K")]);
+    let array_kore = mk_module("ARRAY-KORE", [imp_pub("ARRAY-IN-K")]);
+    let array_mod = mk_module("ARRAY", [imp_pub("ARRAY-SYMBOLIC"), imp_pub("ARRAY-KORE")]);
+    [
+        sort_k,
+        basic_k,
+        k_mod,
+        kast_mod,
+        ml_syntax,
+        default_layout,
+        sort_bool,
+        bool_syntax,
+        bool_mod,
+        unsigned_int_syntax,
+        int_syntax,
+        int_mod,
+        int_symbolic_mod,
+        string_syntax,
+        string_mod,
+        k_equal_syntax,
+        k_equal_mod,
+        set_mod,
+        list_mod,
+        map_mod,
+        map_symbolic_mod,
+        collections_mod,
+        float_syntax,
+        float_mod,
+        bytes_syntax,
+        bytes_mod,
+        bytes_kore_mod,
+        mint_syntax,
+        mint_mod,
+        json_syntax,
+        json_mod,
+        rangemap_mod,
+        array_syntax,
+        array_in_k,
+        array_symbolic,
+        array_kore,
+        array_mod,
+        id_syntax,
+        id_mod,
+        kvar_syntax,
+        kvar_mod,
+        k_io_mod,
+        substitution_mod,
+        domains_syntax,
+        domains_mod,
+    ]
+}
+
+fn has_kattr(attrs: List<KAttr>, key: Str) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || a.key == key)
+}
+
+fn kattr_value(attrs: List<KAttr>, key: Str) -> Option<Str> {
+    List::fold(attrs, Option::None, |acc, a| match acc {
+        Option::Some(v) => Option::Some(v),
+        Option::None => if a.key == key {
+            a.value
+        } else {
+            Option::None
+        },
+    })
+}
+
+fn is_some_str(opt: Option<Str>) -> Bool {
+    match opt {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+}
+
+pub fn build_prelude_registry() -> PreludeRegistry {
+    let mods = builtin_prelude_modules();
+    let (sorts, hooks, names) = List::fold(mods, (Map::empty(), Map::empty(), []), |(sm, hm, ns), m| {
+        let (sm2, hm2) = List::fold(m.sentences, (sm, hm), |(sacc, hacc), sent| match sent {
+            KSentence::Syntax(_, lhs, body) => match body {
+                KSyntaxBody::SortDecl(attrs) => {
+                    let sname = canonical_sort_name(lhs);
+                    let entry = new BuiltinSortEntry {
+                        sort_name: sname,
+                        hook: kattr_value(attrs, "hook"),
+                        unit: kattr_value(attrs, "unit"),
+                        element: kattr_value(attrs, "element"),
+                        concat: kattr_value(attrs, "concat"),
+                        update: kattr_value(attrs, "update"),
+                    };
+                    (Map::insert(sacc, sname, entry), hacc)
+                },
+                KSyntaxBody::Productions(blocks) => {
+                    let ret_sort = canonical_sort_name(lhs);
+                    let hacc2 = List::fold(blocks, hacc, |hb, blk| List::fold(blk.prods, hb, |hp, prod| match kattr_value(prod.attrs, "hook") {
+                        Option::None => hp,
+                        Option::Some(hk) => {
+                            let lbl = match kattr_value(prod.attrs, "symbol") {
+                                Option::Some(l) => l,
+                                Option::None => match kattr_value(prod.attrs, "klabel") {
+                                    Option::Some(l) => l,
+                                    Option::None => hk,
+                                },
+                            };
+                            let arg_sorts = List::filter_map(prod.items, |it| match it {
+                                KSyntaxItem::NonTerminal(_, sr) => Option::Some(canonical_sort_name(sr)),
+                                _ => Option::None,
+                            });
+                            let entry = new BuiltinHookEntry {
+                                module_name: m.name,
+                                label: lbl,
+                                sort: ret_sort,
+                                arg_sorts: arg_sorts,
+                                hook: hk,
+                                is_total: has_kattr(prod.attrs, "total") || has_kattr(prod.attrs, "functional"),
+                            };
+                            Map::insert(hp, hk, entry)
+                        },
+                    }));
+                    (sacc, hacc2)
+                },
+                KSyntaxBody::SortSynonym(_, _) => (sacc, hacc),
+            },
+            _ => (sacc, hacc),
+        });
+        (sm2, hm2, List::push(ns, m.name))
+    });
+    new PreludeRegistry { sorts: sorts, hooks: hooks, modules: names }
+}
+
+fn collect_user_modules(files: List<KFile>) -> Result<Map<Str, KModule>, Str> {
+    List::fold(files, ok_str(Map::empty()), |acc, file| List::fold(file.modules, acc, |acc2, m| match acc2 {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(by_name) => if Map::contains(by_name, m.name) {
+            Result::Err("k:duplicate-module: " ++ m.name)
+        } else {
+            Result::Ok(Map::insert(by_name, m.name, m))
+        },
+    }))
+}
+
+fn attach_builtin_prelude(user_map: Map<Str, KModule>) -> Map<Str, KModule> {
+    List::fold(builtin_prelude_modules(), user_map, |acc, m| if Map::contains(acc, m.name) {
+        acc
+    } else {
+        Map::insert(acc, m.name, m)
+    })
+}
+
+fn module_has_semantic_sentences(m: KModule) -> Bool {
+    List::fold(m.sentences, false, |acc, sent| acc || match sent {
+        KSentence::Bubble(_, _, _, _, _, _) => true,
+        _ => false,
+    })
+}
+
+fn module_has_configuration(m: KModule) -> Bool {
+    List::fold(m.sentences, false, |acc, sent| acc || match sent {
+        KSentence::Bubble(KBubbleKind::Configuration, _, _, _, _, _) => true,
+        _ => false,
+    })
+}
+
+pub fn is_excluded_by_profile(m: KModule, profile: KBackendProfile) -> Bool {
+    let is_c = match profile {
+        KBackendProfile::Concrete => true,
+        KBackendProfile::Haskell => false,
+    };
+    should_exclude_for_profile(is_c, has_kattr(m.attrs, "concrete"), has_kattr(m.attrs, "symbolic"), has_kattr(m.attrs, "haskell"), module_has_semantic_sentences(m))
+}
+
+fn module_imports(m: KModule) -> List<KImport> {
+    List::filter_map(m.sentences, |s| match s {
+        KSentence::Import(imp) => Option::Some(imp),
+        _ => Option::None,
+    })
+}
+
+#[decreases(fuel)]
+fn bfs_visible(
+    by_name: Map<Str, KModule>,
+    profile: KBackendProfile,
+    queue: List<(Str, Bool)>,
+    visited: Set<Str>,
+    ordered: List<KModule>,
+    has_cfg: Bool,
+    fuel: U64,
+) -> Result<List<KModule>, Str> {
+    match queue {
+        [] => if has_cfg && !Set::contains(visited, "MAP") {
+            match Map::get(by_name, "MAP") {
+                Option::None => Result::Err("k:missing-module: MAP"),
+                Option::Some(map_mod) => if is_excluded_by_profile(map_mod, profile) || fuel == 0 {
+                    Result::Ok(ordered)
+                } else {
+                    bfs_visible(by_name, profile, [("MAP", false)], Set::insert(visited, "MAP"), ordered, false, fuel - 1)
+                },
+            }
+        } else {
+            Result::Ok(ordered)
+        },
+        [(cur_name, is_root), rest @ ..] => if fuel == 0 {
+            Result::Ok(ordered)
+        } else {
+            match Map::get(by_name, cur_name) {
+                Option::None => Result::Err("k:missing-module: " ++ cur_name),
+                Option::Some(cur_mod) => {
+                    let cur_priv = has_kattr(cur_mod.attrs, "private");
+                    let next_has_cfg = has_cfg || module_has_configuration(cur_mod);
+                    let step = List::fold(module_imports(cur_mod), ok_str((rest, visited)), |acc, imp| match acc {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok((q, vis)) => if !should_export_import(is_root, imp.is_public, cur_priv) {
+                            Result::Ok((q, vis))
+                        } else if Set::contains(vis, imp.module_name) {
+                            Result::Ok((q, vis))
+                        } else if imp.module_name == "AUTO-INCLUDED-MODULE-SYNTAX" && !Map::contains(by_name, imp.module_name) {
+                            Result::Ok((q, vis))
+                        } else {
+                            match Map::get(by_name, imp.module_name) {
+                                Option::None => Result::Err("k:missing-module: " ++ imp.module_name),
+                                Option::Some(target) => if is_excluded_by_profile(target, profile) {
+                                    Result::Ok((q, vis))
+                                } else {
+                                    Result::Ok((List::push(q, (target.name, false)), Set::insert(vis, target.name)))
+                                },
+                            }
+                        },
+                    });
+                    match step {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok((next_q, next_vis)) => bfs_visible(by_name, profile, next_q, next_vis, List::push(ordered, cur_mod), next_has_cfg, fuel - 1),
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn resolve_closure_from(by_name: Map<Str, KModule>, root_name: Str, profile: KBackendProfile) -> Result<List<KModule>, Str> {
+    match Map::get(by_name, root_name) {
+        Option::None => Result::Err("k:missing-module: " ++ root_name),
+        Option::Some(_) => {
+            let fuel = List::len(Map::entries(by_name)) + 4;
+            bfs_visible(by_name, profile, [(root_name, true)], Set::insert(Set::empty(), root_name), [], false, fuel)
+        },
+    }
+}
+
+fn merge_module_lists(a: List<KModule>, b: List<KModule>) -> List<KModule> {
+    let seen0 = List::fold(a, Set::empty(), |st, m| Set::insert(st, m.name));
+    let (res, _) = List::fold(b, (a, seen0), |(acc, seen), m| if Set::contains(seen, m.name) {
+        (acc, seen)
+    } else {
+        (List::push(acc, m), Set::insert(seen, m.name))
+    });
+    res
+}
+
+fn build_module_visible_imports(by_name: Map<Str, KModule>, modules: List<KModule>, profile: KBackendProfile) -> Result<Map<Str, List<Str>>, Str> {
+    List::fold(modules, ok_str(Map::empty()), |acc, m| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(tbl) => match resolve_closure_from(by_name, m.name, profile) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(vis_mods) => Result::Ok(Map::insert(tbl, m.name, List::map(vis_mods, |vm| vm.name))),
+        },
+    })
+}
+
+#[decreases(Str::len(s) - i)]
+fn str_contains_from(s: Str, needle: Str, i: U64) -> Bool {
+    let nlen = Str::len(needle);
+    let slen = Str::len(s);
+    if nlen == 0 {
+        true
+    } else if i + nlen > slen {
+        false
+    } else if Str::slice(s, i, i + nlen) == needle {
+        true
+    } else {
+        str_contains_from(s, needle, i + 1)
+    }
+}
+
+fn str_contains(s: Str, needle: Str) -> Bool {
+    str_contains_from(s, needle, 0)
+}
+
+#[decreases(Str::len(s) - i)]
+fn replace_all_from(s: Str, needle: Str, repl: Str, i: U64, out: Str) -> Str {
+    let nlen = Str::len(needle);
+    let slen = Str::len(s);
+    if i >= slen {
+        out
+    } else if nlen > 0 && i + nlen <= slen && Str::slice(s, i, i + nlen) == needle {
+        replace_all_from(s, needle, repl, i + nlen, out ++ repl)
+    } else {
+        replace_all_from(s, needle, repl, i + 1, out ++ Str::slice(s, i, i + 1))
+    }
+}
+
+fn replace_all(s: Str, needle: Str, repl: Str) -> Str {
+    if Str::len(needle) == 0 {
+        s
+    } else {
+        replace_all_from(s, needle, repl, 0, "")
+    }
+}
+
+fn expand_lexical_once(entries: List<(Str, Str)>, pat: Str) -> (Str, Bool) {
+    List::fold(entries, (pat, false), |(cur, changed), (name, body)| {
+        let needle = "{" ++ name ++ "}";
+        if str_contains(cur, needle) {
+            (replace_all(cur, needle, "(?:" ++ body ++ ")"), true)
+        } else {
+            (cur, changed)
+        }
+    })
+}
+
+#[decreases(iters)]
+fn expand_lexical_loop(entries: List<(Str, Str)>, pat: Str, iters: U64) -> Result<Str, Str> {
+    let (next, changed) = expand_lexical_once(entries, pat);
+    if !changed {
+        Result::Ok(next)
+    } else if iters <= 1 {
+        let (_, still_has_ref) = expand_lexical_once(entries, next);
+        if still_has_ref {
+            Result::Err("k:lexical-cycle: " ++ pat)
+        } else {
+            Result::Ok(next)
+        }
+    } else {
+        expand_lexical_loop(entries, next, iters - 1)
+    }
+}
+
+pub fn expand_lexical_pattern(macros: Map<Str, Str>, pattern: Str) -> Result<Str, Str> {
+    let entries = Map::entries(macros);
+    match entries {
+        [] => Result::Ok(pattern),
+        _ => if !str_contains(pattern, "{") {
+            Result::Ok(pattern)
+        } else {
+            expand_lexical_loop(entries, pattern, 8)
+        },
+    }
+}
+
+fn resolve_lexical_macros(modules: List<KModule>) -> Result<Map<Str, Str>, Str> {
+    let raw = List::fold(modules, Map::empty(), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match sent {
+        KSentence::SyntaxLexical(name, rx) => Map::insert(acc2, name, rx),
+        _ => acc2,
+    }));
+    let entries = Map::entries(raw);
+    List::fold(entries, ok_str(Map::empty()), |acc, (name, rx)| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(out) => match expand_lexical_loop(entries, rx, 8) {
+            Result::Err(_) => Result::Err("k:lexical-cycle: " ++ name),
+            Result::Ok(expanded) => Result::Ok(Map::insert(out, name, expanded)),
+        },
+    })
+}
+
+#[decreases(Str::len(s) - i)]
+fn trim_left_from(s: Str, i: U64) -> U64 {
+    if i >= Str::len(s) {
+        i
+    } else {
+        match Str::byte_at(s, i) {
+            Option::Some(b) => if is_ws_byte(U8::to_int(b)) {
+                trim_left_from(s, i + 1)
+            } else {
+                i
+            },
+            Option::None => i,
+        }
+    }
+}
+
+#[decreases(end)]
+fn trim_right_from(s: Str, start: U64, end: U64) -> U64 {
+    if end <= start {
+        start
+    } else {
+        match Str::byte_at(s, end - 1) {
+            Option::Some(b) => if is_ws_byte(U8::to_int(b)) {
+                trim_right_from(s, start, end - 1)
+            } else {
+                end
+            },
+            Option::None => end,
+        }
+    }
+}
+
+fn trim_str(s: Str) -> Str {
+    let start = trim_left_from(s, 0);
+    let end = trim_right_from(s, start, Str::len(s));
+    Str::slice(s, start, end)
+}
+
+#[decreases(Str::len(s) - i)]
+fn split_byte_from(s: Str, sep_byte: Int, i: U64, start: U64, acc: List<Str>) -> List<Str> {
+    if i >= Str::len(s) {
+        List::push(acc, Str::slice(s, start, i))
+    } else {
+        match Str::byte_at(s, i) {
+            Option::Some(b) => if U8::to_int(b) == sep_byte {
+                split_byte_from(s, sep_byte, i + 1, i + 1, List::push(acc, Str::slice(s, start, i)))
+            } else {
+                split_byte_from(s, sep_byte, i + 1, start, acc)
+            },
+            Option::None => List::push(acc, Str::slice(s, start, i)),
+        }
+    }
+}
+
+fn split_csv(s: Str) -> List<Str> {
+    let parts = split_byte_from(s, 44, 0, 0, []);
+    List::filter_map(parts, |p| {
+        let t = trim_str(p);
+        if Str::len(t) == 0 {
+            Option::None
+        } else {
+            Option::Some(t)
+        }
+    })
+}
+
+#[decreases(Str::len(s) - i)]
+fn parse_uint_from(s: Str, i: U64, acc: Int) -> Option<Int> {
+    if i >= Str::len(s) {
+        Option::Some(acc)
+    } else {
+        match Str::byte_at(s, i) {
+            Option::Some(b) => {
+                let code = U8::to_int(b);
+                if is_ascii_digit_byte(code) {
+                    parse_uint_from(s, i + 1, acc * 10 + (code - 48))
+                } else {
+                    Option::None
+                }
+            },
+            Option::None => Option::None,
+        }
+    }
+}
+
+pub fn parse_int_str(raw: Str) -> Option<Int> {
+    let t = trim_str(raw);
+    if Str::len(t) == 0 {
+        Option::None
+    } else {
+        match Str::strip_prefix(t, "-") {
+            Option::Some(rest) => if Str::len(rest) == 0 {
+                Option::None
+            } else {
+                match parse_uint_from(rest, 0, 0) {
+                    Option::Some(n) => Option::Some(0 - n),
+                    Option::None => Option::None,
+                }
+            },
+            Option::None => match Str::strip_prefix(t, "+") {
+                Option::Some(rest) => if Str::len(rest) == 0 {
+                    Option::None
+                } else {
+                    parse_uint_from(rest, 0, 0)
+                },
+                Option::None => parse_uint_from(t, 0, 0),
+            },
+        }
+    }
+}
+
+#[decreases(n)]
+fn range_1_to(n: U64, cur: Int, acc: List<Int>) -> List<Int> {
+    if n == 0 {
+        acc
+    } else {
+        range_1_to(n - 1, cur + 1, List::push(acc, cur))
+    }
+}
+
+fn count_nonterminals(items: List<KSyntaxItem>) -> U64 {
+    List::fold(items, 0, |acc, it| match it {
+        KSyntaxItem::NonTerminal(_, _) => acc + 1,
+        KSyntaxItem::UserList(_, _, _) => acc + 1,
+        _ => acc,
+    })
+}
+
+fn after_semicolon_or_whole(s: Str) -> Str {
+    let parts = split_byte_from(s, 59, 0, 0, []);
+    match parts {
+        [only] => only,
+        [_, rest @ ..] => match rest {
+            [second, ..] => second,
+            [] => "",
+        },
+        [] => "",
+    }
+}
+
+fn parse_strict_positions_value(val_opt: Option<Str>, arity: U64) -> List<Int> {
+    match val_opt {
+        Option::None => range_1_to(arity, 1, []),
+        Option::Some(raw) => {
+            let section = trim_str(after_semicolon_or_whole(raw));
+            if Str::len(section) == 0 {
+                range_1_to(arity, 1, [])
+            } else {
+                let nums = List::filter_map(split_csv(section), |tok| match parse_int_str(tok) {
+                    Option::Some(n) => if n > 0 {
+                        Option::Some(n)
+                    } else {
+                        Option::None
+                    },
+                    Option::None => Option::None,
+                });
+                match nums {
+                    [] => range_1_to(arity, 1, []),
+                    _ => nums,
+                }
+            }
+        },
+    }
+}
+
+fn parse_strictness(attrs: List<KAttr>, items: List<KSyntaxItem>) -> (List<Int>, Bool) {
+    let arity = count_nonterminals(items);
+    let seq_attr = List::fold(attrs, Option::None, |acc, a| match acc {
+        Option::Some(x) => Option::Some(x),
+        Option::None => if a.key == "seqstrict" {
+            Option::Some(a)
+        } else {
+            Option::None
+        },
+    });
+    match seq_attr {
+        Option::Some(a) => (parse_strict_positions_value(a.value, arity), true),
+        Option::None => {
+            let strict_attr = List::fold(attrs, Option::None, |acc, a| match acc {
+                Option::Some(x) => Option::Some(x),
+                Option::None => if a.key == "strict" {
+                    Option::Some(a)
+                } else {
+                    Option::None
+                },
+            });
+            match strict_attr {
+                Option::Some(a) => (parse_strict_positions_value(a.value, arity), false),
+                Option::None => ([], false),
+            }
+        },
+    }
+}
+
+pub fn prod_prec(p: KResolvedProd) -> Int {
+    match kattr_value(p.attrs, "prec") {
+        Option::Some(v) => match parse_int_str(v) {
+            Option::Some(n) => n,
+            Option::None => 0,
+        },
+        Option::None => 0,
+    }
+}
+
+fn resolve_assoc(attrs: List<KAttr>, block_assoc: KAssoc) -> KAssoc {
+    List::fold(attrs, block_assoc, |acc, a| if a.key == "non-assoc" {
+        KAssoc::NonAssoc
+    } else if a.key == "left" {
+        KAssoc::Left
+    } else if a.key == "right" {
+        KAssoc::Right
+    } else {
+        acc
+    })
+}
+
+fn join_with_sep(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [hd, rest @ ..] => List::fold(rest, hd, |acc, x| acc ++ sep ++ x),
+    }
+}
+
+partial fn canonicalize_sort_for_sig(sr: KSortRef, param_pos: Map<Str, Int>, dag: SortDag) -> Str {
+    match sr.params {
+        [] => match Map::get(param_pos, sr.name) {
+            Option::Some(pos) => "#" ++ Int::to_str(pos),
+            Option::None => match resolve_synonym(dag, sr.name) {
+                Result::Ok(c) => c,
+                Result::Err(_) => sr.name,
+            },
+        },
+        params => sr.name ++ "{" ++ join_with_sep(List::map(params, |p| canonicalize_sort_for_sig(p, param_pos, dag)), ",") ++ "}",
+    }
+}
+
+fn production_signature_key(params: List<Str>, lhs: KSortRef, prod: KProd, dag: SortDag) -> Str {
+    let (param_pos, _) = List::fold(params, (Map::empty(), 0), |(m, idx), p| (Map::insert(m, p, idx), idx + 1));
+    let ret = canonicalize_sort_for_sig(lhs, param_pos, dag);
+    let shape = List::map(prod.items, |it| match it {
+        KSyntaxItem::Terminal(lit) => "T:" ++ lit,
+        KSyntaxItem::Regex(rx) => "R:" ++ rx,
+        KSyntaxItem::NonTerminal(_, sr) => "N:" ++ canonicalize_sort_for_sig(sr, param_pos, dag),
+        KSyntaxItem::UserList(sr, sep, ne) => {
+            let tag = if ne {
+                "UL+:"
+            } else {
+                "UL*:"
+            };
+            tag ++ canonicalize_sort_for_sig(sr, param_pos, dag) ++ ":" ++ sep
+        },
+    });
+    Int::to_str(U64::to_int(List::len(params))) ++ "|" ++ ret ++ "|" ++ join_with_sep(shape, "|")
+}
+
+fn validate_explicit_symbols(modules: List<KModule>, dag: SortDag) -> Result<Map<Str, Str>, Str> {
+    List::fold(modules, ok_str(Map::empty()), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match acc2 {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(seen) => match sent {
+            KSentence::Syntax(params, lhs, KSyntaxBody::Productions(blocks)) => List::fold(blocks, ok_str(seen), |ab, blk| List::fold(blk.prods, ab, |ap, prod| match ap {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(smap) => {
+                    let sym_opt = kattr_value(prod.attrs, "symbol");
+                    let kl_opt = kattr_value(prod.attrs, "klabel");
+                    let conflict = match sym_opt {
+                        Option::Some(sv) => match kl_opt {
+                            Option::Some(kv) => sv != kv,
+                            Option::None => false,
+                        },
+                        Option::None => false,
+                    };
+                    if conflict {
+                        let sv = match sym_opt {
+                            Option::Some(v) => v,
+                            Option::None => "",
+                        };
+                        let kv = match kl_opt {
+                            Option::Some(v) => v,
+                            Option::None => "",
+                        };
+                        Result::Err("k:conflicting-symbol-klabel: " ++ sv ++ " vs " ++ kv)
+                    } else {
+                        let raw_opt = match sym_opt {
+                            Option::Some(v) => Option::Some(v),
+                            Option::None => kl_opt,
+                        };
+                        match raw_opt {
+                            Option::None => Result::Ok(smap),
+                            Option::Some(raw_lbl) => {
+                                let sig_key = production_signature_key(params, lhs, prod, dag);
+                                match Map::get(smap, raw_lbl) {
+                                    Option::Some(prev_key) => if prev_key != sig_key {
+                                        Result::Err("k:duplicate-symbol-signature: " ++ raw_lbl)
+                                    } else {
+                                        Result::Ok(smap)
+                                    },
+                                    Option::None => Result::Ok(Map::insert(smap, raw_lbl, sig_key)),
+                                }
+                            },
+                        }
+                    }
+                },
+            })),
+            _ => Result::Ok(seen),
+        },
+    }))
+}
+
+fn derive_default_label(module_name: Str, lhs_base: Str, items: List<KSyntaxItem>) -> Option<Str> {
+    let (ok, has_term, txt, args) = List::fold(items, (true, false, "", []), |(ok, ht, t, args), it| if !ok {
+        (false, ht, t, args)
+    } else {
+        match it {
+            KSyntaxItem::Terminal(lit) => (true, true, t ++ lit, args),
+            KSyntaxItem::NonTerminal(_, sr) => (true, ht, t ++ "_", List::push(args, sr.name)),
+            KSyntaxItem::Regex(_) => (false, ht, t, args),
+            KSyntaxItem::UserList(_, _, _) => (false, ht, t, args),
+        }
+    });
+    if !ok || (!has_term && List::len(items) < 2) {
+        Option::None
+    } else {
+        let suffix = List::fold(args, "", |acc, a| acc ++ "_" ++ a);
+        Option::Some(txt ++ "_" ++ module_name ++ "_" ++ lhs_base ++ suffix)
+    }
+}
+
+fn list_has_int(xs: List<Int>, v: Int) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == v)
+}
+
+fn push_unique_int(xs: List<Int>, v: Int) -> List<Int> {
+    if list_has_int(xs, v) {
+        xs
+    } else {
+        List::push(xs, v)
+    }
+}
+
+fn list_has_str(xs: List<Str>, v: Str) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == v)
+}
+
+fn push_unique_str(xs: List<Str>, v: Str) -> List<Str> {
+    if list_has_str(xs, v) {
+        xs
+    } else {
+        List::push(xs, v)
+    }
+}
+
+fn list_has_pair(xs: List<(Int, Int)>, a: Int, b: Int) -> Bool {
+    List::fold(xs, false, |acc, (x, y)| acc || (x == a && y == b))
+}
+
+fn push_unique_pair(xs: List<(Int, Int)>, a: Int, b: Int) -> List<(Int, Int)> {
+    if list_has_pair(xs, a, b) {
+        xs
+    } else {
+        List::push(xs, (a, b))
+    }
+}
+
+fn index_label_id(by_label: Map<Str, List<Int>>, tag: Str, pid: Int) -> Map<Str, List<Int>> {
+    let cur = Map::get_or(by_label, tag, []);
+    Map::insert(by_label, tag, push_unique_int(cur, pid))
+}
+
+fn index_prod_tags(by_label: Map<Str, List<Int>>, label_opt: Option<Str>, attrs: List<KAttr>, pid: Int) -> Map<Str, List<Int>> {
+    let m1 = match label_opt {
+        Option::Some(l) => index_label_id(by_label, l, pid),
+        Option::None => by_label,
+    };
+    List::fold(attrs, m1, |acc, a| if a.key == "group" {
+        match a.value {
+            Option::Some(v) => List::fold(split_csv(v), acc, |acc2, tag| index_label_id(acc2, tag, pid)),
+            Option::None => acc,
+        }
+    } else {
+        acc
+    })
+}
+
+partial fn resolve_sort_ref_synonyms(sr: KSortRef, dag: SortDag) -> KSortRef {
+    match sr.params {
+        [] => match resolve_synonym(dag, sr.name) {
+            Result::Ok(c) => new KSortRef { name: c, params: [] },
+            Result::Err(_) => sr,
+        },
+        params => new KSortRef {
+            name: sr.name,
+            params: List::map(params, |p| resolve_sort_ref_synonyms(p, dag)),
+        },
+    }
+}
+
+fn resolve_items_synonyms(items: List<KSyntaxItem>, dag: SortDag) -> List<KSyntaxItem> {
+    List::map(items, |it| match it {
+        KSyntaxItem::NonTerminal(name, sr) => KSyntaxItem::NonTerminal(name, resolve_sort_ref_synonyms(sr, dag)),
+        KSyntaxItem::UserList(sr, sep, ne) => KSyntaxItem::UserList(resolve_sort_ref_synonyms(sr, dag), sep, ne),
+        other => other,
+    })
+}
+
+fn expand_items_lexicals(items: List<KSyntaxItem>, macros: Map<Str, Str>) -> Result<List<KSyntaxItem>, Str> {
+    List::fold(items, ok_str([]), |acc, it| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(out) => match it {
+            KSyntaxItem::Regex(rx) => match expand_lexical_pattern(macros, rx) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(erx) => Result::Ok(List::push(out, KSyntaxItem::Regex(erx))),
+            },
+            other => Result::Ok(List::push(out, other)),
+        },
+    })
+}
+
+fn register_item_sorts(dag: SortDag, items: List<KSyntaxItem>) -> SortDag {
+    List::fold(items, dag, |d, it| match it {
+        KSyntaxItem::NonTerminal(_, sr) => add_sort(d, canonical_sort_name(sr), []),
+        KSyntaxItem::UserList(sr, _, _) => add_sort(d, canonical_sort_name(sr), []),
+        _ => d,
+    })
+}
+
+struct CompileState {
+    dag: SortDag,
+    prods: List<KResolvedProd>,
+    by_label: Map<Str, List<Int>>,
+    raw_priorities: List<(Int, Int)>,
+    assoc_groups: List<AssocGroup>,
+    custom_layout: List<Str>,
+}
+
+fn find_duplicate_prod_id(prods: List<KResolvedProd>, sort_name: Str, items: List<KSyntaxItem>, label: Option<Str>) -> Option<Int> {
+    List::fold(prods, Option::None, |acc, p| match acc {
+        Option::Some(id) => Option::Some(id),
+        Option::None => if !p.is_only_label && p.sort == sort_name && p.items == items && p.label == label {
+            Option::Some(p.id)
+        } else {
+            Option::None
+        },
+    })
+}
+
+fn merge_kattrs(a: List<KAttr>, b: List<KAttr>) -> List<KAttr> {
+    List::fold(b, a, |acc, attr| if List::fold(acc, false, |has, x| has || (x.key == attr.key && x.value == attr.value)) {
+        acc
+    } else {
+        List::push(acc, attr)
+    })
+}
+
+fn merge_resolved_prod(old: KResolvedProd, incoming: KResolvedProd) -> KResolvedProd {
+    let assoc = match incoming.assoc {
+        KAssoc::None => old.assoc,
+        other => other,
+    };
+    let hook = match incoming.hook {
+        Option::Some(h) => Option::Some(h),
+        Option::None => old.hook,
+    };
+    let strict_positions = match incoming.strict_positions {
+        [] => old.strict_positions,
+        xs => xs,
+    };
+    new KResolvedProd {
+        id: old.id,
+        module_name: old.module_name,
+        sort: old.sort,
+        label: old.label,
+        items: old.items,
+        assoc: assoc,
+        attrs: merge_kattrs(old.attrs, incoming.attrs),
+        is_subsort: old.is_subsort || incoming.is_subsort,
+        is_bracket: old.is_bracket || incoming.is_bracket,
+        is_token: old.is_token || incoming.is_token,
+        is_function: old.is_function || incoming.is_function,
+        is_total: old.is_total || incoming.is_total,
+        is_prefer: old.is_prefer || incoming.is_prefer,
+        is_avoid: old.is_avoid || incoming.is_avoid,
+        is_only_label: old.is_only_label || incoming.is_only_label,
+        hook: hook,
+        strict_positions: strict_positions,
+        is_seqstrict: old.is_seqstrict || incoming.is_seqstrict,
+    }
+}
+
+fn compile_single_prod(st: CompileState, module_name: Str, lhs_sort: Str, lhs_base: Str, block_assoc: KAssoc, prod: KProd, macros: Map<Str, Str>) -> Result<(CompileState, Int), Str> {
+    match expand_items_lexicals(prod.items, macros) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(raw_exp_items) => {
+            let exp_items = resolve_items_synonyms(raw_exp_items, st.dag);
+            let dag1 = register_item_sorts(st.dag, exp_items);
+            let sym_opt = kattr_value(prod.attrs, "symbol");
+            let kl_opt = kattr_value(prod.attrs, "klabel");
+            let explicit_label = match sym_opt {
+                Option::Some(v) => Option::Some(v),
+                Option::None => kl_opt,
+            };
+            let is_bracket = has_kattr(prod.attrs, "bracket");
+            let is_only_label = has_kattr(prod.attrs, "onlyLabel");
+            let is_token = has_kattr(prod.attrs, "token");
+            let hook = kattr_value(prod.attrs, "hook");
+            let is_function = has_kattr(prod.attrs, "function") || is_some_str(hook);
+            let is_total = has_kattr(prod.attrs, "total") || has_kattr(prod.attrs, "functional");
+            let is_prefer = has_kattr(prod.attrs, "prefer");
+            let is_avoid = has_kattr(prod.attrs, "avoid");
+            let assoc = resolve_assoc(prod.attrs, block_assoc);
+            let (strict_positions, is_seqstrict) = parse_strictness(prod.attrs, exp_items);
+            let subsort_target = match exp_items {
+                [KSyntaxItem::NonTerminal(_, sr)] => if !is_some_str(explicit_label) && !is_only_label && !is_bracket {
+                    Option::Some(canonical_sort_name(sr))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            };
+            let (is_subsort, dag2, final_label) = match subsort_target {
+                Option::Some(sub_name) => {
+                    let csub = match resolve_synonym(dag1, sub_name) {
+                        Result::Ok(c) => c,
+                        Result::Err(_) => sub_name,
+                    };
+                    (true, add_subsort(dag1, csub, lhs_sort), Option::None)
+                },
+                Option::None => {
+                    let lbl = match explicit_label {
+                        Option::Some(l) => Option::Some(l),
+                        Option::None => match exp_items {
+                            [KSyntaxItem::UserList(_, sep, _)] => Option::Some("_" ++ sep ++ "_"),
+                            _ => derive_default_label(module_name, lhs_base, exp_items),
+                        },
+                    };
+                    (false, dag1, lbl)
+                },
+            };
+            let dup_id = if !is_only_label {
+                find_duplicate_prod_id(st.prods, lhs_sort, exp_items, final_label)
+            } else {
+                Option::None
+            };
+            match dup_id {
+                Option::Some(existing_id) => {
+                    let incoming = new KResolvedProd {
+                        id: existing_id,
+                        module_name: module_name,
+                        sort: lhs_sort,
+                        label: final_label,
+                        items: exp_items,
+                        assoc: assoc,
+                        attrs: prod.attrs,
+                        is_subsort: is_subsort,
+                        is_bracket: is_bracket,
+                        is_token: is_token,
+                        is_function: is_function,
+                        is_total: is_total,
+                        is_prefer: is_prefer,
+                        is_avoid: is_avoid,
+                        is_only_label: is_only_label,
+                        hook: hook,
+                        strict_positions: strict_positions,
+                        is_seqstrict: is_seqstrict,
+                    };
+                    let updated_prods = List::map(st.prods, |p| if p.id == existing_id {
+                        merge_resolved_prod(p, incoming)
+                    } else {
+                        p
+                    });
+                    let by_label2 = index_prod_tags(st.by_label, final_label, prod.attrs, existing_id);
+                    Result::Ok((new CompileState { ..st, dag: dag2, prods: updated_prods, by_label: by_label2 }, existing_id))
+                },
+                Option::None => {
+                    let new_id = U64::to_int(List::len(st.prods));
+                    let resolved = new KResolvedProd {
+                        id: new_id,
+                        module_name: module_name,
+                        sort: lhs_sort,
+                        label: final_label,
+                        items: exp_items,
+                        assoc: assoc,
+                        attrs: prod.attrs,
+                        is_subsort: is_subsort,
+                        is_bracket: is_bracket,
+                        is_token: is_token,
+                        is_function: is_function,
+                        is_total: is_total,
+                        is_prefer: is_prefer,
+                        is_avoid: is_avoid,
+                        is_only_label: is_only_label,
+                        hook: hook,
+                        strict_positions: strict_positions,
+                        is_seqstrict: is_seqstrict,
+                    };
+                    let by_label2 = index_prod_tags(st.by_label, final_label, prod.attrs, new_id);
+                    Result::Ok((new CompileState { ..st, dag: dag2, prods: List::push(st.prods, resolved), by_label: by_label2 }, new_id))
+                },
+            }
+        },
+    }
+}
+
+fn add_block_priorities(raw_prios: List<(Int, Int)>, block_ids: List<List<Int>>) -> List<(Int, Int)> {
+    match block_ids {
+        [] => raw_prios,
+        [hi_group, rest @ ..] => {
+            let p1 = List::fold(rest, raw_prios, |acc, lo_group| List::fold(hi_group, acc, |acc2, hi| List::fold(lo_group, acc2, |acc3, lo| push_unique_pair(acc3, hi, lo))));
+            add_block_priorities(p1, rest)
+        },
+    }
+}
+
+fn compile_syntax_sentence(st: CompileState, module_name: Str, params: List<Str>, lhs: KSortRef, body: KSyntaxBody, macros: Map<Str, Str>) -> Result<CompileState, Str> {
+    match params {
+        [] => {
+            let raw_lhs = canonical_sort_name(lhs);
+            if raw_lhs == "#Layout" {
+                match body {
+                    KSyntaxBody::Productions(blocks) => List::fold(blocks, ok_str(st), |ab, blk| List::fold(blk.prods, ab, |ap, prod| match ap {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok(cur) => match prod.items {
+                            [KSyntaxItem::Regex(rx)] => match expand_lexical_pattern(macros, rx) {
+                                Result::Err(e) => Result::Err(e),
+                                Result::Ok(erx) => Result::Ok(new CompileState { ..cur, custom_layout: push_unique_str(cur.custom_layout, erx) }),
+                            },
+                            _ => Result::Err("k:malformed-layout: #Layout production must contain a single regex item"),
+                        },
+                    })),
+                    _ => Result::Ok(st),
+                }
+            } else {
+                let canon_lhs = match resolve_synonym(st.dag, raw_lhs) {
+                    Result::Ok(c) => c,
+                    Result::Err(_) => raw_lhs,
+                };
+                match body {
+                    KSyntaxBody::SortDecl(attrs) => Result::Ok(new CompileState { ..st, dag: add_sort(st.dag, canon_lhs, attrs) }),
+                    KSyntaxBody::SortSynonym(target, attrs) => {
+                        let tname = canonical_sort_name(target);
+                        let d1 = add_synonym(st.dag, raw_lhs, tname);
+                        let d2 = add_sort(d1, tname, attrs);
+                        Result::Ok(new CompileState { ..st, dag: d2 })
+                    },
+                    KSyntaxBody::Productions(blocks) => {
+                        let st0 = new CompileState { ..st, dag: add_sort(st.dag, canon_lhs, []) };
+                        let empty_blks: List<List<Int>> = [];
+                        let compiled = List::fold(blocks, ok_str((st0, empty_blks)), |acc, blk| match acc {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok((cur, blk_id_lists)) => {
+                                let empty_ids: List<Int> = [];
+                                let step = List::fold(blk.prods, ok_str((cur, empty_ids)), |ap, prod| match ap {
+                                    Result::Err(e) => Result::Err(e),
+                                    Result::Ok((c2, ids)) => match compile_single_prod(c2, module_name, canon_lhs, lhs.name, blk.assoc, prod, macros) {
+                                        Result::Err(e) => Result::Err(e),
+                                        Result::Ok((c3, pid)) => Result::Ok((c3, push_unique_int(ids, pid))),
+                                    },
+                                });
+                                match step {
+                                    Result::Err(e) => Result::Err(e),
+                                    Result::Ok((c4, ids)) => {
+                                        let ags = match blk.assoc {
+                                            KAssoc::None => c4.assoc_groups,
+                                            assoc => match ids {
+                                                [] => c4.assoc_groups,
+                                                _ => List::push(c4.assoc_groups, new AssocGroup { assoc: assoc, prod_ids: ids }),
+                                            },
+                                        };
+                                        Result::Ok((new CompileState { ..c4, assoc_groups: ags }, List::push(blk_id_lists, ids)))
+                                    },
+                                }
+                            },
+                        });
+                        match compiled {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok((st1, blk_id_lists)) => Result::Ok(new CompileState {
+                                ..st1,
+                                raw_priorities: add_block_priorities(st1.raw_priorities, blk_id_lists),
+                            }),
+                        }
+                    },
+                }
+            }
+        },
+        _ => Result::Ok(st),
+    }
+}
+
+fn collect_initial_synonyms(modules: List<KModule>) -> SortDag {
+    List::fold(modules, empty_sort_dag(), |dag0, m| List::fold(m.sentences, dag0, |dag1, sent| match sent {
+        KSentence::Syntax([], lhs, KSyntaxBody::SortSynonym(target, attrs)) => {
+            let d = add_synonym(dag1, canonical_sort_name(lhs), canonical_sort_name(target));
+            add_sort(d, canonical_sort_name(target), attrs)
+        },
+        _ => dag1,
+    }))
+}
+
+fn add_standalone_priority_groups(raw_prios: List<(Int, Int)>, by_label: Map<Str, List<Int>>, groups: List<List<Str>>) -> List<(Int, Int)> {
+    let resolved_groups = List::map(groups, |tags| List::fold(tags, [], |acc, tag| List::fold(Map::get_or(by_label, tag, []), acc, |acc2, pid| push_unique_int(acc2, pid))));
+    add_block_priorities(raw_prios, resolved_groups)
+}
+
+fn floyd_warshall_priorities(raw_pairs: List<(Int, Int)>) -> List<(Int, Int)> {
+    let (nodes, adj0) = List::fold(raw_pairs, ([], Map::empty()), |(ns, adj), (hi, lo)| {
+        let ns1 = push_unique_int(push_unique_int(ns, hi), lo);
+        let row = Map::get_or(adj, hi, Map::empty());
+        (ns1, Map::insert(adj, hi, Map::insert(row, lo, true)))
+    });
+    let closed = List::fold(nodes, adj0, |cur, k| {
+        let k_entries = Map::entries(Map::get_or(cur, k, Map::empty()));
+        match k_entries {
+            [] => cur,
+            _ => List::fold(nodes, cur, |acc, i| {
+                let i_row = Map::get_or(acc, i, Map::empty());
+                if Map::contains(i_row, k) {
+                    let next_row = List::fold(k_entries, i_row, |r, (j, _)| Map::insert(r, j, true));
+                    Map::insert(acc, i, next_row)
+                } else {
+                    acc
+                }
+            }),
+        }
+    });
+    List::fold(nodes, [], |acc, i| List::fold(Map::entries(Map::get_or(closed, i, Map::empty())), acc, |acc2, (j, _)| List::push(acc2, (i, j))))
+}
+
+fn compute_assoc_pairs(prods: List<KResolvedProd>, groups: List<AssocGroup>) -> (List<(Int, Int)>, List<(Int, Int)>) {
+    let (l0, r0) = List::fold(prods, ([], []), |(ls, rs), p| {
+        let ls1 = if assoc_forbids_left(p.assoc) {
+            push_unique_pair(ls, p.id, p.id)
+        } else {
+            ls
+        };
+        let rs1 = if assoc_forbids_right(p.assoc) {
+            push_unique_pair(rs, p.id, p.id)
+        } else {
+            rs
+        };
+        (ls1, rs1)
+    });
+    List::fold(groups, (l0, r0), |(ls, rs), grp| List::fold(grp.prod_ids, (ls, rs), |(l1, r1), parent| List::fold(grp.prod_ids, (l1, r1), |(l2, r2), child| {
+        let l3 = if assoc_forbids_left(grp.assoc) {
+            push_unique_pair(l2, parent, child)
+        } else {
+            l2
+        };
+        let r3 = if assoc_forbids_right(grp.assoc) {
+            push_unique_pair(r2, parent, child)
+        } else {
+            r2
+        };
+        (l3, r3)
+    })))
+}
+
+pub fn userlist_nil_label(p: KResolvedProd, cons_lbl: Str) -> Str {
+    match kattr_value(p.attrs, "terminator-symbol") {
+        Option::Some(v) => v,
+        Option::None => ".List{\"" ++ cons_lbl ++ "\"}",
+    }
+}
+
+fn propagate_collection_hook_attrs(dag: SortDag, prods: List<KResolvedProd>) -> SortDag {
+    List::fold(prods, dag, |d, p| match (p.hook, p.label) {
+        (Option::Some(hk), Option::Some(lbl)) => {
+            let is_concat = hk == "LIST.concat" || hk == "MAP.concat" || hk == "SET.concat" || hk == "RANGEMAP.concat";
+            let is_unit = hk == "LIST.unit" || hk == "MAP.unit" || hk == "SET.unit" || hk == "RANGEMAP.unit";
+            let is_elem = hk == "LIST.element" || hk == "MAP.element" || hk == "SET.element" || hk == "RANGEMAP.element";
+            let is_upd = hk == "LIST.update" || hk == "MAP.update" || hk == "RANGEMAP.update";
+            if is_concat {
+                let a0 = [kattr_val("concat", lbl)];
+                let a1 = match kattr_value(p.attrs, "unit") {
+                    Option::Some(u) => List::push(a0, kattr_val("unit", u)),
+                    Option::None => a0,
+                };
+                let a2 = match kattr_value(p.attrs, "element") {
+                    Option::Some(e) => List::push(a1, kattr_val("element", e)),
+                    Option::None => a1,
+                };
+                let a3 = match kattr_value(p.attrs, "update") {
+                    Option::Some(u) => List::push(a2, kattr_val("update", u)),
+                    Option::None => a2,
+                };
+                add_sort(d, p.sort, a3)
+            } else if is_unit {
+                add_sort(d, p.sort, [kattr_val("unit", lbl)])
+            } else if is_elem {
+                add_sort(d, p.sort, [kattr_val("element", lbl)])
+            } else if is_upd {
+                add_sort(d, p.sort, [kattr_val("update", lbl)])
+            } else {
+                d
+            }
+        },
+        _ => d,
+    })
+}
+
+pub fn resolve_modules(files: List<KFile>, main_module: Str, syntax_module: Option<Str>, profile: KBackendProfile) -> Result<ResolvedEnv, Str> {
+    match collect_user_modules(files) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(user_map) => {
+            let by_name = attach_builtin_prelude(user_map);
+            let syn_name = match syntax_module {
+                Option::Some(s) => s,
+                Option::None => main_module,
+            };
+            match resolve_closure_from(by_name, main_module, profile) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(semantic_modules) => match resolve_closure_from(by_name, syn_name, profile) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(syntax_modules) => {
+                        let visible_modules = merge_module_lists(semantic_modules, syntax_modules);
+                        match build_module_visible_imports(by_name, visible_modules, profile) {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok(mod_vis_imports) => match resolve_lexical_macros(visible_modules) {
+                                Result::Err(e) => Result::Err(e),
+                                Result::Ok(lexical_macros) => {
+                                    let syn_dag0 = collect_initial_synonyms(visible_modules);
+                                    match finalize_sort_dag(syn_dag0) {
+                                        Result::Err(e) => Result::Err(e),
+                                        Result::Ok(_) => match validate_explicit_symbols(visible_modules, syn_dag0) {
+                                            Result::Err(e) => Result::Err(e),
+                                            Result::Ok(_) => {
+                                                let expansion = monomorphize_parametric_sorts(visible_modules);
+                                                let all_compile_mods = match expansion.instantiated_sentences {
+                                                    [] => visible_modules,
+                                                    inst_sents => List::push(visible_modules, new KModule {
+                                                        name: "$PARAM-SYNTAX",
+                                                        attrs: [],
+                                                        sentences: inst_sents,
+                                                    }),
+                                                };
+                                                let dag_with_nats = List::fold(expansion.nat_sorts, syn_dag0, |d, ns| add_sort(d, ns, []));
+                                                let init_st = new CompileState {
+                                                    dag: dag_with_nats,
+                                                    prods: [],
+                                                    by_label: Map::empty(),
+                                                    raw_priorities: [],
+                                                    assoc_groups: [],
+                                                    custom_layout: [],
+                                                };
+                                                let compiled = List::fold(all_compile_mods, ok_str(init_st), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match acc2 {
+                                                    Result::Err(e) => Result::Err(e),
+                                                    Result::Ok(st) => match sent {
+                                                        KSentence::Syntax(params, lhs, body) => compile_syntax_sentence(st, m.name, params, lhs, body, lexical_macros),
+                                                        _ => Result::Ok(st),
+                                                    },
+                                                }));
+                                                match compiled {
+                                                    Result::Err(e) => Result::Err(e),
+                                                    Result::Ok(st1) => match finalize_sort_dag(propagate_collection_hook_attrs(st1.dag, st1.prods)) {
+                                                        Result::Err(e) => Result::Err(e),
+                                                        Result::Ok(final_dag) => {
+                                                            let (raw_prios2, assoc_groups2) = List::fold(all_compile_mods, (st1.raw_priorities, st1.assoc_groups), |acc, m| List::fold(m.sentences, acc, |(rp, ag), sent| match sent {
+                                                                KSentence::SyntaxPriority(groups) => (add_standalone_priority_groups(rp, st1.by_label, groups), ag),
+                                                                KSentence::SyntaxAssoc(assoc, tags) => {
+                                                                    let ids = List::fold(tags, [], |ids_acc, tag| List::fold(Map::get_or(st1.by_label, tag, []), ids_acc, |ids2, pid| push_unique_int(ids2, pid)));
+                                                                    match assoc {
+                                                                        KAssoc::None => (rp, ag),
+                                                                        _ => match ids {
+                                                                            [] => (rp, ag),
+                                                                            _ => (rp, List::push(ag, new AssocGroup { assoc: assoc, prod_ids: ids })),
+                                                                        },
+                                                                    }
+                                                                },
+                                                                _ => (rp, ag),
+                                                            }));
+                                                            let closed_prios = floyd_warshall_priorities(raw_prios2);
+                                                            let (left_pairs, right_pairs) = compute_assoc_pairs(st1.prods, assoc_groups2);
+                                                            Result::Ok(new ResolvedEnv {
+                                                                main_module: main_module,
+                                                                syntax_module: syn_name,
+                                                                profile: profile,
+                                                                visible_modules: visible_modules,
+                                                                syntax_modules: syntax_modules,
+                                                                semantic_modules: semantic_modules,
+                                                                module_visible_imports: mod_vis_imports,
+                                                                sort_dag: final_dag,
+                                                                productions: st1.prods,
+                                                                productions_by_label: st1.by_label,
+                                                                priority_pairs: closed_prios,
+                                                                assoc_groups: assoc_groups2,
+                                                                left_assoc_pairs: left_pairs,
+                                                                right_assoc_pairs: right_pairs,
+                                                                lexical_macros: lexical_macros,
+                                                                custom_layout: st1.custom_layout,
+                                                                prelude: build_prelude_registry(),
+                                                            })
+                                                        },
+                                                    },
+                                                }
+                                            },
+                                        },
+                                    }
+                                },
+                            },
+                        }
+                    },
+                },
+            }
+        },
+    }
+}

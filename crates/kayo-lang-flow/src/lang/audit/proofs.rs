@@ -214,7 +214,8 @@ pub(super) fn collect_grammar_proofs(
     out: &mut ProofAuditSummary,
 ) {
     let timer = crate::lang::Profile::start("proof.grammar");
-    for g in &core.grammars {
+    let scope = super::root_scope::RootScope::new(core);
+    for g in core.grammars.iter().filter(|g| scope.owns_grammar(&g.name)) {
         let eff_req = grammar_overrides
             .get(&g.name)
             .copied()

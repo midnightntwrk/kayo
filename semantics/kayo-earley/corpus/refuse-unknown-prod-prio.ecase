@@ -1,0 +1,4 @@
+start 0;
+prod 1 : 0 -> t(1);
+prio 1 > 99;
+parse [1];

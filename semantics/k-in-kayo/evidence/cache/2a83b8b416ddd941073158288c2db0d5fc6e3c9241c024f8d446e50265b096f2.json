@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "2a83b8b416ddd941073158288c2db0d5fc6e3c9241c024f8d446e50265b096f2",
+  "definition_kore_sha256": "201cc1a9a4dbb166c6577b792771fd9576a58afdd8728b43fc79908f69a4e54d",
+  "exec_wall_s": 0.896,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 3.035,
+  "main_module": "SEQSTRICT",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(\n    Lbl'-LT-'T'-GT-'{}(\n        Lbl'-LT-'k'-GT-'{}(\n            kseq{}(\n                /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"12\")),\n                dotk{}()\n            )\n        ),\n        Lbl'-LT-'log'-GT-'{}(\n            /* InternalList: */ Lbl'Unds'List'Unds'{}(\n                LblListItem{}(\n                    /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"1\"))\n                ),\n                LblListItem{}(\n                    /* Inj: */ inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"2\"))\n                )\n            )\n        )\n    ),\n    Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n)\n",
+  "output_pretty": "<T>\n  <k>\n    12 ~> .K\n  </k>\n  <log>\n    ListItem ( 1 )\n    ListItem ( 2 )\n  </log>\n</T>\n",
+  "peak_rss_mb": 513.57,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:04Z",
+  "wall_s": 4.003
+}

@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "0733df524589f331b7ead9656d4857e73a47c0f68b497a2a897d1433a425c1df",
+  "definition_kore_sha256": "846a8a210c408a8a1d5c9639b4359403ad625e8b5c5b311dc0220029a31cc07a",
+  "exec_wall_s": 0.758,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.212,
+  "main_module": "PROF",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(\n    Lbl'-LT-'k'-GT-'{}(\n        kseq{}(\n            /* Inj: */ inj{SortMsg{}, SortKItem{}}(\n                LblfromSymbolic'Unds'PROF-SYM'Unds'Msg{}()\n            ),\n            dotk{}()\n        )\n    ),\n    Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n)\n",
+  "output_pretty": "<k>\n  fromSymbolic ~> .K\n</k>\n",
+  "peak_rss_mb": 475.78,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:38:57Z",
+  "wall_s": 3.042
+}

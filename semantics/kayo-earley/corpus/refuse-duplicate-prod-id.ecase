@@ -1,0 +1,4 @@
+start 0;
+prod 1 : 0 -> t(1);
+prod 1 : 0 -> t(2);
+parse [1];

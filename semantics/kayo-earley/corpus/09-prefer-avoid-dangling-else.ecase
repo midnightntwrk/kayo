@@ -1,0 +1,12 @@
+start 0;
+prod 1 : 0 -> t(1) t(2) t(3) n(0) prefer;
+prod 2 : 0 -> t(1) t(2) t(3) n(0) t(4) n(0);
+prod 3 : 0 -> t(5);
+parse [1, 2, 3, 1, 2, 3, 5, 4, 5];
+parse [1, 2, 3, 1, 2, 3, 1, 2, 3, 5, 4, 5, 4, 5];
+start 10;
+prod 11 : 10 -> t(1) avoid;
+prod 12 : 10 -> t(2) avoid;
+prod 13 : 10 -> t(1);
+parse [1];
+parse [2];

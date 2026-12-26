@@ -1,0 +1,18 @@
+{
+  "backend": "haskell",
+  "cache_key": "a321cc1f9e41a6d958a552c49ca669c1a0b7744e39a882c53e3d7e9fdd421fb4",
+  "definition_kore_sha256": "edfbb6823771211602b1c8c6bb562c979ec2faaf13af2f86d36b20279b433fd7",
+  "exec_wall_s": 0.828,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.656,
+  "main_module": "OWISE-PRIO",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(\n    Lbl'-LT-'k'-GT-'{}(\n        kseq{}(\n            /* Inj: */ inj{SortRes{}, SortKItem{}}(\n                Lblout'LParUndsCommUndsRParUnds'OWISE-PRIO'Unds'Res'Unds'Int'Unds'Int{}(\n                    \\dv{SortInt{}}(\"1\"),\n                    \\dv{SortInt{}}(\"2\")\n                )\n            ),\n            dotk{}()\n        )\n    ),\n    Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\"))\n)\n",
+  "output_pretty": "<k>\n  out ( 1 , 2 ) ~> .K\n</k>\n",
+  "peak_rss_mb": 505.86,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:39:19Z",
+  "wall_s": 3.557
+}

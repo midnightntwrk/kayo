@@ -825,7 +825,13 @@ pub(super) fn run_grammar_cross_leg_parity(
     wasm_hooks: &BTreeMap<String, Arc<kayo_hooks::WasmHookRuntime>>,
     outcomes_cache: &Outcomes<'_>,
 ) -> Result<GrammarFuzzSummary, LangError> {
-    if base_core.grammars.is_empty() {
+    let scope = super::root_scope::RootScope::new(base_core);
+    let root_grammars: Vec<_> = base_core
+        .grammars
+        .iter()
+        .filter(|g| scope.owns_grammar(&g.name))
+        .collect();
+    if root_grammars.is_empty() {
         return Ok(GrammarFuzzSummary::default());
     }
     let mut aggregate = GrammarFuzzSummary::default();
@@ -888,7 +894,7 @@ pub(super) fn run_grammar_cross_leg_parity(
 
     let base_table = base_core.digest_table();
 
-    for g in &base_core.grammars {
+    for g in root_grammars {
         if g.is_data_dependent() {
             aggregate.skipped.push(format!(
                 "grammar `{}` not probed: data-dependent grammars have no synthesized probes",

@@ -1,0 +1,399 @@
+import ast::{DisambigResult, ForestNode, Grammar, Packed, Pair, ParseForest, ParseTree, Prod};
+
+struct DisambigCtx {
+    nodes: List<ForestNode>,
+    prods_by_id: Map<Int, Prod>,
+    prio_set: Set<(Int, Int)>,
+    left_set: Set<(Int, Int)>,
+    right_set: Set<(Int, Int)>,
+}
+
+struct NodeEval {
+    count: Int,
+    tree: Option<ParseTree>,
+    best_cost: Int,
+    blocked: List<Int>,
+}
+
+struct AltEval {
+    pref: Int,
+    cost: Int,
+    count: Int,
+    tree: ParseTree,
+}
+
+struct ChildrenAcc {
+    alive: Bool,
+    count: Int,
+    cost: Int,
+    trees: List<ParseTree>,
+    blocked: List<Int>,
+    memo: Map<(Int, Int, Int), NodeEval>,
+}
+
+struct PackedLoopAcc {
+    alts: List<AltEval>,
+    blocked: List<Int>,
+    memo: Map<(Int, Int, Int), NodeEval>,
+}
+
+pub fn slot_position(is_bracket: Bool, idx: Int, rhs_len: Int) -> Int {
+    if is_bracket {
+        0
+    } else if rhs_len == 1 && idx == 0 {
+        3
+    } else if rhs_len > 1 && idx == 0 {
+        1
+    } else if rhs_len > 1 && idx == rhs_len - 1 {
+        2
+    } else {
+        0
+    }
+}
+
+pub fn flip_assoc(assoc: Int) -> Int {
+    if assoc == 1 {
+        2
+    } else if assoc == 2 {
+        1
+    } else {
+        assoc
+    }
+}
+
+pub fn flip_slot_pos(slot_pos: Int) -> Int {
+    if slot_pos == 1 {
+        2
+    } else if slot_pos == 2 {
+        1
+    } else {
+        slot_pos
+    }
+}
+
+pub fn assoc_rejects_self(parent_id: Int, parent_assoc: Int, slot_pos: Int, child_id: Int) -> Bool {
+    if parent_id != child_id {
+        false
+    } else if parent_assoc == 1 {
+        slot_pos == 2
+    } else if flip_assoc(parent_assoc) == 1 {
+        slot_pos == flip_slot_pos(2)
+    } else if parent_assoc == 3 {
+        slot_pos == 1 || slot_pos == 2
+    } else {
+        false
+    }
+}
+
+pub fn pref_rank(prefer: Bool, avoid: Bool) -> Int {
+    if prefer && !avoid {
+        1
+    } else if avoid && !prefer {
+        0 - 1
+    } else {
+        0
+    }
+}
+
+pub fn alt_is_better(pref1: Int, cost1: Int, pref2: Int, cost2: Int) -> Bool {
+    pref1 > pref2 || (pref1 == pref2 && cost1 < cost2)
+}
+
+pub fn capped_add(a: Int, b: Int) -> Int {
+    if a >= 1000000000 || b >= 1000000000 || a + b >= 1000000000 {
+        1000000000
+    } else {
+        a + b
+    }
+}
+
+pub fn capped_mul(a: Int, b: Int) -> Int {
+    if a == 0 || b == 0 {
+        0
+    } else if a >= 1000000000 || b >= 1000000000 || a * b >= 1000000000 {
+        1000000000
+    } else {
+        a * b
+    }
+}
+
+pub fn is_prod_rejected(
+    prio_set: Set<(Int, Int)>,
+    left_set: Set<(Int, Int)>,
+    right_set: Set<(Int, Int)>,
+    parent_id: Int,
+    parent_assoc: Int,
+    slot_pos: Int,
+    child_id: Int,
+) -> Bool {
+    if slot_pos == 0 {
+        false
+    } else if Set::contains(prio_set, (parent_id, child_id)) {
+        true
+    } else if (slot_pos == 1 || slot_pos == 3) && Set::contains(left_set, (parent_id, child_id)) {
+        true
+    } else if (slot_pos == 2 || slot_pos == 3) && Set::contains(right_set, (parent_id, child_id)) {
+        true
+    } else {
+        assoc_rejects_self(parent_id, parent_assoc, slot_pos, child_id)
+    }
+}
+
+fn pairs_to_set(ps: List<(Int, Int)>) -> Set<(Int, Int)> {
+    List::fold(ps, Set::empty(), |s, p| Set::insert(s, p))
+}
+
+fn merge_blocked(a: List<Int>, b: List<Int>) -> List<Int> {
+    let seen = List::fold(a, Set::empty(), |s, x| Set::insert(s, x));
+    let (res, _) = List::fold(b, (a, seen), |(acc, s), x| if Set::contains(s, x) {
+        (acc, s)
+    } else {
+        (List::push(acc, x), Set::insert(s, x))
+    });
+    res
+}
+
+fn remove_id(xs: List<Int>, id: Int) -> List<Int> {
+    List::filter(xs, |x| x != id)
+}
+
+partial fn unwind_prefix(nodes: List<ForestNode>, node_id: Int, rem: Int) -> List<List<Int>> {
+    if rem <= 0 {
+        [[]]
+    } else if rem == 1 {
+        [[node_id]]
+    } else {
+        let node = List::get_or(nodes, Int::to_u64(node_id), ForestNode::Tok(0 - 1, 0 - 1));
+        match node {
+            ForestNode::Inter(_, _, _, _, pairs) => List::fold(pairs, [], |acc, pr| {
+                let lefts = unwind_prefix(nodes, pr.left, rem - 1);
+                let extended = List::map(lefts, |xs| List::push(xs, pr.right));
+                List::concat(acc, extended)
+            }),
+            _ => [],
+        }
+    }
+}
+
+fn unpack_packed(nodes: List<ForestNode>, rhs_len: Int, pk: Packed) -> List<List<Int>> {
+    if rhs_len == 0 {
+        [[]]
+    } else if rhs_len == 1 {
+        match pk.right {
+            Option::Some(r) => [[r]],
+            Option::None => [],
+        }
+    } else {
+        match (pk.left, pk.right) {
+            (Option::Some(l), Option::Some(r)) => {
+                let lefts = unwind_prefix(nodes, l, rhs_len - 1);
+                List::map(lefts, |xs| List::push(xs, r))
+            },
+            _ => [],
+        }
+    }
+}
+
+partial fn eval_children(ctx: DisambigCtx, prod: Prod, rhs_len: Int, children: List<Int>, idx: Int, visiting: Set<Int>, acc: ChildrenAcc) -> ChildrenAcc {
+    match children {
+        [] => acc,
+        [cid, rest @ ..] => if !acc.alive {
+            acc
+        } else {
+            let sp = slot_position(prod.bracket, idx, rhs_len);
+            let (ev, memo1) = eval_node(ctx, cid, prod.id, prod.assoc, sp, visiting, acc.memo);
+            let blocked1 = merge_blocked(acc.blocked, ev.blocked);
+            if ev.count == 0 {
+                new ChildrenAcc {
+                    alive: false,
+                    count: 0,
+                    cost: acc.cost,
+                    trees: acc.trees,
+                    blocked: blocked1,
+                    memo: memo1,
+                }
+            } else {
+                let trees1 = match ev.tree {
+                    Option::Some(t) => List::push(acc.trees, t),
+                    Option::None => acc.trees,
+                };
+                let acc1 = new ChildrenAcc {
+                    alive: true,
+                    count: capped_mul(acc.count, ev.count),
+                    cost: acc.cost + ev.best_cost,
+                    trees: trees1,
+                    blocked: blocked1,
+                    memo: memo1,
+                };
+                eval_children(ctx, prod, rhs_len, rest, idx + 1, visiting, acc1)
+            }
+        },
+    }
+}
+
+partial fn eval_child_lists(ctx: DisambigCtx, prod: Prod, rhs_len: Int, start: Int, end: Int, child_lists: List<List<Int>>, visiting: Set<Int>, acc: PackedLoopAcc) -> PackedLoopAcc {
+    match child_lists {
+        [] => acc,
+        [cs, rest @ ..] => {
+            let c_acc = eval_children(ctx, prod, rhs_len, cs, 0, visiting, new ChildrenAcc {
+                alive: true,
+                count: 1,
+                cost: 0,
+                trees: [],
+                blocked: [],
+                memo: acc.memo,
+            });
+            let blocked1 = merge_blocked(acc.blocked, c_acc.blocked);
+            let alts1 = if c_acc.alive && c_acc.count > 0 {
+                List::push(acc.alts, new AltEval {
+                    pref: pref_rank(prod.prefer, prod.avoid),
+                    cost: prod.cost + c_acc.cost,
+                    count: c_acc.count,
+                    tree: ParseTree::Node(prod.id, start, end, c_acc.trees),
+                })
+            } else {
+                acc.alts
+            };
+            eval_child_lists(ctx, prod, rhs_len, start, end, rest, visiting, new PackedLoopAcc {
+                alts: alts1,
+                blocked: blocked1,
+                memo: c_acc.memo,
+            })
+        },
+    }
+}
+
+partial fn eval_packeds(
+    ctx: DisambigCtx,
+    parent_id: Int,
+    parent_assoc: Int,
+    slot_pos: Int,
+    start: Int,
+    end: Int,
+    packeds: List<Packed>,
+    visiting: Set<Int>,
+    acc: PackedLoopAcc,
+) -> PackedLoopAcc {
+    match packeds {
+        [] => acc,
+        [pk, rest @ ..] => if is_prod_rejected(ctx.prio_set, ctx.left_set, ctx.right_set, parent_id, parent_assoc, slot_pos, pk.prod_id) {
+            eval_packeds(ctx, parent_id, parent_assoc, slot_pos, start, end, rest, visiting, acc)
+        } else {
+            match Map::get(ctx.prods_by_id, pk.prod_id) {
+                Option::None => eval_packeds(ctx, parent_id, parent_assoc, slot_pos, start, end, rest, visiting, acc),
+                Option::Some(prod) => {
+                    let rhs_len = U64::to_int(List::len(prod.rhs));
+                    let child_lists = unpack_packed(ctx.nodes, rhs_len, pk);
+                    let acc1 = eval_child_lists(ctx, prod, rhs_len, start, end, child_lists, visiting, acc);
+                    eval_packeds(ctx, parent_id, parent_assoc, slot_pos, start, end, rest, visiting, acc1)
+                },
+            }
+        },
+    }
+}
+
+fn select_best_alts(alts: List<AltEval>) -> (Int, Option<ParseTree>, Int) {
+    match alts {
+        [] => (0, Option::None, 0),
+        [first, rest @ ..] => {
+            let (best_pref, best_cost) = List::fold(rest, (first.pref, first.cost), |(bp, bc), a| if alt_is_better(a.pref, a.cost, bp, bc) {
+                (a.pref, a.cost)
+            } else {
+                (bp, bc)
+            });
+            let winners = List::filter(alts, |a| a.pref == best_pref && a.cost == best_cost);
+            match winners {
+                [] => (0, Option::None, 0),
+                [w0, w_rest @ ..] => {
+                    let total = List::fold(w_rest, w0.count, |c, w| capped_add(c, w.count));
+                    (total, Option::Some(w0.tree), best_cost)
+                },
+            }
+        },
+    }
+}
+
+partial fn eval_node(ctx: DisambigCtx, node_id: Int, parent_id: Int, parent_assoc: Int, slot_pos: Int, visiting: Set<Int>, memo: Map<(Int, Int, Int), NodeEval>) -> (NodeEval, Map<(Int, Int, Int), NodeEval>) {
+    if Set::contains(visiting, node_id) {
+        (new NodeEval {
+            count: 0,
+            tree: Option::None,
+            best_cost: 0,
+            blocked: [node_id],
+        }, memo)
+    } else {
+        let memo_key = if slot_pos == 0 {
+            (node_id, 0, 0)
+        } else {
+            (node_id, parent_id, slot_pos)
+        };
+        match Map::get(memo, memo_key) {
+            Option::Some(ev) => (ev, memo),
+            Option::None => {
+                let node = List::get_or(ctx.nodes, Int::to_u64(node_id), ForestNode::Tok(0 - 1, 0 - 1));
+                match node {
+                    ForestNode::Tok(tk, pos) => (new NodeEval {
+                        count: 1,
+                        tree: Option::Some(ParseTree::Leaf(tk, pos)),
+                        best_cost: 0,
+                        blocked: [],
+                    }, memo),
+                    ForestNode::Sym(_, start, end, packeds) => {
+                        let visiting1 = Set::insert(visiting, node_id);
+                        let loop_res = eval_packeds(ctx, parent_id, parent_assoc, slot_pos, start, end, packeds, visiting1, new PackedLoopAcc {
+                            alts: [],
+                            blocked: [],
+                            memo: memo,
+                        });
+                        let (total_count, best_tree, best_cost) = select_best_alts(loop_res.alts);
+                        let blocked_out = remove_id(loop_res.blocked, node_id);
+                        let res = new NodeEval {
+                            count: total_count,
+                            tree: best_tree,
+                            best_cost: best_cost,
+                            blocked: blocked_out,
+                        };
+                        let memo_out = if blocked_out == [] {
+                            Map::insert(loop_res.memo, memo_key, res)
+                        } else {
+                            loop_res.memo
+                        };
+                        (res, memo_out)
+                    },
+                    ForestNode::Inter(_, _, _, _, _) => (new NodeEval {
+                        count: 0,
+                        tree: Option::None,
+                        best_cost: 0,
+                        blocked: [],
+                    }, memo),
+                }
+            },
+        }
+    }
+}
+
+pub fn earley_disambiguate(g: Grammar, forest: ParseForest) -> DisambigResult {
+    match forest.root {
+        Option::None => DisambigResult::NoParse(forest.farthest_col),
+        Option::Some(root_id) => {
+            let ctx = new DisambigCtx {
+                nodes: forest.nodes,
+                prods_by_id: List::fold(g.prods, Map::empty(), |m, p| Map::insert(m, p.id, p)),
+                prio_set: pairs_to_set(g.prio_reject),
+                left_set: pairs_to_set(g.left_reject),
+                right_set: pairs_to_set(g.right_reject),
+            };
+            let (ev, _) = eval_node(ctx, root_id, 0, 0, 0, Set::empty(), Map::empty());
+            if ev.count == 0 {
+                DisambigResult::NoParse(forest.farthest_col)
+            } else if ev.count == 1 {
+                match ev.tree {
+                    Option::Some(t) => DisambigResult::Unique(t),
+                    Option::None => DisambigResult::NoParse(forest.farthest_col),
+                }
+            } else {
+                DisambigResult::Ambiguous(ev.count)
+            }
+        },
+    }
+}

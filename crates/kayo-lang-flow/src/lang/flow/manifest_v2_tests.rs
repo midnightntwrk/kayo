@@ -8,15 +8,20 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use super::manifest_v2::{
-    DomainExpr, DomainPredicate, DomainResolver, ExpandedCase, MAX_CALL_DEPTH, SubjectRole,
+    CheckRelation, DomainExpr, DomainPredicate, DomainResolver, ExpandedCase, MAX_CALL_DEPTH,
+    SubjectRole,
 };
-use super::{Domain, KayoFlowManifest, NormativeLimits, prepare_kayo_flow, source_corpus_files};
+use super::{
+    Domain, KayoFlowCaseReport, KayoFlowManifest, KayoFlowMutationInput, NormativeLimits,
+    ProjectedOutcome, evaluate_cross_projection_checks, kills_on, prepare_kayo_flow,
+    run_kayo_flow, run_kayo_flow_mutations, source_corpus_files,
+};
 use crate::lang::audit::review::CaseReviewStatus;
 use crate::lang::audit::{
-    AuditOptions, AuditReport, CaseKind, CorpusPruneReport, GapSeverity, LegCellStatus,
-    render_prune_text, run_audit,
+    AuditOptions, AuditReport, AxisStatus, CaseKind, CorpusPruneReport, GapSeverity,
+    LegCellStatus, render_prune_text, run_audit,
 };
-use crate::lang::compare::CompareLeg;
+use crate::lang::compare::{CompareLeg, LegVerdict, RefusalPhase};
 
 const SPEC: &str = "[spec]\nentry = \"spec.kayo\"\ndriver = \"source\"\n";
 
@@ -1000,4 +1005,816 @@ subjects = ["core-eval", "native"]
             .any(|a| a.key.starts_with("static-check:oracle:")),
         "secondary projection without oracle should not emit empty oracle axis"
     );
+}
+
+#[test]
+fn per_projection_budget_override_precedence_validation_and_runtime() {
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            r#"
+partial fn spin(n: Int) -> Int { if n == 0 { 0 } else { spin(n - 1) } }
+fn eval_tight(s: Str) -> Str { if spin(200) == 0 { "ok:done" } else { "ok:bad" } }
+fn eval_generous(s: Str) -> Str { if spin(200) == 0 { "ok:done" } else { "ok:bad" } }
+"#,
+        ),
+        ("c/a.txt", "a"),
+        ("c/expectations.toml", "[a]\nbudget = { call_fuel = 100, call_depth = 300 }\n"),
+    ]);
+
+    // Validation: fmt with budget, call_depth out of range, unknown host field in projection.budget.
+    let base = "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n";
+    assert_rejects(
+        &dir,
+        &format!("{base}[[projection]]\nname = \"fmt\"\nkind = \"fmt\"\nbudget = {{ call_fuel = 10 }}\n"),
+        "`kind = \"fmt\"` cannot declare `budget`",
+    );
+    for bad_depth in [0, MAX_CALL_DEPTH + 1] {
+        assert_rejects(
+            &dir,
+            &format!("{base}[[projection]]\nname = \"p\"\nbudget = {{ call_depth = {bad_depth} }}\n"),
+            &format!("call_depth = {bad_depth} is outside 1..=8192"),
+        );
+    }
+    assert_rejects(
+        &dir,
+        &format!("{base}[[projection]]\nname = \"p\"\nbudget = {{ time_ms = 5 }}\n"),
+        "unknown field `time_ms`",
+    );
+
+    // Precedence: projection > case > corpus > [budget] > DEFAULT.
+    let manifest = load(
+        &dir,
+        r#"
+[budget]
+call_fuel = 50
+call_depth = 100
+machine_steps = 1000
+
+[[corpus]]
+name = "c"
+glob = "c/*.txt"
+expectations = "c/expectations.toml"
+budget = { call_fuel = 80, call_depth = 200, machine_steps = 2000 }
+
+[[subject]]
+kind = "core-eval"
+
+[[projection]]
+name = "tight"
+eval = "eval_tight"
+budget = { call_fuel = 50 }
+
+[[projection]]
+name = "generous"
+eval = "eval_generous"
+budget = { call_fuel = 1000 }
+"#,
+    )
+    .expect("load");
+    let entry = &manifest.cases[0];
+    let case_limits = manifest.limits_for(entry);
+    assert_eq!(
+        (case_limits.call_fuel, case_limits.call_depth, case_limits.machine_steps),
+        (100, 300, 2000)
+    );
+    let tight_limits = manifest.limits_for_projection(entry, Some(&manifest.projection[0]));
+    assert_eq!(
+        (tight_limits.call_fuel, tight_limits.call_depth, tight_limits.machine_steps),
+        (50, 300, 2000)
+    );
+    let gen_limits = manifest.limits_for_projection(entry, Some(&manifest.projection[1]));
+    assert_eq!(
+        (gen_limits.call_fuel, gen_limits.call_depth, gen_limits.machine_steps),
+        (1000, 300, 2000)
+    );
+
+    // Runtime: prepare_kayo_flow attaches per-projection limits; tight exhausts fuel while generous holds.
+    let (_, loaded) = prepare_kayo_flow(&dir.path().join("hillclimb.toml"), None).expect("prepare");
+    let vecs = &loaded.vectors[0].1;
+    assert_eq!(vecs[0].limits.call_fuel, 50);
+    assert_eq!(vecs[1].limits.call_fuel, 1000);
+    let (_, _, report) = run_kayo_flow(&dir.path().join("hillclimb.toml"), None, None).expect("run");
+    assert_eq!(report.cases.len(), 2);
+    assert!(!report.cases[0].holds, "tight projection should exhaust call_fuel");
+    assert!(
+        matches!(
+            report.cases[0].leg_verdicts.get("core-eval"),
+            Some(LegVerdict::Incomplete { reason }) if reason.contains("call-fuel-exhausted")
+        ),
+        "{:?}",
+        report.cases[0].leg_verdicts
+    );
+    assert!(report.cases[1].holds, "generous projection should hold: {:?}", report.cases[1]);
+}
+
+#[test]
+fn kills_on_skips_secondary_projection_without_mut_leg_or_oracle() {
+    let mut native_only = KayoFlowCaseReport {
+        id: "a::sec".to_owned(),
+        holds: true,
+        waived: false,
+        gap: false,
+        xpass: false,
+        skipped: false,
+        oracle: None,
+        leg_verdicts: BTreeMap::from([("native".to_owned(), LegVerdict::Agree)]),
+        legs: BTreeMap::from([("native".to_owned(), "ok:1".to_owned())]),
+        outcomes: BTreeMap::from([(
+            "native".to_owned(),
+            ProjectedOutcome::Finished {
+                value: "ok:1".to_owned(),
+            },
+        )]),
+        detail: None,
+        wall_ms: 0,
+    };
+    assert!(!kills_on(&native_only, CompareLeg::CoreEval));
+    assert!(kills_on(&native_only, CompareLeg::Native));
+
+    // With an oracle present, CoreEval can still compare against the oracle.
+    native_only.oracle = Some("ok:1".to_owned());
+    assert!(kills_on(&native_only, CompareLeg::CoreEval));
+
+    // End-to-end mutation campaign: secondary projection runs on `native` only with no oracle;
+    // mutation on the secondary function survives cleanly (never `not_run` inconclusive),
+    // and mutation on the primary function is killed cleanly.
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            "fn eval_primary(s: Str) -> Str { \"ok:primary\" }\nfn eval_secondary(s: Str) -> Str { \"ok:sec\" }\n",
+        ),
+        ("c/a.txt", "a"),
+    ]);
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "a"
+file = "c/a.txt"
+expect = "ok:primary"
+
+[[subject]]
+kind = "core-eval"
+[[subject]]
+kind = "native"
+[[subject]]
+kind = "expected"
+role = "oracle"
+
+[[projection]]
+name = "primary"
+eval = "eval_primary"
+
+[[projection]]
+name = "secondary"
+eval = "eval_secondary"
+subjects = ["native"]
+"#,
+    )
+    .expect("load");
+    let manifest_path = dir.path().join("hillclimb.toml");
+    let (manifest, loaded, baseline) = run_kayo_flow(&manifest_path, None, None).expect("baseline");
+    assert!(baseline.is_clean(), "{}", baseline.render_text());
+    let spec_path = dir.path().join("spec.kayo");
+    let orig = fs::read_to_string(&spec_path).expect("spec");
+    let mutations = vec![
+        KayoFlowMutationInput {
+            id: "primary-bug".to_owned(),
+            misunderstanding: "primary changes".to_owned(),
+            expect_survive: false,
+            overrides: BTreeMap::from([(spec_path.clone(), orig.replace("ok:primary", "ok:wrong"))]),
+        },
+        KayoFlowMutationInput {
+            id: "secondary-native-only-bug".to_owned(),
+            misunderstanding: "only observable on native-only secondary projection".to_owned(),
+            expect_survive: true,
+            overrides: BTreeMap::from([(spec_path, orig.replace("ok:sec", "ok:wrong"))]),
+        },
+    ];
+    let mut_report =
+        run_kayo_flow_mutations(&manifest, &loaded, &baseline, &mutations, None, false)
+            .expect("mutations");
+    assert_eq!(mut_report.entries[0].status, "killed");
+    assert!(mut_report.entries[0].holds);
+    assert_eq!(
+        mut_report.entries[1].status, "survived",
+        "must not return `not_run` inconclusive: {:?}",
+        mut_report.entries[1]
+    );
+    assert!(mut_report.entries[1].holds);
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "exercises every static validation rule for [[check]]")]
+fn cross_projection_check_validation_rules() {
+    let dir = tree(&[("c/a.txt", "a"), ("c/b.txt", "b")]);
+    let base = r#"
+[[case]]
+id = "a"
+file = "c/a.txt"
+[[case]]
+id = "b"
+file = "c/b.txt"
+[[projection]]
+name = "p1"
+eval = "f1"
+[[projection]]
+name = "p2"
+eval = "f2"
+domain = { cases = ["a"] }
+[[projection]]
+name = "fmt"
+kind = "fmt"
+"#;
+
+    // Empty / duplicate projection names.
+    assert_rejects(
+        &dir,
+        "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n[[projection]]\nname = \"  \"\n",
+        "empty `name`",
+    );
+    assert_rejects(
+        &dir,
+        "[[case]]\nid = \"a\"\nfile = \"c/a.txt\"\n[[projection]]\nname = \"p\"\n[[projection]]\nname = \"p\"\n",
+        "duplicate [[projection]] name `p`",
+    );
+
+    // Non-source driver rejected.
+    let non_source = dir.path().join("non_source.toml");
+    fs::write(
+        &non_source,
+        r#"
+[spec]
+entry = "spec.kayo"
+driver = "kayo-tests"
+[[case]]
+id = "t"
+file = "t"
+[[projection]]
+name = "p1"
+[[projection]]
+name = "p2"
+[[check]]
+name = "eq"
+relation = "equal"
+projections = ["p1", "p2"]
+"#,
+    )
+    .expect("write");
+    let err = KayoFlowManifest::load(&non_source).expect_err("non-source driver").to_string();
+    assert!(err.contains("requires `spec.driver = \"source\"`"), "{err}");
+
+    let invalid = [
+        (
+            "[[check]]\nname = \" \"\nrelation = \"equal\"\nprojections = [\"p1\", \"p2\"]\n",
+            "empty `name`",
+        ),
+        (
+            "[[check]]\nname = \"dup\"\nrelation = \"equal\"\ndomain = { cases = [\"a\"] }\nprojections = [\"p1\", \"p2\"]\n[[check]]\nname = \"dup\"\nrelation = \"equal\"\ndomain = { cases = [\"a\"] }\nprojections = [\"p1\", \"p2\"]\n",
+            "duplicate [[check]] name `dup`",
+        ),
+        (
+            "[[check]]\nname = \"one\"\nrelation = \"equal\"\nprojections = [\"p1\"]\n",
+            "at least 2 projections",
+        ),
+        (
+            "[[check]]\nname = \"same\"\nrelation = \"equal\"\nprojections = [\"p1\", \"p1\"]\n",
+            "duplicate projection `p1`",
+        ),
+        (
+            "[[check]]\nname = \"ghost\"\nrelation = \"equal\"\nprojections = [\"p1\", \"nope\"]\n",
+            "unknown projection `nope`",
+        ),
+        (
+            "[[check]]\nname = \"fmt_chk\"\nrelation = \"equal\"\nprojections = [\"p1\", \"fmt\"]\n",
+            "has `kind = \"fmt\"`",
+        ),
+        (
+            "[[check]]\nname = \"blank_waive\"\nrelation = \"equal\"\ndomain = { cases = [\"a\"] }\nprojections = [\"p1\", \"p2\"]\nwaive = \"   \"\n",
+            "`waive` reason must be non-empty",
+        ),
+        (
+            "[[check]]\nname = \"unknown_field\"\nrelation = \"equal\"\nprojections = [\"p1\", \"p2\"]\nextra = 1\n",
+            "unknown field `extra`",
+        ),
+        (
+            "[[check]]\nname = \"empty_dom\"\nrelation = \"equal\"\ndomain = { tags = [\"missing\"] }\nprojections = [\"p1\", \"p2\"]\n",
+            "matches no case",
+        ),
+        (
+            "[[check]]\nname = \"subset_violation\"\nrelation = \"equal\"\ndomain = \"all\"\nprojections = [\"p1\", \"p2\"]\n",
+            "case `b` which is outside the domain of [[projection]] `p2`",
+        ),
+    ];
+    for (snippet, needle) in invalid {
+        assert_rejects(&dir, &format!("{base}{snippet}"), needle);
+    }
+
+    // Valid subset domain passes validation.
+    let ok = load(
+        &dir,
+        &format!(
+            "{base}[[check]]\nname = \"subset_ok\"\ndescription = \"p1 agrees with p2 on a\"\ndomain = {{ cases = [\"a\"] }}\nrelation = \"equal\"\nprojections = [\"p1\", \"p2\"]\n"
+        ),
+    )
+    .expect("valid check");
+    assert_eq!(ok.check.len(), 1);
+    assert_eq!(ok.check[0].relation, CheckRelation::Equal);
+    assert!(ok.cases[0].scope.check(0));
+    assert!(!ok.cases[1].scope.check(0));
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "end-to-end check equivalence, mismatch, audit, and HTML assertions")]
+fn cross_projection_check_equivalence_mismatch_audit_and_html() {
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            r#"
+fn eval_a(s: Str) -> Str { if s == "same" { "ok:42" } else { "ok:left" } }
+fn eval_b(s: Str) -> Str { if s == "same" { "ok:42" } else { "ok:right" } }
+"#,
+        ),
+        ("c/same.txt", "same"),
+        ("c/diff.txt", "diff"),
+    ]);
+
+    // 1. Holding check scoped to `same`.
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "same"
+file = "c/same.txt"
+[[case]]
+id = "diff"
+file = "c/diff.txt"
+
+[[subject]]
+kind = "core-eval"
+
+[[projection]]
+name = "a"
+eval = "eval_a"
+[[projection]]
+name = "b"
+eval = "eval_b"
+
+[[check]]
+name = "eq_same"
+description = "a and b match on same"
+domain = { cases = ["same"] }
+relation = "equal"
+projections = ["a", "b"]
+"#,
+    )
+    .expect("load");
+    let path = dir.path().join("hillclimb.toml");
+    let (_, _, flow) = run_kayo_flow(&path, None, None).expect("run");
+    assert!(flow.is_clean(), "{}", flow.render_text());
+    assert_eq!(flow.checks.len(), 1);
+    let chk = &flow.checks[0];
+    assert_eq!(
+        (chk.total, chk.holds, chk.does_not_hold, chk.inconclusive, chk.gaps, chk.case_waived, chk.skipped),
+        (1, 1, 0, 0, 0, 0, 0)
+    );
+    assert!(flow.render_text().contains("CHECK eq_same [equal a == b]: ok (1/1 holds"));
+
+    let opts = AuditOptions {
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&path, &opts).expect("audit");
+    assert!(report.soundness_ok, "{:?}", report.soundness_failures);
+    assert_eq!(report.checks.len(), 1);
+    let ax = report
+        .axes
+        .iter()
+        .find(|a| a.key == "check:eq_same")
+        .expect("check axis");
+    assert_eq!((ax.section.as_str(), ax.passed, ax.total, ax.status), ("checks", 1, 1, AxisStatus::Pass));
+    let html = crate::lang::audit::html::render_audit_html(&report, false);
+    assert!(html.contains("id=\"sec-cross-checks\""));
+    assert!(html.contains("data-anchor=\"sec-cross-checks\""));
+    assert!(html.contains("eq_same"));
+
+    // 2. Failing check over all cases -> DoesNotHold with witness, soundness failure, and HTML fail box.
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "same"
+file = "c/same.txt"
+[[case]]
+id = "diff"
+file = "c/diff.txt"
+
+[[subject]]
+kind = "core-eval"
+
+[[projection]]
+name = "a"
+eval = "eval_a"
+[[projection]]
+name = "b"
+eval = "eval_b"
+
+[[check]]
+name = "eq_all"
+relation = "equal"
+projections = ["a", "b"]
+"#,
+    )
+    .expect("load");
+    let (_, _, flow) = run_kayo_flow(&path, None, None).expect("run");
+    assert!(!flow.is_clean());
+    assert_eq!(flow.determination(), kayo_verify::Determination::DoesNotHold);
+    let chk = &flow.checks[0];
+    assert_eq!((chk.total, chk.holds, chk.does_not_hold), (2, 1, 1));
+    assert_eq!(chk.witnesses.len(), 1);
+    assert_eq!(chk.witnesses[0].case_id, "diff");
+    assert_eq!(chk.witnesses[0].outcomes.get("a").map(String::as_str), Some("ok:left"));
+    assert_eq!(chk.witnesses[0].outcomes.get("b").map(String::as_str), Some("ok:right"));
+    assert!(chk.witnesses[0].detail.contains("ok:left") && chk.witnesses[0].detail.contains("ok:right"));
+    assert!(flow.render_text().contains("CHECK eq_all [equal a == b]: FAIL"));
+
+    let report = run_audit(&path, &opts).expect("audit");
+    assert!(!report.soundness_ok);
+    assert!(!report.gate_ok);
+    assert!(report.soundness_failures.iter().any(|f| f.contains("Check `eq_all`")));
+    let check_gaps: Vec<_> = report.gaps.iter().filter(|g| g.axis == "cross-checks").collect();
+    assert_eq!(check_gaps.len(), 1);
+    assert_eq!(check_gaps[0].severity, GapSeverity::Soundness);
+    assert_eq!(check_gaps[0].id, "check:eq_all::diff");
+    let html = crate::lang::audit::html::render_audit_html(&report, false);
+    assert!(html.contains("Failing Cross-Projection Checks"));
+    assert!(html.contains("ok:left"));
+}
+
+#[test]
+fn cross_projection_check_caps_gap_witnesses_at_ten() {
+    let mut files: Vec<(String, String)> = vec![(
+        "spec.kayo".to_owned(),
+        "fn eval_a(s: Str) -> Str { \"ok:a\" }\nfn eval_b(s: Str) -> Str { \"ok:b\" }\n".to_owned(),
+    )];
+    let mut cases_toml = String::new();
+    for i in 0..12 {
+        let f = format!("c/c{i:02}.txt");
+        files.push((f.clone(), format!("{i}")));
+        writeln!(cases_toml, "[[case]]\nid = \"c{i:02}\"\nfile = \"{f}\"").expect("write");
+    }
+    let refs: Vec<(&str, &str)> = files.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let dir = tree(&refs);
+    load(
+        &dir,
+        &format!(
+            "{cases_toml}[[subject]]\nkind = \"core-eval\"\n[[projection]]\nname = \"a\"\neval = \"eval_a\"\n[[projection]]\nname = \"b\"\neval = \"eval_b\"\n[[check]]\nname = \"many\"\nrelation = \"equal\"\nprojections = [\"a\", \"b\"]\n"
+        ),
+    )
+    .expect("load");
+    let opts = AuditOptions {
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&dir.path().join("hillclimb.toml"), &opts).expect("audit");
+    assert_eq!(report.checks[0].witnesses.len(), 12);
+    assert_eq!(
+        report.gaps.iter().filter(|g| g.axis == "cross-checks").count(),
+        10,
+        "witness gaps must be capped at 10 per check"
+    );
+}
+
+#[test]
+fn cross_projection_check_phase_transitivity_across_three_projections() {
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            r#"
+fn p_unphased(s: Str) -> Str { "refused:E" }
+fn p_static(s: Str) -> Str { "refused:static:E" }
+fn p_runtime(s: Str) -> Str { "refused:runtime:E" }
+"#,
+        ),
+        ("c/a.txt", "a"),
+    ]);
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "a"
+file = "c/a.txt"
+
+[[subject]]
+kind = "core-eval"
+
+[[projection]]
+name = "unphased"
+eval = "p_unphased"
+[[projection]]
+name = "static_p"
+eval = "p_static"
+[[projection]]
+name = "runtime_p"
+eval = "p_runtime"
+
+[[check]]
+name = "pair_compatible"
+relation = "equal"
+projections = ["unphased", "static_p"]
+
+[[check]]
+name = "triple_intransitive"
+relation = "equal"
+projections = ["unphased", "static_p", "runtime_p"]
+"#,
+    )
+    .expect("load");
+    let (_, _, report) =
+        run_kayo_flow(&dir.path().join("hillclimb.toml"), None, None).expect("run");
+    assert_eq!(report.checks.len(), 2);
+    let pair = &report.checks[0];
+    let triple = &report.checks[1];
+    assert_eq!((pair.holds, pair.does_not_hold), (1, 0), "{pair:?}");
+    assert_eq!(
+        (triple.holds, triple.does_not_hold),
+        (0, 1),
+        "phase must propagate from static_p to catch runtime_p: {triple:?}"
+    );
+    assert!(triple.witnesses[0].detail.contains("refused:static:E"));
+    assert!(triple.witnesses[0].detail.contains("refused:runtime:E"));
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "exercises all disjoint check buckets, waivers, xpass, and skip")]
+fn cross_projection_check_inconclusive_gap_case_waive_check_waive_xpass_and_skip() {
+    let dir = tree(&[
+        (
+            "spec.kayo",
+            r#"
+partial fn spin(n: Int) -> Int { if n == 0 { 0 } else { spin(n - 1) } }
+fn eval_a(s: Str) -> Str {
+    if s == "gap" { "ok:unimpl" }
+    else if s == "waived" { "ok:wrong" }
+    else if s == "inc" { if spin(200) == 0 { "ok:done" } else { "ok:bad" } }
+    else if s == "diff" { "ok:left" }
+    else { "ok:same" }
+}
+fn eval_b(s: Str) -> Str {
+    if s == "gap" { "ok:other" }
+    else if s == "waived" { "ok:other" }
+    else if s == "inc" { "ok:done" }
+    else if s == "diff" { "ok:right" }
+    else { "ok:same" }
+}
+"#,
+        ),
+        ("c/ok.txt", "ok"),
+        ("c/gap.txt", "gap"),
+        ("c/waived.txt", "waived"),
+        ("c/inc.txt", "inc"),
+        ("c/diff.txt", "diff"),
+    ]);
+
+    let manifest = r#"
+[[end]]
+class = "unimplemented"
+prefix = "ok:unimpl"
+incomplete = true
+
+[[case]]
+id = "ok"
+file = "c/ok.txt"
+expect = "ok:same"
+
+[[case]]
+id = "gap"
+file = "c/gap.txt"
+expect = "ok:wanted"
+gap = "ok:unimpl"
+
+[[case]]
+id = "waived"
+file = "c/waived.txt"
+expect = "ok:wanted"
+waive = "known case issue"
+
+[[case]]
+id = "inc"
+file = "c/inc.txt"
+budget = { call_fuel = 30 }
+
+[[case]]
+id = "diff"
+file = "c/diff.txt"
+
+[[subject]]
+kind = "core-eval"
+domain = { cases = ["ok", "gap", "waived", "inc", "diff"] }
+
+[[subject]]
+kind = "native"
+domain = { cases = ["ok"] }
+
+[[projection]]
+name = "a"
+eval = "eval_a"
+[[projection]]
+name = "b"
+eval = "eval_b"
+
+[[check]]
+name = "with_gap_and_case_waive"
+domain = { cases = ["ok", "gap", "waived"] }
+relation = "equal"
+projections = ["a", "b"]
+
+[[check]]
+name = "hits_incomplete"
+domain = { cases = ["ok", "inc"] }
+relation = "equal"
+projections = ["a", "b"]
+
+[[check]]
+name = "waived_diff"
+domain = { cases = ["ok", "diff"] }
+relation = "equal"
+projections = ["a", "b"]
+waive = "known divergence"
+
+[[check]]
+name = "stale_waive_xpass"
+domain = { cases = ["ok"] }
+relation = "equal"
+projections = ["a", "b"]
+waive = "no longer needed"
+"#;
+    load(&dir, manifest).expect("load");
+    let path = dir.path().join("hillclimb.toml");
+    let (_, _, flow) = run_kayo_flow(&path, Some(&[CompareLeg::CoreEval]), None).expect("run");
+
+    let by_name = |name: &str| flow.checks.iter().find(|c| c.name == name).expect("check");
+
+    // Case-level gap + case-level waive.
+    let gw = by_name("with_gap_and_case_waive");
+    assert_eq!(
+        (gw.total, gw.holds, gw.does_not_hold, gw.inconclusive, gw.gaps, gw.case_waived, gw.skipped),
+        (3, 1, 0, 0, 1, 1, 0)
+    );
+    assert!(gw.is_clean());
+
+    // Inconclusive projection -> inconclusive bucket on check.
+    let inc = by_name("hits_incomplete");
+    assert_eq!((inc.total, inc.holds, inc.does_not_hold, inc.inconclusive), (2, 1, 0, 1));
+    assert!(!inc.is_clean());
+
+    // Check-level waive covering a disagreement -> waived == true, clean.
+    let wd = by_name("waived_diff");
+    assert_eq!((wd.total, wd.holds, wd.does_not_hold, wd.waived, wd.xpass), (2, 1, 1, true, false));
+    assert!(wd.is_clean());
+
+    // Check-level waive when all cases hold -> xpass == true, fails.
+    let xp = by_name("stale_waive_xpass");
+    assert_eq!((xp.total, xp.holds, xp.does_not_hold, xp.waived, xp.xpass), (1, 1, 0, false, true));
+    assert!(!xp.is_clean());
+
+    // Leg override to `native` skips `diff` (out of native's domain), which blocks xpass on `waived_diff`!
+    let (_, _, native_flow) = run_kayo_flow(&path, Some(&[CompareLeg::Native]), None).expect("native");
+    let wd_native = native_flow
+        .checks
+        .iter()
+        .find(|c| c.name == "waived_diff")
+        .expect("waived_diff");
+    assert_eq!(
+        (wd_native.total, wd_native.holds, wd_native.skipped, wd_native.waived, wd_native.xpass),
+        (2, 1, 1, false, false),
+        "skipped case must block xpass: {wd_native:?}"
+    );
+    assert!(wd_native.is_clean());
+
+    // Audit & HTML check for waived + xpass rendering.
+    let opts = AuditOptions {
+        legs_source: crate::lang::audit::LegsSource::Cli,
+        legs: vec![CompareLeg::CoreEval],
+        run_mutations: false,
+        run_prove: false,
+        run_fuzz: false,
+        ..AuditOptions::default()
+    };
+    let report = run_audit(&path, &opts).expect("audit");
+    let wd_ax = report.axes.iter().find(|a| a.key == "check:waived_diff").expect("wd axis");
+    assert_eq!(wd_ax.status, AxisStatus::PassWithWaivers);
+    let xp_ax = report.axes.iter().find(|a| a.key == "check:stale_waive_xpass").expect("xp axis");
+    assert_eq!(xp_ax.status, AxisStatus::Fail);
+    let html = crate::lang::audit::html::render_audit_html(&report, false);
+    assert!(html.contains("Waived Cross-Projection Checks"));
+    assert!(html.contains("XPass (stale waive)"));
+}
+
+#[test]
+fn cross_projection_check_soundness_fault_is_never_waived() {
+    let dir = tree(&[
+        ("spec.kayo", "fn eval_a(s: Str) -> Str { \"ok:1\" }\nfn eval_b(s: Str) -> Str { \"ok:1\" }\n"),
+        ("c/a.txt", "a"),
+    ]);
+    load(
+        &dir,
+        r#"
+[[case]]
+id = "a"
+file = "c/a.txt"
+[[subject]]
+kind = "core-eval"
+[[projection]]
+name = "a"
+eval = "eval_a"
+[[projection]]
+name = "b"
+eval = "eval_b"
+[[check]]
+name = "waived_check"
+relation = "equal"
+projections = ["a", "b"]
+waive = "attempts to waive everything"
+"#,
+    )
+    .expect("load");
+    let (manifest, loaded) =
+        prepare_kayo_flow(&dir.path().join("hillclimb.toml"), None).expect("prepare");
+    let mut c_a = KayoFlowCaseReport {
+        id: "a".to_owned(),
+        holds: false,
+        waived: false,
+        gap: false,
+        xpass: false,
+        skipped: false,
+        oracle: None,
+        leg_verdicts: BTreeMap::from([(
+            "core-eval".to_owned(),
+            LegVerdict::SoundnessFault {
+                reason: "evaluator invariant broken".to_owned(),
+            },
+        )]),
+        legs: BTreeMap::from([("core-eval".to_owned(), "soundness-fault:evaluator invariant broken".to_owned())]),
+        outcomes: BTreeMap::new(),
+        detail: Some("leg `core-eval`: soundness fault: evaluator invariant broken".to_owned()),
+        wall_ms: 0,
+    };
+    let c_b = KayoFlowCaseReport {
+        id: "a::b".to_owned(),
+        holds: true,
+        waived: false,
+        gap: false,
+        xpass: false,
+        skipped: false,
+        oracle: None,
+        leg_verdicts: BTreeMap::from([("core-eval".to_owned(), LegVerdict::Agree)]),
+        legs: BTreeMap::from([("core-eval".to_owned(), "ok:1".to_owned())]),
+        outcomes: BTreeMap::from([(
+            "core-eval".to_owned(),
+            ProjectedOutcome::Finished {
+                value: "ok:1".to_owned(),
+            },
+        )]),
+        detail: None,
+        wall_ms: 0,
+    };
+    let results = evaluate_cross_projection_checks(&manifest, &loaded, &[c_a.clone(), c_b.clone()]);
+    assert_eq!(results.len(), 1);
+    let chk = &results[0];
+    assert_eq!(
+        (chk.total, chk.holds, chk.does_not_hold, chk.soundness_faults, chk.waived, chk.xpass),
+        (1, 0, 1, 1, false, false),
+        "soundness fault must never be waived: {chk:?}"
+    );
+    assert!(!chk.is_clean());
+    assert!(chk.witnesses[0].detail.contains("soundness fault: evaluator invariant broken"));
+
+    // Also verify static vs runtime phase refusal in direct evaluation.
+    c_a.holds = true;
+    c_a.leg_verdicts = BTreeMap::from([("core-eval".to_owned(), LegVerdict::StaticRefusalAgree)]);
+    c_a.legs = BTreeMap::from([("core-eval".to_owned(), "refused:E".to_owned())]);
+    c_a.outcomes = BTreeMap::from([(
+        "core-eval".to_owned(),
+        ProjectedOutcome::Refused {
+            code: "E".to_owned(),
+            phase: Some(RefusalPhase::Static),
+        },
+    )]);
+    let mut c_b_rt = c_b;
+    c_b_rt.legs = BTreeMap::from([("core-eval".to_owned(), "refused:E".to_owned())]);
+    c_b_rt.outcomes = BTreeMap::from([(
+        "core-eval".to_owned(),
+        ProjectedOutcome::Refused {
+            code: "E".to_owned(),
+            phase: Some(RefusalPhase::Runtime),
+        },
+    )]);
+    let results = evaluate_cross_projection_checks(&manifest, &loaded, &[c_a, c_b_rt]);
+    assert_eq!((results[0].does_not_hold, results[0].waived), (1, true));
 }

@@ -970,7 +970,7 @@ fn repeated_automatic_edits_keep_distinct_inconclusive_entries() {
         assert_eq!(tags.len(), 2);
         assert_ne!(tags[0], tags[1]);
     }
-    baseline.cases[0].legs.clear();
+    baseline.cases[0].outcomes.clear();
     let report = grade_auto(&loaded, &baseline, None, &campaign, None);
     assert_eq!(report.total, 2);
     assert_eq!(report.inconclusive.len(), 2, "{report:?}");

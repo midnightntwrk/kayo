@@ -780,15 +780,29 @@ impl Reply for Response {
 /// Result of one native JSON function or query invocation answered by a warm [`NativeJsonSession`].
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum NativeJsonOutcome {
+pub enum NativeJsonOutcome {
     /// Evaluation finished and produced a raw RFC 8259 JSON value emitted by `KayoJson`.
-    Finished { value: Value },
+    Finished {
+        /// Decoded `KayoJson` return payload.
+        value: Value,
+    },
     /// Evaluation hit a runtime refusal.
-    Refused { code: String, phase: RefusalPhase },
+    Refused {
+        /// Canonical refusal code.
+        code: String,
+        /// Phase at which the refusal occurred.
+        phase: RefusalPhase,
+    },
     /// Evaluation hit a normative resource limit (fuel, depth, machine steps, etc.).
-    Incomplete { reason: String },
+    Incomplete {
+        /// Canonical exhaustion reason.
+        reason: String,
+    },
     /// Worker transport, decode, or process failure.
-    Error { message: String },
+    Error {
+        /// Diagnostic message describing the worker failure.
+        message: String,
+    },
 }
 
 impl Reply for NativeJsonOutcome {
@@ -1025,7 +1039,7 @@ fn lower_grammarless_span_of(core: &CoreProgram) -> Result<Cow<'_, CoreProgram>,
 
 /// Persistent compiled `-O2` runner session that invokes World-1 functions and World-2 queries
 /// on warm worker processes and returns raw `KayoJson` payloads as [`serde_json::Value`].
-pub(crate) struct NativeJsonSession {
+pub struct NativeJsonSession {
     path: PathBuf,
     pool: Pool,
     fn_entries: BTreeSet<String>,
@@ -1044,7 +1058,11 @@ impl std::fmt::Debug for NativeJsonSession {
 
 impl NativeJsonSession {
     /// Compiles (or reuses from the persistent runner cache) the JSON runner binary for `core`.
-    pub(crate) fn compile(core: &CoreProgram) -> Result<Self, String> {
+    ///
+    /// # Errors
+    /// Returns a diagnostic if `core` is not natively compilable, `rustc` is unavailable, or
+    /// compilation fails.
+    pub fn compile(core: &CoreProgram) -> Result<Self, String> {
         let program = core.executable().map_err(|e| e.to_string())?;
         let program = lower_grammarless_span_of(program)?;
         let program = program.as_ref();
@@ -1074,7 +1092,8 @@ impl NativeJsonSession {
     }
 
     /// Whether the compiled runner exposes World-1 function `name`.
-    pub(crate) fn supports_fn(&self, name: &str) -> bool {
+    #[must_use]
+    pub fn supports_fn(&self, name: &str) -> bool {
         self.fn_entries.contains(name)
     }
 
@@ -1085,7 +1104,11 @@ impl NativeJsonSession {
 
     /// Invokes a named World-1 function on a warm worker process (falling back to a World-2 query
     /// with the same name when no World-1 function matches).
-    pub(crate) fn invoke_fn_json(
+    ///
+    /// # Errors
+    /// Returns a diagnostic if `name` is unsupported, an argument exceeds the native encoding
+    /// depth limit, or worker communication fails.
+    pub fn invoke_fn_json(
         &self,
         name: &str,
         args: &[Val],

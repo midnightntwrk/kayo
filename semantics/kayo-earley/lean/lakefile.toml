@@ -1,0 +1,15 @@
+name = "«kayo-earley-proofs»"
+defaultTargets = ["EarleySpec", "Proofs"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "«kayo-prelude»"
+path = "../../../lean/kayo-prelude"
+
+[[lean_lib]]
+name = "EarleySpec"
+
+[[lean_lib]]
+name = "Proofs"

@@ -5,6 +5,7 @@
 //! implements the boundary over the `kayo-k-frontend` crate, whose imports are confined to
 //! `frontend/legacy.rs` (`mutation.rs` and `model.rs` are tracked by `frontend_imports_confined`).
 
+mod kayo;
 mod legacy;
 
 use std::any::Any;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use kayo_kore::{ContentDigest, Definition, KastTerm};
 use kayo_telemetry::TelemetrySink;
 
+pub use kayo::KayoKFrontend;
 pub use legacy::RustKFrontend;
 
 /// Domain tag of [`KSyntaxParser::grammar_digest`] for the fallback syntax grammar.

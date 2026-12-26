@@ -14,7 +14,7 @@ use std::sync::Arc;
 use globset::GlobSet;
 use regex_automata::Input;
 use regex_automata::hybrid::dfa::{self, DFA};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 
 use super::{
@@ -275,6 +275,51 @@ impl SubjectSpec {
     }
 }
 
+/// Relation asserted across projections by a `[[check]]` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRelation {
+    /// Every listed projection must produce the same projected outcome on each in-domain case.
+    Equal,
+}
+
+impl CheckRelation {
+    /// Canonical `snake_case` name of this relation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Equal => "equal",
+        }
+    }
+}
+
+impl fmt::Display for CheckRelation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Domain-scoped cross-projection `[[check]]` entry in `hillclimb.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckSpec {
+    /// Stable check name.
+    pub name: String,
+    /// Optional plain-English explanation of what this check asserts.
+    #[serde(default)]
+    pub description: String,
+    /// Cases this check evaluates on (default: `"all"`).
+    #[serde(default)]
+    pub domain: DomainExpr,
+    /// Relation asserted across the listed projections.
+    pub relation: CheckRelation,
+    /// Names of the `[[projection]]` entries compared by this check.
+    pub projections: Vec<String>,
+    /// Optional waiver reason for a known disagreement or inconclusive result.
+    #[serde(default)]
+    pub waive: Option<String>,
+}
+
 /// An analysis section whose only setting is the domain it runs on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,6 +350,8 @@ pub struct CaseScope {
     pub subjects: Vec<bool>,
     /// Membership in each `[[projection]]` domain, by manifest index.
     pub projections: Vec<bool>,
+    /// Membership in each `[[check]]` domain, by manifest index.
+    pub checks: Vec<bool>,
     /// Membership in `[coverage].domain`.
     pub coverage: bool,
     /// Membership in `[mutations].domain`.
@@ -320,6 +367,7 @@ impl Default for CaseScope {
         Self {
             subjects: Vec::new(),
             projections: Vec::new(),
+            checks: Vec::new(),
             coverage: true,
             mutations: true,
             proofs: true,
@@ -335,6 +383,10 @@ impl CaseScope {
 
     pub(crate) fn projection(&self, index: usize) -> bool {
         self.projections.get(index).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn check(&self, index: usize) -> bool {
+        self.checks.get(index).copied().unwrap_or(true)
     }
 }
 
@@ -789,6 +841,7 @@ impl KayoFlowManifest {
         }
         self.resolve_subjects()?;
         self.check_projections()?;
+        self.check_checks()?;
         if self.corpus.is_empty() || base.is_some() {
             let resolver = DomainResolver::new(corpora, &self.domain, case_ids)?;
             self.resolve_scopes(&resolver)?;
@@ -827,6 +880,10 @@ impl KayoFlowManifest {
         for corpus in &self.corpus {
             check_call_depth(corpus.budget.and_then(|b| b.call_depth))
                 .map_err(|e| format!("[[corpus]] `{}`: {e}", corpus.name))?;
+        }
+        for p in &self.projection {
+            check_call_depth(p.budget.and_then(|b| b.call_depth))
+                .map_err(|e| format!("[[projection]] `{}`: {e}", p.name))?;
         }
         Ok(())
     }
@@ -972,8 +1029,18 @@ impl KayoFlowManifest {
     }
 
     fn check_projections(&self) -> Result<(), String> {
+        let mut names = BTreeSet::new();
         for p in &self.projection {
+            if p.name.trim().is_empty() {
+                return Err("[[projection]] has an empty `name`".to_owned());
+            }
+            if !names.insert(p.name.as_str()) {
+                return Err(format!("duplicate [[projection]] name `{}`", p.name));
+            }
             let ctx = format!("[[projection]] `{}`", p.name);
+            if p.kind == "fmt" && p.budget.is_some() {
+                return Err(format!("{ctx}: `kind = \"fmt\"` cannot declare `budget`"));
+            }
             if p.subjects.is_empty() {
                 continue;
             }
@@ -989,6 +1056,53 @@ impl KayoFlowManifest {
                     .any(|s| s.role != SubjectRole::Object && s.label() == name);
                 if !bound {
                     return Err(format!("{ctx} binds unknown spec or oracle subject `{name}`"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_checks(&self) -> Result<(), String> {
+        if self.check.is_empty() {
+            return Ok(());
+        }
+        if self.spec.driver != "source" {
+            return Err(format!(
+                "[[check]] requires `spec.driver = \"source\"`, got `{}`",
+                self.spec.driver
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for check in &self.check {
+            if check.name.trim().is_empty() {
+                return Err("[[check]] has an empty `name`".to_owned());
+            }
+            if !names.insert(check.name.as_str()) {
+                return Err(format!("duplicate [[check]] name `{}`", check.name));
+            }
+            let ctx = format!("[[check]] `{}`", check.name);
+            if check.projections.len() < 2 {
+                return Err(format!("{ctx}: requires at least 2 projections"));
+            }
+            if let Some(waive) = &check.waive
+                && waive.trim().is_empty()
+            {
+                return Err(format!("{ctx}: `waive` reason must be non-empty"));
+            }
+            let mut seen_projections = BTreeSet::new();
+            for proj_name in &check.projections {
+                if !seen_projections.insert(proj_name.as_str()) {
+                    return Err(format!(
+                        "{ctx}: duplicate projection `{proj_name}` in `projections`"
+                    ));
+                }
+                let Some(proj) = self.projection.iter().find(|p| p.name == *proj_name) else {
+                    return Err(format!("{ctx}: unknown projection `{proj_name}`"));
+                };
+                if proj.kind == "fmt" {
+                    return Err(format!(
+                        "{ctx}: projection `{proj_name}` has `kind = \"fmt\"` and cannot participate in `[[check]]`"
+                    ));
                 }
             }
         }
@@ -1024,6 +1138,11 @@ impl KayoFlowManifest {
                 select(&format!("[[projection]] `{}`", p.name), expr, false)
             })
             .collect::<Result<Vec<Vec<bool>>, String>>()?;
+        let checks = self
+            .check
+            .iter()
+            .map(|c| select(&format!("[[check]] `{}`", c.name), &c.domain, true))
+            .collect::<Result<Vec<Vec<bool>>, String>>()?;
         select("[fmt]", &self.fmt.domain, false)?;
         let coverage = select("[coverage]", &self.coverage.domain, true)?;
         let mutations = select("[mutations]", &self.mutations.domain, true)?;
@@ -1033,6 +1152,7 @@ impl KayoFlowManifest {
             .map(|i| CaseScope {
                 subjects: subjects.iter().map(|hits| hits[i]).collect(),
                 projections: projections.iter().map(|hits| hits[i]).collect(),
+                checks: checks.iter().map(|hits| hits[i]).collect(),
                 coverage: coverage[i],
                 mutations: mutations[i],
                 proofs: proofs[i],
@@ -1041,6 +1161,33 @@ impl KayoFlowManifest {
             .collect();
         for (entry, scope) in self.cases.iter_mut().zip(scopes) {
             entry.scope = scope;
+        }
+        for (ci, check) in self.check.iter().enumerate() {
+            let proj_indices: Vec<(usize, &str)> = check
+                .projections
+                .iter()
+                .map(|name| {
+                    let idx = self
+                        .projection
+                        .iter()
+                        .position(|p| p.name == *name)
+                        .expect("validated projection");
+                    (idx, name.as_str())
+                })
+                .collect();
+            for entry in &self.cases {
+                if !entry.scope.check(ci) {
+                    continue;
+                }
+                for &(pi, proj_name) in &proj_indices {
+                    if !entry.scope.projection(pi) {
+                        return Err(format!(
+                            "[[check]] `{}` includes case `{}` which is outside the domain of [[projection]] `{proj_name}`",
+                            check.name, entry.id
+                        ));
+                    }
+                }
+            }
         }
         for entry in &self.cases {
             let evaluated = self

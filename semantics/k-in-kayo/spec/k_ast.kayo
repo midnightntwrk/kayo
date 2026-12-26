@@ -1,0 +1,209 @@
+pub enum KBackendProfile {
+    Concrete,
+    Haskell,
+}
+
+pub enum KAssoc {
+    None,
+    Left,
+    Right,
+    NonAssoc,
+}
+
+pub enum KBubbleKind {
+    Rule,
+    Claim,
+    Configuration,
+    Context,
+    ContextAlias,
+}
+
+pub enum KSyntaxItem {
+    Terminal(Str),
+    Regex(Str),
+    NonTerminal(Option<Str>, KSortRef),
+    UserList(KSortRef, Str, Bool),
+}
+
+pub struct KSortRef {
+    name: Str,
+    params: List<KSortRef>,
+}
+
+pub struct KAttr {
+    key: Str,
+    value: Option<Str>,
+}
+
+pub struct KProd {
+    items: List<KSyntaxItem>,
+    attrs: List<KAttr>,
+}
+
+pub struct KPriorityBlock {
+    assoc: KAssoc,
+    prods: List<KProd>,
+}
+
+pub enum KSyntaxBody {
+    SortDecl(List<KAttr>),
+    SortSynonym(KSortRef, List<KAttr>),
+    Productions(List<KPriorityBlock>),
+}
+
+pub struct KImport {
+    is_public: Bool,
+    module_name: Str,
+}
+
+pub enum KSentence {
+    Import(KImport),
+    Syntax(List<Str>, KSortRef, KSyntaxBody),
+    SyntaxPriority(List<List<Str>>),
+    SyntaxAssoc(KAssoc, List<Str>),
+    SyntaxLexical(Str, Str),
+    Bubble(KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>),
+}
+
+pub struct KModule {
+    name: Str,
+    attrs: List<KAttr>,
+    sentences: List<KSentence>,
+}
+
+pub struct KFile {
+    path: Str,
+    req_files: List<Str>,
+    modules: List<KModule>,
+}
+
+pub enum KRunMode {
+    Direct,
+    ViaKore,
+    EmitKore,
+    ParseOnly,
+}
+
+pub struct KRequest {
+    main_module: Str,
+    syntax_module: Option<Str>,
+    profile: KBackendProfile,
+    mode: KRunMode,
+    pgm: Option<Str>,
+    config_vars: List<(Str, Str)>,
+    files: List<KFile>,
+}
+
+pub enum KCellMultiplicity {
+    One,
+    Star,
+    Question,
+    Plus,
+}
+
+pub enum KCellKind {
+    Leaf,
+    Container,
+}
+
+pub struct KConfigCell {
+    name: Str,
+    sort: Str,
+    kind: KCellKind,
+    multiplicity: KCellMultiplicity,
+    cell_type: Option<Str>,
+    stream: Option<Str>,
+    exit_attr: Bool,
+    init_expr: Option<KTerm>,
+    children: List<KConfigCell>,
+}
+
+pub enum KTerm {
+    Var(Str, Str),
+    SetVar(Str, Str),
+    Dv(Str, Str),
+    App(Str, List<Str>, List<KTerm>),
+    Inj(Str, Str, KTerm),
+    KSeq(KTerm, KTerm),
+    DotK,
+    Cell(Str, List<KTerm>, Bool, Bool),
+    Rewrite(KTerm, KTerm),
+    Ite(Str, KTerm, KTerm, KTerm),
+    Cast(Str, KTerm),
+    Proj(Str, KTerm),
+    As(KTerm, Str, Str),
+    Fun(Str, List<(KTerm, KTerm)>, KTerm),
+    Let(Str, KTerm, KTerm, KTerm),
+    MlCeil(Str, KTerm),
+    MlEquals(Str, KTerm, KTerm),
+    MlAnd(Str, KTerm, KTerm),
+    MlOr(Str, KTerm, KTerm),
+    MlNot(Str, KTerm),
+    Hole,
+}
+
+pub enum KastNode {
+    Apply(Str, List<KastNode>),
+    Token(Str, Str),
+}
+
+pub enum KRuleRole {
+    Rewrite,
+    FunctionEq,
+    Simplification,
+    Anywhere,
+    Claim,
+    Context,
+    ContextAlias,
+    Macro,
+    MacroRec,
+    Alias,
+    AliasRec,
+}
+
+pub struct KRule {
+    module_name: Str,
+    label: Option<Str>,
+    role: KRuleRole,
+    lhs: KTerm,
+    rhs: KTerm,
+    sort: Str,
+    req_cond: Option<KTerm>,
+    ens_cond: Option<KTerm>,
+    priority: Int,
+    owise: Bool,
+    all_path: Bool,
+    non_executable: Bool,
+    attrs: List<KAttr>,
+}
+
+pub struct KResolvedProd {
+    id: Int,
+    module_name: Str,
+    sort: Str,
+    label: Option<Str>,
+    items: List<KSyntaxItem>,
+    assoc: KAssoc,
+    attrs: List<KAttr>,
+    is_subsort: Bool,
+    is_bracket: Bool,
+    is_token: Bool,
+    is_function: Bool,
+    is_total: Bool,
+    is_prefer: Bool,
+    is_avoid: Bool,
+    is_only_label: Bool,
+    hook: Option<Str>,
+    strict_positions: List<Int>,
+    is_seqstrict: Bool,
+}
+
+pub enum KEnd {
+    Finals(List<KTerm>),
+    Refused(Str),
+    Unsupported(Str),
+}
+
+pub fn ok_str<T>(x: T) -> Result<T, Str> {
+    Result::Ok(x)
+}

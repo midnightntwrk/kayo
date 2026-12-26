@@ -1,0 +1,74 @@
+schema = 1
+tool = "semantics/k-in-kayo/tools/ref_k_harness.py"
+cache_dir = "semantics/k-in-kayo/evidence/cache"
+lock_file = "/tmp/k-in-kayo-ref-k.lock"
+default_k_bin = "/nix/store/18pfm4wc0m4b8phf1x7nwla65iv2s44r-k-7.1.337-4a46d1231473b599c699160132fd6e76a5c46406/bin"
+default_java_opts = "-Xmx2G -XX:MaxMetaspaceSize=512M -XX:ActiveProcessorCount=2"
+
+[limits]
+max_rss_mb = 4096
+kompile_timeout_s = 90.0
+krun_timeout_s = 30.0
+min_avail_gb = 15.0
+max_save_kore_mb = 20
+
+[cache_key]
+hash = "sha256"
+encoding = "canonical-json-utf8"
+fields = [
+  "schema",
+  "k_version",
+  "backend",
+  "main_module",
+  "syntax_module",
+  "files",
+  "program_text",
+  "extra_flags",
+]
+
+[cache_record]
+filename = "<cache_key>.json"
+optional_kore_filename = "<cache_key>.definition.kore.gz"
+statuses = ["ok", "kompile-err", "krun-err", "timeout", "oom"]
+fields = [
+  "cache_key",
+  "k_version",
+  "mode",
+  "status",
+  "backend",
+  "main_module",
+  "syntax_module",
+  "definition_kore_sha256",
+  "output_kore",
+  "output_pretty",
+  "stderr_tail",
+  "wall_s",
+  "kompile_wall_s",
+  "exec_wall_s",
+  "peak_rss_mb",
+  "timestamp",
+]
+
+[manifest]
+defaults_table = "defaults"
+cases_array = "case"
+modes = ["run", "parse"]
+required_case_fields = ["def", "main_module"]
+optional_case_fields = [
+  "id",
+  "mode",
+  "extra",
+  "syntax_module",
+  "pgm",
+  "pgm_file",
+  "backends",
+  "backend",
+  "tool",
+  "parse_module",
+  "sort",
+  "kompile_flags",
+  "krun_flags",
+  "save_kore",
+  "expect_agree",
+  "notes",
+]

@@ -1,0 +1,1340 @@
+import k_ast::{KAttr, KCellKind, KCellMultiplicity, KConfigCell, KTerm, ok_str};
+import kore::ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
+import kore_emit::{
+    encode_attr_key,
+    encode_kore_str_lit,
+    encode_sort_name,
+    encode_symbol_name,
+    encode_variable_name,
+    kore_app,
+    kore_attr0,
+    kore_attr_str,
+    kore_attr_sym,
+    kore_dotk,
+    kore_dv,
+    kore_inj,
+    kore_kseq,
+    kore_simple_sort,
+    kore_var,
+};
+import module_resolve::{ResolvedEnv};
+import sort_dag::{SortDag, is_subsort, resolve_synonym, sort_attrs_of};
+
+pub struct CellInfo {
+    name: Str,
+    cell_sort: Str,
+    bag_sort: Option<Str>,
+    content_sort: Option<Str>,
+    multiplicity: KCellMultiplicity,
+    cell_type: Option<Str>,
+    stream: Option<Str>,
+    exit_attr: Bool,
+    children: List<Str>,
+    has_config_var: Bool,
+}
+
+pub struct ConfigPlan {
+    root: KConfigCell,
+    cells_by_name: Map<Str, CellInfo>,
+    ordered_cells: List<Str>,
+    has_any_config_var: Bool,
+    uses_map_init: Bool,
+}
+
+pub fn canonical_sort(dag: SortDag, s: Str) -> Str {
+    match resolve_synonym(dag, s) {
+        Result::Ok(c) => c,
+        Result::Err(_) => s,
+    }
+}
+
+fn byte_at_int(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+#[decreases(stop - i)]
+fn find_byte_from(s: Str, target: Int, i: U64, stop: U64) -> Option<U64> {
+    if i >= stop {
+        Option::None
+    } else if byte_at_int(s, i) == target {
+        Option::Some(i)
+    } else {
+        find_byte_from(s, target, i + 1, stop)
+    }
+}
+
+#[decreases(stop - i)]
+fn split_top_commas_loop(s: Str, i: U64, stop: U64, start: U64, depth: Int, acc: List<Str>) -> List<Str> {
+    if i >= stop {
+        let part = Str::slice(s, start, i);
+        if Str::len(part) == 0 {
+            acc
+        } else {
+            List::push(acc, part)
+        }
+    } else {
+        let b = byte_at_int(s, i);
+        if b == 123 {
+            split_top_commas_loop(s, i + 1, stop, start, depth + 1, acc)
+        } else if b == 125 {
+            let next_d = if depth > 0 {
+                depth - 1
+            } else {
+                0
+            };
+            split_top_commas_loop(s, i + 1, stop, start, next_d, acc)
+        } else if b == 44 && depth == 0 {
+            split_top_commas_loop(s, i + 1, stop, i + 1, depth, List::push(acc, Str::slice(s, start, i)))
+        } else {
+            split_top_commas_loop(s, i + 1, stop, start, depth, acc)
+        }
+    }
+}
+
+pub partial fn encode_k_sort(raw_name: Str) -> KoreSort {
+    let n = Str::len(raw_name);
+    match find_byte_from(raw_name, 123, 0, n) {
+        Option::Some(open_idx) => if n > open_idx + 1 && byte_at_int(raw_name, n - 1) == 125 {
+            let base = Str::slice(raw_name, 0, open_idx);
+            let inner = Str::slice(raw_name, open_idx + 1, n - 1);
+            let parts = split_top_commas_loop(inner, 0, Str::len(inner), 0, 0, []);
+            KoreSort::App(encode_sort_name(base), List::map(parts, |p| encode_k_sort(p)))
+        } else {
+            kore_simple_sort(encode_sort_name(raw_name))
+        },
+        Option::None => kore_simple_sort(encode_sort_name(raw_name)),
+    }
+}
+
+pub partial fn append_kseq_patterns(lhs: KorePattern, rhs: KorePattern) -> KorePattern {
+    match lhs {
+        KorePattern::App(KoreApp::App("dotk", [], [])) => rhs,
+        KorePattern::App(KoreApp::App("kseq", [], [hd, tl])) => kore_kseq(hd, append_kseq_patterns(tl, rhs)),
+        _ => match rhs {
+            KorePattern::App(KoreApp::App("dotk", [], [])) => lhs,
+            _ => kore_app("append", [], [lhs, rhs]),
+        },
+    }
+}
+
+pub partial fn wrap_inj(dag: SortDag, pat: KorePattern, from_raw: Str, to_raw: Str) -> KorePattern {
+    let from = canonical_sort(dag, from_raw);
+    let to = canonical_sort(dag, to_raw);
+    if from == to {
+        pat
+    } else if to == "K" {
+        let as_kitem = wrap_inj(dag, pat, from, "KItem");
+        kore_kseq(as_kitem, kore_dotk())
+    } else {
+        let to_ksort = encode_k_sort(to);
+        match pat {
+            KorePattern::App(KoreApp::App("inj", [inner_from, _], [inner_arg])) => if inner_from == to_ksort {
+                inner_arg
+            } else {
+                kore_inj(inner_from, to_ksort, inner_arg)
+            },
+            _ => kore_inj(encode_k_sort(from), to_ksort, pat),
+        }
+    }
+}
+
+fn upper_ascii_char(b: Int) -> Option<Str> {
+    match b {
+        97 => Option::Some("A"),
+        98 => Option::Some("B"),
+        99 => Option::Some("C"),
+        100 => Option::Some("D"),
+        101 => Option::Some("E"),
+        102 => Option::Some("F"),
+        103 => Option::Some("G"),
+        104 => Option::Some("H"),
+        105 => Option::Some("I"),
+        106 => Option::Some("J"),
+        107 => Option::Some("K"),
+        108 => Option::Some("L"),
+        109 => Option::Some("M"),
+        110 => Option::Some("N"),
+        111 => Option::Some("O"),
+        112 => Option::Some("P"),
+        113 => Option::Some("Q"),
+        114 => Option::Some("R"),
+        115 => Option::Some("S"),
+        116 => Option::Some("T"),
+        117 => Option::Some("U"),
+        118 => Option::Some("V"),
+        119 => Option::Some("W"),
+        120 => Option::Some("X"),
+        121 => Option::Some("Y"),
+        122 => Option::Some("Z"),
+        _ => Option::None,
+    }
+}
+
+pub fn cell_sort_name(cell_name: Str) -> Str {
+    let n = Str::len(cell_name);
+    if n == 0 {
+        "Cell"
+    } else {
+        let head = match upper_ascii_char(byte_at_int(cell_name, 0)) {
+            Option::Some(u) => u,
+            Option::None => Str::slice(cell_name, 0, 1),
+        };
+        head ++ Str::slice(cell_name, 1, n) ++ "Cell"
+    }
+}
+
+pub fn is_multi_cell(m: KCellMultiplicity) -> Bool {
+    match m {
+        KCellMultiplicity::One => false,
+        _ => true,
+    }
+}
+
+pub fn cell_bag_sort_name(cell: KConfigCell) -> Option<Str> {
+    if !is_multi_cell(cell.multiplicity) {
+        Option::None
+    } else {
+        let base = cell_sort_name(cell.name);
+        match cell.cell_type {
+            Option::Some("Map") => Option::Some(base ++ "Map"),
+            Option::Some("Set") => Option::Some(base ++ "Set"),
+            Option::Some("List") => Option::Some(base ++ "List"),
+            _ => Option::Some(base ++ "Bag"),
+        }
+    }
+}
+
+pub fn cell_wire_sort_name(cell: KConfigCell) -> Str {
+    match cell_bag_sort_name(cell) {
+        Option::Some(bs) => bs,
+        Option::None => cell_sort_name(cell.name),
+    }
+}
+
+pub fn is_config_var_name(name: Str) -> Bool {
+    Str::starts_with(name, "$") && Str::len(name) > 1
+}
+
+pub partial fn term_has_config_var(t: KTerm) -> Bool {
+    match t {
+        KTerm::Var(n, _) => is_config_var_name(n),
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || term_has_config_var(a)),
+        KTerm::Inj(_, _, inner) => term_has_config_var(inner),
+        KTerm::KSeq(h, tl) => term_has_config_var(h) || term_has_config_var(tl),
+        KTerm::Cell(_, items, _, _) => List::fold(items, false, |acc, a| acc || term_has_config_var(a)),
+        KTerm::Rewrite(l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::Ite(_, c, t_br, e_br) => term_has_config_var(c) || term_has_config_var(t_br) || term_has_config_var(e_br),
+        KTerm::Cast(_, inner) => term_has_config_var(inner),
+        KTerm::Proj(_, inner) => term_has_config_var(inner),
+        KTerm::As(p, _, _) => term_has_config_var(p),
+        KTerm::Fun(_, clauses, arg) => term_has_config_var(arg) || List::fold(clauses, false, |acc, (p, b)| acc || term_has_config_var(p) || term_has_config_var(b)),
+        KTerm::Let(_, p, v, b) => term_has_config_var(p) || term_has_config_var(v) || term_has_config_var(b),
+        KTerm::MlCeil(_, inner) => term_has_config_var(inner),
+        KTerm::MlEquals(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlAnd(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlOr(_, l, r) => term_has_config_var(l) || term_has_config_var(r),
+        KTerm::MlNot(_, inner) => term_has_config_var(inner),
+        _ => false,
+    }
+}
+
+pub partial fn cell_has_config_var(cell: KConfigCell) -> Bool {
+    match cell.kind {
+        KCellKind::Leaf => match cell.init_expr {
+            Option::Some(e) => term_has_config_var(e),
+            Option::None => false,
+        },
+        KCellKind::Container => List::fold(cell.children, false, |acc, c| acc || cell_has_config_var(c)),
+    }
+}
+
+fn default_k_cell() -> KConfigCell {
+    new KConfigCell {
+        name: "k",
+        sort: "K",
+        kind: KCellKind::Leaf,
+        multiplicity: KCellMultiplicity::One,
+        cell_type: Option::None,
+        stream: Option::None,
+        exit_attr: false,
+        init_expr: Option::Some(KTerm::Var("$PGM", "K")),
+        children: [],
+    }
+}
+
+fn generated_counter_cell() -> KConfigCell {
+    new KConfigCell {
+        name: "generatedCounter",
+        sort: "Int",
+        kind: KCellKind::Leaf,
+        multiplicity: KCellMultiplicity::One,
+        cell_type: Option::None,
+        stream: Option::None,
+        exit_attr: false,
+        init_expr: Option::Some(KTerm::Dv("Int", "0")),
+        children: [],
+    }
+}
+
+partial fn infer_leaf_content_sort(dag: SortDag, cell: KConfigCell) -> Str {
+    if cell.name == "k" {
+        "K"
+    } else if Str::len(cell.sort) > 0 && cell.sort != cell_sort_name(cell.name) {
+        canonical_sort(dag, cell.sort)
+    } else {
+        match cell.init_expr {
+            Option::Some(KTerm::Var(_, s)) => if Str::len(s) > 0 {
+                canonical_sort(dag, s)
+            } else {
+                "K"
+            },
+            Option::Some(KTerm::Dv(s, _)) => canonical_sort(dag, s),
+            Option::Some(KTerm::DotK) => "K",
+            Option::Some(KTerm::KSeq(_, _)) => "K",
+            Option::Some(KTerm::App(lbl, _, _)) => if lbl == ".Map" || lbl == "_Map_" || lbl == "_|->_" {
+                "Map"
+            } else if lbl == ".List" || lbl == "_List_" || lbl == "ListItem" {
+                "List"
+            } else if lbl == ".Set" || lbl == "_Set_" || lbl == "SetItem" {
+                "Set"
+            } else {
+                "K"
+            },
+            _ => "K",
+        }
+    }
+}
+
+fn lookup_prod_sort_in_env(env: ResolvedEnv, lbl: Str) -> Option<Str> {
+    let ids = Map::get_or(env.productions_by_label, lbl, []);
+    match ids {
+        [first_id, ..] => {
+            let idx = Int::to_u64(first_id);
+            if idx < List::len(env.productions) {
+                match List::get(env.productions, idx) {
+                    Option::Some(p) => Option::Some(canonical_sort(env.sort_dag, p.sort)),
+                    Option::None => Option::None,
+                }
+            } else {
+                Option::None
+            }
+        },
+        [] => Option::None,
+    }
+}
+
+partial fn infer_leaf_content_sort_env(env: ResolvedEnv, cell: KConfigCell) -> Str {
+    let base = infer_leaf_content_sort(env.sort_dag, cell);
+    if cell.name == "k" || base != "K" {
+        base
+    } else {
+        match cell.init_expr {
+            Option::Some(KTerm::App(lbl, _, _)) => match lookup_prod_sort_in_env(env, lbl) {
+                Option::Some(s) => s,
+                Option::None => base,
+            },
+            Option::Some(KTerm::Inj(_, to_s, _)) => canonical_sort(env.sort_dag, to_s),
+            _ => base,
+        }
+    }
+}
+
+partial fn normalize_cell_sorts(env: ResolvedEnv, cell: KConfigCell) -> KConfigCell {
+    match cell.kind {
+        KCellKind::Leaf => new KConfigCell { ..cell, sort: infer_leaf_content_sort_env(env, cell) },
+        KCellKind::Container => new KConfigCell {
+            ..cell,
+            sort: cell_sort_name(cell.name),
+            children: List::map(cell.children, |c| normalize_cell_sorts(env, c)),
+        },
+    }
+}
+
+partial fn collect_cell_infos(cell: KConfigCell, by_name: Map<Str, CellInfo>, ordered: List<Str>) -> (Map<Str, CellInfo>, List<Str>) {
+    let (m1, o1) = List::fold(cell.children, (by_name, ordered), |(m, o), child| collect_cell_infos(child, m, o));
+    let info = new CellInfo {
+        name: cell.name,
+        cell_sort: cell_sort_name(cell.name),
+        bag_sort: cell_bag_sort_name(cell),
+        content_sort: match cell.kind {
+            KCellKind::Leaf => Option::Some(cell.sort),
+            KCellKind::Container => Option::None,
+        },
+        multiplicity: cell.multiplicity,
+        cell_type: cell.cell_type,
+        stream: cell.stream,
+        exit_attr: cell.exit_attr,
+        children: List::map(cell.children, |c| c.name),
+        has_config_var: cell_has_config_var(cell),
+    };
+    let o2 = if Map::contains(m1, cell.name) {
+        o1
+    } else {
+        List::push(o1, cell.name)
+    };
+    (Map::insert(m1, cell.name, info), o2)
+}
+
+fn has_counter_cell_child(children: List<KConfigCell>) -> Bool {
+    List::fold(children, false, |acc, c| acc || c.name == "generatedCounter")
+}
+
+pub fn normalize_config_tree(env: ResolvedEnv, config: Option<KConfigCell>) -> ConfigPlan {
+    let user_root = match config {
+        Option::Some(c) => normalize_cell_sorts(env, c),
+        Option::None => default_k_cell(),
+    };
+    let has_int = Set::contains(env.sort_dag.sort_set, "Int");
+    let top_root = if user_root.name == "generatedTop" {
+        if has_int && !has_counter_cell_child(user_root.children) {
+            new KConfigCell { ..user_root, children: List::push(user_root.children, generated_counter_cell()) }
+        } else {
+            user_root
+        }
+    } else {
+        let top_children = if has_int {
+            [user_root, generated_counter_cell()]
+        } else {
+            [user_root]
+        };
+        new KConfigCell {
+            name: "generatedTop",
+            sort: "GeneratedTopCell",
+            kind: KCellKind::Container,
+            multiplicity: KCellMultiplicity::One,
+            cell_type: Option::None,
+            stream: Option::None,
+            exit_attr: false,
+            init_expr: Option::None,
+            children: top_children,
+        }
+    };
+    let (cells_by_name, ordered_cells) = collect_cell_infos(top_root, Map::empty(), []);
+    let has_any = cell_has_config_var(top_root);
+    let has_map = Set::contains(env.sort_dag.sort_set, "Map") && Map::contains(env.productions_by_label, "Map:lookup");
+    new ConfigPlan {
+        root: top_root,
+        cells_by_name: cells_by_name,
+        ordered_cells: ordered_cells,
+        has_any_config_var: has_any,
+        uses_map_init: has_any && has_map,
+    }
+}
+
+pub fn has_cell_in_plan(plan: ConfigPlan, name: Str) -> Bool {
+    Map::contains(plan.cells_by_name, name)
+}
+
+fn subsort_axiom_sentence(from_sort: KoreSort, to_sort: KoreSort) -> KoreSentence {
+    let r_sort = KoreSort::Var("R");
+    let val_var = KoreElemVar::ElemVar("Val", to_sort);
+    KoreSentence::Axiom(
+        ["R"],
+        KorePattern::Exists(
+            r_sort,
+            val_var,
+            KorePattern::Equals(
+                to_sort,
+                r_sort,
+                kore_var("Val", to_sort),
+                kore_inj(from_sort, to_sort, kore_var("From", from_sort)),
+            ),
+        ),
+        [KoreApp::App("subsort", [from_sort, to_sort], [])],
+    )
+}
+
+pub fn build_cell_initializer_axiom(init_name: Str, result_sort: KoreSort, rhs_cell: KorePattern, has_config_var: Bool) -> KoreSentence {
+    let pred_sort = KoreSort::Var("R");
+    let sort_map = kore_simple_sort("SortMap");
+    let (lhs_app, premise) = if has_config_var {
+        let x0 = kore_var("X0", sort_map);
+        let init_var = kore_var("VarInit", sort_map);
+        (
+            kore_app(init_name, [], [x0]),
+            KorePattern::And(
+                pred_sort,
+                [
+                    KorePattern::Top(pred_sort),
+                    KorePattern::And(
+                        pred_sort,
+                        [
+                            KorePattern::In(sort_map, pred_sort, x0, init_var),
+                            KorePattern::Top(pred_sort),
+                        ],
+                    ),
+                ],
+            ),
+        )
+    } else {
+        (kore_app(init_name, [], []), KorePattern::Top(pred_sort))
+    };
+    KoreSentence::Axiom(
+        ["R"],
+        KorePattern::Implies(
+            pred_sort,
+            premise,
+            KorePattern::Equals(
+                result_sort,
+                pred_sort,
+                lhs_app,
+                KorePattern::And(result_sort, [rhs_cell, KorePattern::Top(result_sort)]),
+            ),
+        ),
+        [kore_attr0("initializer")],
+    )
+}
+
+fn emit_config_value_box_sentences(declared_syms: Set<Str>) -> (List<KoreSentence>, Set<Str>) {
+    let box_sym = encode_symbol_name("#KConfigValue");
+    let unbox_sym = encode_symbol_name("#unboxKConfigValue");
+    let sort_k = kore_simple_sort("SortK");
+    let sort_kitem = kore_simple_sort("SortKItem");
+    let pred_sort = KoreSort::Var("R");
+    let (s1, d1) = if Set::contains(declared_syms, box_sym) {
+        ([], declared_syms)
+    } else {
+        (
+            [
+                KoreSentence::SymbolDecl(
+                    KoreHead::Head(box_sym, []),
+                    [sort_k],
+                    sort_kitem,
+                    [kore_attr0("constructor"), kore_attr0("functional"), kore_attr0("injective"), kore_attr_str("symbol'Kywd'", "#KConfigValue")],
+                ),
+            ],
+            Set::insert(declared_syms, box_sym),
+        )
+    };
+    if Set::contains(d1, unbox_sym) {
+        (s1, d1)
+    } else {
+        let x0 = kore_var("X0", sort_kitem);
+        let var_ks = kore_var("VarKS", sort_k);
+        let var_raw = kore_var("VarRaw", sort_kitem);
+        let pos_premise = KorePattern::And(
+            pred_sort,
+            [
+                KorePattern::Top(pred_sort),
+                KorePattern::And(
+                    pred_sort,
+                    [
+                        KorePattern::In(sort_kitem, pred_sort, x0, kore_app(box_sym, [], [var_ks])),
+                        KorePattern::Top(pred_sort),
+                    ],
+                ),
+            ],
+        );
+        let pos_ax = KoreSentence::Axiom(
+            ["R"],
+            KorePattern::Implies(
+                pred_sort,
+                pos_premise,
+                KorePattern::Equals(
+                    sort_k,
+                    pred_sort,
+                    kore_app(unbox_sym, [], [x0]),
+                    KorePattern::And(sort_k, [var_ks, KorePattern::Top(sort_k)]),
+                ),
+            ),
+            [],
+        );
+        let owise_neg = KorePattern::Not(
+            pred_sort,
+            KorePattern::Or(
+                pred_sort,
+                [
+                    KorePattern::Exists(pred_sort, KoreElemVar::ElemVar("VarKS", sort_k), pos_premise),
+                    KorePattern::Bottom(pred_sort),
+                ],
+            ),
+        );
+        let raw_match = KorePattern::And(
+            pred_sort,
+            [
+                KorePattern::Top(pred_sort),
+                KorePattern::And(
+                    pred_sort,
+                    [
+                        KorePattern::In(sort_kitem, pred_sort, x0, var_raw),
+                        KorePattern::Top(pred_sort),
+                    ],
+                ),
+            ],
+        );
+        let owise_ax = KoreSentence::Axiom(
+            ["R"],
+            KorePattern::Implies(
+                pred_sort,
+                KorePattern::And(pred_sort, [owise_neg, raw_match]),
+                KorePattern::Equals(
+                    sort_k,
+                    pred_sort,
+                    kore_app(unbox_sym, [], [x0]),
+                    KorePattern::And(sort_k, [kore_kseq(var_raw, kore_dotk()), KorePattern::Top(sort_k)]),
+                ),
+            ),
+            [kore_attr0("owise")],
+        );
+        let unbox_decl = KoreSentence::SymbolDecl(
+            KoreHead::Head(unbox_sym, []),
+            [sort_kitem],
+            sort_k,
+            [kore_attr0("function"), kore_attr_str("symbol'Kywd'", "#unboxKConfigValue")],
+        );
+        (List::concat(s1, [unbox_decl, pos_ax, owise_ax]), Set::insert(d1, unbox_sym))
+    }
+}
+
+pub fn bag_unit_symbol(bag_sort: Str) -> Str {
+    encode_symbol_name("." ++ bag_sort)
+}
+
+pub fn bag_elem_symbol(bag_sort: Str) -> Str {
+    encode_symbol_name(bag_sort ++ "Item")
+}
+
+pub fn bag_concat_symbol(bag_sort: Str) -> Str {
+    encode_symbol_name("_" ++ bag_sort ++ "_")
+}
+
+pub fn map_bag_key_pat(cell: KConfigCell, cell_pat: KorePattern) -> KorePattern {
+    let ki_ks = kore_simple_sort("SortKItem");
+    match cell.children {
+        [first_ch, ..] => {
+            let k_ks = kore_simple_sort(encode_sort_name(cell_wire_sort_name(first_ch)));
+            match cell_pat {
+                KorePattern::App(KoreApp::App(_, _, [first_arg, ..])) => kore_inj(k_ks, ki_ks, first_arg),
+                _ => kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(cell.name))), ki_ks, cell_pat),
+            }
+        },
+        [] => kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(cell.name))), ki_ks, cell_pat),
+    }
+}
+
+pub fn wrap_bag_elem(cell: KConfigCell, bs: Str, cell_pat: KorePattern) -> KorePattern {
+    let c_ks = kore_simple_sort(encode_sort_name(cell_sort_name(cell.name)));
+    let ki_ks = kore_simple_sort("SortKItem");
+    let el = bag_elem_symbol(bs);
+    if cell.cell_type == Option::Some("Map") {
+        kore_app(el, [], [map_bag_key_pat(cell, cell_pat), kore_inj(c_ks, ki_ks, cell_pat)])
+    } else {
+        kore_app(el, [], [kore_inj(c_ks, ki_ks, cell_pat)])
+    }
+}
+
+fn emit_bag_sort_and_symbols(
+    cell: KConfigCell,
+    bag_sort: Str,
+    declared_sorts: Set<Str>,
+    declared_syms: Set<Str>,
+) -> (List<KoreSentence>, Set<Str>, Set<Str>) {
+    let enc_bag = encode_sort_name(bag_sort);
+    let bag_ksort = kore_simple_sort(enc_bag);
+    let kitem_ksort = kore_simple_sort("SortKItem");
+    let unit_sym = bag_unit_symbol(bag_sort);
+    let elem_sym = bag_elem_symbol(bag_sort);
+    let concat_sym = bag_concat_symbol(bag_sort);
+    let is_list = cell.cell_type == Option::Some("List");
+    let is_map = cell.cell_type == Option::Some("Map");
+    let fam = if is_map {
+        "MAP"
+    } else if is_list {
+        "LIST"
+    } else {
+        "SET"
+    };
+    let sort_hook = if is_map {
+        "MAP.Map"
+    } else if is_list {
+        "LIST.List"
+    } else {
+        "SET.Set"
+    };
+    let elem_arg_sorts = if is_map {
+        [kitem_ksort, kitem_ksort]
+    } else {
+        [kitem_ksort]
+    };
+    let (s0, ds0) = if Set::contains(declared_sorts, enc_bag) {
+        ([], declared_sorts)
+    } else {
+        (
+            [
+                KoreSentence::HookedSortDecl(
+                    enc_bag,
+                    [],
+                    [kore_attr_str("hook", sort_hook), kore_attr_sym("unit", unit_sym), kore_attr_sym("element", elem_sym), kore_attr_sym("concat", concat_sym)],
+                ),
+                subsort_axiom_sentence(bag_ksort, kitem_ksort),
+            ],
+            Set::insert(declared_sorts, enc_bag),
+        )
+    };
+    let (s1, dsym1) = if Set::contains(declared_syms, unit_sym) {
+        (s0, declared_syms)
+    } else {
+        (
+            List::push(
+                s0,
+                KoreSentence::HookedSymbolDecl(
+                    KoreHead::Head(unit_sym, []),
+                    [],
+                    bag_ksort,
+                    [
+                        kore_attr_str("hook", fam ++ ".unit"),
+                        kore_attr0("function"),
+                        kore_attr0("functional"),
+                        kore_attr0("total"),
+                        kore_attr_str("symbol'Kywd'", "." ++ bag_sort),
+                    ],
+                ),
+            ),
+            Set::insert(declared_syms, unit_sym),
+        )
+    };
+    let (s2, dsym2) = if Set::contains(dsym1, elem_sym) {
+        (s1, dsym1)
+    } else {
+        (
+            List::push(
+                s1,
+                KoreSentence::HookedSymbolDecl(
+                    KoreHead::Head(elem_sym, []),
+                    elem_arg_sorts,
+                    bag_ksort,
+                    [
+                        kore_attr_str("hook", fam ++ ".element"),
+                        kore_attr0("function"),
+                        kore_attr0("functional"),
+                        kore_attr0("total"),
+                        kore_attr_str("symbol'Kywd'", bag_sort ++ "Item"),
+                    ],
+                ),
+            ),
+            Set::insert(dsym1, elem_sym),
+        )
+    };
+    let (s3, dsym3) = if Set::contains(dsym2, concat_sym) {
+        (s2, dsym2)
+    } else {
+        let concat_attrs = [kore_attr_str("hook", fam ++ ".concat"), kore_attr0("function"), kore_attr_str("symbol'Kywd'", "_" ++ bag_sort ++ "_")];
+        (
+            List::push(
+                s2,
+                KoreSentence::HookedSymbolDecl(KoreHead::Head(concat_sym, []), [bag_ksort, bag_ksort], bag_ksort, concat_attrs),
+            ),
+            Set::insert(dsym2, concat_sym),
+        )
+    };
+    (s3, ds0, dsym3)
+}
+
+partial fn emit_cell_tree_decls(
+    cell: KConfigCell,
+    uses_map_init: Bool,
+    declared_sorts: Set<Str>,
+    declared_syms: Set<Str>,
+) -> (List<KoreSentence>, Set<Str>, Set<Str>) {
+    let (child_sents, ds1, dsym1) = List::fold(cell.children, ([], declared_sorts, declared_syms), |(acc, ds, dsy), c| {
+        let (cs, ds2, dsy2) = emit_cell_tree_decls(c, uses_map_init, ds, dsy);
+        (List::concat(acc, cs), ds2, dsy2)
+    });
+    let csort_raw = cell_sort_name(cell.name);
+    let enc_csort = encode_sort_name(csort_raw);
+    let c_ksort = kore_simple_sort(enc_csort);
+    let (s_sort, ds2) = if Set::contains(ds1, enc_csort) {
+        (child_sents, ds1)
+    } else {
+        (
+            List::concat(child_sents, [KoreSentence::SortDecl(enc_csort, [], []), subsort_axiom_sentence(c_ksort, kore_simple_sort("SortKItem"))]),
+            Set::insert(ds1, enc_csort),
+        )
+    };
+    let (s_bag, ds3, dsym2) = match cell_bag_sort_name(cell) {
+        Option::Some(bs) => {
+            let (bsents, ds_b, dsy_b) = emit_bag_sort_and_symbols(cell, bs, ds2, dsym1);
+            (List::concat(s_sort, bsents), ds_b, dsy_b)
+        },
+        Option::None => (s_sort, ds2, dsym1),
+    };
+    let cell_lbl = "<" ++ cell.name ++ ">";
+    let kore_cell_sym = encode_symbol_name(cell_lbl);
+    let arg_sorts = match cell.kind {
+        KCellKind::Container => List::map(cell.children, |c| kore_simple_sort(encode_sort_name(cell_wire_sort_name(c)))),
+        KCellKind::Leaf => [encode_k_sort(cell.sort)],
+    };
+    let (s_ctor, dsym3) = if Set::contains(dsym2, kore_cell_sym) {
+        (s_bag, dsym2)
+    } else {
+        let a0 = [kore_attr0("constructor"), kore_attr0("functional"), kore_attr0("injective"), kore_attr0("cell")];
+        let a1 = if cell.name == "generatedTop" {
+            List::push(a0, kore_attr0("topcell"))
+        } else {
+            a0
+        };
+        let a2 = match cell.stream {
+            Option::Some(st) => List::push(a1, kore_attr_str("stream", st)),
+            Option::None => a1,
+        };
+        let a3 = if cell.exit_attr {
+            List::push(a2, kore_attr_str("exit", ""))
+        } else {
+            a2
+        };
+        let a4 = List::push(a3, kore_attr_str("symbol'Kywd'", cell_lbl));
+        (
+            List::push(s_bag, KoreSentence::SymbolDecl(KoreHead::Head(kore_cell_sym, []), arg_sorts, c_ksort, a4)),
+            Set::insert(dsym2, kore_cell_sym),
+        )
+    };
+    let has_cfg = uses_map_init && cell_has_config_var(cell);
+    let init_name = "Lblinit" ++ csort_raw;
+    let (s_init, dsym4) = if Set::contains(dsym3, init_name) {
+        (s_ctor, dsym3)
+    } else {
+        let (init_args, init_attrs) = if has_cfg {
+            ([kore_simple_sort("SortMap")], [kore_attr0("function")])
+        } else {
+            ([], [kore_attr0("function"), kore_attr0("functional")])
+        };
+        let decl = KoreSentence::SymbolDecl(KoreHead::Head(init_name, []), init_args, c_ksort, init_attrs);
+        let s_with_decl = List::push(s_ctor, decl);
+        match cell.kind {
+            KCellKind::Container => {
+                let init_var = kore_var("VarInit", kore_simple_sort("SortMap"));
+                let child_inits = List::map(cell.children, |c| {
+                    let c_init = "Lblinit" ++ cell_sort_name(c.name);
+                    let c_args = if uses_map_init && cell_has_config_var(c) {
+                        [init_var]
+                    } else {
+                        []
+                    };
+                    let single = kore_app(c_init, [], c_args);
+                    let single_ki = kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(c.name))), kore_simple_sort("SortKItem"), single);
+                    let wrapped_single = if c.cell_type == Option::Some("Map") {
+                        let key_ki = match c.children {
+                            [kch, ..] => {
+                                let kc_init = "Lblinit" ++ cell_sort_name(kch.name);
+                                let kc_args = if uses_map_init && cell_has_config_var(kch) {
+                                    [init_var]
+                                } else {
+                                    []
+                                };
+                                kore_inj(kore_simple_sort(encode_sort_name(cell_sort_name(kch.name))), kore_simple_sort("SortKItem"), kore_app(kc_init, [], kc_args))
+                            },
+                            [] => single_ki,
+                        };
+                        match cell_bag_sort_name(c) {
+                            Option::Some(bs) => kore_app(bag_elem_symbol(bs), [], [key_ki, single_ki]),
+                            Option::None => single,
+                        }
+                    } else {
+                        match cell_bag_sort_name(c) {
+                            Option::Some(bs) => kore_app(bag_elem_symbol(bs), [], [single_ki]),
+                            Option::None => single,
+                        }
+                    };
+                    match cell_bag_sort_name(c) {
+                        Option::Some(bs) => match c.multiplicity {
+                            KCellMultiplicity::Star => match c.init_expr {
+                                Option::None => if cell_has_config_var(c) {
+                                    wrapped_single
+                                } else {
+                                    kore_app(bag_unit_symbol(bs), [], [])
+                                },
+                                Option::Some(_) => wrapped_single,
+                            },
+                            KCellMultiplicity::Question => match c.init_expr {
+                                Option::None => if cell_has_config_var(c) {
+                                    wrapped_single
+                                } else {
+                                    kore_app(bag_unit_symbol(bs), [], [])
+                                },
+                                Option::Some(_) => wrapped_single,
+                            },
+                            _ => wrapped_single,
+                        },
+                        Option::None => single,
+                    }
+                });
+                let rhs_cell = kore_app(kore_cell_sym, [], child_inits);
+                let ax = build_cell_initializer_axiom(init_name, c_ksort, rhs_cell, has_cfg);
+                (List::push(s_with_decl, ax), Set::insert(dsym3, init_name))
+            },
+            KCellKind::Leaf => (s_with_decl, Set::insert(dsym3, init_name)),
+        }
+    };
+    (s_init, ds3, dsym4)
+}
+
+pub fn emit_config_sorts_and_symbols(
+    plan: ConfigPlan,
+    declared_sorts: Set<Str>,
+    declared_syms: Set<Str>,
+) -> (List<KoreSentence>, Set<Str>, Set<Str>) {
+    let (s0, ds0) = if plan.has_any_config_var && !Set::contains(declared_sorts, "SortKConfigVar") {
+        (
+            [
+                KoreSentence::SortDecl("SortKConfigVar", [], [kore_attr0("hasDomainValues"), kore_attr0("token")]),
+                subsort_axiom_sentence(kore_simple_sort("SortKConfigVar"), kore_simple_sort("SortKItem")),
+            ],
+            Set::insert(declared_sorts, "SortKConfigVar"),
+        )
+    } else {
+        ([], declared_sorts)
+    };
+    let (s1, dsym1) = if plan.uses_map_init {
+        let (box_sents, dsym_b) = emit_config_value_box_sentences(declared_syms);
+        (List::concat(s0, box_sents), dsym_b)
+    } else {
+        (s0, declared_syms)
+    };
+    let (s2, ds2, dsym2) = emit_cell_tree_decls(plan.root, plan.uses_map_init, ds0, dsym1);
+    (List::concat(s1, s2), ds2, dsym2)
+}
+
+pub partial fn has_nested_rewrite(t: KTerm) -> Bool {
+    match t {
+        KTerm::Rewrite(_, _) => true,
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || has_nested_rewrite(a)),
+        KTerm::Inj(_, _, inner) => has_nested_rewrite(inner),
+        KTerm::KSeq(h, tl) => has_nested_rewrite(h) || has_nested_rewrite(tl),
+        KTerm::Cell(_, items, _, _) => List::fold(items, false, |acc, a| acc || has_nested_rewrite(a)),
+        KTerm::Ite(_, c, t_br, e_br) => has_nested_rewrite(c) || has_nested_rewrite(t_br) || has_nested_rewrite(e_br),
+        KTerm::Cast(_, inner) => has_nested_rewrite(inner),
+        KTerm::Proj(_, inner) => has_nested_rewrite(inner),
+        KTerm::As(p, _, _) => has_nested_rewrite(p),
+        KTerm::Fun(_, clauses, arg) => has_nested_rewrite(arg) || List::fold(clauses, false, |acc, (p, b)| acc || has_nested_rewrite(p) || has_nested_rewrite(b)),
+        KTerm::Let(_, p, v, b) => has_nested_rewrite(p) || has_nested_rewrite(v) || has_nested_rewrite(b),
+        KTerm::MlCeil(_, inner) => has_nested_rewrite(inner),
+        KTerm::MlEquals(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlAnd(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlOr(_, l, r) => has_nested_rewrite(l) || has_nested_rewrite(r),
+        KTerm::MlNot(_, inner) => has_nested_rewrite(inner),
+        _ => false,
+    }
+}
+
+pub partial fn project_rewrite_side(t: KTerm, is_rhs: Bool) -> KTerm {
+    match t {
+        KTerm::Rewrite(l, r) => if is_rhs {
+            project_rewrite_side(r, true)
+        } else {
+            project_rewrite_side(l, false)
+        },
+        KTerm::App(lbl, sa, args) => KTerm::App(lbl, sa, List::map(args, |a| project_rewrite_side(a, is_rhs))),
+        KTerm::Inj(f, to, inner) => KTerm::Inj(f, to, project_rewrite_side(inner, is_rhs)),
+        KTerm::KSeq(h, tl) => KTerm::KSeq(project_rewrite_side(h, is_rhs), project_rewrite_side(tl, is_rhs)),
+        KTerm::Cell(n, items, ld, td) => KTerm::Cell(n, List::map(items, |a| project_rewrite_side(a, is_rhs)), ld, td),
+        KTerm::Ite(s, c, tb, eb) => KTerm::Ite(s, project_rewrite_side(c, is_rhs), project_rewrite_side(tb, is_rhs), project_rewrite_side(eb, is_rhs)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, project_rewrite_side(inner, is_rhs)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, project_rewrite_side(inner, is_rhs)),
+        KTerm::As(p, n, s) => if is_rhs {
+            project_rewrite_side(p, true)
+        } else {
+            KTerm::As(project_rewrite_side(p, false), n, s)
+        },
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (project_rewrite_side(p, is_rhs), project_rewrite_side(b, is_rhs))), project_rewrite_side(arg, is_rhs)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, project_rewrite_side(p, is_rhs), project_rewrite_side(v, is_rhs), project_rewrite_side(b, is_rhs)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, project_rewrite_side(inner, is_rhs)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, project_rewrite_side(l, is_rhs), project_rewrite_side(r, is_rhs)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, project_rewrite_side(inner, is_rhs)),
+        other => other,
+    }
+}
+
+pub fn split_term_rewrites(lhs: KTerm, rhs: KTerm) -> (KTerm, KTerm) {
+    if has_nested_rewrite(lhs) && (lhs == rhs || rhs == KTerm::DotK) {
+        (project_rewrite_side(lhs, false), project_rewrite_side(lhs, true))
+    } else {
+        (project_rewrite_side(lhs, false), project_rewrite_side(rhs, true))
+    }
+}
+
+pub partial fn term_contains_cell(t: KTerm) -> Bool {
+    match t {
+        KTerm::Cell(_, _, _, _) => true,
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || term_contains_cell(a)),
+        KTerm::Inj(_, _, inner) => term_contains_cell(inner),
+        KTerm::KSeq(h, tl) => term_contains_cell(h) || term_contains_cell(tl),
+        KTerm::Rewrite(l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::Ite(_, c, tb, eb) => term_contains_cell(c) || term_contains_cell(tb) || term_contains_cell(eb),
+        KTerm::Cast(_, inner) => term_contains_cell(inner),
+        KTerm::Proj(_, inner) => term_contains_cell(inner),
+        KTerm::As(p, _, _) => term_contains_cell(p),
+        KTerm::Fun(_, clauses, arg) => term_contains_cell(arg) || List::fold(clauses, false, |acc, (p, b)| acc || term_contains_cell(p) || term_contains_cell(b)),
+        KTerm::Let(_, p, v, b) => term_contains_cell(p) || term_contains_cell(v) || term_contains_cell(b),
+        KTerm::MlCeil(_, inner) => term_contains_cell(inner),
+        KTerm::MlEquals(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlAnd(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlOr(_, l, r) => term_contains_cell(l) || term_contains_cell(r),
+        KTerm::MlNot(_, inner) => term_contains_cell(inner),
+        _ => false,
+    }
+}
+
+pub fn wrap_bare_in_k_cell(lhs: KTerm, rhs: KTerm) -> (KTerm, KTerm) {
+    (KTerm::Cell("k", [lhs], false, true), KTerm::Cell("k", [rhs], false, true))
+}
+
+fn is_comm_collection_sort(env: ResolvedEnv, sort_name: Str) -> Bool {
+    let sa = sort_attrs_of(env.sort_dag, sort_name);
+    match sa.hook {
+        Option::Some(h) => Str::starts_with(h, "MAP.") || Str::starts_with(h, "SET.") || Str::starts_with(h, "RANGEMAP."),
+        Option::None => false,
+    }
+}
+
+pub fn apply_leaf_ellipses(
+    env: ResolvedEnv,
+    content_sort_raw: Str,
+    l_pat: KorePattern,
+    r_pat: KorePattern,
+    lead: Bool,
+    trail: Bool,
+    counter: Int,
+) -> (KorePattern, KorePattern, Int) {
+    let csort = canonical_sort(env.sort_dag, content_sort_raw);
+    if !lead && !trail {
+        (l_pat, r_pat, counter)
+    } else if csort == "K" {
+        let (l1, r1, c1) = if trail {
+            let dot_var = kore_var(encode_variable_name("_DotK" ++ Int::to_str(counter)), kore_simple_sort("SortK"));
+            (append_kseq_patterns(l_pat, dot_var), append_kseq_patterns(r_pat, dot_var), counter + 1)
+        } else {
+            (l_pat, r_pat, counter)
+        };
+        if lead {
+            let dot_var = kore_var(encode_variable_name("_DotK" ++ Int::to_str(c1)), kore_simple_sort("SortK"));
+            (append_kseq_patterns(dot_var, l1), append_kseq_patterns(dot_var, r1), c1 + 1)
+        } else {
+            (l1, r1, c1)
+        }
+    } else {
+        let sa = sort_attrs_of(env.sort_dag, csort);
+        match sa.concat {
+            Option::None => (l_pat, r_pat, counter),
+            Option::Some(cat_lbl) => {
+                let cat_sym = encode_symbol_name(cat_lbl);
+                let unit_pat_opt = match sa.unit {
+                    Option::Some(u) => Option::Some(kore_app(encode_symbol_name(u), [], [])),
+                    Option::None => Option::None,
+                };
+                let c_ksort = encode_k_sort(csort);
+                if is_comm_collection_sort(env, csort) {
+                    let dot_var = kore_var(encode_variable_name("_DotC" ++ Int::to_str(counter)), c_ksort);
+                    let l1 = if Option::Some(l_pat) == unit_pat_opt {
+                        dot_var
+                    } else {
+                        kore_app(cat_sym, [], [l_pat, dot_var])
+                    };
+                    let r1 = if Option::Some(r_pat) == unit_pat_opt {
+                        dot_var
+                    } else {
+                        kore_app(cat_sym, [], [r_pat, dot_var])
+                    };
+                    (l1, r1, counter + 1)
+                } else {
+                    let (l1, r1, c1) = if trail {
+                        let dot_var = kore_var(encode_variable_name("_DotC" ++ Int::to_str(counter)), c_ksort);
+                        let lx = if Option::Some(l_pat) == unit_pat_opt {
+                            dot_var
+                        } else {
+                            kore_app(cat_sym, [], [l_pat, dot_var])
+                        };
+                        let rx = if Option::Some(r_pat) == unit_pat_opt {
+                            dot_var
+                        } else {
+                            kore_app(cat_sym, [], [r_pat, dot_var])
+                        };
+                        (lx, rx, counter + 1)
+                    } else {
+                        (l_pat, r_pat, counter)
+                    };
+                    if lead {
+                        let dot_var = kore_var(encode_variable_name("_DotC" ++ Int::to_str(c1)), c_ksort);
+                        let lx = if Option::Some(l1) == unit_pat_opt {
+                            dot_var
+                        } else {
+                            kore_app(cat_sym, [], [dot_var, l1])
+                        };
+                        let rx = if Option::Some(r1) == unit_pat_opt {
+                            dot_var
+                        } else {
+                            kore_app(cat_sym, [], [dot_var, r1])
+                        };
+                        (lx, rx, c1 + 1)
+                    } else {
+                        (l1, r1, c1)
+                    }
+                }
+            },
+        }
+    }
+}
+
+partial fn subtree_has_any_cell(cell: KConfigCell, present: Map<Str, KorePattern>) -> Bool {
+    if Map::contains(present, cell.name) {
+        true
+    } else {
+        List::fold(cell.children, false, |acc, c| acc || subtree_has_any_cell(c, present))
+    }
+}
+
+pub partial fn concretize_config_pair(
+    cell: KConfigCell,
+    lhs_cells: Map<Str, KorePattern>,
+    rhs_cells: Map<Str, KorePattern>,
+    counter: Int,
+) -> (KorePattern, KorePattern, Int) {
+    match (Map::get(lhs_cells, cell.name), Map::get(rhs_cells, cell.name)) {
+        (Option::Some(lp), Option::Some(rp)) => match cell_bag_sort_name(cell) {
+            Option::Some(bs) => {
+                let bag_var = kore_var(encode_variable_name("_GenBag" ++ Int::to_str(counter)), kore_simple_sort(encode_sort_name(bs)));
+                let cat = bag_concat_symbol(bs);
+                (kore_app(cat, [], [wrap_bag_elem(cell, bs, lp), bag_var]), kore_app(cat, [], [wrap_bag_elem(cell, bs, rp), bag_var]), counter + 1)
+            },
+            Option::None => (lp, rp, counter),
+        },
+        _ => match cell.kind {
+            KCellKind::Container => {
+                let has_any = subtree_has_any_cell(cell, lhs_cells) || subtree_has_any_cell(cell, rhs_cells);
+                if !has_any {
+                    let wire = encode_sort_name(cell_wire_sort_name(cell));
+                    let v = kore_var("Var'Unds'Gen" ++ Int::to_str(counter), kore_simple_sort(wire));
+                    (v, v, counter + 1)
+                } else {
+                    let (l_args, r_args, c1) = List::fold(cell.children, ([], [], counter), |(la, ra, cnt), ch| {
+                        let (lc, rc, cnt2) = concretize_config_pair(ch, lhs_cells, rhs_cells, cnt);
+                        (List::push(la, lc), List::push(ra, rc), cnt2)
+                    });
+                    let sym = encode_symbol_name("<" ++ cell.name ++ ">");
+                    let l_cell = kore_app(sym, [], l_args);
+                    let r_cell = kore_app(sym, [], r_args);
+                    match cell_bag_sort_name(cell) {
+                        Option::Some(bs) => {
+                            let bag_var = kore_var(encode_variable_name("_GenBag" ++ Int::to_str(c1)), kore_simple_sort(encode_sort_name(bs)));
+                            let cat = bag_concat_symbol(bs);
+                            (kore_app(cat, [], [wrap_bag_elem(cell, bs, l_cell), bag_var]), kore_app(cat, [], [wrap_bag_elem(cell, bs, r_cell), bag_var]), c1 + 1)
+                        },
+                        Option::None => (l_cell, r_cell, c1),
+                    }
+                }
+            },
+            KCellKind::Leaf => {
+                let wire = encode_sort_name(cell_wire_sort_name(cell));
+                let v = kore_var("Var'Unds'Gen" ++ Int::to_str(counter), kore_simple_sort(wire));
+                (v, v, counter + 1)
+            },
+        },
+    }
+}
+
+pub fn complete_k_cell_pair(plan: ConfigPlan, k_lhs: KorePattern, k_rhs: KorePattern) -> (KorePattern, KorePattern) {
+    let k_sym = encode_symbol_name("<k>");
+    let l_map = Map::insert(Map::empty(), "k", kore_app(k_sym, [], [k_lhs]));
+    let r_map = Map::insert(Map::empty(), "k", kore_app(k_sym, [], [k_rhs]));
+    let (l_top, r_top, _) = concretize_config_pair(plan.root, l_map, r_map, 0);
+    (l_top, r_top)
+}
+
+pub fn build_config_var_map(pgm: KTerm, config_vars: List<(Str, KTerm)>) -> Map<Str, KTerm> {
+    let m0 = Map::insert(Map::insert(Map::empty(), "$PGM", pgm), "PGM", pgm);
+    List::fold(config_vars, m0, |acc, (k, v)| match Str::strip_prefix(k, "$") {
+        Option::Some(bare) => Map::insert(Map::insert(acc, k, v), bare, v),
+        Option::None => Map::insert(Map::insert(acc, k, v), "$" ++ k, v),
+    })
+}
+
+pub partial fn substitute_start_config_vars(t: KTerm, cfg_map: Map<Str, KTerm>) -> Result<KTerm, Str> {
+    match t {
+        KTerm::Var(n, _) => if is_config_var_name(n) {
+            match Map::get(cfg_map, n) {
+                Option::Some(rep) => Result::Ok(rep),
+                Option::None => Result::Err("k:missing-config-var: " ++ n),
+            }
+        } else {
+            Result::Ok(t)
+        },
+        KTerm::App(lbl, sa, args) => {
+            let sub_args = List::fold(args, ok_str([]), |acc, a| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => match substitute_start_config_vars(a, cfg_map) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(na) => Result::Ok(List::push(xs, na)),
+                },
+            });
+            match sub_args {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => Result::Ok(KTerm::App(lbl, sa, xs)),
+            }
+        },
+        KTerm::Inj(f, to, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::Inj(f, to, ni)),
+        },
+        KTerm::KSeq(h, tl) => match substitute_start_config_vars(h, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nh) => match substitute_start_config_vars(tl, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nt) => Result::Ok(KTerm::KSeq(nh, nt)),
+            },
+        },
+        KTerm::Cell(n, items, ld, td) => {
+            let sub_items = List::fold(items, ok_str([]), |acc, a| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => match substitute_start_config_vars(a, cfg_map) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(na) => Result::Ok(List::push(xs, na)),
+                },
+            });
+            match sub_items {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => Result::Ok(KTerm::Cell(n, xs, ld, td)),
+            }
+        },
+        KTerm::Ite(s, c, tb, eb) => match substitute_start_config_vars(c, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nc) => match substitute_start_config_vars(tb, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nt) => match substitute_start_config_vars(eb, cfg_map) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(ne) => Result::Ok(KTerm::Ite(s, nc, nt, ne)),
+                },
+            },
+        },
+        KTerm::Cast(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::Cast(s, ni)),
+        },
+        KTerm::Proj(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::Proj(s, ni)),
+        },
+        KTerm::As(p, n, s) => match substitute_start_config_vars(p, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(np) => Result::Ok(KTerm::As(np, n, s)),
+        },
+        KTerm::Fun(s, clauses, arg) => match substitute_start_config_vars(arg, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(na) => {
+                let cl_res = List::fold(clauses, ok_str([]), |acc, (p, b)| match acc {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(xs) => match substitute_start_config_vars(p, cfg_map) {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok(np) => match substitute_start_config_vars(b, cfg_map) {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok(nb) => Result::Ok(List::push(xs, (np, nb))),
+                        },
+                    },
+                });
+                match cl_res {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(ncl) => Result::Ok(KTerm::Fun(s, ncl, na)),
+                }
+            },
+        },
+        KTerm::Let(s, p, v, b) => match substitute_start_config_vars(p, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(np) => match substitute_start_config_vars(v, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nv) => match substitute_start_config_vars(b, cfg_map) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(nb) => Result::Ok(KTerm::Let(s, np, nv, nb)),
+                },
+            },
+        },
+        KTerm::MlCeil(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::MlCeil(s, ni)),
+        },
+        KTerm::MlEquals(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlEquals(s, nl, nr)),
+            },
+        },
+        KTerm::MlAnd(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlAnd(s, nl, nr)),
+            },
+        },
+        KTerm::MlOr(s, l, r) => match substitute_start_config_vars(l, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(nl) => match substitute_start_config_vars(r, cfg_map) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(nr) => Result::Ok(KTerm::MlOr(s, nl, nr)),
+            },
+        },
+        KTerm::MlNot(s, inner) => match substitute_start_config_vars(inner, cfg_map) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(ni) => Result::Ok(KTerm::MlNot(s, ni)),
+        },
+        other => Result::Ok(other),
+    }
+}
+
+pub partial fn rewrite_config_vars_in_init_pat(pat: KorePattern, dag: SortDag, uses_map_init: Bool) -> KorePattern {
+    match pat {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(vname, vsort)) => match Str::strip_prefix(vname, "Var'Dolr'") {
+            Option::Some(rest) => {
+                let raw_cfg = "$" ++ rest;
+                let sort_name = match vsort {
+                    KoreSort::App(sname, []) => match Str::strip_prefix(sname, "Sort") {
+                        Option::Some(s) => s,
+                        Option::None => "K",
+                    },
+                    _ => "K",
+                };
+                if uses_map_init {
+                    let lookup = kore_app(
+                        encode_symbol_name("Map:lookup"),
+                        [],
+                        [
+                            kore_var("VarInit", kore_simple_sort("SortMap")),
+                            kore_inj(
+                                kore_simple_sort("SortKConfigVar"),
+                                kore_simple_sort("SortKItem"),
+                                kore_dv(kore_simple_sort("SortKConfigVar"), raw_cfg),
+                            ),
+                        ],
+                    );
+                    let unboxed = kore_app(encode_symbol_name("#unboxKConfigValue"), [], [lookup]);
+                    if sort_name == "K" {
+                        unboxed
+                    } else {
+                        kore_app(encode_symbol_name("project:" ++ sort_name), [], [unboxed])
+                    }
+                } else if sort_name == "K" {
+                    kore_dotk()
+                } else {
+                    let sa = sort_attrs_of(dag, sort_name);
+                    match sa.unit {
+                        Option::Some(u) => kore_app(encode_symbol_name(u), [], []),
+                        Option::None => if sort_name == "Int" {
+                            kore_dv(kore_simple_sort("SortInt"), "0")
+                        } else if sort_name == "Bool" {
+                            kore_dv(kore_simple_sort("SortBool"), "false")
+                        } else if sort_name == "String" {
+                            kore_dv(kore_simple_sort("SortString"), "")
+                        } else {
+                            pat
+                        },
+                    }
+                }
+            },
+            Option::None => pat,
+        },
+        KorePattern::App(KoreApp::App(f, ss, args)) => kore_app(f, ss, List::map(args, |a| rewrite_config_vars_in_init_pat(a, dag, uses_map_init))),
+        other => other,
+    }
+}

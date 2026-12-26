@@ -1,0 +1,2840 @@
+import k_ast::{
+    ok_str,
+    KAttr,
+    KBackendProfile,
+    KCellKind,
+    KCellMultiplicity,
+    KConfigCell,
+    KEnd,
+    KRule,
+    KRuleRole,
+    KTerm,
+};
+import module_resolve::{ResolvedEnv};
+import sort_dag::{sort_attrs_of};
+import direct_hooks::{
+    CollOps,
+    HookEval,
+    ListChunk,
+    build_list,
+    build_list_ops,
+    build_map,
+    build_map_ops,
+    build_set,
+    build_set_ops,
+    canonical_sort,
+    canonical_term_key,
+    coll_ops_for_label,
+    coll_ops_for_sort,
+    coll_ops_for_term,
+    eval_builtin_hook,
+    fast_term_key,
+    flatten_list,
+    flatten_list_ops,
+    flatten_map,
+    flatten_map_ops,
+    flatten_set,
+    flatten_set_ops,
+    ground_list_items,
+    ground_list_items_ops,
+    has_kattr,
+    infer_sort,
+    is_kresult,
+    is_list_term,
+    is_map_term,
+    is_set_term,
+    kattr_value,
+    kseq_append,
+    kseq_to_list,
+    kterm_eq,
+    kterm_to_kore,
+    list_to_kseq,
+    lookup_prod,
+    normalize_kterm_shallow,
+    resolve_hook,
+    strip_inj,
+    term_has_sort,
+};
+import kore::ast::{KoreEnd};
+import kore::builtins_int::{bool_literal, bool_text};
+import kore::helpers::{str_lt};
+import kore::pretty::{end_result, print_pat};
+
+const DEFAULT_MACRO_FUEL: Int = 256;
+
+const DEFAULT_FUNC_FUEL: Int = 512;
+
+const MATCH_CAP: U64 = 64;
+
+const BRANCH_CAP: U64 = 64;
+
+pub struct KSubst {
+    bindings: Map<Str, KTerm>,
+}
+
+pub fn empty_subst() -> KSubst {
+    new KSubst { bindings: Map::empty() }
+}
+
+fn subst_bind(sub: KSubst, k: Str, v: KTerm) -> KSubst {
+    new KSubst { bindings: Map::insert(sub.bindings, k, v) }
+}
+
+fn subst_remove(sub: KSubst, k: Str) -> KSubst {
+    new KSubst { bindings: Map::remove(sub.bindings, k) }
+}
+
+fn take_capped<T>(xs: List<T>, cap: U64) -> List<T> {
+    if List::len(xs) > cap {
+        List::take(xs, cap)
+    } else {
+        xs
+    }
+}
+
+fn is_anon_wildcard(name: Str) -> Bool {
+    name == "_" || name == "?_" || name == "!_"
+}
+
+fn has_bare_attr(attrs: List<KAttr>, key: Str) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || (a.key == key && a.value == Option::None))
+}
+
+pub fn rule_included_for_profile(r: KRule, profile: KBackendProfile) -> Bool {
+    match profile {
+        KBackendProfile::Concrete => !has_bare_attr(r.attrs, "symbolic") && !has_bare_attr(r.attrs, "haskell"),
+        KBackendProfile::Haskell => !has_bare_attr(r.attrs, "concrete"),
+    }
+}
+
+pub partial fn has_rewrite(t: KTerm) -> Bool {
+    match t {
+        KTerm::Rewrite(_, _) => true,
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || has_rewrite(a)),
+        KTerm::Inj(_, _, inner) => has_rewrite(inner),
+        KTerm::KSeq(a, b) => has_rewrite(a) || has_rewrite(b),
+        KTerm::Cell(_, items, _, _) => List::fold(items, false, |acc, it| acc || has_rewrite(it)),
+        KTerm::Ite(_, c, th, el) => has_rewrite(c) || has_rewrite(th) || has_rewrite(el),
+        KTerm::Cast(_, inner) => has_rewrite(inner),
+        KTerm::Proj(_, inner) => has_rewrite(inner),
+        KTerm::As(p, _, _) => has_rewrite(p),
+        KTerm::Fun(_, clauses, arg) => has_rewrite(arg) || List::fold(clauses, false, |acc, (p, b)| acc || has_rewrite(p) || has_rewrite(b)),
+        KTerm::Let(_, p, v, b) => has_rewrite(p) || has_rewrite(v) || has_rewrite(b),
+        KTerm::MlCeil(_, inner) => has_rewrite(inner),
+        KTerm::MlEquals(_, l, r) => has_rewrite(l) || has_rewrite(r),
+        KTerm::MlAnd(_, l, r) => has_rewrite(l) || has_rewrite(r),
+        KTerm::MlOr(_, l, r) => has_rewrite(l) || has_rewrite(r),
+        KTerm::MlNot(_, inner) => has_rewrite(inner),
+        _ => false,
+    }
+}
+
+pub partial fn extract_lhs(t: KTerm) -> KTerm {
+    match t {
+        KTerm::Rewrite(l, _) => extract_lhs(l),
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| extract_lhs(a))),
+        KTerm::Inj(f, to_s, inner) => KTerm::Inj(f, to_s, extract_lhs(inner)),
+        KTerm::KSeq(a, b) => KTerm::KSeq(extract_lhs(a), extract_lhs(b)),
+        KTerm::Cell(n, items, dl, dr) => KTerm::Cell(n, List::map(items, |it| extract_lhs(it)), dl, dr),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, extract_lhs(c), extract_lhs(th), extract_lhs(el)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, extract_lhs(inner)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, extract_lhs(inner)),
+        KTerm::As(p, n, s) => KTerm::As(extract_lhs(p), n, s),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (extract_lhs(p), extract_lhs(b))), extract_lhs(arg)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, extract_lhs(p), extract_lhs(v), extract_lhs(b)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, extract_lhs(inner)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, extract_lhs(l), extract_lhs(r)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, extract_lhs(l), extract_lhs(r)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, extract_lhs(l), extract_lhs(r)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, extract_lhs(inner)),
+        other => other,
+    }
+}
+
+pub partial fn extract_rhs(t: KTerm) -> KTerm {
+    match t {
+        KTerm::Rewrite(_, r) => extract_rhs(r),
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| extract_rhs(a))),
+        KTerm::Inj(f, to_s, inner) => KTerm::Inj(f, to_s, extract_rhs(inner)),
+        KTerm::KSeq(a, b) => KTerm::KSeq(extract_rhs(a), extract_rhs(b)),
+        KTerm::Cell(n, items, dl, dr) => KTerm::Cell(n, List::map(items, |it| extract_rhs(it)), dl, dr),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, extract_rhs(c), extract_rhs(th), extract_rhs(el)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, extract_rhs(inner)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, extract_rhs(inner)),
+        KTerm::As(p, _, _) => extract_rhs(p),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (extract_rhs(p), extract_rhs(b))), extract_rhs(arg)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, extract_rhs(p), extract_rhs(v), extract_rhs(b)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, extract_rhs(inner)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, extract_rhs(l), extract_rhs(r)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, extract_rhs(l), extract_rhs(r)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, extract_rhs(l), extract_rhs(r)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, extract_rhs(inner)),
+        other => other,
+    }
+}
+
+fn split_rule_sides(r: KRule) -> (KTerm, KTerm) {
+    if has_rewrite(r.lhs) {
+        (extract_lhs(r.lhs), extract_rhs(r.lhs))
+    } else {
+        (r.lhs, r.rhs)
+    }
+}
+
+fn is_bag_dot(t: KTerm) -> Bool {
+    match strip_inj(t) {
+        KTerm::App(lbl, _, []) => lbl == ".Bag" || lbl == ".CellBag",
+        _ => false,
+    }
+}
+
+fn is_cell_term(t: KTerm) -> Bool {
+    match t {
+        KTerm::Cell(_, _, _, _) => true,
+        _ => false,
+    }
+}
+
+fn is_container_items(items: List<KTerm>) -> Bool {
+    List::fold(items, false, |acc, it| acc || is_cell_term(it) || is_bag_dot(it))
+}
+
+fn bind_var(env: ResolvedEnv, sub: KSubst, name: Str, sort: Str, subj: KTerm) -> List<KSubst> {
+    let candidate = match subj {
+        KTerm::KSeq(hd, KTerm::DotK) => if canonical_sort(env, sort) != "K" && term_has_sort(env, hd, sort) {
+            hd
+        } else {
+            subj
+        },
+        _ => subj,
+    };
+    if !term_has_sort(env, candidate, sort) {
+        []
+    } else if is_anon_wildcard(name) {
+        [sub]
+    } else {
+        let stripped = strip_inj(candidate);
+        let val = if term_has_sort(env, stripped, sort) {
+            stripped
+        } else {
+            candidate
+        };
+        match Map::get(sub.bindings, name) {
+            Option::Some(existing) => if kterm_eq(env, existing, val) {
+                [sub]
+            } else {
+                []
+            },
+            Option::None => [subst_bind(sub, name, val)],
+        }
+    }
+}
+
+fn remove_at<T>(xs: List<T>, idx: U64) -> List<T> {
+    List::concat(List::take(xs, idx), List::drop(xs, idx + 1))
+}
+
+partial fn match_list_args(env: ResolvedEnv, ps: List<KTerm>, ss: List<KTerm>, subs: List<KSubst>) -> List<KSubst> {
+    match (ps, ss) {
+        ([], []) => subs,
+        ([p, pr @ ..], [s, sr @ ..]) => {
+            let next = List::fold(subs, [], |acc, sub| take_capped(List::concat(acc, match_kterm_all_in(env, p, s, sub)), MATCH_CAP));
+            match next {
+                [] => [],
+                _ => match_list_args(env, pr, sr, next),
+            }
+        },
+        _ => [],
+    }
+}
+
+partial fn match_kseq_split(env: ResolvedEnv, vname: Str, p_rest: List<KTerm>, ss: List<KTerm>, k: U64, sub: KSubst, acc: List<KSubst>) -> List<KSubst> {
+    if k > List::len(ss) || List::len(acc) >= MATCH_CAP {
+        acc
+    } else {
+        let pre = list_to_kseq(List::take(ss, k));
+        let suf = List::drop(ss, k);
+        let bound = bind_var(env, sub, vname, "K", pre);
+        let matched = List::fold(bound, acc, |a, bsub| take_capped(List::concat(a, match_kseq_items(env, p_rest, suf, bsub)), MATCH_CAP));
+        match_kseq_split(env, vname, p_rest, ss, k + 1, sub, matched)
+    }
+}
+
+partial fn match_kseq_items(env: ResolvedEnv, ps: List<KTerm>, ss: List<KTerm>, sub: KSubst) -> List<KSubst> {
+    match (ps, ss) {
+        ([], []) => [sub],
+        ([KTerm::Var(vn, vs)], _) => if canonical_sort(env, vs) == "K" {
+            bind_var(env, sub, vn, "K", list_to_kseq(ss))
+        } else {
+            match ss {
+                [only] => bind_var(env, sub, vn, vs, only),
+                _ => [],
+            }
+        },
+        ([KTerm::Var(vn, vs), p_rest @ ..], _) => if canonical_sort(env, vs) == "K" {
+            match_kseq_split(env, vn, p_rest, ss, 0, sub, [])
+        } else {
+            match ss {
+                [s_hd, s_rest @ ..] => {
+                    let b = bind_var(env, sub, vn, vs, s_hd);
+                    List::fold(b, [], |acc, bsub| take_capped(List::concat(acc, match_kseq_items(env, p_rest, s_rest, bsub)), MATCH_CAP))
+                },
+                [] => [],
+            }
+        },
+        ([p_hd, p_rest @ ..], [s_hd, s_rest @ ..]) => {
+            let b = match_kterm_all_in(env, p_hd, s_hd, sub);
+            List::fold(b, [], |acc, bsub| take_capped(List::concat(acc, match_kseq_items(env, p_rest, s_rest, bsub)), MATCH_CAP))
+        },
+        _ => [],
+    }
+}
+
+partial fn match_map_rests_ops(env: ResolvedEnv, ops: CollOps, rests: List<KTerm>, rem: List<(KTerm, KTerm)>, sub: KSubst) -> List<KSubst> {
+    match rests {
+        [] => match rem {
+            [] => [sub],
+            _ => [],
+        },
+        [only] => match_kterm_all_in(env, only, build_map_ops(ops, rem), sub),
+        [hd, tl @ ..] => {
+            let b = match_kterm_all_in(env, hd, build_map_ops(ops, rem), sub);
+            List::fold(b, [], |acc, bsub| take_capped(List::concat(acc, match_map_rests_ops(env, ops, tl, [], bsub)), MATCH_CAP))
+        },
+    }
+}
+
+partial fn match_map_entries_loop_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    pk: KTerm,
+    pv: KTerm,
+    p_rest: List<(KTerm, KTerm)>,
+    p_vars: List<KTerm>,
+    subj_entries: List<(KTerm, KTerm)>,
+    idx: U64,
+    sub: KSubst,
+    acc: List<KSubst>,
+) -> List<KSubst> {
+    if idx >= List::len(subj_entries) || List::len(acc) >= MATCH_CAP {
+        acc
+    } else {
+        let (sk, sv) = List::get_or(subj_entries, idx, (KTerm::DotK, KTerm::DotK));
+        let k_matches = match_kterm_all_in(env, pk, sk, sub);
+        let kv_matches = List::fold(k_matches, [], |a, s1| take_capped(List::concat(a, match_kterm_all_in(env, pv, sv, s1)), MATCH_CAP));
+        let rem = remove_at(subj_entries, idx);
+        let acc2 = List::fold(kv_matches, acc, |a, s2| take_capped(List::concat(a, match_map_entries_ops(env, ops, p_rest, p_vars, rem, s2)), MATCH_CAP));
+        match_map_entries_loop_ops(env, ops, pk, pv, p_rest, p_vars, subj_entries, idx + 1, sub, acc2)
+    }
+}
+
+partial fn match_map_entries_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    pat_entries: List<(KTerm, KTerm)>,
+    pat_vars: List<KTerm>,
+    subj_entries: List<(KTerm, KTerm)>,
+    sub: KSubst,
+) -> List<KSubst> {
+    match pat_entries {
+        [] => match_map_rests_ops(env, ops, pat_vars, subj_entries, sub),
+        [(pk, pv), p_rest @ ..] => match_map_entries_loop_ops(env, ops, pk, pv, p_rest, pat_vars, subj_entries, 0, sub, []),
+    }
+}
+
+partial fn match_set_rests_ops(env: ResolvedEnv, ops: CollOps, rests: List<KTerm>, rem: List<KTerm>, sub: KSubst) -> List<KSubst> {
+    match rests {
+        [] => match rem {
+            [] => [sub],
+            _ => [],
+        },
+        [only] => match_kterm_all_in(env, only, build_set_ops(ops, rem), sub),
+        [hd, tl @ ..] => {
+            let b = match_kterm_all_in(env, hd, build_set_ops(ops, rem), sub);
+            List::fold(b, [], |acc, bsub| take_capped(List::concat(acc, match_set_rests_ops(env, ops, tl, [], bsub)), MATCH_CAP))
+        },
+    }
+}
+
+partial fn match_set_elems_loop_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    pe: KTerm,
+    p_rest: List<KTerm>,
+    p_vars: List<KTerm>,
+    subj_elems: List<KTerm>,
+    idx: U64,
+    sub: KSubst,
+    acc: List<KSubst>,
+) -> List<KSubst> {
+    if idx >= List::len(subj_elems) || List::len(acc) >= MATCH_CAP {
+        acc
+    } else {
+        let se = List::get_or(subj_elems, idx, KTerm::DotK);
+        let e_matches = match_kterm_all_in(env, pe, se, sub);
+        let rem = remove_at(subj_elems, idx);
+        let acc2 = List::fold(e_matches, acc, |a, s1| take_capped(List::concat(a, match_set_elems_ops(env, ops, p_rest, p_vars, rem, s1)), MATCH_CAP));
+        match_set_elems_loop_ops(env, ops, pe, p_rest, p_vars, subj_elems, idx + 1, sub, acc2)
+    }
+}
+
+partial fn match_set_elems_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    pat_elems: List<KTerm>,
+    pat_vars: List<KTerm>,
+    subj_elems: List<KTerm>,
+    sub: KSubst,
+) -> List<KSubst> {
+    match pat_elems {
+        [] => match_set_rests_ops(env, ops, pat_vars, subj_elems, sub),
+        [pe, p_rest @ ..] => match_set_elems_loop_ops(env, ops, pe, p_rest, pat_vars, subj_elems, 0, sub, []),
+    }
+}
+
+partial fn match_list_seg_split_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    seg_pat: KTerm,
+    p_rest: List<ListChunk>,
+    subj_items: List<KTerm>,
+    k: U64,
+    sub: KSubst,
+    acc: List<KSubst>,
+) -> List<KSubst> {
+    if k > List::len(subj_items) || List::len(acc) >= MATCH_CAP {
+        acc
+    } else {
+        let pre = build_list_ops(ops, List::take(subj_items, k));
+        let suf = List::drop(subj_items, k);
+        let b = match_kterm_all_in(env, seg_pat, pre, sub);
+        let acc2 = List::fold(b, acc, |a, s1| take_capped(List::concat(a, match_list_chunks_ops(env, ops, p_rest, suf, s1)), MATCH_CAP));
+        match_list_seg_split_ops(env, ops, seg_pat, p_rest, subj_items, k + 1, sub, acc2)
+    }
+}
+
+partial fn match_list_chunks_ops(env: ResolvedEnv, ops: CollOps, chunks: List<ListChunk>, subj_items: List<KTerm>, sub: KSubst) -> List<KSubst> {
+    match chunks {
+        [] => match subj_items {
+            [] => [sub],
+            _ => [],
+        },
+        [ListChunk::Item(p), p_rest @ ..] => match subj_items {
+            [s, s_rest @ ..] => {
+                let b = match_kterm_all_in(env, p, s, sub);
+                List::fold(b, [], |acc, s1| take_capped(List::concat(acc, match_list_chunks_ops(env, ops, p_rest, s_rest, s1)), MATCH_CAP))
+            },
+            [] => [],
+        },
+        [ListChunk::Seg(v)] => match_kterm_all_in(env, v, build_list_ops(ops, subj_items), sub),
+        [ListChunk::Seg(v), p_rest @ ..] => match_list_seg_split_ops(env, ops, v, p_rest, subj_items, 0, sub, []),
+    }
+}
+
+partial fn match_kseq_slice_from(
+    env: ResolvedEnv,
+    cell_name: Str,
+    p_items: List<KTerm>,
+    s_items: List<KTerm>,
+    dl: Bool,
+    dr: Bool,
+    start: U64,
+    end_idx: U64,
+    sub: KSubst,
+    acc: List<KSubst>,
+) -> List<KSubst> {
+    let n = List::len(s_items);
+    if start > n || List::len(acc) >= MATCH_CAP {
+        acc
+    } else if !dl && start > 0 {
+        acc
+    } else if end_idx > n {
+        match_kseq_slice_from(env, cell_name, p_items, s_items, dl, dr, start + 1, start + 1, sub, acc)
+    } else if !dr && end_idx < n {
+        match_kseq_slice_from(env, cell_name, p_items, s_items, dl, dr, start, n, sub, acc)
+    } else {
+        let mid = List::take(List::drop(s_items, start), end_idx - start);
+        let matched = match_kseq_items(env, p_items, mid, sub);
+        let l_frame = list_to_kseq(List::take(s_items, start));
+        let r_frame = list_to_kseq(List::drop(s_items, end_idx));
+        let acc2 = List::fold(matched, acc, |a, s1| {
+            let s2 = if dl {
+                subst_bind(s1, "$frame:kl:" ++ cell_name, l_frame)
+            } else {
+                s1
+            };
+            let s3 = if dr {
+                subst_bind(s2, "$frame:kr:" ++ cell_name, r_frame)
+            } else {
+                s2
+            };
+            take_capped(List::push(a, s3), MATCH_CAP)
+        });
+        if dr {
+            match_kseq_slice_from(env, cell_name, p_items, s_items, dl, dr, start, end_idx + 1, sub, acc2)
+        } else {
+            match_kseq_slice_from(env, cell_name, p_items, s_items, dl, dr, start + 1, n, sub, acc2)
+        }
+    }
+}
+
+partial fn match_list_slice_from_ops(
+    env: ResolvedEnv,
+    ops: CollOps,
+    cell_name: Str,
+    p_chunks: List<ListChunk>,
+    s_items: List<KTerm>,
+    dl: Bool,
+    dr: Bool,
+    start: U64,
+    end_idx: U64,
+    sub: KSubst,
+    acc: List<KSubst>,
+) -> List<KSubst> {
+    let n = List::len(s_items);
+    if start > n || List::len(acc) >= MATCH_CAP {
+        acc
+    } else if !dl && start > 0 {
+        acc
+    } else if end_idx > n {
+        match_list_slice_from_ops(env, ops, cell_name, p_chunks, s_items, dl, dr, start + 1, start + 1, sub, acc)
+    } else if !dr && end_idx < n {
+        match_list_slice_from_ops(env, ops, cell_name, p_chunks, s_items, dl, dr, start, n, sub, acc)
+    } else {
+        let mid = List::take(List::drop(s_items, start), end_idx - start);
+        let matched = match_list_chunks_ops(env, ops, p_chunks, mid, sub);
+        let l_frame = build_list_ops(ops, List::take(s_items, start));
+        let r_frame = build_list_ops(ops, List::drop(s_items, end_idx));
+        let acc2 = List::fold(matched, acc, |a, s1| {
+            let s2 = if dl {
+                subst_bind(s1, "$frame:ll:" ++ cell_name, l_frame)
+            } else {
+                s1
+            };
+            let s3 = if dr {
+                subst_bind(s2, "$frame:lr:" ++ cell_name, r_frame)
+            } else {
+                s2
+            };
+            take_capped(List::push(a, s3), MATCH_CAP)
+        });
+        if dr {
+            match_list_slice_from_ops(env, ops, cell_name, p_chunks, s_items, dl, dr, start, end_idx + 1, sub, acc2)
+        } else {
+            match_list_slice_from_ops(env, ops, cell_name, p_chunks, s_items, dl, dr, start + 1, n, sub, acc2)
+        }
+    }
+}
+
+partial fn match_leaf_cell_dots(env: ResolvedEnv, cell_name: Str, p_body: KTerm, s_body: KTerm, dl: Bool, dr: Bool, sub: KSubst) -> List<KSubst> {
+    if !dl && !dr {
+        match_kterm_all_in(env, p_body, s_body, sub)
+    } else {
+        let ops_opt = match coll_ops_for_term(env, s_body) {
+            Option::Some(o) => Option::Some(o),
+            Option::None => coll_ops_for_term(env, p_body),
+        };
+        match ops_opt {
+            Option::Some(ops) => if ops.kind == "MAP.Map" {
+                let (pe, pr) = flatten_map_ops(ops, p_body);
+                let (se, sr) = flatten_map_ops(ops, s_body);
+                match sr {
+                    [] => {
+                        let frame_var = KTerm::Var("$frame:m:" ++ cell_name, ops.sort_name);
+                        match_map_entries_ops(env, ops, pe, List::push(pr, frame_var), se, sub)
+                    },
+                    _ => match_kterm_all_in(env, p_body, s_body, sub),
+                }
+            } else if ops.kind == "SET.Set" {
+                let (pe, pr) = flatten_set_ops(ops, p_body);
+                let (se, sr) = flatten_set_ops(ops, s_body);
+                match sr {
+                    [] => {
+                        let frame_var = KTerm::Var("$frame:s:" ++ cell_name, ops.sort_name);
+                        match_set_elems_ops(env, ops, pe, List::push(pr, frame_var), se, sub)
+                    },
+                    _ => match_kterm_all_in(env, p_body, s_body, sub),
+                }
+            } else {
+                match ground_list_items_ops(ops, s_body) {
+                    Option::Some(s_items) => {
+                        let p_chunks = flatten_list_ops(ops, p_body);
+                        let init_end = if dr {
+                            0
+                        } else {
+                            List::len(s_items)
+                        };
+                        match_list_slice_from_ops(env, ops, cell_name, p_chunks, s_items, dl, dr, 0, init_end, sub, [])
+                    },
+                    Option::None => match_kterm_all_in(env, p_body, s_body, sub),
+                }
+            },
+            Option::None => {
+                let p_items = kseq_to_list(p_body);
+                let s_items = kseq_to_list(s_body);
+                let init_end = if dr {
+                    0
+                } else {
+                    List::len(s_items)
+                };
+                match_kseq_slice_from(env, cell_name, p_items, s_items, dl, dr, 0, init_end, sub, [])
+            },
+        }
+    }
+}
+
+fn int_in_list(xs: List<Int>, v: Int) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == v)
+}
+
+partial fn match_container_children_loop(
+    env: ResolvedEnv,
+    pc: KTerm,
+    p_rest: List<KTerm>,
+    s_children: List<KTerm>,
+    idx: U64,
+    used: List<Int>,
+    sub: KSubst,
+    acc: List<(KSubst, List<Int>)>,
+) -> List<(KSubst, List<Int>)> {
+    if idx >= List::len(s_children) || List::len(acc) >= MATCH_CAP {
+        acc
+    } else {
+        let idx_i = U64::to_int(idx);
+        if int_in_list(used, idx_i) {
+            match_container_children_loop(env, pc, p_rest, s_children, idx + 1, used, sub, acc)
+        } else {
+            let sc = List::get_or(s_children, idx, KTerm::DotK);
+            let m = match_kterm_all_in(env, pc, sc, sub);
+            let used2 = List::push(used, idx_i);
+            let acc2 = List::fold(m, acc, |a, s1| take_capped(List::concat(a, match_container_children(env, p_rest, s_children, used2, s1)), MATCH_CAP));
+            match_container_children_loop(env, pc, p_rest, s_children, idx + 1, used, sub, acc2)
+        }
+    }
+}
+
+partial fn match_container_children(
+    env: ResolvedEnv,
+    p_children: List<KTerm>,
+    s_children: List<KTerm>,
+    used: List<Int>,
+    sub: KSubst,
+) -> List<(KSubst, List<Int>)> {
+    match p_children {
+        [] => [(sub, used)],
+        [pc, p_rest @ ..] => if is_bag_dot(pc) {
+            match_container_children(env, p_rest, s_children, List::push(used, 0 - 1), sub)
+        } else {
+            match_container_children_loop(env, pc, p_rest, s_children, 0, used, sub, [])
+        },
+    }
+}
+
+pub partial fn match_kterm_all_in(env: ResolvedEnv, pat: KTerm, subj: KTerm, sub: KSubst) -> List<KSubst> {
+    match pat {
+        KTerm::Var(name, sort) => bind_var(env, sub, name, sort, subj),
+        KTerm::SetVar(name, sort) => bind_var(env, sub, name, sort, subj),
+        KTerm::Inj(_, _, inner_p) => match_kterm_all_in(env, inner_p, subj, sub),
+        KTerm::Cast(cs, inner_p) => if term_has_sort(env, subj, cs) {
+            match_kterm_all_in(env, inner_p, subj, sub)
+        } else {
+            []
+        },
+        KTerm::Proj(ps, inner_p) => if term_has_sort(env, strip_inj(subj), ps) {
+            match_kterm_all_in(env, inner_p, strip_inj(subj), sub)
+        } else {
+            []
+        },
+        KTerm::DotK => match kseq_to_list(subj) {
+            [] => [sub],
+            _ => [],
+        },
+        KTerm::KSeq(_, _) => match_kseq_items(env, kseq_to_list(pat), kseq_to_list(subj), sub),
+        KTerm::Dv(ps, pv) => match strip_inj(subj) {
+            KTerm::KSeq(hd, KTerm::DotK) => match_kterm_all_in(env, pat, hd, sub),
+            KTerm::Dv(ss, sv) => if kterm_eq(env, KTerm::Dv(ps, pv), KTerm::Dv(ss, sv)) {
+                [sub]
+            } else {
+                []
+            },
+            _ => [],
+        },
+        KTerm::Hole => match strip_inj(subj) {
+            KTerm::Hole => [sub],
+            _ => [],
+        },
+        KTerm::Cell(pn, p_items, dl, dr) => match strip_inj(subj) {
+            KTerm::Cell(sn, s_items, _, _) => if pn != sn {
+                []
+            } else if is_container_items(p_items) || is_container_items(s_items) {
+                List::map(match_container_children(env, p_items, s_items, [], sub), |(s1, _)| s1)
+            } else {
+                match (p_items, s_items) {
+                    ([pb], [sb]) => match_leaf_cell_dots(env, pn, pb, sb, dl, dr, sub),
+                    ([], []) => [sub],
+                    _ => match_list_args(env, p_items, s_items, [sub]),
+                }
+            },
+            _ => [],
+        },
+        KTerm::App(pl, _, p_args) => {
+            let core_subj = match strip_inj(subj) {
+                KTerm::KSeq(hd, KTerm::DotK) => strip_inj(hd),
+                other => other,
+            };
+            match coll_ops_for_label(env, pl) {
+                Option::Some(ops) => if ops.kind == "MAP.Map" {
+                    let (pe, pr) = flatten_map_ops(ops, pat);
+                    let (se, sr) = flatten_map_ops(ops, core_subj);
+                    match sr {
+                        [] => match_map_entries_ops(env, ops, pe, pr, se, sub),
+                        _ => match core_subj {
+                            KTerm::App(sl, _, s_args) => if pl == sl && List::len(p_args) == List::len(s_args) {
+                                match_list_args(env, p_args, s_args, [sub])
+                            } else {
+                                []
+                            },
+                            _ => [],
+                        },
+                    }
+                } else if ops.kind == "SET.Set" {
+                    let (pe, pr) = flatten_set_ops(ops, pat);
+                    let (se, sr) = flatten_set_ops(ops, core_subj);
+                    match sr {
+                        [] => match_set_elems_ops(env, ops, pe, pr, se, sub),
+                        _ => match core_subj {
+                            KTerm::App(sl, _, s_args) => if pl == sl && List::len(p_args) == List::len(s_args) {
+                                match_list_args(env, p_args, s_args, [sub])
+                            } else {
+                                []
+                            },
+                            _ => [],
+                        },
+                    }
+                } else {
+                    match ground_list_items_ops(ops, core_subj) {
+                        Option::Some(s_items) => match_list_chunks_ops(env, ops, flatten_list_ops(ops, pat), s_items, sub),
+                        Option::None => match core_subj {
+                            KTerm::App(sl, _, s_args) => if pl == sl && List::len(p_args) == List::len(s_args) {
+                                match_list_args(env, p_args, s_args, [sub])
+                            } else {
+                                []
+                            },
+                            _ => [],
+                        },
+                    }
+                },
+                Option::None => match core_subj {
+                    KTerm::App(sl, _, s_args) => if pl == sl && List::len(p_args) == List::len(s_args) {
+                        match_list_args(env, p_args, s_args, [sub])
+                    } else {
+                        []
+                    },
+                    _ => [],
+                },
+            }
+        },
+        KTerm::Ite(_, pc, pt, pe) => match strip_inj(subj) {
+            KTerm::Ite(_, sc, st, se) => match_list_args(env, [pc, pt, pe], [sc, st, se], [sub]),
+            _ => [],
+        },
+        KTerm::As(inner_p, vname, vsort) => {
+            let ms = match_kterm_all_in(env, inner_p, subj, sub);
+            List::fold(ms, [], |acc, s1| take_capped(List::concat(acc, bind_var(env, s1, vname, vsort, subj)), MATCH_CAP))
+        },
+        KTerm::MlAnd(_, p1, p2) => {
+            let ms1 = match_kterm_all_in(env, p1, subj, sub);
+            List::fold(ms1, [], |acc, s1| take_capped(List::concat(acc, match_kterm_all_in(env, p2, subj, s1)), MATCH_CAP))
+        },
+        KTerm::MlOr(_, p1, p2) => take_capped(List::concat(match_kterm_all_in(env, p1, subj, sub), match_kterm_all_in(env, p2, subj, sub)), MATCH_CAP),
+        KTerm::MlNot(_, inner_p) => match match_kterm_all_in(env, inner_p, subj, sub) {
+            [] => [sub],
+            _ => [],
+        },
+        KTerm::Fun(_, _, _) => [],
+        KTerm::Let(_, _, _, _) => [],
+        KTerm::MlCeil(_, _) => [],
+        KTerm::MlEquals(_, _, _) => [],
+        KTerm::Rewrite(pl, _) => match_kterm_all_in(env, pl, subj, sub),
+    }
+}
+
+pub fn match_kterm_all(env: ResolvedEnv, pat: KTerm, subj: KTerm) -> List<KSubst> {
+    match_kterm_all_in(env, pat, subj, empty_subst())
+}
+
+fn reattach_leaf_frames(env: ResolvedEnv, sub: KSubst, cell_name: Str, body: KTerm, dl: Bool, dr: Bool) -> KTerm {
+    if !dl && !dr {
+        body
+    } else {
+        match Map::get(sub.bindings, "$frame:m:" ++ cell_name) {
+            Option::Some(rest_map) => {
+                let (u_lbl, c_lbl) = match coll_ops_for_term(env, rest_map) {
+                    Option::Some(ops) => (ops.unit, ops.concat),
+                    Option::None => match coll_ops_for_term(env, body) {
+                        Option::Some(ops) => (ops.unit, ops.concat),
+                        Option::None => (".Map", "_Map_"),
+                    },
+                };
+                if rest_map == KTerm::App(u_lbl, [], []) {
+                    body
+                } else if body == KTerm::App(u_lbl, [], []) {
+                    rest_map
+                } else {
+                    KTerm::App(c_lbl, [], [body, rest_map])
+                }
+            },
+            Option::None => match Map::get(sub.bindings, "$frame:s:" ++ cell_name) {
+                Option::Some(rest_set) => {
+                    let (u_lbl, c_lbl) = match coll_ops_for_term(env, rest_set) {
+                        Option::Some(ops) => (ops.unit, ops.concat),
+                        Option::None => match coll_ops_for_term(env, body) {
+                            Option::Some(ops) => (ops.unit, ops.concat),
+                            Option::None => (".Set", "_Set_"),
+                        },
+                    };
+                    if rest_set == KTerm::App(u_lbl, [], []) {
+                        body
+                    } else if body == KTerm::App(u_lbl, [], []) {
+                        rest_set
+                    } else {
+                        KTerm::App(c_lbl, [], [body, rest_set])
+                    }
+                },
+                Option::None => {
+                    let ll = Map::get(sub.bindings, "$frame:ll:" ++ cell_name);
+                    let lr = Map::get(sub.bindings, "$frame:lr:" ++ cell_name);
+                    let is_lf = ll != Option::None || lr != Option::None;
+                    if is_lf {
+                        let c_lbl = match coll_ops_for_term(env, body) {
+                            Option::Some(ops) => ops.concat,
+                            Option::None => match ll {
+                                Option::Some(lf) => match coll_ops_for_term(env, lf) {
+                                    Option::Some(ops) => ops.concat,
+                                    Option::None => "_List_",
+                                },
+                                Option::None => match lr {
+                                    Option::Some(rf) => match coll_ops_for_term(env, rf) {
+                                        Option::Some(ops) => ops.concat,
+                                        Option::None => "_List_",
+                                    },
+                                    Option::None => "_List_",
+                                },
+                            },
+                        };
+                        let with_l = match ll {
+                            Option::Some(lf) => KTerm::App(c_lbl, [], [lf, body]),
+                            Option::None => body,
+                        };
+                        match lr {
+                            Option::Some(rf) => KTerm::App(c_lbl, [], [with_l, rf]),
+                            Option::None => with_l,
+                        }
+                    } else {
+                        let kl = Map::get(sub.bindings, "$frame:kl:" ++ cell_name);
+                        let kr = Map::get(sub.bindings, "$frame:kr:" ++ cell_name);
+                        let with_l = match kl {
+                            Option::Some(lf) => kseq_append(lf, body),
+                            Option::None => body,
+                        };
+                        match kr {
+                            Option::Some(rf) => kseq_append(with_l, rf),
+                            Option::None => with_l,
+                        }
+                    }
+                },
+            },
+        }
+    }
+}
+
+partial fn pat_bound_vars(t: KTerm, acc: Set<Str>) -> Set<Str> {
+    match t {
+        KTerm::Var(n, _) => if is_anon_wildcard(n) {
+            acc
+        } else {
+            Set::insert(acc, n)
+        },
+        KTerm::SetVar(n, _) => Set::insert(acc, n),
+        KTerm::As(p, n, _) => {
+            let a1 = pat_bound_vars(p, acc);
+            if is_anon_wildcard(n) {
+                a1
+            } else {
+                Set::insert(a1, n)
+            }
+        },
+        KTerm::App(_, _, args) => List::fold(args, acc, |st, a| pat_bound_vars(a, st)),
+        KTerm::Inj(_, _, inner) => pat_bound_vars(inner, acc),
+        KTerm::KSeq(a, b) => pat_bound_vars(b, pat_bound_vars(a, acc)),
+        KTerm::Cell(_, items, _, _) => List::fold(items, acc, |st, a| pat_bound_vars(a, st)),
+        KTerm::Cast(_, inner) => pat_bound_vars(inner, acc),
+        KTerm::Proj(_, inner) => pat_bound_vars(inner, acc),
+        KTerm::MlAnd(_, l, r) => pat_bound_vars(r, pat_bound_vars(l, acc)),
+        _ => acc,
+    }
+}
+
+fn subst_remove_set(sub: KSubst, names: Set<Str>) -> KSubst {
+    let kept = List::fold(Map::entries(sub.bindings), Map::empty(), |m, (k, v)| if Set::contains(names, k) {
+        m
+    } else {
+        Map::insert(m, k, v)
+    });
+    new KSubst { bindings: kept }
+}
+
+pub partial fn subst_kterm(env: ResolvedEnv, sub: KSubst, t: KTerm) -> KTerm {
+    match t {
+        KTerm::Var(name, _) => match Map::get(sub.bindings, name) {
+            Option::Some(v) => v,
+            Option::None => t,
+        },
+        KTerm::SetVar(name, _) => match Map::get(sub.bindings, name) {
+            Option::Some(v) => v,
+            Option::None => t,
+        },
+        KTerm::Dv(_, _) => t,
+        KTerm::DotK => KTerm::DotK,
+        KTerm::Hole => KTerm::Hole,
+        KTerm::KSeq(a, b) => kseq_append(subst_kterm(env, sub, a), subst_kterm(env, sub, b)),
+        KTerm::Inj(f, to_s, inner) => normalize_kterm_shallow(env, KTerm::Inj(f, to_s, subst_kterm(env, sub, inner))),
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| subst_kterm(env, sub, a))),
+        KTerm::Cell(name, items, dl, dr) => {
+            let sub_items = List::map(items, |it| subst_kterm(env, sub, it));
+            if is_container_items(sub_items) {
+                KTerm::Cell(name, sub_items, false, false)
+            } else {
+                match sub_items {
+                    [body] => KTerm::Cell(name, [reattach_leaf_frames(env, sub, name, body, dl, dr)], false, false),
+                    _ => KTerm::Cell(name, sub_items, false, false),
+                }
+            }
+        },
+        KTerm::Rewrite(l, r) => KTerm::Rewrite(subst_kterm(env, sub, l), subst_kterm(env, sub, r)),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, subst_kterm(env, sub, c), subst_kterm(env, sub, th), subst_kterm(env, sub, el)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, subst_kterm(env, sub, inner)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, subst_kterm(env, sub, inner)),
+        KTerm::As(p, n, s) => KTerm::As(subst_kterm(env, sub, p), n, s),
+        KTerm::Fun(s, clauses, arg) => {
+            let arg1 = subst_kterm(env, sub, arg);
+            let clauses1 = List::map(clauses, |(p, b)| {
+                let bound = pat_bound_vars(p, Set::empty());
+                let inner_sub = subst_remove_set(sub, bound);
+                (p, subst_kterm(env, inner_sub, b))
+            });
+            KTerm::Fun(s, clauses1, arg1)
+        },
+        KTerm::Let(s, p, v, b) => {
+            let v1 = subst_kterm(env, sub, v);
+            let bound = pat_bound_vars(p, Set::empty());
+            let inner_sub = subst_remove_set(sub, bound);
+            KTerm::Let(s, p, v1, subst_kterm(env, inner_sub, b))
+        },
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, subst_kterm(env, sub, inner)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, subst_kterm(env, sub, l), subst_kterm(env, sub, r)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, subst_kterm(env, sub, l), subst_kterm(env, sub, r)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, subst_kterm(env, sub, l), subst_kterm(env, sub, r)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, subst_kterm(env, sub, inner)),
+    }
+}
+
+pub fn effective_priority(r: KRule) -> Int {
+    if r.owise && r.priority == 50 {
+        200
+    } else {
+        r.priority
+    }
+}
+
+partial fn insert_rule_sorted(r: KRule, xs: List<KRule>) -> List<KRule> {
+    let rp = effective_priority(r);
+    match xs {
+        [] => [r],
+        [hd, rest @ ..] => if rp < effective_priority(hd) {
+            List::concat([r], xs)
+        } else {
+            List::concat([hd], insert_rule_sorted(r, rest))
+        },
+    }
+}
+
+fn sort_rules_by_priority(rules: List<KRule>) -> List<KRule> {
+    List::fold(rules, [], |acc, r| insert_rule_sorted(r, acc))
+}
+
+fn is_func_role(role: KRuleRole) -> Bool {
+    match role {
+        KRuleRole::FunctionEq => true,
+        KRuleRole::Anywhere => true,
+        _ => false,
+    }
+}
+
+fn is_macro_rule(r: KRule) -> Bool {
+    match r.role {
+        KRuleRole::Macro => true,
+        KRuleRole::MacroRec => true,
+        KRuleRole::Alias => true,
+        KRuleRole::AliasRec => true,
+        _ => has_kattr(r.attrs, "macro") || has_kattr(r.attrs, "macro-rec") || has_kattr(r.attrs, "alias") || has_kattr(r.attrs, "alias-rec"),
+    }
+}
+
+fn is_recursive_macro(r: KRule) -> Bool {
+    match r.role {
+        KRuleRole::MacroRec => true,
+        KRuleRole::AliasRec => true,
+        _ => has_kattr(r.attrs, "macro-rec") || has_kattr(r.attrs, "alias-rec"),
+    }
+}
+
+fn is_ctx_role(role: KRuleRole) -> Bool {
+    match role {
+        KRuleRole::Context => true,
+        KRuleRole::ContextAlias => true,
+        _ => false,
+    }
+}
+
+fn is_rewrite_role(role: KRuleRole) -> Bool {
+    match role {
+        KRuleRole::Rewrite => true,
+        _ => false,
+    }
+}
+
+fn is_ground(t: KTerm) -> Bool {
+    match t {
+        KTerm::Var(_, _) => false,
+        KTerm::SetVar(_, _) => false,
+        KTerm::App(_, _, args) => List::fold(args, true, |acc, a| acc && is_ground(a)),
+        KTerm::Inj(_, _, inner) => is_ground(inner),
+        KTerm::KSeq(a, b) => is_ground(a) && is_ground(b),
+        KTerm::Cell(_, items, _, _) => List::fold(items, true, |acc, it| acc && is_ground(it)),
+        KTerm::Ite(_, c, th, el) => is_ground(c) && is_ground(th) && is_ground(el),
+        KTerm::Cast(_, inner) => is_ground(inner),
+        KTerm::Proj(_, inner) => is_ground(inner),
+        KTerm::As(p, _, _) => is_ground(p),
+        KTerm::Fun(_, clauses, arg) => is_ground(arg) && List::fold(clauses, true, |acc, (p, b)| acc && is_ground(p) && is_ground(b)),
+        KTerm::Let(_, p, v, b) => is_ground(p) && is_ground(v) && is_ground(b),
+        KTerm::MlCeil(_, inner) => is_ground(inner),
+        KTerm::MlEquals(_, l, r) => is_ground(l) && is_ground(r),
+        KTerm::MlAnd(_, l, r) => is_ground(l) && is_ground(r),
+        KTerm::MlOr(_, l, r) => is_ground(l) && is_ground(r),
+        KTerm::MlNot(_, inner) => is_ground(inner),
+        KTerm::Rewrite(l, r) => is_ground(l) && is_ground(r),
+        _ => true,
+    }
+}
+
+partial fn term_is_defined(env: ResolvedEnv, func_rules: List<KRule>, t: KTerm, fuel: Int) -> Bool {
+    if fuel <= 0 {
+        true
+    } else {
+        match strip_inj(t) {
+            KTerm::App(lbl, sp, args) => {
+                let args_ok = List::fold(args, true, |ok, a| ok && term_is_defined(env, func_rules, a, fuel - 1));
+                if !args_ok {
+                    false
+                } else {
+                    let eval_args = List::map(args, |a| eval_k_functions_fuel(env, func_rules, a, fuel - 1));
+                    match eval_builtin_hook(env, lbl, sp, eval_args) {
+                        HookEval::Undefined => false,
+                        _ => true,
+                    }
+                }
+            },
+            KTerm::KSeq(a, b) => term_is_defined(env, func_rules, a, fuel - 1) && term_is_defined(env, func_rules, b, fuel - 1),
+            KTerm::Ite(_, c, th, el) => {
+                if !term_is_defined(env, func_rules, c, fuel - 1) {
+                    false
+                } else {
+                    let c1 = eval_k_functions_fuel(env, func_rules, c, fuel - 1);
+                    match strip_inj(c1) {
+                        KTerm::Dv("Bool", "true") => term_is_defined(env, func_rules, th, fuel - 1),
+                        KTerm::Dv("Bool", "false") => term_is_defined(env, func_rules, el, fuel - 1),
+                        _ => true,
+                    }
+                }
+            },
+            KTerm::Cast(_, inner) => term_is_defined(env, func_rules, inner, fuel - 1),
+            KTerm::Proj(s, inner) => {
+                if !term_is_defined(env, func_rules, inner, fuel - 1) {
+                    false
+                } else {
+                    let i1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);
+                    term_has_sort(env, strip_inj(i1), s)
+                }
+            },
+            KTerm::Let(_, p, v, b) => {
+                if !term_is_defined(env, func_rules, v, fuel - 1) {
+                    false
+                } else {
+                    let v1 = eval_k_functions_fuel(env, func_rules, v, fuel - 1);
+                    match match_kterm_all(env, p, v1) {
+                        [sub, ..] => term_is_defined(env, func_rules, subst_kterm(env, sub, b), fuel - 1),
+                        [] => false,
+                    }
+                }
+            },
+            _ => true,
+        }
+    }
+}
+
+partial fn eval_bool_cond(env: ResolvedEnv, func_rules: List<KRule>, cond_opt: Option<KTerm>, sub: KSubst, fuel: Int) -> Bool {
+    match cond_opt {
+        Option::None => true,
+        Option::Some(cond) => {
+            let inst = subst_kterm(env, sub, cond);
+            let evaluated = eval_k_functions_fuel(env, func_rules, inst, fuel);
+            match strip_inj(evaluated) {
+                KTerm::Dv("Bool", v) => bool_literal(v) == Option::Some(true),
+                _ => false,
+            }
+        },
+    }
+}
+
+partial fn check_ens_cond(env: ResolvedEnv, func_rules: List<KRule>, ens_opt: Option<KTerm>, sub: KSubst, fuel: Int) -> Bool {
+    match ens_opt {
+        Option::None => true,
+        Option::Some(ens) => {
+            let inst = subst_kterm(env, sub, ens);
+            let evaluated = eval_k_functions_fuel(env, func_rules, inst, fuel);
+            match strip_inj(evaluated) {
+                KTerm::Dv("Bool", v) => bool_literal(v) != Option::Some(false),
+                _ => true,
+            }
+        },
+    }
+}
+
+partial fn try_func_rules(env: ResolvedEnv, all_rules: List<KRule>, remaining: List<KRule>, term: KTerm, fuel: Int) -> Option<KTerm> {
+    match remaining {
+        [] => Option::None,
+        [r, rest @ ..] => {
+            let (lhs, rhs) = split_rule_sides(r);
+            let matches = match_kterm_all(env, lhs, term);
+            let applied = List::fold(matches, Option::None, |acc, sub| match acc {
+                Option::Some(v) => Option::Some(v),
+                Option::None => if eval_bool_cond(env, all_rules, r.req_cond, sub, fuel) && check_ens_cond(env, all_rules, r.ens_cond, sub, fuel) {
+                    Option::Some(subst_kterm(env, sub, rhs))
+                } else {
+                    Option::None
+                },
+            });
+            match applied {
+                Option::Some(v) => Option::Some(v),
+                Option::None => try_func_rules(env, all_rules, rest, term, fuel),
+            }
+        },
+    }
+}
+
+fn is_sort_predicate_label(env: ResolvedEnv, lbl: Str) -> Option<Str> {
+    match Str::strip_prefix(lbl, "is") {
+        Option::Some(s) => if Str::len(s) > 0 && (Set::contains(env.sort_dag.sort_set, s) || s == "Int" || s == "Bool" || s == "String" || s == "Id" || s == "Map" || s == "List" || s == "Set" || s == "Float" || s == "Bytes" || s == "K" || s == "KItem" || s == "KResult") {
+            Option::Some(s)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
+partial fn eval_app_special_or_hook(env: ResolvedEnv, func_rules: List<KRule>, lbl: Str, sp: List<Str>, raw_args: List<KTerm>, fuel: Int) -> Option<KTerm> {
+    if (lbl == "if_then_else_fi" || lbl == "#if_#then_#else_#fi" || lbl == "KEQUAL.ite") && List::len(raw_args) == 3 {
+        let c = eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 0, KTerm::DotK), fuel - 1);
+        match strip_inj(c) {
+            KTerm::Dv("Bool", "true") => Option::Some(eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 1, KTerm::DotK), fuel - 1)),
+            KTerm::Dv("Bool", "false") => Option::Some(eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 2, KTerm::DotK), fuel - 1)),
+            _ => Option::None,
+        }
+    } else if (lbl == "_andThenBool_" || lbl == "BOOL.andThen") && List::len(raw_args) == 2 {
+        let a = eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 0, KTerm::DotK), fuel - 1);
+        match strip_inj(a) {
+            KTerm::Dv("Bool", "false") => Option::Some(KTerm::Dv("Bool", "false")),
+            KTerm::Dv("Bool", "true") => Option::Some(eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 1, KTerm::DotK), fuel - 1)),
+            _ => Option::None,
+        }
+    } else if (lbl == "_orElseBool_" || lbl == "BOOL.orElse") && List::len(raw_args) == 2 {
+        let a = eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 0, KTerm::DotK), fuel - 1);
+        match strip_inj(a) {
+            KTerm::Dv("Bool", "true") => Option::Some(KTerm::Dv("Bool", "true")),
+            KTerm::Dv("Bool", "false") => Option::Some(eval_k_functions_fuel(env, func_rules, List::get_or(raw_args, 1, KTerm::DotK), fuel - 1)),
+            _ => Option::None,
+        }
+    } else {
+        Option::None
+    }
+}
+
+partial fn try_fun_clauses(
+    env: ResolvedEnv,
+    func_rules: List<KRule>,
+    clauses: List<(KTerm, KTerm)>,
+    arg_val: KTerm,
+    fuel: Int,
+) -> Option<KTerm> {
+    match clauses {
+        [] => Option::None,
+        [(pat, body), rest @ ..] => match match_kterm_all(env, pat, arg_val) {
+            [csub, ..] => Option::Some(eval_k_functions_fuel(env, func_rules, subst_kterm(env, csub, body), fuel)),
+            [] => try_fun_clauses(env, func_rules, rest, arg_val, fuel),
+        },
+    }
+}
+
+pub partial fn eval_k_functions_fuel(env: ResolvedEnv, func_rules: List<KRule>, term: KTerm, fuel: Int) -> KTerm {
+    if fuel <= 0 {
+        term
+    } else {
+        match term {
+            KTerm::Ite(sort, c, th, el) => {
+                let c1 = eval_k_functions_fuel(env, func_rules, c, fuel - 1);
+                match strip_inj(c1) {
+                    KTerm::Dv("Bool", "true") => eval_k_functions_fuel(env, func_rules, th, fuel - 1),
+                    KTerm::Dv("Bool", "false") => eval_k_functions_fuel(env, func_rules, el, fuel - 1),
+                    _ => KTerm::Ite(sort, c1, eval_k_functions_fuel(env, func_rules, th, fuel - 1), eval_k_functions_fuel(env, func_rules, el, fuel - 1)),
+                }
+            },
+            KTerm::Cast(sort, inner) => {
+                let inner1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);
+                if term_has_sort(env, inner1, sort) {
+                    inner1
+                } else {
+                    KTerm::Cast(sort, inner1)
+                }
+            },
+            KTerm::Proj(sort, inner) => {
+                let inner1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);
+                let core = strip_inj(inner1);
+                if term_has_sort(env, core, sort) {
+                    core
+                } else {
+                    KTerm::Proj(sort, inner1)
+                }
+            },
+            KTerm::As(p, _, _) => eval_k_functions_fuel(env, func_rules, p, fuel - 1),
+            KTerm::Fun(sort, clauses, arg) => {
+                let arg1 = eval_k_functions_fuel(env, func_rules, arg, fuel - 1);
+                match try_fun_clauses(env, func_rules, clauses, arg1, fuel - 1) {
+                    Option::Some(res) => {
+                        let cs = canonical_sort(env, sort);
+                        if cs != "K" && term_has_sort(env, strip_inj(res), cs) {
+                            strip_inj(res)
+                        } else {
+                            res
+                        }
+                    },
+                    Option::None => KTerm::Fun(sort, clauses, arg1),
+                }
+            },
+            KTerm::Let(sort, pat, val, body) => {
+                let val1 = eval_k_functions_fuel(env, func_rules, val, fuel - 1);
+                match try_fun_clauses(env, func_rules, [(pat, body)], val1, fuel - 1) {
+                    Option::Some(res) => {
+                        let cs = canonical_sort(env, sort);
+                        if cs != "K" && term_has_sort(env, strip_inj(res), cs) {
+                            strip_inj(res)
+                        } else {
+                            res
+                        }
+                    },
+                    Option::None => KTerm::Let(sort, pat, val1, body),
+                }
+            },
+            KTerm::MlCeil(_, inner) => KTerm::Dv("Bool", bool_text(term_is_defined(env, func_rules, inner, fuel - 1))),
+            KTerm::MlEquals(_, l, r) => {
+                let l1 = eval_k_functions_fuel(env, func_rules, l, fuel - 1);
+                let r1 = eval_k_functions_fuel(env, func_rules, r, fuel - 1);
+                KTerm::Dv("Bool", bool_text(kterm_eq(env, l1, r1)))
+            },
+            KTerm::MlAnd(s, l, r) => {
+                let l1 = eval_k_functions_fuel(env, func_rules, l, fuel - 1);
+                match strip_inj(l1) {
+                    KTerm::Dv("Bool", "false") => KTerm::Dv("Bool", "false"),
+                    KTerm::Dv("Bool", "true") => eval_k_functions_fuel(env, func_rules, r, fuel - 1),
+                    _ => KTerm::MlAnd(s, l1, eval_k_functions_fuel(env, func_rules, r, fuel - 1)),
+                }
+            },
+            KTerm::MlOr(s, l, r) => {
+                let l1 = eval_k_functions_fuel(env, func_rules, l, fuel - 1);
+                match strip_inj(l1) {
+                    KTerm::Dv("Bool", "true") => KTerm::Dv("Bool", "true"),
+                    KTerm::Dv("Bool", "false") => eval_k_functions_fuel(env, func_rules, r, fuel - 1),
+                    _ => KTerm::MlOr(s, l1, eval_k_functions_fuel(env, func_rules, r, fuel - 1)),
+                }
+            },
+            KTerm::MlNot(s, inner) => {
+                let i1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);
+                match strip_inj(i1) {
+                    KTerm::Dv("Bool", "true") => KTerm::Dv("Bool", "false"),
+                    KTerm::Dv("Bool", "false") => KTerm::Dv("Bool", "true"),
+                    _ => KTerm::MlNot(s, i1),
+                }
+            },
+            KTerm::Inj(f, to_s, inner) => {
+                let inner1 = eval_k_functions_fuel(env, func_rules, inner, fuel - 1);
+                normalize_kterm_shallow(env, KTerm::Inj(f, to_s, inner1))
+            },
+            KTerm::KSeq(a, b) => {
+                let a1 = eval_k_functions_fuel(env, func_rules, a, fuel - 1);
+                let b1 = eval_k_functions_fuel(env, func_rules, b, fuel - 1);
+                kseq_append(a1, b1)
+            },
+            KTerm::Cell(name, items, dl, dr) => KTerm::Cell(name, List::map(items, |it| eval_k_functions_fuel(env, func_rules, it, fuel - 1)), dl, dr),
+            KTerm::App(lbl, sp, args) => match eval_app_special_or_hook(env, func_rules, lbl, sp, args, fuel) {
+                Option::Some(short_res) => short_res,
+                Option::None => {
+                    let args1 = List::map(args, |a| eval_k_functions_fuel(env, func_rules, a, fuel - 1));
+                    let rebuilt = normalize_kterm_shallow(env, KTerm::App(lbl, sp, args1));
+                    let pred_or_proj = match rebuilt {
+                        KTerm::App(rlbl, _, rargs) => if Str::starts_with(rlbl, "project:") {
+                            match (Str::strip_prefix(rlbl, "project:"), rargs) {
+                                (Option::Some(ps), [arg0]) => {
+                                    let core = strip_inj(arg0);
+                                    if term_has_sort(env, core, ps) {
+                                        Option::Some(core)
+                                    } else {
+                                        Option::None
+                                    }
+                                },
+                                _ => Option::None,
+                            }
+                        } else {
+                            match (is_sort_predicate_label(env, rlbl), rargs) {
+                                (Option::Some(ps), [arg0]) => if is_ground(arg0) && resolve_hook(env, rlbl, 1) == Option::None {
+                                    Option::Some(KTerm::Dv("Bool", bool_text(term_has_sort(env, arg0, ps))))
+                                } else {
+                                    Option::None
+                                },
+                                _ => Option::None,
+                            }
+                        },
+                        _ => Option::None,
+                    };
+                    match pred_or_proj {
+                        Option::Some(v) => v,
+                        Option::None => {
+                            let hook_step = match rebuilt {
+                                KTerm::App(rlbl, rsp, rargs) => match resolve_hook(env, rlbl, List::len(rargs)) {
+                                    Option::Some((hk, _)) => if (hk == "KEQUAL.eq" || hk == "KEQUAL.ne") && !is_ground(rebuilt) {
+                                        HookEval::Stuck
+                                    } else {
+                                        eval_builtin_hook(env, rlbl, rsp, rargs)
+                                    },
+                                    Option::None => HookEval::Stuck,
+                                },
+                                _ => HookEval::Stuck,
+                            };
+                            match hook_step {
+                                HookEval::Value(v) => if v == rebuilt {
+                                    v
+                                } else {
+                                    eval_k_functions_fuel(env, func_rules, v, fuel - 1)
+                                },
+                                _ => match try_func_rules(env, func_rules, func_rules, rebuilt, fuel - 1) {
+                                    Option::Some(next) => if next == rebuilt {
+                                        rebuilt
+                                    } else {
+                                        eval_k_functions_fuel(env, func_rules, next, fuel - 1)
+                                    },
+                                    Option::None => rebuilt,
+                                },
+                            }
+                        },
+                    }
+                },
+            },
+            other => match try_func_rules(env, func_rules, func_rules, other, fuel - 1) {
+                Option::Some(next) => if next == other {
+                    other
+                } else {
+                    eval_k_functions_fuel(env, func_rules, next, fuel - 1)
+                },
+                Option::None => other,
+            },
+        }
+    }
+}
+
+partial fn try_macro_at_root(
+    env: ResolvedEnv,
+    macros: List<(Int, KRule)>,
+    func_rules: List<KRule>,
+    blocked: Set<Int>,
+    term: KTerm,
+) -> Option<(Int, Bool, KTerm)> {
+    match macros {
+        [] => Option::None,
+        [(mid, r), rest @ ..] => {
+            let is_rec = is_recursive_macro(r);
+            if !is_rec && Set::contains(blocked, mid) {
+                try_macro_at_root(env, rest, func_rules, blocked, term)
+            } else {
+                let (lhs, rhs) = split_rule_sides(r);
+                let matches = match_kterm_all(env, lhs, term);
+                let applied = List::fold(matches, Option::None, |acc, sub| match acc {
+                    Option::Some(v) => Option::Some(v),
+                    Option::None => if eval_bool_cond(env, func_rules, r.req_cond, sub, DEFAULT_FUNC_FUEL) {
+                        Option::Some(subst_kterm(env, sub, rhs))
+                    } else {
+                        Option::None
+                    },
+                });
+                match applied {
+                    Option::Some(v) => Option::Some((mid, is_rec, v)),
+                    Option::None => try_macro_at_root(env, rest, func_rules, blocked, term),
+                }
+            }
+        },
+    }
+}
+
+partial fn expand_kterm_list(
+    env: ResolvedEnv,
+    macros: List<(Int, KRule)>,
+    func_rules: List<KRule>,
+    xs: List<KTerm>,
+    fuel: Int,
+) -> Result<(List<KTerm>, Int), Str> {
+    match xs {
+        [] => Result::Ok(([], fuel)),
+        [hd, rest @ ..] => match expand_macros_inner(env, macros, func_rules, Set::empty(), hd, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((hd1, f1)) => match expand_kterm_list(env, macros, func_rules, rest, f1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((rest1, f2)) => Result::Ok((List::concat([hd1], rest1), f2)),
+            },
+        },
+    }
+}
+
+partial fn expand_macros_inner(
+    env: ResolvedEnv,
+    macros: List<(Int, KRule)>,
+    func_rules: List<KRule>,
+    blocked: Set<Int>,
+    term: KTerm,
+    fuel: Int,
+) -> Result<(KTerm, Int), Str> {
+    let sub_res = match term {
+        KTerm::App(lbl, sp, args) => match expand_kterm_list(env, macros, func_rules, args, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((args1, f1)) => Result::Ok((KTerm::App(lbl, sp, args1), f1)),
+        },
+        KTerm::Inj(f, to_s, inner) => match expand_macros_inner(env, macros, func_rules, Set::empty(), inner, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((i1, f1)) => Result::Ok((KTerm::Inj(f, to_s, i1), f1)),
+        },
+        KTerm::KSeq(a, b) => match expand_macros_inner(env, macros, func_rules, Set::empty(), a, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((a1, f1)) => match expand_macros_inner(env, macros, func_rules, Set::empty(), b, f1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((b1, f2)) => Result::Ok((KTerm::KSeq(a1, b1), f2)),
+            },
+        },
+        KTerm::Cell(n, items, dl, dr) => match expand_kterm_list(env, macros, func_rules, items, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((items1, f1)) => Result::Ok((KTerm::Cell(n, items1, dl, dr), f1)),
+        },
+        KTerm::Rewrite(l, r) => match expand_macros_inner(env, macros, func_rules, Set::empty(), l, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((l1, f1)) => match expand_macros_inner(env, macros, func_rules, Set::empty(), r, f1) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((r1, f2)) => Result::Ok((KTerm::Rewrite(l1, r1), f2)),
+            },
+        },
+        KTerm::Ite(s, c, th, el) => match expand_kterm_list(env, macros, func_rules, [c, th, el], fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((xs, f1)) => Result::Ok((KTerm::Ite(s, List::get_or(xs, 0, c), List::get_or(xs, 1, th), List::get_or(xs, 2, el)), f1)),
+        },
+        KTerm::Cast(s, inner) => match expand_macros_inner(env, macros, func_rules, Set::empty(), inner, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((i1, f1)) => Result::Ok((KTerm::Cast(s, i1), f1)),
+        },
+        KTerm::Proj(s, inner) => match expand_macros_inner(env, macros, func_rules, Set::empty(), inner, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((i1, f1)) => Result::Ok((KTerm::Proj(s, i1), f1)),
+        },
+        KTerm::As(p, n, s) => match expand_macros_inner(env, macros, func_rules, Set::empty(), p, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((p1, f1)) => Result::Ok((KTerm::As(p1, n, s), f1)),
+        },
+        KTerm::Fun(s, clauses, arg) => match expand_macros_inner(env, macros, func_rules, Set::empty(), arg, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((arg1, f1)) => {
+                let empty_cl: List<(KTerm, KTerm)> = [];
+                let cl_res = List::fold(clauses, ok_str((empty_cl, f1)), |acc, (p, b)| match acc {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok((xs, fx)) => match expand_macros_inner(env, macros, func_rules, Set::empty(), p, fx) {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok((p1, fy)) => match expand_macros_inner(env, macros, func_rules, Set::empty(), b, fy) {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok((b1, fz)) => Result::Ok((List::push(xs, (p1, b1)), fz)),
+                        },
+                    },
+                });
+                match cl_res {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok((clauses1, f2)) => Result::Ok((KTerm::Fun(s, clauses1, arg1), f2)),
+                }
+            },
+        },
+        KTerm::Let(s, p, v, b) => match expand_kterm_list(env, macros, func_rules, [p, v, b], fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((xs, f1)) => Result::Ok((KTerm::Let(s, List::get_or(xs, 0, p), List::get_or(xs, 1, v), List::get_or(xs, 2, b)), f1)),
+        },
+        KTerm::MlCeil(s, inner) => match expand_macros_inner(env, macros, func_rules, Set::empty(), inner, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((i1, f1)) => Result::Ok((KTerm::MlCeil(s, i1), f1)),
+        },
+        KTerm::MlEquals(s, l, r) => match expand_kterm_list(env, macros, func_rules, [l, r], fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((xs, f1)) => Result::Ok((KTerm::MlEquals(s, List::get_or(xs, 0, l), List::get_or(xs, 1, r)), f1)),
+        },
+        KTerm::MlAnd(s, l, r) => match expand_kterm_list(env, macros, func_rules, [l, r], fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((xs, f1)) => Result::Ok((KTerm::MlAnd(s, List::get_or(xs, 0, l), List::get_or(xs, 1, r)), f1)),
+        },
+        KTerm::MlOr(s, l, r) => match expand_kterm_list(env, macros, func_rules, [l, r], fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((xs, f1)) => Result::Ok((KTerm::MlOr(s, List::get_or(xs, 0, l), List::get_or(xs, 1, r)), f1)),
+        },
+        KTerm::MlNot(s, inner) => match expand_macros_inner(env, macros, func_rules, Set::empty(), inner, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok((i1, f1)) => Result::Ok((KTerm::MlNot(s, i1), f1)),
+        },
+        other => Result::Ok((other, fuel)),
+    };
+    match sub_res {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok((cur, f_cur)) => match try_macro_at_root(env, macros, func_rules, blocked, cur) {
+            Option::None => Result::Ok((cur, f_cur)),
+            Option::Some((mid, is_rec, next)) => if f_cur <= 0 {
+                Result::Err("k:macro-fuel-exhausted")
+            } else {
+                let next_blocked = if is_rec {
+                    blocked
+                } else {
+                    Set::insert(blocked, mid)
+                };
+                expand_macros_inner(env, macros, func_rules, next_blocked, next, f_cur - 1)
+            },
+        },
+    }
+}
+
+fn index_macros(rules: List<KRule>) -> List<(Int, KRule)> {
+    let (acc, _) = List::fold(rules, ([], 0), |(xs, idx), r| if !r.non_executable && is_macro_rule(r) {
+        (List::push(xs, (idx, r)), idx + 1)
+    } else {
+        (xs, idx + 1)
+    });
+    acc
+}
+
+pub fn expand_macros(env: ResolvedEnv, rules: List<KRule>, term: KTerm, fuel: Int) -> Result<KTerm, Str> {
+    let macros = index_macros(rules);
+    match macros {
+        [] => Result::Ok(term),
+        _ => {
+            let f_rules = sort_rules_by_priority(List::filter(rules, |r| !r.non_executable && is_func_role(r.role)));
+            match expand_macros_inner(env, macros, f_rules, Set::empty(), term, fuel) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok((t, _)) => Result::Ok(t),
+            }
+        },
+    }
+}
+
+fn expand_opt_term(env: ResolvedEnv, rules: List<KRule>, opt: Option<KTerm>, fuel: Int) -> Result<Option<KTerm>, Str> {
+    match opt {
+        Option::None => Result::Ok(Option::None),
+        Option::Some(t) => match expand_macros(env, rules, t, fuel) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(t1) => Result::Ok(Option::Some(t1)),
+        },
+    }
+}
+
+partial fn expand_config_cell(env: ResolvedEnv, rules: List<KRule>, cell: KConfigCell, fuel: Int) -> Result<KConfigCell, Str> {
+    match expand_opt_term(env, rules, cell.init_expr, fuel) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(init1) => {
+            let ch_res = List::fold(cell.children, ok_str([]), |acc, ch| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => match expand_config_cell(env, rules, ch, fuel) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(ch1) => Result::Ok(List::push(xs, ch1)),
+                },
+            });
+            match ch_res {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(children1) => Result::Ok(new KConfigCell { ..cell, init_expr: init1, children: children1 }),
+            }
+        },
+    }
+}
+
+fn expand_semantic_rules(env: ResolvedEnv, all_rules: List<KRule>, fuel: Int) -> Result<List<KRule>, Str> {
+    List::fold(all_rules, ok_str([]), |acc, r| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(xs) => if is_macro_rule(r) {
+            Result::Ok(xs)
+        } else {
+            match expand_macros(env, all_rules, r.lhs, fuel) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(lhs1) => match expand_macros(env, all_rules, r.rhs, fuel) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(rhs1) => match expand_opt_term(env, all_rules, r.req_cond, fuel) {
+                        Result::Err(e) => Result::Err(e),
+                        Result::Ok(req1) => match expand_opt_term(env, all_rules, r.ens_cond, fuel) {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok(ens1) => Result::Ok(List::push(xs, new KRule {
+                                ..r,
+                                lhs: lhs1,
+                                rhs: rhs1,
+                                req_cond: req1,
+                                ens_cond: ens1,
+                            })),
+                        },
+                    },
+                },
+            }
+        },
+    })
+}
+
+fn build_config_var_map(pgm: KTerm, config_vars: List<(Str, KTerm)>) -> Map<Str, KTerm> {
+    let base = Map::insert(Map::insert(Map::empty(), "$PGM", pgm), "PGM", pgm);
+    List::fold(config_vars, base, |m, (k, v)| {
+        let m1 = Map::insert(m, k, v);
+        match Str::strip_prefix(k, "$") {
+            Option::Some(bare) => Map::insert(m1, bare, v),
+            Option::None => Map::insert(m1, "$" ++ k, v),
+        }
+    })
+}
+
+partial fn term_mentions_config_var(t: KTerm, var_map: Map<Str, KTerm>) -> Bool {
+    match t {
+        KTerm::Var(name, _) => Str::starts_with(name, "$") && Map::contains(var_map, name),
+        KTerm::App(_, _, args) => List::fold(args, false, |acc, a| acc || term_mentions_config_var(a, var_map)),
+        KTerm::Inj(_, _, inner) => term_mentions_config_var(inner, var_map),
+        KTerm::KSeq(a, b) => term_mentions_config_var(a, var_map) || term_mentions_config_var(b, var_map),
+        KTerm::Cell(_, items, _, _) => List::fold(items, false, |acc, it| acc || term_mentions_config_var(it, var_map)),
+        KTerm::Ite(_, c, th, el) => term_mentions_config_var(c, var_map) || term_mentions_config_var(th, var_map) || term_mentions_config_var(el, var_map),
+        KTerm::Cast(_, inner) => term_mentions_config_var(inner, var_map),
+        KTerm::Proj(_, inner) => term_mentions_config_var(inner, var_map),
+        KTerm::As(p, _, _) => term_mentions_config_var(p, var_map),
+        KTerm::Fun(_, clauses, arg) => term_mentions_config_var(arg, var_map) || List::fold(clauses, false, |acc, (p, b)| acc || term_mentions_config_var(p, var_map) || term_mentions_config_var(b, var_map)),
+        KTerm::Let(_, p, v, b) => term_mentions_config_var(p, var_map) || term_mentions_config_var(v, var_map) || term_mentions_config_var(b, var_map),
+        KTerm::MlCeil(_, inner) => term_mentions_config_var(inner, var_map),
+        KTerm::MlEquals(_, l, r) => term_mentions_config_var(l, var_map) || term_mentions_config_var(r, var_map),
+        KTerm::MlAnd(_, l, r) => term_mentions_config_var(l, var_map) || term_mentions_config_var(r, var_map),
+        KTerm::MlOr(_, l, r) => term_mentions_config_var(l, var_map) || term_mentions_config_var(r, var_map),
+        KTerm::MlNot(_, inner) => term_mentions_config_var(inner, var_map),
+        _ => false,
+    }
+}
+
+partial fn cell_mentions_config_var(cell: KConfigCell, var_map: Map<Str, KTerm>) -> Bool {
+    let in_init = match cell.init_expr {
+        Option::Some(e) => term_mentions_config_var(e, var_map),
+        Option::None => false,
+    };
+    in_init || List::fold(cell.children, false, |acc, ch| acc || cell_mentions_config_var(ch, var_map))
+}
+
+partial fn subst_config_vars_in_term(t: KTerm, var_map: Map<Str, KTerm>) -> KTerm {
+    match t {
+        KTerm::Var(name, _) => if Str::starts_with(name, "$") {
+            match Map::get(var_map, name) {
+                Option::Some(v) => v,
+                Option::None => t,
+            }
+        } else {
+            t
+        },
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| subst_config_vars_in_term(a, var_map))),
+        KTerm::Inj(f, to_s, inner) => KTerm::Inj(f, to_s, subst_config_vars_in_term(inner, var_map)),
+        KTerm::KSeq(a, b) => kseq_append(subst_config_vars_in_term(a, var_map), subst_config_vars_in_term(b, var_map)),
+        KTerm::Cell(n, items, dl, dr) => KTerm::Cell(n, List::map(items, |it| subst_config_vars_in_term(it, var_map)), dl, dr),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, subst_config_vars_in_term(c, var_map), subst_config_vars_in_term(th, var_map), subst_config_vars_in_term(el, var_map)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, subst_config_vars_in_term(inner, var_map)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, subst_config_vars_in_term(inner, var_map)),
+        KTerm::As(p, n, s) => KTerm::As(subst_config_vars_in_term(p, var_map), n, s),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (subst_config_vars_in_term(p, var_map), subst_config_vars_in_term(b, var_map))), subst_config_vars_in_term(arg, var_map)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, subst_config_vars_in_term(p, var_map), subst_config_vars_in_term(v, var_map), subst_config_vars_in_term(b, var_map)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, subst_config_vars_in_term(inner, var_map)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, subst_config_vars_in_term(l, var_map), subst_config_vars_in_term(r, var_map)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, subst_config_vars_in_term(l, var_map), subst_config_vars_in_term(r, var_map)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, subst_config_vars_in_term(l, var_map), subst_config_vars_in_term(r, var_map)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, subst_config_vars_in_term(inner, var_map)),
+        other => other,
+    }
+}
+
+fn default_leaf_init(env: ResolvedEnv, cell: KConfigCell) -> KTerm {
+    if cell.name == "k" || cell.sort == "K" || cell.sort == "KCell" {
+        KTerm::DotK
+    } else if cell.sort == "Map" {
+        KTerm::App(".Map", [], [])
+    } else if cell.sort == "List" {
+        KTerm::App(".List", [], [])
+    } else if cell.sort == "Set" {
+        KTerm::App(".Set", [], [])
+    } else if cell.sort == "Int" {
+        KTerm::Dv("Int", "0")
+    } else {
+        let sa = sort_attrs_of(env.sort_dag, cell.sort);
+        match sa.unit {
+            Option::Some(u) => KTerm::App(u, [], []),
+            Option::None => KTerm::DotK,
+        }
+    }
+}
+
+fn should_instantiate_multiplicity(cell: KConfigCell, var_map: Map<Str, KTerm>) -> Bool {
+    match cell.multiplicity {
+        KCellMultiplicity::One => true,
+        KCellMultiplicity::Plus => true,
+        KCellMultiplicity::Star => cell_mentions_config_var(cell, var_map),
+        KCellMultiplicity::Question => cell_mentions_config_var(cell, var_map),
+    }
+}
+
+partial fn instantiate_cell_list(env: ResolvedEnv, cell: KConfigCell, var_map: Map<Str, KTerm>) -> List<KTerm> {
+    if !should_instantiate_multiplicity(cell, var_map) {
+        []
+    } else {
+        match cell.kind {
+            KCellKind::Leaf => {
+                let raw_body = match cell.init_expr {
+                    Option::Some(expr) => subst_config_vars_in_term(expr, var_map),
+                    Option::None => default_leaf_init(env, cell),
+                };
+                let body = if cell.name == "k" || cell.sort == "K" || cell.sort == "KCell" {
+                    list_to_kseq(kseq_to_list(raw_body))
+                } else {
+                    normalize_kterm_shallow(env, raw_body)
+                };
+                [KTerm::Cell(cell.name, [body], false, false)]
+            },
+            KCellKind::Container => {
+                let child_terms = List::fold(cell.children, [], |acc, ch| List::concat(acc, instantiate_cell_list(env, ch, var_map)));
+                [KTerm::Cell(cell.name, child_terms, false, false)]
+            },
+        }
+    }
+}
+
+fn default_k_config() -> KConfigCell {
+    new KConfigCell {
+        name: "k",
+        sort: "KCell",
+        kind: KCellKind::Leaf,
+        multiplicity: KCellMultiplicity::One,
+        cell_type: Option::None,
+        stream: Option::None,
+        exit_attr: false,
+        init_expr: Option::Some(KTerm::Var("$PGM", "K")),
+        children: [],
+    }
+}
+
+fn has_counter_child(items: List<KTerm>) -> Bool {
+    List::fold(items, false, |acc, it| acc || match it {
+        KTerm::Cell("generatedCounter", _, _, _) => true,
+        _ => false,
+    })
+}
+
+pub fn init_configuration(
+    env: ResolvedEnv,
+    config: Option<KConfigCell>,
+    pgm: KTerm,
+    config_vars: List<(Str, KTerm)>,
+) -> KTerm {
+    let var_map = build_config_var_map(pgm, config_vars);
+    let root_spec = match config {
+        Option::Some(c) => c,
+        Option::None => default_k_config(),
+    };
+    let inst_roots = instantiate_cell_list(env, root_spec, var_map);
+    let root_cell = match inst_roots {
+        [only] => only,
+        _ => KTerm::Cell("k", [list_to_kseq(kseq_to_list(pgm))], false, false),
+    };
+    let has_int = Set::contains(env.sort_dag.sort_set, "Int");
+    let counter_cell = KTerm::Cell("generatedCounter", [KTerm::Dv("Int", "0")], false, false);
+    match root_cell {
+        KTerm::Cell("generatedTop", children, _, _) => if !has_int || has_counter_child(children) {
+            root_cell
+        } else {
+            KTerm::Cell("generatedTop", List::push(children, counter_cell), false, false)
+        },
+        _ => if has_int {
+            KTerm::Cell("generatedTop", [root_cell, counter_cell], false, false)
+        } else {
+            KTerm::Cell("generatedTop", [root_cell], false, false)
+        },
+    }
+}
+
+#[decreases(Str::len(s) - i)]
+fn last_colon_from(s: Str, i: U64, found: Option<U64>) -> Option<U64> {
+    match Str::byte_at(s, i) {
+        Option::None => found,
+        Option::Some(b) => if b == 58 {
+            last_colon_from(s, i + 1, Option::Some(i))
+        } else {
+            last_colon_from(s, i + 1, found)
+        },
+    }
+}
+
+fn freezer_orig_label(flbl: Str) -> Option<Str> {
+    match Str::strip_prefix(flbl, "#freezer:") {
+        Option::Some(rest) => match last_colon_from(rest, 0, Option::None) {
+            Option::Some(idx) => Option::Some(Str::slice(rest, 0, idx)),
+            Option::None => Option::None,
+        },
+        Option::None => Option::None,
+    }
+}
+
+partial fn plug_hole(t: KTerm, val: KTerm) -> KTerm {
+    match t {
+        KTerm::Hole => val,
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| plug_hole(a, val))),
+        KTerm::Inj(f, to_s, inner) => KTerm::Inj(f, to_s, plug_hole(inner, val)),
+        KTerm::KSeq(a, b) => KTerm::KSeq(plug_hole(a, val), plug_hole(b, val)),
+        KTerm::Cell(n, items, dl, dr) => KTerm::Cell(n, List::map(items, |it| plug_hole(it, val)), dl, dr),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, plug_hole(c, val), plug_hole(th, val), plug_hole(el, val)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, plug_hole(inner, val)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, plug_hole(inner, val)),
+        KTerm::As(p, n, s) => KTerm::As(plug_hole(p, val), n, s),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (plug_hole(p, val), plug_hole(b, val))), plug_hole(arg, val)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, plug_hole(p, val), plug_hole(v, val), plug_hole(b, val)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, plug_hole(inner, val)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, plug_hole(l, val), plug_hole(r, val)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, plug_hole(l, val), plug_hole(r, val)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, plug_hole(l, val), plug_hole(r, val)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, plug_hole(inner, val)),
+        other => other,
+    }
+}
+
+partial fn replace_hole_with_var(t: KTerm, vname: Str) -> KTerm {
+    match t {
+        KTerm::Hole => KTerm::Var(vname, "KItem"),
+        KTerm::App(lbl, sp, args) => KTerm::App(lbl, sp, List::map(args, |a| replace_hole_with_var(a, vname))),
+        KTerm::Inj(f, to_s, inner) => KTerm::Inj(f, to_s, replace_hole_with_var(inner, vname)),
+        KTerm::KSeq(a, b) => KTerm::KSeq(replace_hole_with_var(a, vname), replace_hole_with_var(b, vname)),
+        KTerm::Cell(n, items, dl, dr) => KTerm::Cell(n, List::map(items, |it| replace_hole_with_var(it, vname)), dl, dr),
+        KTerm::Ite(s, c, th, el) => KTerm::Ite(s, replace_hole_with_var(c, vname), replace_hole_with_var(th, vname), replace_hole_with_var(el, vname)),
+        KTerm::Cast(s, inner) => KTerm::Cast(s, replace_hole_with_var(inner, vname)),
+        KTerm::Proj(s, inner) => KTerm::Proj(s, replace_hole_with_var(inner, vname)),
+        KTerm::As(p, n, s) => KTerm::As(replace_hole_with_var(p, vname), n, s),
+        KTerm::Fun(s, clauses, arg) => KTerm::Fun(s, List::map(clauses, |(p, b)| (replace_hole_with_var(p, vname), replace_hole_with_var(b, vname))), replace_hole_with_var(arg, vname)),
+        KTerm::Let(s, p, v, b) => KTerm::Let(s, replace_hole_with_var(p, vname), replace_hole_with_var(v, vname), replace_hole_with_var(b, vname)),
+        KTerm::MlCeil(s, inner) => KTerm::MlCeil(s, replace_hole_with_var(inner, vname)),
+        KTerm::MlEquals(s, l, r) => KTerm::MlEquals(s, replace_hole_with_var(l, vname), replace_hole_with_var(r, vname)),
+        KTerm::MlAnd(s, l, r) => KTerm::MlAnd(s, replace_hole_with_var(l, vname), replace_hole_with_var(r, vname)),
+        KTerm::MlOr(s, l, r) => KTerm::MlOr(s, replace_hole_with_var(l, vname), replace_hole_with_var(r, vname)),
+        KTerm::MlNot(s, inner) => KTerm::MlNot(s, replace_hole_with_var(inner, vname)),
+        other => other,
+    }
+}
+
+fn is_result_for_attr(env: ResolvedEnv, result_sort_opt: Option<Str>, t: KTerm) -> Bool {
+    match result_sort_opt {
+        Option::Some(rs) => term_has_sort(env, t, rs),
+        Option::None => is_kresult(env, t),
+    }
+}
+
+partial fn find_cells_named_in(cfg: KTerm, target: Str, cur_path: List<Int>, acc: List<(List<Int>, KTerm)>) -> List<(List<Int>, KTerm)> {
+    match cfg {
+        KTerm::Cell(name, items, _, _) => {
+            let acc1 = if name == target {
+                List::push(acc, (cur_path, cfg))
+            } else {
+                acc
+            };
+            let (acc2, _) = List::fold(items, (acc1, 0), |(a, idx), ch| (find_cells_named_in(ch, target, List::push(cur_path, idx), a), idx + 1));
+            acc2
+        },
+        _ => acc,
+    }
+}
+
+partial fn replace_at_path(cfg: KTerm, path: List<Int>, replacement: KTerm) -> KTerm {
+    match path {
+        [] => replacement,
+        [idx, rest @ ..] => match cfg {
+            KTerm::Cell(name, items, dl, dr) => {
+                let u = Int::to_u64(idx);
+                if u < List::len(items) {
+                    let old_ch = List::get_or(items, u, KTerm::DotK);
+                    let new_ch = replace_at_path(old_ch, rest, replacement);
+                    KTerm::Cell(name, List::set(items, u, new_ch), dl, dr)
+                } else {
+                    cfg
+                }
+            },
+            _ => cfg,
+        },
+    }
+}
+
+fn try_cool_k_body(env: ResolvedEnv, body: KTerm) -> Option<KTerm> {
+    let items = kseq_to_list(body);
+    match items {
+        [val, freezer, rest @ ..] => match strip_inj(freezer) {
+            KTerm::App(flbl, sp, fargs) => if flbl == "#ctx_freezer" {
+                match fargs {
+                    [ctx_term] => if is_kresult(env, val) {
+                        let cooled = plug_hole(ctx_term, val);
+                        Option::Some(list_to_kseq(List::concat([cooled], rest)))
+                    } else {
+                        Option::None
+                    },
+                    _ => Option::None,
+                }
+            } else {
+                match freezer_orig_label(flbl) {
+                    Option::Some(orig_lbl) => {
+                        let res_attr = match lookup_prod(env, orig_lbl, List::len(fargs)) {
+                            Option::Some(p) => kattr_value(p.attrs, "result"),
+                            Option::None => Option::None,
+                        };
+                        if is_result_for_attr(env, res_attr, val) {
+                            let cooled_args = List::map(fargs, |a| plug_hole(a, val));
+                            let cooled = KTerm::App(orig_lbl, sp, cooled_args);
+                            Option::Some(list_to_kseq(List::concat([cooled], rest)))
+                        } else {
+                            Option::None
+                        }
+                    },
+                    Option::None => Option::None,
+                }
+            },
+            _ => Option::None,
+        },
+        _ => Option::None,
+    }
+}
+
+fn step_cool_config(env: ResolvedEnv, cfg: KTerm) -> Option<KTerm> {
+    let k_cells = find_cells_named_in(cfg, "k", [], []);
+    List::fold(k_cells, Option::None, |acc, (path, cell)| match acc {
+        Option::Some(v) => Option::Some(v),
+        Option::None => match cell {
+            KTerm::Cell("k", [body], _, _) => match try_cool_k_body(env, body) {
+                Option::Some(new_body) => Option::Some(replace_at_path(cfg, path, KTerm::Cell("k", [new_body], false, false))),
+                Option::None => Option::None,
+            },
+            _ => Option::None,
+        },
+    })
+}
+
+fn heat_strict_head(env: ResolvedEnv, hd: KTerm, rest: List<KTerm>) -> List<KTerm> {
+    match strip_inj(hd) {
+        KTerm::App(lbl, sp, args) => match lookup_prod(env, lbl, List::len(args)) {
+            Option::None => [],
+            Option::Some(prod) => match prod.strict_positions {
+                [] => [],
+                positions => {
+                    let res_attr = kattr_value(prod.attrs, "result");
+                    let arity = U64::to_int(List::len(args));
+                    if prod.is_seqstrict {
+                        let first_nonres = List::fold(positions, Option::None, |acc, pos| match acc {
+                            Option::Some(p) => Option::Some(p),
+                            Option::None => if pos >= 1 && pos <= arity {
+                                let arg = List::get_or(args, Int::to_u64(pos - 1), KTerm::DotK);
+                                if is_result_for_attr(env, res_attr, arg) {
+                                    Option::None
+                                } else {
+                                    Option::Some(pos)
+                                }
+                            } else {
+                                Option::None
+                            },
+                        });
+                        match first_nonres {
+                            Option::None => [],
+                            Option::Some(pos) => {
+                                let idx = Int::to_u64(pos - 1);
+                                let arg = List::get_or(args, idx, KTerm::DotK);
+                                let fargs = List::set(args, idx, KTerm::Hole);
+                                let freezer = KTerm::App("#freezer:" ++ lbl ++ ":" ++ Int::to_str(pos), sp, fargs);
+                                [list_to_kseq(List::concat([arg, freezer], rest))]
+                            },
+                        }
+                    } else {
+                        List::fold(positions, [], |acc, pos| if pos >= 1 && pos <= arity {
+                            let idx = Int::to_u64(pos - 1);
+                            let arg = List::get_or(args, idx, KTerm::DotK);
+                            if is_result_for_attr(env, res_attr, arg) {
+                                acc
+                            } else {
+                                let fargs = List::set(args, idx, KTerm::Hole);
+                                let freezer = KTerm::App("#freezer:" ++ lbl ++ ":" ++ Int::to_str(pos), sp, fargs);
+                                List::push(acc, list_to_kseq(List::concat([arg, freezer], rest)))
+                            }
+                        } else {
+                            acc
+                        })
+                    }
+                },
+            },
+        },
+        _ => [],
+    }
+}
+
+fn unwrap_ctx_pattern(t: KTerm) -> KTerm {
+    match t {
+        KTerm::Cell("k", [body], _, _) => match kseq_to_list(body) {
+            [only, ..] => only,
+            [] => body,
+        },
+        other => other,
+    }
+}
+
+partial fn freshen_wildcards_list(xs: List<KTerm>, next_id: Int) -> (List<KTerm>, Int) {
+    match xs {
+        [] => ([], next_id),
+        [hd, rest @ ..] => {
+            let (hd1, id1) = freshen_wildcards(hd, next_id);
+            let (rest1, id2) = freshen_wildcards_list(rest, id1);
+            (List::concat([hd1], rest1), id2)
+        },
+    }
+}
+
+partial fn freshen_wildcards(t: KTerm, next_id: Int) -> (KTerm, Int) {
+    match t {
+        KTerm::Var(name, sort) => if is_anon_wildcard(name) {
+            (KTerm::Var("$W" ++ Int::to_str(next_id), sort), next_id + 1)
+        } else {
+            (t, next_id)
+        },
+        KTerm::App(lbl, sp, args) => {
+            let (args1, id1) = freshen_wildcards_list(args, next_id);
+            (KTerm::App(lbl, sp, args1), id1)
+        },
+        KTerm::Inj(f, to_s, inner) => {
+            let (i1, id1) = freshen_wildcards(inner, next_id);
+            (KTerm::Inj(f, to_s, i1), id1)
+        },
+        KTerm::KSeq(a, b) => {
+            let (a1, id1) = freshen_wildcards(a, next_id);
+            let (b1, id2) = freshen_wildcards(b, id1);
+            (KTerm::KSeq(a1, b1), id2)
+        },
+        KTerm::Cell(n, items, dl, dr) => {
+            let (items1, id1) = freshen_wildcards_list(items, next_id);
+            (KTerm::Cell(n, items1, dl, dr), id1)
+        },
+        KTerm::Ite(s, c, th, el) => {
+            let (xs, id1) = freshen_wildcards_list([c, th, el], next_id);
+            (KTerm::Ite(s, List::get_or(xs, 0, c), List::get_or(xs, 1, th), List::get_or(xs, 2, el)), id1)
+        },
+        KTerm::Cast(s, inner) => {
+            let (i1, id1) = freshen_wildcards(inner, next_id);
+            (KTerm::Cast(s, i1), id1)
+        },
+        KTerm::Proj(s, inner) => {
+            let (i1, id1) = freshen_wildcards(inner, next_id);
+            (KTerm::Proj(s, i1), id1)
+        },
+        KTerm::As(p, n, s) => {
+            let (p1, id1) = freshen_wildcards(p, next_id);
+            (KTerm::As(p1, n, s), id1)
+        },
+        KTerm::Fun(s, clauses, arg) => {
+            let (arg1, id1) = freshen_wildcards(arg, next_id);
+            (KTerm::Fun(s, clauses, arg1), id1)
+        },
+        other => (other, next_id),
+    }
+}
+
+fn heat_context_head(env: ResolvedEnv, ctx_rules: List<KRule>, func_rules: List<KRule>, hd: KTerm, rest: List<KTerm>) -> List<KTerm> {
+    List::fold(ctx_rules, [], |acc, r| {
+        let raw_ctx_pat = unwrap_ctx_pattern(r.lhs);
+        let (ctx_pat, _) = freshen_wildcards(raw_ctx_pat, 0);
+        let match_pat = replace_hole_with_var(ctx_pat, "$HOLE");
+        let res_attr = kattr_value(r.attrs, "result");
+        let matches = match_kterm_all(env, match_pat, hd);
+        List::fold(matches, acc, |a, sub| match Map::get(sub.bindings, "$HOLE") {
+            Option::None => a,
+            Option::Some(hole_val) => if is_result_for_attr(env, res_attr, hole_val) {
+                a
+            } else if !eval_bool_cond(env, func_rules, r.req_cond, sub, DEFAULT_FUNC_FUEL) {
+                a
+            } else {
+                let frozen_body = subst_kterm(env, subst_remove(sub, "$HOLE"), ctx_pat);
+                let freezer = KTerm::App("#ctx_freezer", [], [frozen_body]);
+                take_capped(List::push(a, list_to_kseq(List::concat([hole_val, freezer], rest))), BRANCH_CAP)
+            },
+        })
+    })
+}
+
+fn step_heat_config(env: ResolvedEnv, ctx_rules: List<KRule>, func_rules: List<KRule>, cfg: KTerm) -> List<KTerm> {
+    let k_cells = find_cells_named_in(cfg, "k", [], []);
+    List::fold(k_cells, [], |acc, (path, cell)| match cell {
+        KTerm::Cell("k", [body], _, _) => match kseq_to_list(body) {
+            [hd, rest @ ..] => {
+                let strict_next = heat_strict_head(env, hd, rest);
+                let ctx_next = heat_context_head(env, ctx_rules, func_rules, hd, rest);
+                let all_bodies = List::concat(strict_next, ctx_next);
+                List::fold(all_bodies, acc, |a, nb| take_capped(List::push(a, replace_at_path(cfg, path, KTerm::Cell("k", [nb], false, false))), BRANCH_CAP))
+            },
+            [] => acc,
+        },
+        _ => acc,
+    })
+}
+
+partial fn rewrite_cell_inplace(env: ResolvedEnv, subj_cell: KTerm, lhs_cell: KTerm, rhs_cell: KTerm, sub: KSubst) -> List<KTerm> {
+    match (subj_cell, lhs_cell, rhs_cell) {
+        (KTerm::Cell(sn, s_items, _, _), KTerm::Cell(ln, l_items, _, _), KTerm::Cell(rn, r_items, _, _)) => if sn == ln && sn == rn && (is_container_items(l_items) || is_container_items(s_items)) && List::len(l_items) == List::len(r_items) {
+            let matches = match_container_children(env, l_items, s_items, [], sub);
+            List::map(matches, |(s1, idx_list)| {
+                let (updated, extras, deleted) = apply_container_updates(env, s_items, l_items, r_items, idx_list, s1);
+                let kept = filter_deleted_children(updated, deleted, 0, []);
+                KTerm::Cell(sn, List::concat(kept, extras), false, false)
+            })
+        } else {
+            [subst_kterm(env, sub, rhs_cell)]
+        },
+        _ => [subst_kterm(env, sub, rhs_cell)],
+    }
+}
+
+partial fn filter_deleted_children(xs: List<KTerm>, deleted: List<Int>, idx: U64, acc: List<KTerm>) -> List<KTerm> {
+    match xs {
+        [] => acc,
+        [hd, rest @ ..] => if int_in_list(deleted, U64::to_int(idx)) {
+            filter_deleted_children(rest, deleted, idx + 1, acc)
+        } else {
+            filter_deleted_children(rest, deleted, idx + 1, List::push(acc, hd))
+        },
+    }
+}
+
+fn extract_frame_entries(sub: KSubst) -> List<(Str, KTerm)> {
+    List::filter(Map::entries(sub.bindings), |(k, _)| Str::starts_with(k, "$frame:"))
+}
+
+fn strip_frame_entries(sub: KSubst) -> KSubst {
+    let kept = List::fold(Map::entries(sub.bindings), Map::empty(), |m, (k, v)| if Str::starts_with(k, "$frame:") {
+        m
+    } else {
+        Map::insert(m, k, v)
+    });
+    new KSubst { bindings: kept }
+}
+
+fn merge_frame_entries(sub: KSubst, frames: List<(Str, KTerm)>) -> KSubst {
+    let base = strip_frame_entries(sub);
+    List::fold(frames, base, |acc, (k, v)| subst_bind(acc, k, v))
+}
+
+partial fn apply_container_updates(
+    env: ResolvedEnv,
+    s_items: List<KTerm>,
+    l_items: List<KTerm>,
+    r_items: List<KTerm>,
+    idx_list: List<Int>,
+    sub: KSubst,
+) -> (List<KTerm>, List<KTerm>, List<Int>) {
+    match (l_items, r_items, idx_list) {
+        ([lc, lr @ ..], [rc, rr @ ..], [idx, ir @ ..]) => if idx < 0 {
+            let (u1, ex1, del1) = apply_container_updates(env, s_items, lr, rr, ir, sub);
+            if is_bag_dot(rc) {
+                (u1, ex1, del1)
+            } else {
+                (u1, List::concat([subst_kterm(env, sub, rc)], ex1), del1)
+            }
+        } else {
+            let u = Int::to_u64(idx);
+            if is_bag_dot(rc) {
+                let (u1, ex1, del1) = apply_container_updates(env, s_items, lr, rr, ir, sub);
+                (u1, ex1, List::push(del1, idx))
+            } else {
+                let old_ch = List::get_or(s_items, u, KTerm::DotK);
+                let child_sub = match match_kterm_all_in(env, lc, old_ch, strip_frame_entries(sub)) {
+                    [cs, ..] => cs,
+                    [] => sub,
+                };
+                let new_ch = match rewrite_cell_inplace(env, old_ch, lc, rc, child_sub) {
+                    [first, ..] => first,
+                    [] => subst_kterm(env, child_sub, rc),
+                };
+                let s_next = List::set(s_items, u, new_ch);
+                apply_container_updates(env, s_next, lr, rr, ir, sub)
+            }
+        },
+        _ => (s_items, [], []),
+    }
+}
+
+fn extract_cell_fragment_items(t: KTerm) -> Option<List<KTerm>> {
+    match t {
+        KTerm::Cell("", items, _, _) => if is_container_items(items) {
+            Option::Some(items)
+        } else {
+            Option::None
+        },
+        KTerm::Cell("generatedTop", items, true, true) => if is_container_items(items) {
+            Option::Some(items)
+        } else {
+            Option::Some([t])
+        },
+        KTerm::Cell(_, _, _, _) => Option::Some([t]),
+        KTerm::App(lbl, _, args) => if (lbl == "#Cells" || lbl == "_Cells_" || lbl == "") && List::len(args) > 0 && List::fold(args, true, |acc, a| acc && is_cell_term(a)) {
+            Option::Some(args)
+        } else {
+            Option::None
+        },
+        KTerm::KSeq(_, _) => {
+            let items = kseq_to_list(t);
+            if List::len(items) > 0 && List::fold(items, true, |acc, a| acc && is_cell_term(a)) {
+                Option::Some(items)
+            } else {
+                Option::None
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn path_in_list(paths: List<List<Int>>, p: List<Int>) -> Bool {
+    List::fold(paths, false, |acc, q| acc || q == p)
+}
+
+partial fn pair_cells(ls: List<KTerm>, rs: List<KTerm>) -> List<(KTerm, KTerm)> {
+    match (ls, rs) {
+        ([l, lr @ ..], [r, rr @ ..]) => List::concat([(l, r)], pair_cells(lr, rr)),
+        ([l, lr @ ..], []) => List::concat([(l, l)], pair_cells(lr, [])),
+        _ => [],
+    }
+}
+
+struct FragmentPlan {
+    sub: KSubst,
+    used_paths: List<List<Int>>,
+    replacements: List<(List<Int>, KTerm, KTerm, KTerm, List<(Str, KTerm)>)>,
+}
+
+partial fn match_fragment_pairs(
+    env: ResolvedEnv,
+    cfg: KTerm,
+    pairs: List<(KTerm, KTerm)>,
+    plans: List<FragmentPlan>,
+) -> List<FragmentPlan> {
+    match pairs {
+        [] => plans,
+        [(lc, rc), rest @ ..] => match lc {
+            KTerm::Cell(cname, _, _, _) => {
+                let candidates = find_cells_named_in(cfg, cname, [], []);
+                let next_plans = List::fold(plans, [], |acc, plan| List::fold(candidates, acc, |acc2, (path, subj_cell)| if path_in_list(plan.used_paths, path) {
+                    acc2
+                } else {
+                    let ms = match_kterm_all_in(env, lc, subj_cell, strip_frame_entries(plan.sub));
+                    List::fold(ms, acc2, |a, s1| take_capped(List::push(a, new FragmentPlan {
+                        sub: strip_frame_entries(s1),
+                        used_paths: List::push(plan.used_paths, path),
+                        replacements: List::push(plan.replacements, (path, subj_cell, lc, rc, extract_frame_entries(s1))),
+                    }), MATCH_CAP))
+                }));
+                match next_plans {
+                    [] => [],
+                    _ => match_fragment_pairs(env, cfg, rest, next_plans),
+                }
+            },
+            _ => [],
+        },
+    }
+}
+
+partial fn solve_existential_ensures(env: ResolvedEnv, func_rules: List<KRule>, ens: KTerm, sub: KSubst) -> KSubst {
+    match strip_inj(ens) {
+        KTerm::MlAnd(_, a, b) => solve_existential_ensures(env, func_rules, b, solve_existential_ensures(env, func_rules, a, sub)),
+        KTerm::App("_andBool_", _, [a, b]) => solve_existential_ensures(env, func_rules, b, solve_existential_ensures(env, func_rules, a, sub)),
+        KTerm::MlEquals(_, l, r) => solve_eq_binding(env, func_rules, l, r, sub),
+        KTerm::App("_==Int_", _, [l, r]) => solve_eq_binding(env, func_rules, l, r, sub),
+        KTerm::App("_==K_", _, [l, r]) => solve_eq_binding(env, func_rules, l, r, sub),
+        KTerm::App("_==Bool_", _, [l, r]) => solve_eq_binding(env, func_rules, l, r, sub),
+        KTerm::App("_==String_", _, [l, r]) => solve_eq_binding(env, func_rules, l, r, sub),
+        _ => sub,
+    }
+}
+
+fn solve_eq_binding(env: ResolvedEnv, func_rules: List<KRule>, l: KTerm, r: KTerm, sub: KSubst) -> KSubst {
+    match strip_inj(l) {
+        KTerm::Var(n, _) => if Str::starts_with(n, "?") && !Map::contains(sub.bindings, n) {
+            let rv = eval_k_functions_fuel(env, func_rules, subst_kterm(env, sub, r), DEFAULT_FUNC_FUEL);
+            subst_bind(sub, n, rv)
+        } else {
+            sub
+        },
+        _ => match strip_inj(r) {
+            KTerm::Var(n, _) => if Str::starts_with(n, "?") && !Map::contains(sub.bindings, n) {
+                let lv = eval_k_functions_fuel(env, func_rules, subst_kterm(env, sub, l), DEFAULT_FUNC_FUEL);
+                subst_bind(sub, n, lv)
+            } else {
+                sub
+            },
+            _ => sub,
+        },
+    }
+}
+
+partial fn freshen_bang_wilds_in(t: KTerm, cnt: Int) -> (KTerm, Int) {
+    match t {
+        KTerm::Var(name, s) => if name == "!_" {
+            (KTerm::Var("!_Anon" ++ Int::to_str(cnt), s), cnt + 1)
+        } else {
+            (t, cnt)
+        },
+        KTerm::App(lbl, sp, args) => {
+            let (a1, c1) = List::fold(args, ([], cnt), |(xs, k), a| {
+                let (na, k1) = freshen_bang_wilds_in(a, k);
+                (List::push(xs, na), k1)
+            });
+            (KTerm::App(lbl, sp, a1), c1)
+        },
+        KTerm::Inj(f, to, inner) => {
+            let (i1, c1) = freshen_bang_wilds_in(inner, cnt);
+            (KTerm::Inj(f, to, i1), c1)
+        },
+        KTerm::KSeq(a, b) => {
+            let (a1, c1) = freshen_bang_wilds_in(a, cnt);
+            let (b1, c2) = freshen_bang_wilds_in(b, c1);
+            (KTerm::KSeq(a1, b1), c2)
+        },
+        KTerm::Cell(n, items, dl, dr) => {
+            let (is1, c1) = List::fold(items, ([], cnt), |(xs, k), a| {
+                let (na, k1) = freshen_bang_wilds_in(a, k);
+                (List::push(xs, na), k1)
+            });
+            (KTerm::Cell(n, is1, dl, dr), c1)
+        },
+        KTerm::Ite(s, c, th, el) => {
+            let (c1, k1) = freshen_bang_wilds_in(c, cnt);
+            let (t1, k2) = freshen_bang_wilds_in(th, k1);
+            let (e1, k3) = freshen_bang_wilds_in(el, k2);
+            (KTerm::Ite(s, c1, t1, e1), k3)
+        },
+        KTerm::Cast(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_in(inner, cnt);
+            (KTerm::Cast(s, i1), c1)
+        },
+        KTerm::Proj(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_in(inner, cnt);
+            (KTerm::Proj(s, i1), c1)
+        },
+        KTerm::As(p, n, s) => {
+            let (p1, c1) = freshen_bang_wilds_in(p, cnt);
+            (KTerm::As(p1, n, s), c1)
+        },
+        KTerm::Fun(s, clauses, arg) => {
+            let (arg1, c1) = freshen_bang_wilds_in(arg, cnt);
+            (KTerm::Fun(s, clauses, arg1), c1)
+        },
+        KTerm::Let(s, p, v, b) => {
+            let (v1, k1) = freshen_bang_wilds_in(v, cnt);
+            let (b1, k2) = freshen_bang_wilds_in(b, k1);
+            (KTerm::Let(s, p, v1, b1), k2)
+        },
+        KTerm::MlCeil(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_in(inner, cnt);
+            (KTerm::MlCeil(s, i1), c1)
+        },
+        KTerm::MlEquals(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_in(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_in(r, k1);
+            (KTerm::MlEquals(s, l1, r1), k2)
+        },
+        KTerm::MlAnd(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_in(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_in(r, k1);
+            (KTerm::MlAnd(s, l1, r1), k2)
+        },
+        KTerm::MlOr(s, l, r) => {
+            let (l1, k1) = freshen_bang_wilds_in(l, cnt);
+            let (r1, k2) = freshen_bang_wilds_in(r, k1);
+            (KTerm::MlOr(s, l1, r1), k2)
+        },
+        KTerm::MlNot(s, inner) => {
+            let (i1, c1) = freshen_bang_wilds_in(inner, cnt);
+            (KTerm::MlNot(s, i1), c1)
+        },
+        other => (other, cnt),
+    }
+}
+
+partial fn collect_fresh_bang_vars(t: KTerm, lhs_bound: Set<Str>, seen: Set<Str>, acc: List<(Str, Str)>) -> (Set<Str>, List<(Str, Str)>) {
+    match t {
+        KTerm::Var(name, s) => if Str::starts_with(name, "!") && !Set::contains(lhs_bound, name) && !Set::contains(seen, name) {
+            (Set::insert(seen, name), List::push(acc, (name, s)))
+        } else {
+            (seen, acc)
+        },
+        KTerm::App(_, _, args) => List::fold(args, (seen, acc), |(sn, xs), a| collect_fresh_bang_vars(a, lhs_bound, sn, xs)),
+        KTerm::Inj(_, _, inner) => collect_fresh_bang_vars(inner, lhs_bound, seen, acc),
+        KTerm::KSeq(a, b) => {
+            let (s1, a1) = collect_fresh_bang_vars(a, lhs_bound, seen, acc);
+            collect_fresh_bang_vars(b, lhs_bound, s1, a1)
+        },
+        KTerm::Cell(_, items, _, _) => List::fold(items, (seen, acc), |(sn, xs), a| collect_fresh_bang_vars(a, lhs_bound, sn, xs)),
+        KTerm::Ite(_, c, th, el) => {
+            let (s1, a1) = collect_fresh_bang_vars(c, lhs_bound, seen, acc);
+            let (s2, a2) = collect_fresh_bang_vars(th, lhs_bound, s1, a1);
+            collect_fresh_bang_vars(el, lhs_bound, s2, a2)
+        },
+        KTerm::Cast(_, inner) => collect_fresh_bang_vars(inner, lhs_bound, seen, acc),
+        KTerm::Proj(_, inner) => collect_fresh_bang_vars(inner, lhs_bound, seen, acc),
+        KTerm::As(p, _, _) => collect_fresh_bang_vars(p, lhs_bound, seen, acc),
+        KTerm::Fun(_, clauses, arg) => {
+            let (s1, a1) = collect_fresh_bang_vars(arg, lhs_bound, seen, acc);
+            List::fold(clauses, (s1, a1), |(sn, xs), (p, b)| collect_fresh_bang_vars(b, pat_bound_vars(p, lhs_bound), sn, xs))
+        },
+        KTerm::Let(_, p, v, b) => {
+            let (s1, a1) = collect_fresh_bang_vars(v, lhs_bound, seen, acc);
+            collect_fresh_bang_vars(b, pat_bound_vars(p, lhs_bound), s1, a1)
+        },
+        KTerm::MlCeil(_, inner) => collect_fresh_bang_vars(inner, lhs_bound, seen, acc),
+        KTerm::MlEquals(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars(l, lhs_bound, seen, acc);
+            collect_fresh_bang_vars(r, lhs_bound, s1, a1)
+        },
+        KTerm::MlAnd(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars(l, lhs_bound, seen, acc);
+            collect_fresh_bang_vars(r, lhs_bound, s1, a1)
+        },
+        KTerm::MlOr(_, l, r) => {
+            let (s1, a1) = collect_fresh_bang_vars(l, lhs_bound, seen, acc);
+            collect_fresh_bang_vars(r, lhs_bound, s1, a1)
+        },
+        KTerm::MlNot(_, inner) => collect_fresh_bang_vars(inner, lhs_bound, seen, acc),
+        _ => (seen, acc),
+    }
+}
+
+fn fresh_val_expr(cnt_var: KTerm, idx: Int, sort_name: Str) -> KTerm {
+    let n_expr = if idx == 0 {
+        cnt_var
+    } else {
+        KTerm::App("_+Int_", [], [cnt_var, KTerm::Dv("Int", Int::to_str(idx))])
+    };
+    if sort_name == "String" {
+        KTerm::App("Int2String", [], [n_expr])
+    } else if sort_name == "Id" {
+        KTerm::App("String2Id", [], [KTerm::App("_+String_", [], [KTerm::Dv("String", "_"), KTerm::App("Int2String", [], [n_expr])])])
+    } else {
+        n_expr
+    }
+}
+
+fn apply_rewrite_rule_to_config(env: ResolvedEnv, func_rules: List<KRule>, r: KRule, cfg: KTerm) -> List<KTerm> {
+    let (raw_lhs, raw_rhs0) = split_rule_sides(r);
+    let (raw_rhs1, fcnt1) = freshen_bang_wilds_in(raw_rhs0, 0);
+    let ens_fresh0 = match r.ens_cond {
+        Option::Some(ec) => {
+            let (ec1, _) = freshen_bang_wilds_in(ec, fcnt1);
+            Option::Some(ec1)
+        },
+        Option::None => Option::None,
+    };
+    let lhs_bound = pat_bound_vars(raw_lhs, Set::empty());
+    let (fseen, fresh_vars0) = collect_fresh_bang_vars(raw_rhs1, lhs_bound, Set::empty(), []);
+    let (_, fresh_vars) = match ens_fresh0 {
+        Option::Some(ec) => collect_fresh_bang_vars(ec, lhs_bound, fseen, fresh_vars0),
+        Option::None => (fseen, fresh_vars0),
+    };
+    let (lhs_cells0, rhs_cells0) = match (extract_cell_fragment_items(raw_lhs), extract_cell_fragment_items(raw_rhs1)) {
+        (Option::Some(ls), Option::Some(rs)) => (ls, rs),
+        (Option::Some(ls), Option::None) => (ls, [raw_rhs1]),
+        _ => ([KTerm::Cell("k", [raw_lhs], false, true)], [KTerm::Cell("k", [raw_rhs1], false, true)]),
+    };
+    let (lhs_cells, rhs_cells, ens_final) = match fresh_vars {
+        [] => (lhs_cells0, rhs_cells0, ens_fresh0),
+        _ => {
+            let cnt_var = KTerm::Var("$FreshCnt", "Int");
+            let n_fresh = U64::to_int(List::len(fresh_vars));
+            let (fsub, _) = List::fold(fresh_vars, (empty_subst(), 0), |(s, idx), (vn, vs)| (subst_bind(s, vn, fresh_val_expr(cnt_var, idx, canonical_sort(env, vs))), idx + 1));
+            let rhs_subbed = List::map(rhs_cells0, |rc| subst_kterm(env, fsub, rc));
+            let ens_subbed = match ens_fresh0 {
+                Option::Some(ec) => Option::Some(subst_kterm(env, fsub, ec)),
+                Option::None => Option::None,
+            };
+            let cnt_lhs = KTerm::Cell("generatedCounter", [cnt_var], false, false);
+            let cnt_rhs = KTerm::Cell("generatedCounter", [KTerm::App("_+Int_", [], [cnt_var, KTerm::Dv("Int", Int::to_str(n_fresh))])], false, false);
+            (List::push(lhs_cells0, cnt_lhs), List::push(rhs_subbed, cnt_rhs), ens_subbed)
+        },
+    };
+    let pairs = pair_cells(lhs_cells, rhs_cells);
+    let init_plan = new FragmentPlan { sub: empty_subst(), used_paths: [], replacements: [] };
+    let plans = match_fragment_pairs(env, cfg, pairs, [init_plan]);
+    List::fold(plans, [], |acc, plan| if !eval_bool_cond(env, func_rules, r.req_cond, plan.sub, DEFAULT_FUNC_FUEL) {
+        acc
+    } else {
+        let solved_sub = match ens_final {
+            Option::Some(ec) => solve_existential_ensures(env, func_rules, ec, plan.sub),
+            Option::None => plan.sub,
+        };
+        if !check_ens_cond(env, func_rules, ens_final, solved_sub, DEFAULT_FUNC_FUEL) {
+            acc
+        } else {
+            let next_cfg = List::fold(plan.replacements, cfg, |c, (path, subj_cell, lc, rc, local_frames)| {
+                let eff_sub = merge_frame_entries(solved_sub, local_frames);
+                let new_cell = match rewrite_cell_inplace(env, subj_cell, lc, rc, eff_sub) {
+                    [first, ..] => first,
+                    [] => subst_kterm(env, eff_sub, rc),
+                };
+                replace_at_path(c, path, new_cell)
+            });
+            let norm_cfg = eval_k_functions_fuel(env, func_rules, next_cfg, DEFAULT_FUNC_FUEL);
+            take_capped(List::push(acc, norm_cfg), BRANCH_CAP)
+        }
+    })
+}
+
+fn group_rules_by_priority(sorted_rules: List<KRule>) -> List<List<KRule>> {
+    let (groups, cur, _) = List::fold(sorted_rules, ([], [], 0), |(gs, grp, cur_p), r| {
+        let rp = effective_priority(r);
+        match grp {
+            [] => (gs, [r], rp),
+            _ => if rp == cur_p {
+                (gs, List::push(grp, r), cur_p)
+            } else {
+                (List::push(gs, grp), [r], rp)
+            },
+        }
+    });
+    match cur {
+        [] => groups,
+        _ => List::push(groups, cur),
+    }
+}
+
+fn dedup_kterms(ts: List<KTerm>) -> List<KTerm> {
+    let (res, _) = List::fold(ts, ([], Set::empty()), |(acc, seen), t| {
+        let k = fast_term_key(t);
+        if Set::contains(seen, k) {
+            (acc, seen)
+        } else {
+            (List::push(acc, t), Set::insert(seen, k))
+        }
+    });
+    res
+}
+
+partial fn try_priority_tiers(env: ResolvedEnv, func_rules: List<KRule>, tiers: List<List<KRule>>, cfg: KTerm) -> List<KTerm> {
+    match tiers {
+        [] => [],
+        [tier, rest @ ..] => {
+            let results = List::fold(tier, [], |acc, r| take_capped(List::concat(acc, apply_rewrite_rule_to_config(env, func_rules, r, cfg)), BRANCH_CAP));
+            match results {
+                [] => try_priority_tiers(env, func_rules, rest, cfg),
+                _ => dedup_kterms(results),
+            }
+        },
+    }
+}
+
+fn step_config_once(
+    env: ResolvedEnv,
+    rw_tiers: List<List<KRule>>,
+    func_rules: List<KRule>,
+    ctx_rules: List<KRule>,
+    cfg: KTerm,
+) -> List<KTerm> {
+    match step_cool_config(env, cfg) {
+        Option::Some(cooled) => [eval_k_functions_fuel(env, func_rules, cooled, DEFAULT_FUNC_FUEL)],
+        Option::None => match try_priority_tiers(env, func_rules, rw_tiers, cfg) {
+            [] => {
+                let heated = step_heat_config(env, ctx_rules, func_rules, cfg);
+                dedup_kterms(List::map(heated, |h| eval_k_functions_fuel(env, func_rules, h, DEFAULT_FUNC_FUEL)))
+            },
+            nexts => nexts,
+        },
+    }
+}
+
+partial fn insert_kterm_sorted_uniq(env: ResolvedEnv, t: KTerm, xs: List<KTerm>) -> List<KTerm> {
+    let tk = canonical_term_key(env, t);
+    match xs {
+        [] => [t],
+        [hd, rest @ ..] => {
+            let hk = canonical_term_key(env, hd);
+            if tk == hk {
+                xs
+            } else if str_lt(tk, hk) {
+                List::concat([t], xs)
+            } else {
+                List::concat([hd], insert_kterm_sorted_uniq(env, t, rest))
+            }
+        },
+    }
+}
+
+fn sort_uniq_kterms(env: ResolvedEnv, xs: List<KTerm>) -> List<KTerm> {
+    List::fold(xs, [], |acc, t| insert_kterm_sorted_uniq(env, t, acc))
+}
+
+partial fn run_worklist(
+    env: ResolvedEnv,
+    rw_tiers: List<List<KRule>>,
+    func_rules: List<KRule>,
+    ctx_rules: List<KRule>,
+    worklist: List<(KTerm, Int, Set<Str>)>,
+    seen: Set<Str>,
+    finals: List<KTerm>,
+) -> KEnd {
+    match worklist {
+        [] => KEnd::Finals(sort_uniq_kterms(env, finals)),
+        [(cfg, rem_fuel, path_seen), rest @ ..] => {
+            let nexts = step_config_once(env, rw_tiers, func_rules, ctx_rules, cfg);
+            match nexts {
+                [] => run_worklist(env, rw_tiers, func_rules, ctx_rules, rest, seen, List::push(finals, cfg)),
+                _ => if rem_fuel <= 0 {
+                    KEnd::Refused("k:step-fuel-exhausted")
+                } else {
+                    let (wl2, seen2, cycled) = List::fold(nexts, (rest, seen, false), |(w, s, cyc), nxt| if cyc {
+                        (w, s, true)
+                    } else {
+                        let k = fast_term_key(nxt);
+                        if Set::contains(path_seen, k) {
+                            (w, s, true)
+                        } else if Set::contains(s, k) || List::len(w) + List::len(finals) >= BRANCH_CAP {
+                            (w, s, false)
+                        } else {
+                            (List::push(w, (nxt, rem_fuel - 1, Set::insert(path_seen, k))), Set::insert(s, k), false)
+                        }
+                    });
+                    if cycled {
+                        KEnd::Refused("k:step-fuel-exhausted")
+                    } else {
+                        run_worklist(env, rw_tiers, func_rules, ctx_rules, wl2, seen2, finals)
+                    }
+                },
+            }
+        },
+    }
+}
+
+pub fn eval_k_direct(
+    env: ResolvedEnv,
+    config: Option<KConfigCell>,
+    rules_raw: List<KRule>,
+    pgm: KTerm,
+    config_vars: List<(Str, KTerm)>,
+    step_fuel: Int,
+) -> KEnd {
+    let rules = List::filter(rules_raw, |r| rule_included_for_profile(r, env.profile));
+    match expand_macros(env, rules, pgm, DEFAULT_MACRO_FUEL) {
+        Result::Err(code) => KEnd::Refused(code),
+        Result::Ok(exp_pgm) => {
+            let exp_vars_res = List::fold(config_vars, ok_str([]), |acc, (k, v)| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(xs) => match expand_macros(env, rules, v, DEFAULT_MACRO_FUEL) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(v1) => Result::Ok(List::push(xs, (k, v1))),
+                },
+            });
+            match exp_vars_res {
+                Result::Err(code) => KEnd::Refused(code),
+                Result::Ok(exp_vars) => {
+                    let exp_cfg_res = match config {
+                        Option::None => Result::Ok(Option::None),
+                        Option::Some(c) => match expand_config_cell(env, rules, c, DEFAULT_MACRO_FUEL) {
+                            Result::Err(e) => Result::Err(e),
+                            Result::Ok(c1) => Result::Ok(Option::Some(c1)),
+                        },
+                    };
+                    match exp_cfg_res {
+                        Result::Err(code) => KEnd::Refused(code),
+                        Result::Ok(exp_cfg) => match expand_semantic_rules(env, rules, DEFAULT_MACRO_FUEL) {
+                            Result::Err(code) => KEnd::Refused(code),
+                            Result::Ok(sem_rules) => {
+                                let func_rules = sort_rules_by_priority(List::filter(sem_rules, |r| !r.non_executable && is_func_role(r.role)));
+                                let ctx_rules = List::filter(sem_rules, |r| !r.non_executable && is_ctx_role(r.role));
+                                let rw_rules = sort_rules_by_priority(List::filter(sem_rules, |r| !r.non_executable && is_rewrite_role(r.role)));
+                                let rw_tiers = group_rules_by_priority(rw_rules);
+                                let init_cfg = init_configuration(env, exp_cfg, exp_pgm, exp_vars);
+                                let start_cfg = eval_k_functions_fuel(env, func_rules, init_cfg, DEFAULT_FUNC_FUEL);
+                                let start_key = fast_term_key(start_cfg);
+                                let start_seen = Set::insert(Set::empty(), start_key);
+                                run_worklist(env, rw_tiers, func_rules, ctx_rules, [(start_cfg, step_fuel, start_seen)], start_seen, [])
+                            },
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+pub fn run_direct_eval(
+    env: ResolvedEnv,
+    config: Option<KConfigCell>,
+    rules: List<KRule>,
+    pgm: KTerm,
+    config_vars: List<(Str, KTerm)>,
+    step_fuel: Int,
+) -> KEnd {
+    eval_k_direct(env, config, rules, pgm, config_vars, step_fuel)
+}
+
+fn upper_head_cell_sort(cell_name: Str) -> Str {
+    let n = Str::len(cell_name);
+    if n == 0 {
+        "Cell"
+    } else {
+        let b = match Str::byte_at(cell_name, 0) {
+            Option::Some(x) => U8::to_int(x),
+            Option::None => 0,
+        };
+        let head = match b {
+            97 => "A",
+            98 => "B",
+            99 => "C",
+            100 => "D",
+            101 => "E",
+            102 => "F",
+            103 => "G",
+            104 => "H",
+            105 => "I",
+            106 => "J",
+            107 => "K",
+            108 => "L",
+            109 => "M",
+            110 => "N",
+            111 => "O",
+            112 => "P",
+            113 => "Q",
+            114 => "R",
+            115 => "S",
+            116 => "T",
+            117 => "U",
+            118 => "V",
+            119 => "W",
+            120 => "X",
+            121 => "Y",
+            122 => "Z",
+            _ => Str::slice(cell_name, 0, 1),
+        };
+        head ++ Str::slice(cell_name, 1, n) ++ "Cell"
+    }
+}
+
+fn direct_cell_bag_sort(cell: KConfigCell) -> Option<Str> {
+    match cell.multiplicity {
+        KCellMultiplicity::One => Option::None,
+        _ => {
+            let base = upper_head_cell_sort(cell.name);
+            match cell.cell_type {
+                Option::Some("Map") => Option::Some(base ++ "Map"),
+                Option::Some("Set") => Option::Some(base ++ "Set"),
+                Option::Some("List") => Option::Some(base ++ "List"),
+                _ => Option::Some(base ++ "Bag"),
+            }
+        },
+    }
+}
+
+fn first_child_key_term(cell_sort: Str, e: KTerm) -> KTerm {
+    match e {
+        KTerm::Cell(_, [first_ch, ..], _, _) => match first_ch {
+            KTerm::Cell(kname, _, _, _) => KTerm::Inj(upper_head_cell_sort(kname), "KItem", first_ch),
+            _ => KTerm::Inj(cell_sort, "KItem", e),
+        },
+        _ => KTerm::Inj(cell_sort, "KItem", e),
+    }
+}
+
+fn build_bag_term(env: ResolvedEnv, bag_sort: Str, cell_sort: Str, elems: List<KTerm>, cell_type: Option<Str>) -> KTerm {
+    let is_list = cell_type == Option::Some("List");
+    let is_map = cell_type == Option::Some("Map");
+    let ordered = if is_list {
+        elems
+    } else {
+        sort_uniq_kterms(env, elems)
+    };
+    let wrapped = List::map(ordered, |e| if is_map {
+        KTerm::App(bag_sort ++ "Item", [], [first_child_key_term(cell_sort, e), KTerm::Inj(cell_sort, "KItem", e)])
+    } else {
+        KTerm::App(bag_sort ++ "Item", [], [KTerm::Inj(cell_sort, "KItem", e)])
+    });
+    match wrapped {
+        [] => KTerm::App("." ++ bag_sort, [], []),
+        [only] => only,
+        [hd, rest @ ..] => List::fold(rest, hd, |acc, x| KTerm::App("_" ++ bag_sort ++ "_", [], [acc, x])),
+    }
+}
+
+partial fn wrap_multi_cells_term(env: ResolvedEnv, spec: KConfigCell, t: KTerm) -> KTerm {
+    match (spec.kind, t) {
+        (KCellKind::Container, KTerm::Cell(name, items, dl, dr)) => if name == spec.name {
+            let new_items = List::fold(spec.children, [], |acc, ch_spec| {
+                let matching = List::filter(items, |it| match it {
+                    KTerm::Cell(cn, _, _, _) => cn == ch_spec.name,
+                    _ => false,
+                });
+                let wrapped_matches = List::map(matching, |m| wrap_multi_cells_term(env, ch_spec, m));
+                match direct_cell_bag_sort(ch_spec) {
+                    Option::Some(bs) => List::push(acc, build_bag_term(env, bs, upper_head_cell_sort(ch_spec.name), wrapped_matches, ch_spec.cell_type)),
+                    Option::None => List::concat(acc, wrapped_matches),
+                }
+            });
+            let counter_extras = List::filter(items, |it| match it {
+                KTerm::Cell("generatedCounter", _, _, _) => !List::fold(spec.children, false, |has, c| has || c.name == "generatedCounter"),
+                _ => false,
+            });
+            KTerm::Cell(name, List::concat(new_items, counter_extras), dl, dr)
+        } else {
+            t
+        },
+        _ => t,
+    }
+}
+
+fn wrap_top_multi_cells(env: ResolvedEnv, config: Option<KConfigCell>, t: KTerm) -> KTerm {
+    match config {
+        Option::None => t,
+        Option::Some(spec) => match t {
+            KTerm::Cell("generatedTop", items, dl, dr) => if spec.name == "generatedTop" {
+                wrap_multi_cells_term(env, spec, t)
+            } else {
+                KTerm::Cell("generatedTop", List::map(items, |it| wrap_multi_cells_term(env, spec, it)), dl, dr)
+            },
+            _ => wrap_multi_cells_term(env, spec, t),
+        },
+    }
+}
+
+pub fn render_direct_end_with_config(env: ResolvedEnv, config: Option<KConfigCell>, end: KEnd) -> Result<Str, Str> {
+    match end {
+        KEnd::Finals(ts) => {
+            let pats = List::map(ts, |t| kterm_to_kore(env, wrap_top_multi_cells(env, config, t)));
+            end_result(KoreEnd::Finals(pats))
+        },
+        KEnd::Refused(code) => end_result(KoreEnd::Refused(code)),
+        KEnd::Unsupported(ticket) => end_result(KoreEnd::Unsupported(ticket)),
+    }
+}

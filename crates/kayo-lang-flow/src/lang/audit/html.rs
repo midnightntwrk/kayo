@@ -642,6 +642,8 @@ fn axis_anchor(key: &str) -> Option<&'static str> {
         "fmt-completeness" | "fmt-2d" | "fmt-lr" | "fmt-metamorphic" => Some("sec-fmt"),
         "compiler-diagnostics" => Some("sec-compiler-diag"),
         "properties" => Some("sec-properties"),
+        "cross-checks" => Some("sec-cross-checks"),
+        k if k.starts_with("check:") => Some("sec-cross-checks"),
         "curated-mutations" => Some("sec-curated-mut"),
         "mutations" => Some("sec-auto-mut"),
         "spec-properties" => Some("sec-spec-props"),
@@ -675,6 +677,8 @@ fn axis_help(key: &str) -> &'static str {
         }
         "checks" => "Runs every corpus case across the reference specification and each implementation subject under the flow's projection (e.g. `result (end)` or `WasmResult`). Every subject in domain must produce the exact same projected result (`Holds`).",
         "properties" => "User-declared cross-case metamorphic `[[property]]` checks from `hillclimb.toml` (`equivalent_outputs`, `distinct_outputs`, or `fixed_point` across a named group of cases under a projection).",
+        "cross-checks" => "Domain-scoped cross-projection `[[check]]` assertions from `hillclimb.toml` comparing projected outcomes across two or more `[[projection]]` entries on every in-domain case.",
+        k if k.starts_with("check:") => "Domain-scoped cross-projection `[[check]]` assertion from `hillclimb.toml` comparing projected outcomes across two or more `[[projection]]` entries on every in-domain case.",
         "grammar-tooling" => "Validates emitted TextMate and Tree-sitter tooling artifacts against Purdom-generated grammar sentences.",
         "grammar-gen-parity" => "Fuzzes generated grammar inputs across CoreEval and compiled subjects (Native/Lean) checking parse, unparse, highlight, and driver evaluation parity.",
         "crash-dst" => "Crashes the implementation of every `refinement` with a `crash` clause at every step, including during recovery, and checks that the recovered state refines the specification. Counts are crash images; `Sampled` coverage means that a bound left faults out.",
@@ -1284,6 +1288,7 @@ fn anchor_exists_in_report(anchor: &str, report: &AuditReport) -> bool {
             .iter()
             .any(|a| a.key == "compiler-diagnostics" && a.passed < a.total),
         "sec-properties" => !report.properties.is_empty(),
+        "sec-cross-checks" => !report.checks.is_empty(),
         "sec-curated-mut" => report.curated_mutations.is_some(),
         "sec-lean-pkg" => report.proofs.lean_proof_package.is_some(),
         "sec-rules"
@@ -1312,7 +1317,8 @@ fn worklist_jump_target(axis: &str, report: &AuditReport) -> Option<(&'static st
         | "fmt-lr"
         | "fmt-metamorphic"
         | "compiler-diagnostics" => "coverage",
-        "mutations" | "curated-mutations" | "properties" => "mutations",
+        "mutations" | "curated-mutations" | "properties" | "cross-checks" => "mutations",
+        a if a.starts_with("check:") => "mutations",
         "refinement-adequacy"
         | "spec-properties"
         | "z3-laws"
@@ -2728,9 +2734,170 @@ fn parse_auto_mutant_tag(raw_mutant: &str) -> (String, String, String) {
     (target, op, desc)
 }
 
-#[expect(clippy::too_many_lines, reason = "renders properties, curated MUTATIONS.toml results, and AST/Core-IR mutant kills")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders failing, waived, and holding cross-projection check tables"
+)]
+fn render_cross_checks_section(out: &mut String, report: &AuditReport) {
+    if report.checks.is_empty() {
+        return;
+    }
+    let failing_checks: Vec<_> = report.checks.iter().filter(|c| !c.is_clean()).collect();
+    let waived_checks: Vec<_> = report
+        .checks
+        .iter()
+        .filter(|c| c.waived && c.soundness_faults == 0)
+        .collect();
+    let holding_checks: Vec<_> = report
+        .checks
+        .iter()
+        .filter(|c| c.is_clean() && !c.waived)
+        .collect();
+    let _ = writeln!(
+        out,
+        "  <h2 id=\"sec-cross-checks\">Cross-Projection Checks (hillclimb.toml) — {} / {} holds{}</h2>",
+        holding_checks.len(),
+        report.checks.len(),
+        if waived_checks.is_empty() {
+            String::new()
+        } else {
+            format!(" · {} waived", waived_checks.len())
+        }
+    );
+    let format_tally = |c: &crate::lang::flow::CrossProjectionCheckResult| {
+        let mut parts = vec![format!("{}/{} holds", c.holds, c.total)];
+        if c.does_not_hold > 0 {
+            parts.push(format!("{} fail", c.does_not_hold));
+        }
+        if c.inconclusive > 0 {
+            parts.push(format!("{} inconclusive", c.inconclusive));
+        }
+        if c.soundness_faults > 0 {
+            parts.push(format!("{} soundness fault", c.soundness_faults));
+        }
+        if c.gaps > 0 {
+            parts.push(format!("{} gaps", c.gaps));
+        }
+        if c.case_waived > 0 {
+            parts.push(format!("{} case-waived", c.case_waived));
+        }
+        if c.skipped > 0 {
+            parts.push(format!("{} skipped", c.skipped));
+        }
+        parts.join(" · ")
+    };
+    let format_witnesses = |c: &crate::lang::flow::CrossProjectionCheckResult| {
+        let mut items: Vec<String> = c
+            .witnesses
+            .iter()
+            .take(10)
+            .map(|w| format!("{}: {}", w.case_id, w.detail))
+            .collect();
+        if c.witnesses.len() > 10 {
+            items.push(format!("(+{} more)", c.witnesses.len() - 10));
+        }
+        items.join("; ")
+    };
+    if !failing_checks.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"fail-box\">\n    <div class=\"fail-hdr\">&#10007; Failing Cross-Projection Checks <span class=\"mono sm\">({})</span></div>\n    <table class=\"data-tbl tbl-fail\"><thead><tr><th>Check</th><th>Description</th><th>Relation</th><th>Projections</th><th>Tally</th><th>Determination</th><th>Witnesses</th></tr></thead><tbody>",
+            failing_checks.len()
+        );
+        for c in &failing_checks {
+            let det = if c.soundness_faults > 0 {
+                "SoundnessFault"
+            } else if c.xpass {
+                "XPass (stale waive)"
+            } else if c.does_not_hold > 0 {
+                "DoesNotHold"
+            } else {
+                "Inconclusive"
+            };
+            let wit = if c.xpass {
+                format!(
+                    "waive ({}) is stale — all {} case(s) hold",
+                    c.waive.as_deref().unwrap_or(""),
+                    c.holds
+                )
+            } else {
+                format_witnesses(c)
+            };
+            let _ = writeln!(
+                out,
+                "      <tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td class=\"mono\">{}</td><td class=\"mono c-fail\">{det}</td><td>{}</td></tr>",
+                esc(&c.name),
+                esc(&c.description),
+                esc(c.relation.as_str()),
+                esc(&c.projections.join(", ")),
+                esc(&format_tally(c)),
+                esc(&wit)
+            );
+        }
+        out.push_str("    </tbody></table>\n  </div>\n");
+    }
+    if !waived_checks.is_empty() {
+        let _ = writeln!(
+            out,
+            "  <div class=\"warn-box\">\n    <div class=\"warn-hdr\">&#9888; Waived Cross-Projection Checks <span class=\"mono sm\">({})</span></div>\n    <table class=\"data-tbl tbl-warn\"><thead><tr><th>Check</th><th>Description</th><th>Relation</th><th>Projections</th><th>Tally</th><th>Waiver / Witnesses</th></tr></thead><tbody>",
+            waived_checks.len()
+        );
+        for c in &waived_checks {
+            let note = match c.waive.as_deref() {
+                Some(reason) if !c.witnesses.is_empty() => {
+                    format!("{reason} ({})", format_witnesses(c))
+                }
+                Some(reason) => reason.to_owned(),
+                None => format_witnesses(c),
+            };
+            let _ = writeln!(
+                out,
+                "      <tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td class=\"mono\">{}</td><td>{}</td></tr>",
+                esc(&c.name),
+                esc(&c.description),
+                esc(c.relation.as_str()),
+                esc(&c.projections.join(", ")),
+                esc(&format_tally(c)),
+                esc(&note)
+            );
+        }
+        out.push_str("    </tbody></table>\n  </div>\n");
+    }
+    if !holding_checks.is_empty() {
+        let mut tbl = String::from(
+            "  <table class=\"data-tbl\"><thead><tr><th>Check</th><th>Description</th><th>Relation</th><th>Projections</th><th>Tally</th><th>Determination</th></tr></thead><tbody>\n",
+        );
+        for c in &holding_checks {
+            let _ = writeln!(
+                tbl,
+                "    <tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td class=\"mono\">{}</td><td class=\"mono c-ok\">Holds</td></tr>",
+                esc(&c.name),
+                esc(&c.description),
+                esc(c.relation.as_str()),
+                esc(&c.projections.join(", ")),
+                esc(&format_tally(c))
+            );
+        }
+        tbl.push_str("  </tbody></table>\n");
+        render_fold_bar(
+            out,
+            FoldTone::Ok,
+            holding_checks.len(),
+            &format!(
+                "Holding Cross-Projection Checks ({} holds)",
+                holding_checks.len()
+            ),
+            &tbl,
+        );
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "renders cross-projection checks, properties, curated MUTATIONS.toml results, and AST/Core-IR mutant kills")]
 fn render_mutations_panel(out: &mut String, report: &AuditReport) {
     out.push_str("<section class=\"panel hidden\" id=\"panel-mutations\">\n");
+
+    // 0. Domain-Scoped Cross-Projection Checks (`[[check]]`)
+    render_cross_checks_section(out, report);
 
     // 1. User-Declared Metamorphic Properties (if any)
     if !report.properties.is_empty() {
@@ -4536,6 +4703,7 @@ mod tests {
                     failures: vec!["now holds".to_owned()],
                 },
             ],
+            checks: Vec::new(),
             spec_properties: Vec::new(),
             proofs: ProofAuditSummary::default(),
             cases: vec![case],
@@ -4734,6 +4902,7 @@ mod tests {
             mutations: Box::default(),
             curated_mutations: None,
             properties: Vec::new(),
+            checks: Vec::new(),
             spec_properties: Vec::new(),
             proofs: crate::lang::audit::ProofAuditSummary::default(),
             cases: Vec::new(),

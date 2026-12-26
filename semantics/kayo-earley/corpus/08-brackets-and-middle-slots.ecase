@@ -1,0 +1,17 @@
+start 0;
+prod 1 : 0 -> n(0) t(1) n(0) left;
+prod 2 : 0 -> n(0) t(2) n(0) left;
+prod 3 : 0 -> t(3) n(0) t(4) bracket;
+prod 4 : 0 -> n(0) t(5) n(0) t(6);
+prod 5 : 0 -> t(9);
+prio 2 > 1;
+prio 4 > 1;
+prio 4 > 2;
+parse [3, 9, 1, 9, 4, 2, 9];
+parse [3, 3, 9, 1, 9, 4, 4, 2, 3, 9, 1, 9, 4];
+parse [9, 1, 9, 5, 9, 6];
+parse [9, 5, 9, 1, 9, 6];
+start 10;
+prod 6 : 10 -> t(7) n(0) bracket;
+prio 6 > 1;
+parse [7, 9, 1, 9];

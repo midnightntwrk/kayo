@@ -1,0 +1,48 @@
+schema = 1
+k_version = "7.1.337"
+evidence_cache = "evidence/cache"
+
+[[open_point]]
+id = "k-profile-concrete-vs-symbolic"
+title = "Concrete vs Symbolic module filtering ([concrete] / [symbolic] / [haskell])"
+status = "intentional-profile-split"
+haskell_behavior = "Includes [symbolic] and [haskell] semantic modules and excludes [concrete] semantic modules (`fromSymbolic`)."
+llvm_behavior = "Includes [concrete] semantic modules and excludes [symbolic]/[haskell] semantic modules (`fromConcrete`)."
+k_in_kayo_choice = "Parameterized explicitly via `KBackendProfile::Concrete` and `KBackendProfile::Haskell` (`#concrete` / `#haskell` request flags and `is_haskell` in `compile_k_sources`)."
+cases = ["03-profile-haskell", "39-outerk-modes-kore"]
+
+[[open_point]]
+id = "k-strict-nondeterminism"
+title = "[strict] evaluation order: nondeterministic search vs deterministic single-branch"
+status = "backend-disagreement"
+haskell_behavior = "Explores all heating orders for `[strict]` and returns the disjunction (`#Or`) of all final configurations (`ListItem(1) ListItem(2)` and `ListItem(2) ListItem(1)`)."
+llvm_behavior = "Commits deterministically to a single heating order (`ListItem(1) ListItem(2)`)."
+k_in_kayo_choice = "Follows the K/KORE declarative semantics (matching Haskell): `[strict]` explores all heating positions while `[seqstrict]` enforces left-to-right heating."
+cases = ["06-strict-positions", "07-seqstrict"]
+
+[[open_point]]
+id = "k-anywhere-backend-support"
+title = "[anywhere] rewrite rules under Haskell vs LLVM backends"
+status = "backend-disagreement"
+haskell_behavior = "Refuses `[anywhere]` at compile time (`Compiler: anywhere is not supported by the haskell backend`)."
+llvm_behavior = "Compiles and executes `[anywhere]` rules as equational rewrites anywhere inside terms (`wrap(z + 5) => 5`)."
+k_in_kayo_choice = "Supports `[anywhere]` in both `direct_eval` (equational phase) and `kore_lower` (non-constructor function equation), matching LLVM execution."
+cases = ["13-simplification-anywhere"]
+
+[[open_point]]
+id = "k-collection-kore-assoc-wrapper"
+title = "KORE serialization of associative collections (`\\left-assoc` wrapper)"
+status = "representation-difference"
+haskell_behavior = "Emits nested binary collection applications (`Lbl'Unds'List'Unds'{}(...)`, `Lbl'Unds'Map'Unds'{}(...)`) without `\\left-assoc`."
+llvm_behavior = "Wraps multi-element associative collection output in `\\left-assoc{}(...)` when printing KORE."
+k_in_kayo_choice = "Emits canonical nested binary applications without `\\left-assoc`, matching `kore-in-kayo` and Reference-K Haskell."
+cases = ["07-seqstrict", "28-bench-imp-calc", "35-middle-frame-list"]
+
+[[open_point]]
+id = "k-fun-clause-separator"
+title = "Multi-clause `#fun` separator syntax (`|` vs `||`)"
+status = "syntax-extension"
+haskell_behavior = "Reference-K 7.1.337 inner scanner rejects single `|` inside `#fun(...)` clauses."
+llvm_behavior = "Reference-K 7.1.337 inner scanner rejects single `|` inside `#fun(...)` clauses."
+k_in_kayo_choice = "Supports `#fun(P1 => B1 | P2 => B2)(Arg)` in both `direct_eval` and `kore_lower` (desugared into fresh helper function + negated-earlier-clause axioms)."
+cases = ["26-fun-and-as", "27-fun-named-equiv"]

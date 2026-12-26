@@ -1,0 +1,13 @@
+[package]
+name = "k-in-kayo-spec"
+version = "0.1.0"
+entry = "main.kayo"
+
+[[grammar]]
+name = "OuterK"
+extensions = ["k"]
+
+[dependencies]
+kore = { package = "kore-in-kayo-spec", path = "../../kore-in-kayo/spec" }
+kayo-regex = { path = "../../kayo-regex" }
+kayo-earley = { path = "../../kayo-earley" }

@@ -1,0 +1,814 @@
+import k_ast::{KAttr, KResolvedProd, KSortRef, KSyntaxItem, ok_str};
+import module_resolve::{ResolvedEnv, prod_prec, userlist_nil_label};
+import sort_dag::{is_internal_sort};
+import kayo_earley::ast::{Token};
+import kayo_regex::regex::{Re, re_class_match, re_compile, re_longest_prefix_at};
+
+pub struct LexLiteralRule {
+    kind: Int,
+    text: Str,
+    prec: Int,
+    explicit_prec: Bool,
+}
+
+pub struct LexRegexRule {
+    kind: Int,
+    pattern: Str,
+    compiled: Option<(Re, Bool)>,
+    prec: Int,
+    explicit_prec: Bool,
+    is_var_token: Bool,
+}
+
+pub struct LexMultiToken {
+    kinds: List<Int>,
+    text: Str,
+    start: Int,
+    end: Int,
+}
+
+pub struct InnerLexer {
+    is_rule: Bool,
+    custom_layout: List<Option<(Re, Bool)>>,
+    use_default_layout: Bool,
+    lits_by_first: Map<Int, List<LexLiteralRule>>,
+    regexes: List<LexRegexRule>,
+    lit_kind_map: Map<Str, Int>,
+    rx_kind_map: Map<(Str, Int, Bool), Int>,
+    var_name_kind: Int,
+    set_var_kind: Int,
+    config_var_kind: Int,
+    cell_open_kind: Int,
+    cell_close_kind: Int,
+    cell_self_close_kind: Int,
+    backtick_kind: Int,
+    hash_token_kind: Int,
+    string_lit_kind: Int,
+    next_kind: Int,
+}
+
+fn byte_at_i(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => -1,
+    }
+}
+
+fn has_attr_key(attrs: List<KAttr>, key: Str) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || a.key == key)
+}
+
+#[decreases(len - i)]
+fn has_escaped_space(pat: Str, i: U64, len: U64) -> Bool {
+    if i + 1 >= len {
+        false
+    } else if byte_at_i(pat, i) == 92 && byte_at_i(pat, i + 1) == 32 {
+        true
+    } else {
+        has_escaped_space(pat, i + 1, len)
+    }
+}
+
+#[decreases(len - i)]
+fn normalize_k_regex_loop(pat: Str, i: U64, len: U64, out: Str) -> Str {
+    if i >= len {
+        out
+    } else {
+        let b = byte_at_i(pat, i);
+        if b == 92 && i + 1 < len {
+            let nb = byte_at_i(pat, i + 1);
+            if nb == 32 {
+                normalize_k_regex_loop(pat, i + 2, len, out ++ "\\x20")
+            } else {
+                normalize_k_regex_loop(pat, i + 2, len, out ++ Str::slice(pat, i, i + 2))
+            }
+        } else {
+            normalize_k_regex_loop(pat, i + 1, len, out ++ Str::slice(pat, i, i + 1))
+        }
+    }
+}
+
+pub fn normalize_k_regex(pat: Str) -> Str {
+    let n = Str::len(pat);
+    if !has_escaped_space(pat, 0, n) {
+        pat
+    } else {
+        normalize_k_regex_loop(pat, 0, n, "")
+    }
+}
+
+fn sref_simple(name: Str) -> KSortRef {
+    new KSortRef { name: name, params: [] }
+}
+
+fn is_syn_hook_shape(items: List<KSyntaxItem>, sym: Str) -> Bool {
+    match items {
+        [KSyntaxItem::Terminal(t0), KSyntaxItem::Terminal(t1), rest @ ..] => if t0 == sym && t1 == "(" {
+            match List::last(rest) {
+                Option::Some(KSyntaxItem::Terminal(last_t)) => last_t == ")",
+                _ => false,
+            }
+        } else {
+            false
+        },
+        _ => false,
+    }
+}
+
+fn extract_hook_args(items: List<KSyntaxItem>) -> List<KSortRef> {
+    List::filter_map(items, |it| match it {
+        KSyntaxItem::NonTerminal(_, sr) => Option::Some(sr),
+        _ => Option::None,
+    })
+}
+
+fn interleave_commas(args: List<KSortRef>) -> List<KSyntaxItem> {
+    match args {
+        [] => [],
+        [first, rest @ ..] => List::fold(rest, [KSyntaxItem::NonTerminal(Option::None, first)], |acc, sr| List::push(List::push(acc, KSyntaxItem::Terminal(",")), KSyntaxItem::NonTerminal(Option::None, sr))),
+    }
+}
+
+pub fn derive_hook_rhs_items(p: KResolvedProd) -> Option<List<KSyntaxItem>> {
+    match (p.hook, p.label) {
+        (Option::Some(_), Option::Some(sym)) => if !is_syn_hook_shape(p.items, sym) {
+            Option::None
+        } else {
+            let args = extract_hook_args(p.items);
+            let arity = List::len(args);
+            if arity == 0 {
+                Option::Some([KSyntaxItem::Terminal(sym)])
+            } else if sym == "if_then_else_fi" && arity == 3 {
+                let a0 = List::get_or(args, 0, sref_simple("Bool"));
+                let a1 = List::get_or(args, 1, sref_simple("K"));
+                let a2 = List::get_or(args, 2, sref_simple("K"));
+                Option::Some([
+                    KSyntaxItem::Terminal("if"),
+                    KSyntaxItem::NonTerminal(Option::None, a0),
+                    KSyntaxItem::Terminal("then"),
+                    KSyntaxItem::NonTerminal(Option::None, a1),
+                    KSyntaxItem::Terminal("else"),
+                    KSyntaxItem::NonTerminal(Option::None, a2),
+                    KSyntaxItem::Terminal("fi"),
+                ])
+            } else if sym == "_in_keys(_)" && arity == 2 {
+                let a0 = List::get_or(args, 0, sref_simple("KItem"));
+                let a1 = List::get_or(args, 1, sref_simple("Map"));
+                Option::Some([
+                    KSyntaxItem::NonTerminal(Option::None, a0),
+                    KSyntaxItem::Terminal("in_keys"),
+                    KSyntaxItem::Terminal("("),
+                    KSyntaxItem::NonTerminal(Option::None, a1),
+                    KSyntaxItem::Terminal(")"),
+                ])
+            } else if arity == 2 && Str::starts_with(sym, "_") && Str::ends_with(sym, "_") && Str::len(sym) >= 3 {
+                let mid = Str::slice(sym, 1, Str::len(sym) - 1);
+                let a0 = List::get_or(args, 0, sref_simple("K"));
+                let a1 = List::get_or(args, 1, sref_simple("K"));
+                if mid == "Map" || mid == "Set" || mid == "List" || mid == "RangeMap" {
+                    Option::Some([
+                        KSyntaxItem::NonTerminal(Option::None, a0),
+                        KSyntaxItem::NonTerminal(Option::None, a1),
+                    ])
+                } else {
+                    Option::Some([
+                        KSyntaxItem::NonTerminal(Option::None, a0),
+                        KSyntaxItem::Terminal(mid),
+                        KSyntaxItem::NonTerminal(Option::None, a1),
+                    ])
+                }
+            } else if arity == 1 && !Str::starts_with(sym, "_") && Str::ends_with(sym, "_") && Str::len(sym) >= 2 {
+                let op = Str::slice(sym, 0, Str::len(sym) - 1);
+                let a0 = List::get_or(args, 0, sref_simple("K"));
+                Option::Some([
+                    KSyntaxItem::Terminal(op),
+                    KSyntaxItem::NonTerminal(Option::None, a0),
+                ])
+            } else {
+                Option::Some(List::concat([KSyntaxItem::Terminal(sym), KSyntaxItem::Terminal("(")], List::push(interleave_commas(args), KSyntaxItem::Terminal(")"))))
+            }
+        },
+        _ => Option::None,
+    }
+}
+
+fn empty_inner_lexer(is_rule: Bool) -> InnerLexer {
+    new InnerLexer {
+        is_rule: is_rule,
+        custom_layout: [],
+        use_default_layout: true,
+        lits_by_first: Map::empty(),
+        regexes: [],
+        lit_kind_map: Map::empty(),
+        rx_kind_map: Map::empty(),
+        var_name_kind: -1,
+        set_var_kind: -1,
+        config_var_kind: -1,
+        cell_open_kind: -1,
+        cell_close_kind: -1,
+        cell_self_close_kind: -1,
+        backtick_kind: -1,
+        hash_token_kind: -1,
+        string_lit_kind: -1,
+        next_kind: 1,
+    }
+}
+
+fn update_lit_rule_prec(rules: List<LexLiteralRule>, text: Str, prec: Int, explicit_prec: Bool) -> List<LexLiteralRule> {
+    List::map(rules, |r| if r.text == text {
+        let next_prec = if prec > r.prec {
+            prec
+        } else {
+            r.prec
+        };
+        new LexLiteralRule {
+            ..r,
+            prec: next_prec,
+            explicit_prec: r.explicit_prec || explicit_prec,
+        }
+    } else {
+        r
+    })
+}
+
+pub fn lexer_add_literal(lex: InnerLexer, text: Str, prec: Int, explicit_prec: Bool) -> (InnerLexer, Int) {
+    if Str::len(text) == 0 {
+        (lex, -1)
+    } else {
+        let fb = byte_at_i(text, 0);
+        match Map::get(lex.lit_kind_map, text) {
+            Option::Some(existing) => {
+                let bucket = Map::get_or(lex.lits_by_first, fb, []);
+                let updated = update_lit_rule_prec(bucket, text, prec, explicit_prec);
+                (new InnerLexer {
+                    ..lex,
+                    lits_by_first: Map::insert(lex.lits_by_first, fb, updated),
+                }, existing)
+            },
+            Option::None => {
+                let k = lex.next_kind;
+                let lit_r = new LexLiteralRule {
+                    kind: k,
+                    text: text,
+                    prec: prec,
+                    explicit_prec: explicit_prec,
+                };
+                let bucket = Map::get_or(lex.lits_by_first, fb, []);
+                (new InnerLexer {
+                    ..lex,
+                    lits_by_first: Map::insert(lex.lits_by_first, fb, List::push(bucket, lit_r)),
+                    lit_kind_map: Map::insert(lex.lit_kind_map, text, k),
+                    next_kind: k + 1,
+                }, k)
+            },
+        }
+    }
+}
+
+pub fn lexer_add_regex(lex: InnerLexer, pat: Str, prec: Int, explicit_prec: Bool, is_var_token: Bool) -> Result<(InnerLexer, Int), Str> {
+    let norm = normalize_k_regex(pat);
+    let key = (norm, prec, is_var_token);
+    match Map::get(lex.rx_kind_map, key) {
+        Option::Some(existing) => Result::Ok((lex, existing)),
+        Option::None => match re_compile(norm) {
+            Option::None => Result::Err("k:lex-error: invalid regex pattern " ++ pat),
+            Option::Some(comp) => {
+                let k = lex.next_kind;
+                let rx_r = new LexRegexRule {
+                    kind: k,
+                    pattern: norm,
+                    compiled: Option::Some(comp),
+                    prec: prec,
+                    explicit_prec: explicit_prec,
+                    is_var_token: is_var_token,
+                };
+                Result::Ok((new InnerLexer {
+                    ..lex,
+                    regexes: List::push(lex.regexes, rx_r),
+                    rx_kind_map: Map::insert(lex.rx_kind_map, key, k),
+                    next_kind: k + 1,
+                }, k))
+            },
+        },
+    }
+}
+
+pub fn lexer_literal_kind(lex: InnerLexer, text: Str) -> Option<Int> {
+    Map::get(lex.lit_kind_map, text)
+}
+
+pub fn lexer_regex_kind(lex: InnerLexer, pat: Str, prec: Int, is_var_token: Bool) -> Option<Int> {
+    Map::get(lex.rx_kind_map, (normalize_k_regex(pat), prec, is_var_token))
+}
+
+fn compile_layout_list(pats: List<Str>) -> Result<List<Option<(Re, Bool)>>, Str> {
+    List::fold(pats, ok_str([]), |acc, pat| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(xs) => {
+            let norm = normalize_k_regex(pat);
+            match re_compile(norm) {
+                Option::None => Result::Err("k:lex-error: invalid #Layout regex " ++ pat),
+                Option::Some(c) => Result::Ok(List::push(xs, Option::Some(c))),
+            }
+        },
+    })
+}
+
+fn register_items_into_lexer(lex: InnerLexer, sort_name: Str, items: List<KSyntaxItem>, prec: Int, explicit_prec: Bool) -> Result<InnerLexer, Str> {
+    List::fold(items, ok_str(lex), |acc, it| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(cur) => match it {
+            KSyntaxItem::Terminal(lit) => {
+                let (l1, _) = lexer_add_literal(cur, lit, prec, explicit_prec);
+                Result::Ok(l1)
+            },
+            KSyntaxItem::Regex(rx) => if sort_name == "Bool" && rx == "true|false" {
+                let (l1, _) = lexer_add_literal(cur, "true", prec, explicit_prec);
+                let (l2, _) = lexer_add_literal(l1, "false", prec, explicit_prec);
+                Result::Ok(l2)
+            } else {
+                match lexer_add_regex(cur, rx, prec, explicit_prec, false) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok((l1, _)) => Result::Ok(l1),
+                }
+            },
+            KSyntaxItem::UserList(_, sep, _) => {
+                let (l1, _) = lexer_add_literal(cur, sep, 0, false);
+                Result::Ok(l1)
+            },
+            KSyntaxItem::NonTerminal(_, _) => Result::Ok(cur),
+        },
+    })
+}
+
+fn token_sort_set(prods: List<KResolvedProd>) -> Set<Str> {
+    List::fold(prods, Set::empty(), |acc, p| if p.is_token {
+        Set::insert(acc, p.sort)
+    } else {
+        acc
+    })
+}
+
+fn register_builtin_fallback_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer, Str> {
+    let tok_sorts = token_sort_set(env.productions);
+    let l1 = if Set::contains(env.sort_dag.sort_set, "Int") && !Set::contains(tok_sorts, "Int") {
+        let (next, _) = lexer_add_regex(lex, "[+-]?[0-9]+", 0, false, false)?;
+        next
+    } else {
+        lex
+    };
+    let l2 = if Set::contains(env.sort_dag.sort_set, "Bool") && !Set::contains(tok_sorts, "Bool") {
+        let (a, _) = lexer_add_literal(l1, "true", 0, false);
+        let (b, _) = lexer_add_literal(a, "false", 0, false);
+        b
+    } else {
+        l1
+    };
+    let l3 = if Set::contains(env.sort_dag.sort_set, "String") && !Set::contains(tok_sorts, "String") {
+        let (next, _) = lexer_add_regex(l2, "\"([^\"\\\\]|\\\\.)*\"", 0, false, false)?;
+        next
+    } else {
+        l2
+    };
+    let l4 = if Set::contains(env.sort_dag.sort_set, "Id") && !Set::contains(tok_sorts, "Id") {
+        let (next, _) = lexer_add_regex(l3, "[A-Za-z_][A-Za-z0-9_]*", 0, false, false)?;
+        next
+    } else {
+        l3
+    };
+    Result::Ok(l4)
+}
+
+fn add_literal_list(lex: InnerLexer, lits: List<Str>) -> InnerLexer {
+    List::fold(lits, lex, |acc, s| {
+        let (next, _) = lexer_add_literal(acc, s, 0, false);
+        next
+    })
+}
+
+fn register_hook_alt_lits(lex: InnerLexer, env: ResolvedEnv) -> InnerLexer {
+    List::fold(env.productions, lex, |acc, p| match p.hook {
+        Option::Some(hk) => if hk == "MAP.update" || hk == "LIST.update" {
+            add_literal_list(acc, ["[", "<-", "]"])
+        } else if hk == "MAP.remove" {
+            add_literal_list(acc, ["[", "<-", "undef", "]"])
+        } else if hk == "MAP.lookup" || hk == "LIST.get" {
+            add_literal_list(acc, ["[", "]"])
+        } else if hk == "MAP.lookupOrDefault" {
+            add_literal_list(acc, ["[", "]", "orDefault"])
+        } else if hk == "MAP.size" || hk == "LIST.size" || hk == "SET.size" {
+            add_literal_list(acc, ["size", "(", ")"])
+        } else if hk == "SET.in" || hk == "LIST.in" {
+            add_literal_list(acc, ["in"])
+        } else {
+            acc
+        },
+        Option::None => acc,
+    })
+}
+
+fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer, Str> {
+    let base_lits = [
+        "=>",
+        "~>",
+        ".K",
+        ".KList",
+        ".Bag",
+        "HOLE",
+        "#if",
+        "#then",
+        "#else",
+        "#fi",
+        "#as",
+        "#fun",
+        "|",
+        "#let",
+        "#in",
+        "=",
+        "#Ceil",
+        "#Equals",
+        "#And",
+        "#Or",
+        "#Not",
+        "#Top",
+        "#Bottom",
+        "#token",
+        ":",
+        "::",
+        ":>",
+        "{",
+        "}",
+        "(",
+        ")",
+        ",",
+        "...",
+    ];
+    let l1 = add_literal_list(lex, base_lits);
+    let visible_sorts = List::filter(env.sort_dag.sorts, |s| !is_internal_sort(s));
+    let all_sorts = if Set::contains(env.sort_dag.sort_set, "K") {
+        visible_sorts
+    } else {
+        List::push(visible_sorts, "K")
+    };
+    let l2 = List::fold(all_sorts, l1, |acc, s| {
+        let (a1, _) = lexer_add_literal(acc, ":" ++ s, 0, false);
+        let (a2, _) = lexer_add_literal(a1, "::" ++ s, 0, false);
+        let (a3, _) = lexer_add_literal(a2, ":>" ++ s, 0, false);
+        let (a4, _) = lexer_add_literal(a3, "is" ++ s, 0, false);
+        let (a5, _) = lexer_add_literal(a4, "project:" ++ s, 0, false);
+        a5
+    });
+    let l3 = List::fold(env.productions, l2, |acc, p| {
+        let acc1 = match p.items {
+            [KSyntaxItem::UserList(_, sep, _)] => {
+                let (a1, _) = lexer_add_literal(acc, "." ++ p.sort, 0, false);
+                let cons_lbl = match p.label {
+                    Option::Some(l) => l,
+                    Option::None => "_" ++ sep ++ "_",
+                };
+                let nil_lbl = userlist_nil_label(p, cons_lbl);
+                if nil_lbl != ".List{\"" ++ cons_lbl ++ "\"}" {
+                    let (a2, _) = lexer_add_literal(a1, nil_lbl, 0, false);
+                    a2
+                } else {
+                    a1
+                }
+            },
+            _ => acc,
+        };
+        List::fold(p.items, acc1, |a, it| match it {
+            KSyntaxItem::NonTerminal(Option::Some(fname), _) => {
+                let (a_next, _) = lexer_add_literal(a, fname ++ ":", 0, false);
+                a_next
+            },
+            _ => a,
+        })
+    });
+    let (l4, var_k) = lexer_add_regex(l3, "([!?_]?[A-Z][A-Za-z0-9_']*|[!?]?_)", 0, false, true)?;
+    let (l4b, set_k) = lexer_add_regex(l4, "@[A-Za-z_][A-Za-z0-9_']*", 0, false, true)?;
+    let (l5, cfg_k) = lexer_add_regex(l4b, "\\$[A-Za-z_][A-Za-z0-9_]*", 0, false, true)?;
+    let (l6, open_k) = lexer_add_regex(l5, "<[A-Za-z][A-Za-z0-9_-]*>", 0, false, false)?;
+    let (l7, close_k) = lexer_add_regex(l6, "</[A-Za-z][A-Za-z0-9_-]*>", 0, false, false)?;
+    let (l8, self_k) = lexer_add_regex(l7, "<[A-Za-z][A-Za-z0-9_-]*/>", 0, false, false)?;
+    let (l9, bt_k) = lexer_add_regex(l8, "`([^`\\\\\\n\\r]|\\\\.)+`", 0, false, false)?;
+    let (l10, str_k) = lexer_add_regex(l9, "\"([^\"\\\\]|\\\\.)*\"", 0, false, false)?;
+    let ht_k = match lexer_literal_kind(l10, "#token") {
+        Option::Some(k) => k,
+        Option::None => -1,
+    };
+    Result::Ok(new InnerLexer {
+        ..l10,
+        var_name_kind: var_k,
+        set_var_kind: set_k,
+        config_var_kind: cfg_k,
+        cell_open_kind: open_k,
+        cell_close_kind: close_k,
+        cell_self_close_kind: self_k,
+        backtick_kind: bt_k,
+        hash_token_kind: ht_k,
+        string_lit_kind: str_k,
+    })
+}
+
+fn layout_overrides_ws(pats: List<Option<(Re, Bool)>>) -> Bool {
+    List::fold(pats, false, |acc, comp| {
+        acc || re_longest_prefix_at(comp, " ", 0, 1) > 0 || re_longest_prefix_at(comp, "\t", 0, 1) > 0 || re_longest_prefix_at(comp, "\n", 0, 1) > 0
+    })
+}
+
+pub fn build_inner_lexer(env: ResolvedEnv, is_rule: Bool) -> Result<InnerLexer, Str> {
+    let custom_layout = compile_layout_list(env.custom_layout)?;
+    let use_default = !layout_overrides_ws(custom_layout);
+    let init = new InnerLexer {
+        ..empty_inner_lexer(is_rule),
+        custom_layout: custom_layout,
+        use_default_layout: use_default,
+    };
+    let after_prods = List::fold(env.productions, ok_str(init), |acc, p| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(cur) => if p.is_only_label {
+            Result::Ok(cur)
+        } else {
+            let prec = prod_prec(p);
+            let exp_prec = has_attr_key(p.attrs, "prec");
+            let items = match derive_hook_rhs_items(p) {
+                Option::Some(derived) => derived,
+                Option::None => p.items,
+            };
+            register_items_into_lexer(cur, p.sort, items, prec, exp_prec)
+        },
+    })?;
+    let after_builtins = register_builtin_fallback_tokens(after_prods, env)?;
+    let after_hook_alts = register_hook_alt_lits(after_builtins, env);
+    if is_rule {
+        register_rule_tokens(after_hook_alts, env)
+    } else {
+        Result::Ok(after_hook_alts)
+    }
+}
+
+fn longest_layout_step(pats: List<Option<(Re, Bool)>>, src: Str, pos: U64, len: U64) -> U64 {
+    List::fold(pats, 0, |best, comp| {
+        let m = re_longest_prefix_at(comp, src, pos, len);
+        if m > best {
+            m
+        } else {
+            best
+        }
+    })
+}
+
+#[decreases(len - pos)]
+fn skip_ws_run(src: Str, pos: U64, len: U64) -> U64 {
+    if pos >= len {
+        pos
+    } else {
+        let b = byte_at_i(src, pos);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            skip_ws_run(src, pos + 1, len)
+        } else {
+            pos
+        }
+    }
+}
+
+#[decreases(len - pos)]
+fn skip_line_comment(src: Str, pos: U64, len: U64) -> U64 {
+    if pos >= len {
+        pos
+    } else {
+        let b = byte_at_i(src, pos);
+        if b == 10 || b == 13 {
+            pos
+        } else {
+            skip_line_comment(src, pos + 1, len)
+        }
+    }
+}
+
+#[decreases(len - pos)]
+fn skip_block_comment_lex(src: Str, pos: U64, len: U64) -> Option<U64> {
+    if pos + 1 >= len {
+        Option::None
+    } else if byte_at_i(src, pos) == 42 && byte_at_i(src, pos + 1) == 47 {
+        Option::Some(pos + 2)
+    } else {
+        skip_block_comment_lex(src, pos + 1, len)
+    }
+}
+
+partial fn skip_layout_at(lexer: InnerLexer, src: Str, pos: U64, len: U64) -> U64 {
+    if pos >= len {
+        pos
+    } else {
+        let adv = longest_layout_step(lexer.custom_layout, src, pos, len);
+        if adv > 0 {
+            skip_layout_at(lexer, src, pos + adv, len)
+        } else if lexer.use_default_layout {
+            let p1 = skip_ws_run(src, pos, len);
+            if p1 > pos {
+                skip_layout_at(lexer, src, p1, len)
+            } else if byte_at_i(src, pos) == 47 && pos + 1 < len {
+                let b2 = byte_at_i(src, pos + 1);
+                if b2 == 47 {
+                    skip_layout_at(lexer, src, skip_line_comment(src, pos + 2, len), len)
+                } else if b2 == 42 {
+                    match skip_block_comment_lex(src, pos + 2, len) {
+                        Option::Some(p2) => skip_layout_at(lexer, src, p2, len),
+                        Option::None => pos,
+                    }
+                } else {
+                    pos
+                }
+            } else {
+                pos
+            }
+        } else {
+            pos
+        }
+    }
+}
+
+partial fn re_maybe_empty(r: Re) -> Bool {
+    match r {
+        Re::Eps | Re::Star(_) | Re::StartAnchor | Re::EndAnchor | Re::WordBoundary(_) => true,
+        Re::Rep(a, min_n, _) => min_n == 0 || re_maybe_empty(a),
+        Re::Plus(a) => re_maybe_empty(a),
+        Re::Seq(a, b) => re_maybe_empty(a) && re_maybe_empty(b),
+        Re::Alt(a, b) => re_maybe_empty(a) || re_maybe_empty(b),
+        _ => false,
+    }
+}
+
+partial fn re_can_start_with(r: Re, b: U8) -> Bool {
+    match r {
+        Re::Empty => false,
+        Re::Byte(x) => x == b,
+        Re::Class(neg, rs) => re_class_match(neg, rs, b),
+        Re::Alt(a, c) => re_can_start_with(a, b) || re_can_start_with(c, b),
+        Re::Seq(a, c) => re_can_start_with(a, b) || (re_maybe_empty(a) && re_can_start_with(c, b)),
+        Re::Star(a) => re_can_start_with(a, b),
+        Re::Plus(a) => re_can_start_with(a, b),
+        Re::Rep(a, _, _) => re_can_start_with(a, b),
+        _ => true,
+    }
+}
+
+fn compiled_can_start_with(comp: Option<(Re, Bool)>, b_opt: Option<U8>) -> Bool {
+    match (comp, b_opt) {
+        (Option::Some((r, _)), Option::Some(b)) => re_can_start_with(r, b),
+        _ => false,
+    }
+}
+
+fn int_list_has(xs: List<Int>, v: Int) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == v)
+}
+
+fn push_uniq_int(xs: List<Int>, v: Int) -> List<Int> {
+    if int_list_has(xs, v) {
+        xs
+    } else {
+        List::push(xs, v)
+    }
+}
+
+struct LitMatchAcc {
+    best_len: U64,
+    best_prec: Int,
+    kinds: List<Int>,
+}
+
+fn match_literals_at(bucket: List<LexLiteralRule>, src: Str, pos: U64, len: U64) -> LitMatchAcc {
+    let init = new LitMatchAcc { best_len: 0, best_prec: -1000000000, kinds: [] };
+    List::fold(bucket, init, |acc, r| {
+        let rlen = Str::len(r.text);
+        if rlen > 0 && pos + rlen <= len && Str::slice(src, pos, pos + rlen) == r.text {
+            if rlen > acc.best_len {
+                new LitMatchAcc { best_len: rlen, best_prec: r.prec, kinds: [r.kind] }
+            } else if rlen == acc.best_len {
+                if r.prec > acc.best_prec {
+                    new LitMatchAcc { best_len: rlen, best_prec: r.prec, kinds: [r.kind] }
+                } else if r.prec == acc.best_prec {
+                    new LitMatchAcc { ..acc, kinds: push_uniq_int(acc.kinds, r.kind) }
+                } else {
+                    acc
+                }
+            } else {
+                acc
+            }
+        } else {
+            acc
+        }
+    })
+}
+
+struct RxMatchAcc {
+    best_len: U64,
+    best_prec: Int,
+    explicit_prec: Bool,
+    is_var: Bool,
+    kinds: List<Int>,
+}
+
+fn match_regexes_at(rules: List<LexRegexRule>, src: Str, pos: U64, len: U64) -> RxMatchAcc {
+    let first_u8 = Str::byte_at(src, pos);
+    let init = new RxMatchAcc {
+        best_len: 0,
+        best_prec: -1000000000,
+        explicit_prec: false,
+        is_var: false,
+        kinds: [],
+    };
+    List::fold(rules, init, |acc, r| {
+        if !compiled_can_start_with(r.compiled, first_u8) {
+            acc
+        } else {
+            let mlen = re_longest_prefix_at(r.compiled, src, pos, len);
+            if mlen == 0 {
+                acc
+            } else if mlen > acc.best_len {
+                new RxMatchAcc {
+                    best_len: mlen,
+                    best_prec: r.prec,
+                    explicit_prec: r.explicit_prec,
+                    is_var: r.is_var_token,
+                    kinds: [r.kind],
+                }
+            } else if mlen == acc.best_len {
+                if r.prec > acc.best_prec {
+                    new RxMatchAcc {
+                        best_len: mlen,
+                        best_prec: r.prec,
+                        explicit_prec: r.explicit_prec,
+                        is_var: r.is_var_token,
+                        kinds: [r.kind],
+                    }
+                } else if r.prec == acc.best_prec {
+                    if r.is_var_token && !acc.is_var {
+                        new RxMatchAcc {
+                            best_len: mlen,
+                            best_prec: r.prec,
+                            explicit_prec: r.explicit_prec,
+                            is_var: true,
+                            kinds: [r.kind],
+                        }
+                    } else if r.is_var_token == acc.is_var {
+                        new RxMatchAcc {
+                            ..acc,
+                            explicit_prec: acc.explicit_prec || r.explicit_prec,
+                            kinds: push_uniq_int(acc.kinds, r.kind),
+                        }
+                    } else {
+                        acc
+                    }
+                } else {
+                    acc
+                }
+            } else {
+                acc
+            }
+        }
+    })
+}
+
+partial fn lex_multi_loop(lexer: InnerLexer, src: Str, pos: U64, len: U64, acc: List<LexMultiToken>) -> Result<List<LexMultiToken>, Str> {
+    let p = skip_layout_at(lexer, src, pos, len);
+    if p >= len {
+        Result::Ok(acc)
+    } else {
+        let fb = byte_at_i(src, p);
+        let lit_res = match_literals_at(Map::get_or(lexer.lits_by_first, fb, []), src, p, len);
+        let rx_res = match_regexes_at(lexer.regexes, src, p, len);
+        if lit_res.best_len == 0 && rx_res.best_len == 0 {
+            let end_prev = if p + 16 < len {
+                p + 16
+            } else {
+                len
+            };
+            Result::Err("k:lex-error: unexpected token `" ++ Str::slice(src, p, end_prev) ++ "` at byte " ++ U64::to_str(p))
+        } else {
+            let (win_len, win_kinds) = if lit_res.best_len > rx_res.best_len {
+                (lit_res.best_len, lit_res.kinds)
+            } else if rx_res.best_len > lit_res.best_len {
+                (rx_res.best_len, rx_res.kinds)
+            } else if rx_res.explicit_prec && rx_res.best_prec > lit_res.best_prec {
+                (rx_res.best_len, rx_res.kinds)
+            } else {
+                (lit_res.best_len, lit_res.kinds)
+            };
+            let next_p = p + win_len;
+            let tok = new LexMultiToken {
+                kinds: win_kinds,
+                text: Str::slice(src, p, next_p),
+                start: U64::to_int(p),
+                end: U64::to_int(next_p),
+            };
+            lex_multi_loop(lexer, src, next_p, len, List::push(acc, tok))
+        }
+    }
+}
+
+pub fn lex_inner_multi(lexer: InnerLexer, src: Str) -> Result<List<LexMultiToken>, Str> {
+    lex_multi_loop(lexer, src, 0, Str::len(src), [])
+}

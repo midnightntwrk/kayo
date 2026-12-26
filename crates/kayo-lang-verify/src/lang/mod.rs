@@ -23,6 +23,7 @@ pub mod itf_export;
 pub mod itf_replay;
 pub mod kayotrc;
 mod native_runner;
+pub use native_runner::{NativeJsonOutcome, NativeJsonSession};
 pub mod prove;
 pub mod selftest_frontend;
 pub mod selftest_prims;

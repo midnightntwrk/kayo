@@ -1,0 +1,18 @@
+{
+  "backend": "llvm",
+  "cache_key": "2321347f6b8a02ed6fc22189ec615ab810f79017a904f587a8e4a6de3cfde5d4",
+  "definition_kore_sha256": "1d052653b14a32a15179faea7875875c5e030641ef7ea21f3b6d6c4fb75232ed",
+  "exec_wall_s": 1.463,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 3.588,
+  "main_module": "IMP",
+  "mode": "run",
+  "output_kore": "Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(dotk{}()),Lbl'-LT-'env'-GT-'{}(\\left-assoc{}(Lbl'Unds'Map'Unds'{}(Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"n\")),inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"0\"))),Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"s\")),inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"1\"))),Lbl'UndsPipe'-'-GT-Unds'{}(inj{SortId{}, SortKItem{}}(\\dv{SortId{}}(\"x\")),inj{SortInt{}, SortKItem{}}(\\dv{SortInt{}}(\"2\")))))),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))\n",
+  "output_pretty": "<generatedTop>\n  <k>\n    .K\n  </k>\n  <env>\n    n |-> 0\n    s |-> 1\n    x |-> 2\n  </env>\n</generatedTop>\n",
+  "peak_rss_mb": 407.52,
+  "status": "ok",
+  "stderr_tail": "",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T03:40:10Z",
+  "wall_s": 5.125
+}
