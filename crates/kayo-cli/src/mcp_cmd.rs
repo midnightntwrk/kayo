@@ -3,22 +3,29 @@
 //! `kayo inspect`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use clap::Args;
-use kayo_dsl::lang::core_eval::NormativeLimits;
-use kayo_dsl::lang::core_ir::{CoreProgram, IfaceKind, TypeExpr};
+use kayo_dsl::lang::core_eval::{HostBudgetLimits, NormativeLimits};
+use kayo_dsl::lang::core_ir::{CoreMachine, CoreProgram, IfaceKind, TypeExpr};
 use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
 use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
+use kayo_lang_verify::lang::kayotrc::KAYOTRC_MAGIC;
 use kayo_lang_verify::lang::prove::{TRY_LAW_DEFAULT_RLIMIT, TRY_LAW_MAX_RLIMIT};
+use kayo_lang_verify::lang::slicing::{ThinSliceOptions, thin_slice, why_not_rule, why_value};
 use kayo_lang_verify::lang::tool_provider::{
     ToolSandbox, WasmToolLimits, call_tool_rule_with_wasm_limits,
 };
 use kayo_lang_verify::lang::tool_registry::DiscoveredToolHandler;
+use kayo_lang_verify::lang::trace_engine::{
+    BisectMode, LARGE_ITF_THRESHOLD_BYTES, ProbeAction, ReplayProbeOptions, SummaryMode,
+    TraceEngine, TracePredicate, WatchDirection, render_bounded_json, truncate_json_strings,
+};
 use serde_json::{Map as JsonMap, Value, json};
 
 use crate::CliError;
@@ -58,6 +65,34 @@ const MCP_SERVER_NOT_INITIALIZED: i64 = -32002;
 const SPEC_DRIFT_MESSAGE: &str = "spec digest mismatch or drift detected";
 /// Maximum MCP wire frame body or line length (64 MiB).
 const MAX_MCP_FRAME_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum cached `TraceEngine` instances per MCP server session.
+const MAX_TRACE_CACHE_ENTRIES: usize = 16;
+/// Maximum estimated RAM bytes retained across cached `TraceEngine` instances (128 MiB).
+const MAX_TRACE_CACHE_RAM_BYTES: usize = 128 * 1024 * 1024;
+/// Head and tail sample window size for O(1) trace cache fingerprint hashing.
+const TRACE_FINGERPRINT_WINDOW_BYTES: usize = 4_096;
+/// Default byte budget for bounded MCP trace tool responses.
+const DEFAULT_TRACE_MAX_BYTES: usize = 32_768;
+/// Minimum configurable byte budget for bounded MCP trace tool responses.
+const MIN_TRACE_MAX_BYTES: usize = 512;
+/// Maximum configurable byte budget for bounded MCP trace tool responses.
+const MAX_TRACE_MAX_BYTES: usize = 262_144;
+/// Default counterfactual step cap for `kayo_trace_replay_probe`.
+const DEFAULT_MCP_PROBE_STEPS: u64 = 256;
+/// Hard upper bound on counterfactual steps for `kayo_trace_replay_probe`.
+const MAX_MCP_PROBE_STEPS: u64 = 2_048;
+/// Default host budget work-step cap for `kayo_trace_replay_probe`.
+const DEFAULT_MCP_PROBE_WORK_STEPS: u64 = 100_000;
+/// Hard upper bound on host budget work steps for `kayo_trace_replay_probe`.
+const MAX_MCP_PROBE_WORK_STEPS: u64 = 1_000_000;
+/// Host heap byte cap for `kayo_trace_replay_probe` (32 MiB).
+const MCP_PROBE_MAX_HEAP_BYTES: usize = 32 * 1024 * 1024;
+/// Host bigint limb cap for `kayo_trace_replay_probe`.
+const MCP_PROBE_MAX_LIMBS: usize = 4_096;
+/// Maximum backward thin-slice depth in `kayo_trace_step`.
+const MAX_MCP_SLICE_DEPTH: usize = 32;
+/// Maximum backward thin-slice nodes in `kayo_trace_step`.
+const MAX_MCP_SLICE_NODES: usize = 128;
 
 /// Command-line arguments for `kayo mcp`.
 #[derive(Debug, Clone, Default, Args)]
@@ -176,6 +211,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         custom_tools: Vec::new(),
         custom_tool_files: WatchedToolFiles::default(),
         pending_notifications: Vec::new(),
+        trace_cache: TraceEngineCache::default(),
     };
 
     loop {
@@ -275,6 +311,167 @@ struct DynamicMcpTool {
     stateless: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct TraceCacheKey {
+    canonical_path: PathBuf,
+    file_len: u64,
+    mtime_nanos: u128,
+    head_tail_blake3: [u8; 32],
+}
+
+struct TraceCacheEntry {
+    engine: TraceEngine,
+    estimated_bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct TraceEngineCache {
+    entries: BTreeMap<TraceCacheKey, TraceCacheEntry>,
+    total_estimated_bytes: usize,
+    access_clock: u64,
+}
+
+impl TraceEngineCache {
+    fn fingerprint(path: &Path) -> Result<(TraceCacheKey, bool), io::Error> {
+        let canonical_path = fs::canonicalize(path)?;
+        let mut file = File::open(&canonical_path)?;
+        let meta = file.metadata()?;
+        let file_len = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+
+        let head_len = usize::try_from(file_len.min(TRACE_FINGERPRINT_WINDOW_BYTES as u64))
+            .unwrap_or(TRACE_FINGERPRINT_WINDOW_BYTES);
+        let mut head = vec![0_u8; head_len];
+        if head_len > 0 {
+            file.read_exact(&mut head)?;
+        }
+
+        let is_ktrc = (head.len() >= 8 && head[..8] == KAYOTRC_MAGIC)
+            || canonical_path.extension().and_then(|e| e.to_str()) == Some("ktrc");
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kayo-mcp:trace-fp:v1\0");
+        hasher.update(&file_len.to_le_bytes());
+        hasher.update(&head);
+
+        if file_len > TRACE_FINGERPRINT_WINDOW_BYTES as u64 {
+            let tail_offset = file_len - TRACE_FINGERPRINT_WINDOW_BYTES as u64;
+            file.seek(SeekFrom::Start(tail_offset))?;
+            let mut tail = vec![0_u8; TRACE_FINGERPRINT_WINDOW_BYTES];
+            file.read_exact(&mut tail)?;
+            hasher.update(&tail);
+        }
+
+        let key = TraceCacheKey {
+            canonical_path,
+            file_len,
+            mtime_nanos,
+            head_tail_blake3: *hasher.finalize().as_bytes(),
+        };
+        Ok((key, is_ktrc))
+    }
+
+    fn estimate_ram_bytes(file_len: u64, is_ktrc: bool, total_steps: u64) -> usize {
+        if is_ktrc {
+            usize::try_from(file_len)
+                .unwrap_or(usize::MAX)
+                .min(4 * 1024 * 1024)
+                .saturating_add(64 * 1024)
+        } else if file_len >= LARGE_ITF_THRESHOLD_BYTES {
+            usize::try_from(total_steps)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(16)
+                .saturating_add(64 * 1024)
+        } else {
+            usize::try_from(file_len.saturating_mul(4))
+                .unwrap_or(usize::MAX)
+                .saturating_add(64 * 1024)
+        }
+    }
+
+    fn evict_path_stale(&mut self, canonical_path: &Path) {
+        let stale_keys: Vec<TraceCacheKey> = self
+            .entries
+            .keys()
+            .filter(|k| k.canonical_path == canonical_path)
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_estimated_bytes = self
+                    .total_estimated_bytes
+                    .saturating_sub(removed.estimated_bytes);
+            }
+        }
+    }
+
+    fn evict_lru_one(&mut self) -> bool {
+        let victim = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(k, _)| k.clone());
+        let Some(key) = victim else {
+            return false;
+        };
+        if let Some(removed) = self.entries.remove(&key) {
+            self.total_estimated_bytes = self
+                .total_estimated_bytes
+                .saturating_sub(removed.estimated_bytes);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn with_engine<T, F>(&mut self, path: &Path, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut TraceEngine) -> Result<T, String>,
+    {
+        let (key, is_ktrc) = Self::fingerprint(path)
+            .map_err(|e| format!("failed to open trace `{}`: {e}", path.display()))?;
+        self.access_clock = self.access_clock.wrapping_add(1);
+        let tick = self.access_clock;
+
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = tick;
+            return f(&mut entry.engine);
+        }
+
+        self.evict_path_stale(&key.canonical_path);
+
+        let mut engine = TraceEngine::open(&key.canonical_path).map_err(|e| e.to_string())?;
+        let est_bytes = Self::estimate_ram_bytes(key.file_len, is_ktrc, engine.total_steps());
+        let outcome = f(&mut engine);
+
+        if est_bytes <= MAX_TRACE_CACHE_RAM_BYTES {
+            while self.entries.len() >= MAX_TRACE_CACHE_ENTRIES
+                || self.total_estimated_bytes.saturating_add(est_bytes) > MAX_TRACE_CACHE_RAM_BYTES
+            {
+                if !self.evict_lru_one() {
+                    break;
+                }
+            }
+            self.total_estimated_bytes = self.total_estimated_bytes.saturating_add(est_bytes);
+            self.entries.insert(
+                key,
+                TraceCacheEntry {
+                    engine,
+                    estimated_bytes: est_bytes,
+                    last_used: tick,
+                },
+            );
+        }
+
+        outcome
+    }
+}
+
 struct McpSession<'a> {
     args: &'a McpArgs,
     workspace_root: Option<PathBuf>,
@@ -286,6 +483,7 @@ struct McpSession<'a> {
     custom_tools: Vec<DynamicMcpTool>,
     custom_tool_files: WatchedToolFiles,
     pending_notifications: Vec<Value>,
+    trace_cache: TraceEngineCache,
 }
 
 impl McpSession<'_> {
@@ -495,6 +693,12 @@ impl McpSession<'_> {
                 ));
             }
         };
+
+        if is_trace_mcp_tool(name) {
+            validate_tool_arguments(name, arguments)?;
+            self.verify_spec_pin(arguments)?;
+            return self.handle_trace_tool_call(name, arguments);
+        }
 
         if is_builtin_mcp_tool(name) {
             validate_tool_arguments(name, arguments)?;
@@ -876,6 +1080,440 @@ impl McpSession<'_> {
                 })
             }
             _ => Err(RpcError::invalid_params(format!("unknown tool `{tool}`"))),
+        }
+    }
+
+    fn load_trace_spec(
+        &self,
+        spec_arg: Option<PathBuf>,
+    ) -> Result<Option<CoreProgram>, RpcError> {
+        let (raw_spec, confined_root) = if let Some(p) = spec_arg {
+            (self.confine_path(p)?, self.workspace_root.as_deref())
+        } else if let Some(pinned) = self.args.spec.as_deref() {
+            (pinned.to_path_buf(), self.pinned_spec_confined_root.as_deref())
+        } else {
+            return Ok(None);
+        };
+        load_trace_spec_confined(&raw_spec, confined_root).map(Some)
+    }
+
+    fn handle_trace_tool_call(
+        &mut self,
+        name: &str,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Value, RpcError> {
+        let trace_path = self.confine_path(req_path(arguments, "trace_path")?)?;
+        let max_bytes = parse_bounded_trace_max_bytes(arguments)?;
+
+        let result: Result<Value, String> = match name {
+            "kayo_trace_summary" => self.call_trace_summary(&trace_path, arguments)?,
+            "kayo_trace_bisect" => self.call_trace_bisect(&trace_path, arguments)?,
+            "kayo_trace_watch" => self.call_trace_watch(&trace_path, arguments)?,
+            "kayo_trace_step" => self.call_trace_step(&trace_path, arguments)?,
+            "kayo_trace_replay_probe" => self.call_trace_replay_probe(&trace_path, arguments)?,
+            _ => return Err(RpcError::invalid_params(format!("unknown tool `{name}`"))),
+        };
+
+        match result {
+            Ok(payload) => {
+                let bounded = bound_trace_payload(payload, max_bytes)?;
+                self.format_tool_ok(bounded)
+            }
+            Err(err) => Ok(json!({
+                "content": [{ "type": "text", "text": err }],
+                "isError": true,
+            })),
+        }
+    }
+
+    fn call_trace_summary(
+        &mut self,
+        trace_path: &Path,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Result<Value, String>, RpcError> {
+        let mode_str = opt_str(arguments, "mode")?.unwrap_or("overview");
+        let start = opt_u64(arguments, "start")?;
+        let end = opt_u64(arguments, "end")?;
+        Ok(self.trace_cache.with_engine(trace_path, |engine| {
+            let mode = match mode_str {
+                "overview" => SummaryMode::Overview,
+                "incarnations" => SummaryMode::Incarnations,
+                "phases" => SummaryMode::Phases,
+                "rules" => SummaryMode::Rules,
+                "window" => SummaryMode::Window {
+                    start: start.unwrap_or(0),
+                    end: end.unwrap_or_else(|| engine.total_steps().saturating_sub(1)),
+                },
+                other => {
+                    return Err(format!(
+                        "invalid summary mode `{other}`: expected overview|incarnations|phases|rules|window"
+                    ));
+                }
+            };
+            let summary = engine.summarize(mode).map_err(|e| e.to_string())?;
+            serde_json::to_value(summary).map_err(|e| e.to_string())
+        }))
+    }
+
+    fn call_trace_bisect(
+        &mut self,
+        trace_path: &Path,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Result<Value, String>, RpcError> {
+        let pred_val = arguments.get("predicate").ok_or_else(|| {
+            RpcError::invalid_params("missing required object argument `predicate`")
+        })?;
+        let predicate: TracePredicate = serde_json::from_value(pred_val.clone())
+            .map_err(|e| RpcError::invalid_params(format!("invalid `predicate` JSON AST: {e}")))?;
+        let mode_str = opt_str(arguments, "mode")?.unwrap_or("monotone");
+        let mode = match mode_str {
+            "monotone" | "monotone_bisect" => BisectMode::MonotoneBisect,
+            "first" | "first_match" => BisectMode::FirstMatch,
+            "last" | "last_match" => BisectMode::LastMatch,
+            other => {
+                return Err(RpcError::invalid_params(format!(
+                    "invalid bisect mode `{other}`: expected monotone|first|last"
+                )));
+            }
+        };
+        let start = opt_u64(arguments, "start")?;
+        let end = opt_u64(arguments, "end")?;
+        let spec_core = self.load_trace_spec(opt_path(arguments, "spec_path")?)?;
+        Ok(self.trace_cache.with_engine(trace_path, |engine| {
+            let range = match (start, end) {
+                (Some(s), Some(e)) => Some((s, e)),
+                (Some(s), None) => Some((s, engine.total_steps().saturating_sub(1))),
+                (None, Some(e)) => Some((0, e)),
+                (None, None) => None,
+            };
+            let res = engine
+                .bisect_with_program(mode, &predicate, range, spec_core.as_ref())
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }))
+    }
+
+    fn call_trace_watch(
+        &mut self,
+        trace_path: &Path,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Result<Value, String>, RpcError> {
+        let dim_path = req_str(arguments, "dim_path")?.to_owned();
+        let from_step = req_u64(arguments, "from_step")?;
+        let dir_str = opt_str(arguments, "direction")?.unwrap_or("backward");
+        let direction = match dir_str {
+            "backward" => WatchDirection::Backward,
+            "forward" => WatchDirection::Forward,
+            other => {
+                return Err(RpcError::invalid_params(format!(
+                    "invalid watch direction `{other}`: expected backward|forward"
+                )));
+            }
+        };
+        Ok(self.trace_cache.with_engine(trace_path, |engine| {
+            let res = engine
+                .watch(&dim_path, from_step, direction)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }))
+    }
+
+    fn call_trace_step(
+        &mut self,
+        trace_path: &Path,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Result<Value, String>, RpcError> {
+        let step = req_u64(arguments, "step")?;
+        let diff_only = opt_bool(arguments, "diff_only")?.unwrap_or(false);
+        let include_unchanged_keys =
+            opt_bool(arguments, "include_unchanged_keys")?.unwrap_or(false);
+        let why_value_dim = opt_str(arguments, "why_value_dim")?.map(str::to_owned);
+        let why_not = opt_str(arguments, "why_not_rule")?.map(str::to_owned);
+        let slice_dim = opt_str(arguments, "slice_dim")?.map(str::to_owned);
+        let include_explanatory = opt_bool(arguments, "include_explanatory")?.unwrap_or(false);
+        let max_depth = opt_u64(arguments, "max_depth")?
+            .map_or(16, |v| usize::try_from(v).unwrap_or(MAX_MCP_SLICE_DEPTH))
+            .min(MAX_MCP_SLICE_DEPTH);
+        let max_nodes = opt_u64(arguments, "max_nodes")?
+            .map_or(64, |v| usize::try_from(v).unwrap_or(MAX_MCP_SLICE_NODES))
+            .min(MAX_MCP_SLICE_NODES);
+        let machine_override = opt_str(arguments, "machine")?.map(str::to_owned);
+        let needs_spec = why_not.is_some()
+            || slice_dim.is_some()
+            || why_value_dim.is_some()
+            || arguments.contains_key("spec_path");
+        let spec_core = if needs_spec {
+            self.load_trace_spec(opt_path(arguments, "spec_path")?)?
+        } else {
+            None
+        };
+
+        Ok(self.trace_cache.with_engine(trace_path, |engine| {
+            let inspected = engine
+                .inspect_step(step, diff_only, include_unchanged_keys)
+                .map_err(|e| e.to_string())?;
+            let mut payload = serde_json::to_value(inspected).map_err(|e| e.to_string())?;
+            let step_usize = usize::try_from(step)
+                .map_err(|_| format!("step {step} exceeds platform usize"))?;
+
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(dim) = why_value_dim.as_deref() {
+                    if let Some(core) = spec_core.as_ref() {
+                        let m =
+                            resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                        let wv = why_value(engine, core, &m.name, step_usize, dim)
+                            .map_err(|e| e.to_string())?;
+                        obj.insert(
+                            "why_value".to_owned(),
+                            serde_json::to_value(wv).map_err(|e| e.to_string())?,
+                        );
+                    } else {
+                        let w = engine
+                            .watch(dim, step, WatchDirection::Backward)
+                            .map_err(|e| e.to_string())?;
+                        obj.insert(
+                            "why_value".to_owned(),
+                            json!({
+                                "queried_step": step,
+                                "dim_path": dim,
+                                "defining_step": w.match_step.unwrap_or(0),
+                                "rule": w.rule,
+                                "old_value": w.before_value,
+                                "new_value": w.after_value,
+                            }),
+                        );
+                    }
+                }
+
+                if let Some(rule_name) = why_not.as_deref() {
+                    let core = spec_core.as_ref().ok_or_else(|| {
+                        "`why_not_rule` requires `spec_path` (or server `--spec`)".to_owned()
+                    })?;
+                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let wn = why_not_rule(engine, core, &m.name, step_usize, rule_name)
+                        .map_err(|e| e.to_string())?;
+                    obj.insert(
+                        "why_not".to_owned(),
+                        serde_json::to_value(wn).map_err(|e| e.to_string())?,
+                    );
+                }
+
+                if let Some(dim) = slice_dim.as_deref() {
+                    let core = spec_core.as_ref().ok_or_else(|| {
+                        "`slice_dim` requires `spec_path` (or server `--spec`)".to_owned()
+                    })?;
+                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let opts = ThinSliceOptions {
+                        max_depth,
+                        max_nodes,
+                        include_explanatory,
+                    };
+                    let sl = thin_slice(engine, core, &m.name, step_usize, dim, &opts)
+                        .map_err(|e| e.to_string())?;
+                    obj.insert(
+                        "slice".to_owned(),
+                        serde_json::to_value(sl).map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+
+            Ok(payload)
+        }))
+    }
+
+    fn call_trace_replay_probe(
+        &mut self,
+        trace_path: &Path,
+        arguments: &JsonMap<String, Value>,
+    ) -> Result<Result<Value, String>, RpcError> {
+        let fork_at = req_u64(arguments, "fork_at")?;
+        let machine_override = opt_str(arguments, "machine")?.map(str::to_owned);
+        let guided = opt_bool(arguments, "guided")?.unwrap_or(false);
+        let max_steps = match opt_u64(arguments, "max_steps")? {
+            None => DEFAULT_MCP_PROBE_STEPS,
+            Some(0) => {
+                return Err(RpcError::invalid_params("`max_steps` must be >= 1"));
+            }
+            Some(n) => n.min(MAX_MCP_PROBE_STEPS),
+        };
+        let max_work_steps = match opt_u64(arguments, "max_work_steps")? {
+            None => DEFAULT_MCP_PROBE_WORK_STEPS,
+            Some(0) => {
+                return Err(RpcError::invalid_params("`max_work_steps` must be >= 1"));
+            }
+            Some(n) => n.min(MAX_MCP_PROBE_WORK_STEPS),
+        };
+        let tape_overrides = match arguments.get("tape_overrides") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Some(_) => {
+                return Err(RpcError::invalid_params(
+                    "`tape_overrides` must be a JSON object",
+                ));
+            }
+        };
+        let state_override = match arguments.get("state_override") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.clone()),
+        };
+        let actions: Vec<ProbeAction> = match arguments.get("actions") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(val @ Value::Array(_)) => serde_json::from_value(val.clone())
+                .map_err(|e| RpcError::invalid_params(format!("invalid `actions`: {e}")))?,
+            Some(_) => {
+                return Err(RpcError::invalid_params("`actions` must be a JSON array"));
+            }
+        };
+        let spec_core = self
+            .load_trace_spec(opt_path(arguments, "spec_path")?)?
+            .ok_or_else(|| {
+                RpcError::invalid_params(
+                    "`kayo_trace_replay_probe` requires `spec_path` (or server `--spec`)",
+                )
+            })?;
+
+        let host_budget = HostBudgetLimits {
+            max_bytes: MCP_PROBE_MAX_HEAP_BYTES,
+            max_limbs: MCP_PROBE_MAX_LIMBS,
+            work_steps: max_work_steps,
+            ..HostBudgetLimits::default()
+        };
+        Ok(self.trace_cache.with_engine(trace_path, |engine| {
+            let resolved_machine =
+                resolve_trace_machine(engine, &spec_core, machine_override.as_deref())?;
+            let opts = ReplayProbeOptions {
+                fork_at,
+                machine: Some(resolved_machine.name.clone()),
+                tape_overrides,
+                state_override,
+                actions,
+                guided_by_remaining_trace: guided,
+                max_steps,
+                host_budget: Some(host_budget),
+                ..ReplayProbeOptions::default()
+            };
+            let res = engine
+                .replay_probe(&spec_core, &opts, None)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }))
+    }
+}
+
+fn is_trace_mcp_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "kayo_trace_summary"
+            | "kayo_trace_bisect"
+            | "kayo_trace_watch"
+            | "kayo_trace_step"
+            | "kayo_trace_replay_probe"
+    )
+}
+
+fn load_trace_spec_confined(
+    spec_path: &Path,
+    confined_root: Option<&Path>,
+) -> Result<CoreProgram, RpcError> {
+    let map_err = |msg: String| {
+        if msg.contains("escapes configured `--workspace-root`")
+            || msg.contains("escapes confined root")
+        {
+            RpcError::invalid_params(msg)
+        } else {
+            RpcError::new(JSONRPC_INTERNAL_ERROR, msg)
+        }
+    };
+    let entry_path = if spec_path.is_dir()
+        || spec_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"))
+    {
+        let manifest_path = if spec_path.is_dir() {
+            spec_path.join("kayo.toml")
+        } else {
+            spec_path.to_path_buf()
+        };
+        check_path_confined(&manifest_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        let manifest_bytes =
+            read_bounded_bytes(&manifest_path).map_err(|e| map_err(e.to_string()))?;
+        let manifest_str = String::from_utf8(manifest_bytes)
+            .map_err(|e| map_err(format!("kayo.toml is not valid UTF-8: {e}")))?;
+        let root_dir = manifest_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let manifest = KayoManifest::parse(&manifest_str, root_dir)
+            .map_err(|e| map_err(e.to_string()))?;
+        let entry = manifest.entry_path();
+        check_path_confined(&entry, confined_root).map_err(|e| map_err(e.to_string()))?;
+        entry
+    } else {
+        check_path_confined(spec_path, confined_root).map_err(|e| map_err(e.to_string()))?;
+        spec_path.to_path_buf()
+    };
+
+    let (_, core) = load_and_elaborate_with_mode_confined(
+        &entry_path,
+        &BTreeMap::new(),
+        confined_root,
+        LoadMode::World1,
+    )
+    .map_err(|e| map_err(e.to_string()))?;
+    Ok(core)
+}
+
+fn resolve_trace_machine<'a>(
+    engine: &TraceEngine,
+    core: &'a CoreProgram,
+    machine_override: Option<&str>,
+) -> Result<&'a CoreMachine, String> {
+    if let Ok(m) = engine.resolve_target_machine(core, machine_override) {
+        return Ok(m);
+    }
+    if machine_override.is_none() && core.machines.len() == 1 {
+        return Ok(&core.machines[0]);
+    }
+    engine
+        .resolve_target_machine(core, machine_override)
+        .map_err(|e| e.to_string())
+}
+
+fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
+    let encoded = serde_json::to_string(&payload)
+        .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+    if encoded.len() <= max_bytes {
+        return Ok(payload);
+    }
+    let total_bytes = encoded.len();
+    let (mut shrunk, _) = truncate_json_strings(&payload, 256);
+    if let Some(obj) = shrunk.as_object_mut() {
+        obj.insert("truncated".to_owned(), Value::Bool(true));
+        obj.insert("total_bytes".to_owned(), json!(total_bytes));
+        obj.insert("max_bytes".to_owned(), json!(max_bytes));
+    }
+    if serde_json::to_string(&shrunk).is_ok_and(|s| s.len() <= max_bytes) {
+        return Ok(shrunk);
+    }
+    let preview_cap = max_bytes.saturating_sub(160).max(64);
+    let bounded = render_bounded_json(&payload, preview_cap)
+        .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
+    Ok(json!({
+        "truncated": true,
+        "total_bytes": bounded.total_bytes,
+        "max_bytes": max_bytes,
+        "preview": bounded.data,
+    }))
+}
+
+fn parse_bounded_trace_max_bytes(map: &JsonMap<String, Value>) -> Result<usize, RpcError> {
+    match opt_u64(map, "max_bytes")? {
+        None => Ok(DEFAULT_TRACE_MAX_BYTES),
+        Some(0) => Err(RpcError::invalid_params("`max_bytes` must be >= 1")),
+        Some(n) => {
+            let clamped = n.clamp(MIN_TRACE_MAX_BYTES as u64, MAX_TRACE_MAX_BYTES as u64);
+            Ok(usize::try_from(clamped).unwrap_or(MAX_TRACE_MAX_BYTES))
         }
     }
 }
@@ -1368,6 +2006,51 @@ fn validate_tool_arguments(
         "kayo_query" => &["file", "query"],
         "kayo_try_law" => &["file", "law_expr", "rlimit"],
         "kayo_diff_spec" => &["old_spec", "corpus", "new_spec"],
+        "kayo_trace_summary" => &["trace_path", "mode", "start", "end", "max_bytes"],
+        "kayo_trace_bisect" => &[
+            "trace_path",
+            "predicate",
+            "mode",
+            "spec_path",
+            "start",
+            "end",
+            "max_bytes",
+        ],
+        "kayo_trace_watch" => &[
+            "trace_path",
+            "dim_path",
+            "from_step",
+            "direction",
+            "max_bytes",
+        ],
+        "kayo_trace_step" => &[
+            "trace_path",
+            "step",
+            "diff_only",
+            "include_unchanged_keys",
+            "why_value_dim",
+            "why_not_rule",
+            "slice_dim",
+            "include_explanatory",
+            "max_depth",
+            "max_nodes",
+            "spec_path",
+            "machine",
+            "max_bytes",
+        ],
+        "kayo_trace_replay_probe" => &[
+            "trace_path",
+            "fork_at",
+            "spec_path",
+            "machine",
+            "tape_overrides",
+            "state_override",
+            "actions",
+            "guided",
+            "max_steps",
+            "max_work_steps",
+            "max_bytes",
+        ],
         _ => return Err(RpcError::invalid_params(format!("unknown tool `{tool}`"))),
     };
 
@@ -1458,6 +2141,28 @@ fn opt_bool(map: &JsonMap<String, Value>, key: &str) -> Result<Option<bool>, Rpc
     }
 }
 
+fn req_u64(map: &JsonMap<String, Value>, key: &str) -> Result<u64, RpcError> {
+    map.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            RpcError::invalid_params(format!(
+                "missing required non-negative integer argument `{key}`"
+            ))
+        })
+}
+
+fn opt_u64(map: &JsonMap<String, Value>, key: &str) -> Result<Option<u64>, RpcError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n.as_u64().map(Some).ok_or_else(|| {
+            RpcError::invalid_params(format!("argument `{key}` must be a non-negative integer"))
+        }),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "argument `{key}` must be a non-negative integer"
+        ))),
+    }
+}
+
 fn req_path(map: &JsonMap<String, Value>, key: &str) -> Result<PathBuf, RpcError> {
     Ok(PathBuf::from(req_str(map, key)?))
 }
@@ -1537,8 +2242,27 @@ fn bool_prop(description: &str) -> Value {
     json!({ "type": "boolean", "description": description })
 }
 
+fn uint_prop(description: &str) -> Value {
+    json!({ "type": "integer", "minimum": 0, "description": description })
+}
+
+fn max_bytes_prop() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": MIN_TRACE_MAX_BYTES,
+        "maximum": MAX_TRACE_MAX_BYTES,
+        "description": "Optional UTF-8-safe response byte cap (default 32768, max 262144)."
+    })
+}
+
 fn tool_schemas() -> Value {
-    Value::Array(vec![
+    let mut tools = core_inspect_tool_schemas();
+    tools.extend(core_trace_tool_schemas());
+    Value::Array(tools)
+}
+
+fn core_inspect_tool_schemas() -> Vec<Value> {
+    vec![
         tool_def(
             "kayo_capabilities",
             "Return static IdeCapabilities JSON for the configured --spec or built-in .kayo engine.",
@@ -1597,7 +2321,152 @@ fn tool_schemas() -> Value {
             ],
             &["old_spec", "corpus"],
         ),
-    ])
+    ]
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "declares the 5 built-in stateless MCP trace tool JSON schemas"
+)]
+fn core_trace_tool_schemas() -> Vec<Value> {
+    vec![
+        tool_def(
+            "kayo_trace_summary",
+            "Summarize an ADR-015 .itf.json or Tier-2 .ktrc trace (overview, incarnations, phases, rules, or window).",
+            &[
+                ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
+                (
+                    "mode",
+                    json!({
+                        "type": "string",
+                        "enum": ["overview", "incarnations", "phases", "rules", "window"],
+                        "description": "Summary mode (default `overview`)."
+                    }),
+                ),
+                ("start", uint_prop("Inclusive start step for `window` mode.")),
+                ("end", uint_prop("Inclusive end step for `window` mode.")),
+                ("max_bytes", max_bytes_prop()),
+            ],
+            &["trace_path"],
+        ),
+        tool_def(
+            "kayo_trace_bisect",
+            "Bisect or scan a trace for a typed JSON TracePredicate (monotone O(log N), first, or last match).",
+            &[
+                ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
+                (
+                    "predicate",
+                    json!({
+                        "type": "object",
+                        "description": "Typed JSON TracePredicate AST (e.g. {\"op\":\"eq\",\"path\":\"x\",\"value\":3})."
+                    }),
+                ),
+                (
+                    "mode",
+                    json!({
+                        "type": "string",
+                        "enum": ["monotone", "first", "last"],
+                        "description": "Search mode (default `monotone`)."
+                    }),
+                ),
+                ("spec_path", str_prop("Optional .kayo or kayo.toml spec path for KayoQuery predicates.")),
+                ("start", uint_prop("Optional inclusive start step.")),
+                ("end", uint_prop("Optional inclusive end step.")),
+                ("max_bytes", max_bytes_prop()),
+            ],
+            &["trace_path", "predicate"],
+        ),
+        tool_def(
+            "kayo_trace_watch",
+            "Find the nearest backward or forward mutation of a dotted state dimension path in a trace.",
+            &[
+                ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
+                ("dim_path", str_prop("Dotted state variable/field path to watch (e.g. `disk` or `disk.pending`).")),
+                ("from_step", uint_prop("0-based step index to start searching from.")),
+                (
+                    "direction",
+                    json!({
+                        "type": "string",
+                        "enum": ["backward", "forward"],
+                        "description": "Search direction (default `backward`)."
+                    }),
+                ),
+                ("max_bytes", max_bytes_prop()),
+            ],
+            &["trace_path", "dim_path", "from_step"],
+        ),
+        tool_def(
+            "kayo_trace_step",
+            "Inspect one trace step (full or diff-only) with optional Whyline (`why_value_dim`, `why_not_rule`) and backward `thin_slice` (`slice_dim`).",
+            &[
+                ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
+                ("step", uint_prop("0-based step index to inspect.")),
+                ("diff_only", bool_prop("Return compact diff vs `step - 1` instead of full state.")),
+                ("include_unchanged_keys", bool_prop("When `diff_only` is true, include names of unchanged state keys.")),
+                ("why_value_dim", str_prop("Optional dimension path to explain via O(1) `why_value`.")),
+                ("why_not_rule", str_prop("Optional rule name to explain via `why_not_rule` (requires spec).")),
+                ("slice_dim", str_prop("Optional dimension path for backward `thin_slice` (requires spec).")),
+                ("include_explanatory", bool_prop("Include `ExplDeps` control/guard dependencies in `thin_slice`.")),
+                ("max_depth", uint_prop("Maximum backward slice depth (default 16, max 32).")),
+                ("max_nodes", uint_prop("Maximum backward slice nodes (default 64, max 128).")),
+                ("spec_path", str_prop("Optional .kayo or kayo.toml spec path for Whyline/slicing.")),
+                ("machine", str_prop("Optional machine name override.")),
+                ("max_bytes", max_bytes_prop()),
+            ],
+            &["trace_path", "step"],
+        ),
+        tool_def(
+            "kayo_trace_replay_probe",
+            "Fork a trace at `fork_at` with optional overrides, patched `spec_path`, guided/explicit actions, and strict HostBudgetLimits.",
+            &[
+                ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
+                ("fork_at", uint_prop("0-based step index to fork counterfactual replay from.")),
+                ("spec_path", str_prop("Path to the .kayo or kayo.toml spec (or uses server --spec).")),
+                ("machine", str_prop("Optional machine name override.")),
+                (
+                    "tape_overrides",
+                    json!({
+                        "type": "object",
+                        "description": "Optional map of tape names to ITF-encoded override values."
+                    }),
+                ),
+                (
+                    "state_override",
+                    json!({
+                        "description": "Optional ITF-encoded typestate variant override."
+                    }),
+                ),
+                (
+                    "actions",
+                    json!({
+                        "type": "array",
+                        "description": "Optional explicit ProbeAction list (`invoke`, `resume`, `resume_steps`)."
+                    }),
+                ),
+                ("guided", bool_prop("Replay remaining actions from the trace after `fork_at` when `actions` is empty.")),
+                (
+                    "max_steps",
+                    json!({
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_MCP_PROBE_STEPS,
+                        "description": "Maximum counterfactual steps (default 256, max 2048)."
+                    }),
+                ),
+                (
+                    "max_work_steps",
+                    json!({
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_MCP_PROBE_WORK_STEPS,
+                        "description": "Host Budget work-step cap (default 100000, max 1000000)."
+                    }),
+                ),
+                ("max_bytes", max_bytes_prop()),
+            ],
+            &["trace_path", "fork_at"],
+        ),
+    ]
 }
 
 #[cfg(test)]
@@ -1654,6 +2523,11 @@ mod tests {
                 "kayo_query",
                 "kayo_try_law",
                 "kayo_diff_spec",
+                "kayo_trace_summary",
+                "kayo_trace_bisect",
+                "kayo_trace_watch",
+                "kayo_trace_step",
+                "kayo_trace_replay_probe",
             ]
         );
     }
@@ -1801,6 +2675,7 @@ mod tests {
             custom_tools: Vec::new(),
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
         assert!(session.handle_initialize(Some(&params)).is_err());
@@ -1824,6 +2699,7 @@ mod tests {
             custom_tools: Vec::new(),
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
         };
         steps(&mut session);
     }
@@ -2088,7 +2964,7 @@ mod tests {
             let list1 = sess
                 .handle_message(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
                 .expect("list1");
-            assert_eq!(list1["result"]["tools"].as_array().map(Vec::len), Some(6));
+            assert_eq!(list1["result"]["tools"].as_array().map(Vec::len), Some(11));
 
             // Replace format-only tool with a custom Audit tool!
             fs::write(
@@ -2591,5 +3467,267 @@ mod tests {
                 "DAP effects must never leak into MCP tools/list: {dyn_names:?}"
             );
         });
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end unit test covering all 5 MCP trace tools, confinement, cache invalidation, budget, and truncation"
+    )]
+    fn mcp_five_trace_tools_confinement_cache_invalidation_and_budget() {
+        use kayo_dsl::lang::core_eval::{MachineTraceRecorder, TraceAction};
+        use kayo_dsl::lang::core_ir::IntWidth;
+        use kayo_dsl::lang::elaborate_spec;
+        use kayo_dsl::lang::val::Val;
+        use kayo_lang_verify::lang::itf_replay::{
+            ReplayAction, ReplayItfMeta, export_replay_itf_string,
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(&ws).expect("mkdir ws");
+
+        let spec_src = "
+            machine Vault {
+                tapes { bal: U8, note: Str, }
+                states { Open, Locked, }
+                rule add(k: U8): Open -> Open { bal: b => b + k, }
+                rule tag(s: Str): Open -> Open { note: _ => s, }
+                rule seal(): Open -> Locked { bal: b, } where { requires b == 0; }
+            }
+        ";
+        let spec_path = ws.join("vault.kayo");
+        fs::write(&spec_path, spec_src).expect("write spec");
+        let core = elaborate_spec(spec_src).expect("elaborate vault");
+
+        let write_trace = |path: &Path, start_bal: i128, delta: i128| {
+            let init = BTreeMap::from([
+                ("bal".to_owned(), Val::Int(IntWidth::U8, start_bal)),
+                ("note".to_owned(), Val::Str(Arc::new("init-🚀".to_owned()))),
+            ]);
+            let actions = vec![
+                ReplayAction::invoke("add", vec![Val::Int(IntWidth::U8, delta)]),
+                ReplayAction::invoke("tag", vec![Val::Str(Arc::new("updated-λ-🎯".to_owned()))]),
+            ];
+            let trace_actions: Vec<TraceAction<'_>> =
+                actions.iter().map(ReplayAction::to_trace_action).collect();
+            let rec = MachineTraceRecorder::record(
+                &core,
+                "Vault",
+                init.clone(),
+                &trace_actions,
+                &BTreeMap::new(),
+                NormativeLimits::DEFAULT,
+            );
+            let meta = ReplayItfMeta::from_run(
+                &core,
+                "Vault",
+                init,
+                None,
+                NormativeLimits::DEFAULT,
+                actions,
+                BTreeMap::new(),
+            )
+            .expect("meta");
+            fs::write(path, export_replay_itf_string(&rec, &meta).expect("itf")).expect("write");
+        };
+
+        let trace_path = ws.join("vault.itf.json");
+        write_trace(&trace_path, 10, 5);
+
+        let args = McpArgs {
+            workspace_root: Some(ws.clone()),
+            ..McpArgs::default()
+        };
+        let trace_s = trace_path.to_str().expect("trace path");
+        let spec_s = spec_path.to_str().expect("spec path");
+
+        let wire = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            // 1. summary
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kayo_trace_summary","arguments":{"trace_path":trace_s,"mode":"overview"}}}),
+            // 2. bisect
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kayo_trace_bisect","arguments":{"trace_path":trace_s,"predicate":{"op":"ge","path":"bal","value":15},"mode":"monotone"}}}),
+            // 3. watch
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kayo_trace_watch","arguments":{"trace_path":trace_s,"dim_path":"bal","from_step":2,"direction":"backward"}}}),
+            // 4. step + why_value + why_not + slice
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":2,"diff_only":true,"include_unchanged_keys":true,"why_value_dim":"bal","why_not_rule":"seal","slice_dim":"bal","spec_path":spec_s}}}),
+            // 5. replay_probe with tape_overrides + guided
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"kayo_trace_replay_probe","arguments":{"trace_path":trace_s,"fork_at":0,"spec_path":spec_s,"tape_overrides":{"bal":{"#bigint":"20"}},"guided":true,"max_steps":32}}}),
+            // 6. path confinement rejection on trace_path
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"kayo_trace_summary","arguments":{"trace_path":"../etc/passwd"}}}),
+            // 7. path confinement rejection on spec_path
+            json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"kayo_trace_replay_probe","arguments":{"trace_path":trace_s,"fork_at":0,"spec_path":"../etc/passwd"}}}),
+        );
+        let resps = run_session(&wire, &args);
+        assert_eq!(resps.len(), 8, "{resps:?}");
+
+        // Verify structuredContent == JSON(content[0].text) for all 5 trace tools
+        for r in &resps[1..=5] {
+            assert_eq!(r["result"]["isError"], json!(false), "{r}");
+            let text = r["result"]["content"][0]["text"].as_str().expect("text");
+            let parsed: Value = serde_json::from_str(text).expect("valid json");
+            assert_eq!(r["result"]["structuredContent"], parsed, "{r}");
+        }
+        assert_eq!(resps[1]["result"]["structuredContent"]["total_steps"], 3);
+        assert_eq!(resps[2]["result"]["structuredContent"]["found"], true);
+        assert_eq!(resps[2]["result"]["structuredContent"]["match_step"], 1);
+        assert_eq!(resps[3]["result"]["structuredContent"]["match_step"], 1);
+        assert_eq!(resps[3]["result"]["structuredContent"]["rule"], "add");
+        assert_eq!(
+            resps[4]["result"]["structuredContent"]["why_value"]["defining_step"],
+            1
+        );
+        assert_eq!(
+            resps[4]["result"]["structuredContent"]["why_not"]["verdict"]["kind"],
+            "guard_false"
+        );
+        assert!(
+            resps[4]["result"]["structuredContent"]["slice"]["nodes"]
+                .as_array()
+                .is_some_and(|n| !n.is_empty())
+        );
+        assert_eq!(
+            resps[5]["result"]["structuredContent"]["steps"][1]["state"]["bal"],
+            json!({ "#bigint": "25" })
+        );
+        // Confinement failures -> -32602
+        assert_eq!(resps[6]["error"]["code"], JSONRPC_INVALID_PARAMS);
+        assert_eq!(resps[7]["error"]["code"], JSONRPC_INVALID_PARAMS);
+
+        // Live session: cache invalidation on trace edit + Budget enforcement + UTF-8 truncation!
+        let mut session = McpSession {
+            args: &args,
+            workspace_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            pinned_spec_confined_root: None,
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: WatchedToolFiles::default(),
+            pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
+        };
+        let _ = session.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
+        }));
+
+        // First call caches trace (bal=15 at step 1)
+        let s1 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1}}
+            }))
+            .expect("step 1");
+        assert_eq!(
+            s1["result"]["structuredContent"]["state"]["bal"],
+            json!({ "#bigint": "15" })
+        );
+        assert_eq!(session.trace_cache.entries.len(), 1);
+
+        // Edit trace on disk (start_bal=100, delta=7 -> bal=107 at step 1)
+        write_trace(&trace_path, 100, 7);
+        let s2 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1}}
+            }))
+            .expect("step 1 after edit");
+        assert_eq!(
+            s2["result"]["structuredContent"]["state"]["bal"],
+            json!({ "#bigint": "107" }),
+            "cache must auto-invalidate when trace file is edited on disk: {s2}"
+        );
+        assert_eq!(session.trace_cache.entries.len(), 1);
+
+        // Budget enforcement on replay_probe (recursive/looping machine or tiny work_steps)
+        let loop_spec = ws.join("loop.kayo");
+        fs::write(
+            &loop_spec,
+            "partial fn spin(n: U64) -> U64 { if n == 0 { 0 } else { spin(n - 1) + 1 } }\n\
+             machine Looper {\n\
+                 tapes { acc: U64, }\n\
+                 rule run(n: U64) { acc: a => a + spin(n), }\n\
+             }\n",
+        )
+        .expect("write loop.kayo");
+        let loop_core = elaborate_spec(&fs::read_to_string(&loop_spec).expect("read")).expect("el");
+        let loop_init = BTreeMap::from([("acc".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let loop_rec = MachineTraceRecorder::record(
+            &loop_core,
+            "Looper",
+            loop_init.clone(),
+            &[TraceAction::Invoke {
+                rule: "run",
+                args: vec![Val::Int(IntWidth::U64, 1)],
+            }],
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let loop_meta = ReplayItfMeta::from_run(
+            &loop_core,
+            "Looper",
+            loop_init,
+            None,
+            NormativeLimits::DEFAULT,
+            vec![ReplayAction::invoke("run", vec![Val::Int(IntWidth::U64, 1)])],
+            BTreeMap::new(),
+        )
+        .expect("loop meta");
+        let loop_trace = ws.join("loop.itf.json");
+        fs::write(
+            &loop_trace,
+            export_replay_itf_string(&loop_rec, &loop_meta).expect("itf"),
+        )
+        .expect("write loop trace");
+
+        let budget_resp = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{
+                    "name":"kayo_trace_replay_probe",
+                    "arguments":{
+                        "trace_path": loop_trace.to_str().expect("path"),
+                        "fork_at": 0,
+                        "spec_path": loop_spec.to_str().expect("path"),
+                        "actions": [{"kind":"invoke","rule":"run","args":[{"#bigint":"500"}]}],
+                        "max_work_steps": 5
+                    }
+                }
+            }))
+            .expect("budget probe");
+        assert_eq!(budget_resp["result"]["isError"], json!(false), "{budget_resp}");
+        assert_eq!(
+            budget_resp["result"]["structuredContent"]["budget_exhausted"],
+            json!(true),
+            "tiny max_work_steps must exhaust HostBudgetLimits: {budget_resp}"
+        );
+        assert_eq!(
+            budget_resp["result"]["structuredContent"]["end_kind"],
+            json!("incomplete"),
+            "{budget_resp}"
+        );
+
+        // UTF-8-safe max_bytes truncation envelope
+        let tiny_resp = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{
+                    "name":"kayo_trace_summary",
+                    "arguments":{
+                        "trace_path": trace_s,
+                        "mode": "overview",
+                        "max_bytes": 512
+                    }
+                }
+            }))
+            .expect("bounded summary");
+        assert_eq!(tiny_resp["result"]["isError"], json!(false), "{tiny_resp}");
+        let tiny_text = tiny_resp["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(tiny_text.len() <= 512, "bounded len {} > 512", tiny_text.len());
+        let parsed_tiny: Value = serde_json::from_str(tiny_text).expect("valid UTF-8 JSON");
+        assert_eq!(tiny_resp["result"]["structuredContent"], parsed_tiny);
     }
 }

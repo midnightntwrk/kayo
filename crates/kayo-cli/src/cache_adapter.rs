@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use kayo_cas_core::store::{
-    CasStats, CasStore, GcOptions, GcReport, RefPrunePolicy, RefPruneReport, VerifyReport,
+    CasStats, CasStore, GcOptions, GcReport, GcRootEntry, RefPrunePolicy, RefPruneReport,
+    VerifyReport, parse_digest_hex,
 };
 use serde::Serialize;
 
@@ -49,6 +50,33 @@ pub enum CacheAction {
     },
     /// Report blob, ref, root, lease, and quarantine counts.
     Stats,
+    /// Pin a blob and its entire transitive dependency graph under a named persistent GC root.
+    Pin {
+        /// Safe identifier for the persistent GC root under `gcroots/<root-name>.root`.
+        root_name: String,
+        /// 64-character hex BLAKE3 digest of the root blob to pin.
+        digest: String,
+    },
+    /// Remove a named persistent GC root pin so unreachable blobs can be swept by `gc`.
+    Unpin {
+        /// Persistent GC root name to unregister.
+        root_name: String,
+    },
+    /// List all verified persistent GC root pins.
+    Pins,
+}
+
+#[derive(Debug, Serialize)]
+struct CachePinReport {
+    root_name: String,
+    target: String,
+    pinned_blobs: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct CacheUnpinReport {
+    root_name: String,
+    removed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +90,12 @@ struct CacheCommandReport {
     verify: Option<VerifyReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<CasStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<CachePinReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unpin: Option<CacheUnpinReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pins: Option<Vec<GcRootEntry>>,
 }
 
 /// Runs `kayo cache`, returning `(clean, rendered)`.
@@ -95,6 +129,9 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
         gc: None,
         verify: None,
         stats: None,
+        pin: None,
+        unpin: None,
+        pins: None,
     };
     let clean = match &args.action {
         CacheAction::Gc {
@@ -130,6 +167,29 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
         }
         CacheAction::Stats => {
             report.stats = Some(store.stats()?);
+            true
+        }
+        CacheAction::Pin { root_name, digest } => {
+            let parsed = parse_digest_hex(digest)
+                .map_err(|err| CliError::InvalidArgument(format!("invalid digest `{digest}`: {err}")))?;
+            let pinned_blobs = store.pin_blob_graph(root_name, parsed)?;
+            report.pin = Some(CachePinReport {
+                root_name: root_name.clone(),
+                target: parsed.to_string(),
+                pinned_blobs,
+            });
+            true
+        }
+        CacheAction::Unpin { root_name } => {
+            let removed = store.unregister_gc_root(root_name)?;
+            report.unpin = Some(CacheUnpinReport {
+                root_name: root_name.clone(),
+                removed,
+            });
+            true
+        }
+        CacheAction::Pins => {
+            report.pins = Some(store.list_gc_roots()?);
             true
         }
     };
@@ -189,6 +249,30 @@ fn render_cache_report(report: &CacheCommandReport) -> String {
             "quarantined: {} ({} bytes)",
             stats.quarantined, stats.quarantined_bytes
         );
+    }
+    if let Some(pin) = &report.pin {
+        let _ = writeln!(
+            out,
+            "pinned root `{}` -> {} ({} blob(s))",
+            pin.root_name, pin.target, pin.pinned_blobs
+        );
+    }
+    if let Some(unpin) = &report.unpin {
+        if unpin.removed {
+            let _ = writeln!(out, "unpinned root `{}`", unpin.root_name);
+        } else {
+            let _ = writeln!(out, "root `{}` was not pinned", unpin.root_name);
+        }
+    }
+    if let Some(pins) = &report.pins {
+        let _ = writeln!(out, "pins: {}", pins.len());
+        for entry in pins {
+            let _ = writeln!(
+                out,
+                "  {} -> {} (updated {})",
+                entry.name, entry.target, entry.updated_unix_secs
+            );
+        }
     }
     out
 }
@@ -483,5 +567,80 @@ test positive { entry(5) }
             .expect("reopened Spec-EMI hit");
         assert!(hit.cache_hit);
         assert_eq!(hit.witness.outcome_summary, first.witness.outcome_summary);
+    }
+
+    #[test]
+    fn cache_pin_pins_and_unpin_protect_blob_graph_from_gc() {
+        use clap::Parser as _;
+        use serde_json::Value;
+
+        let dir = tempdir().expect("create tempdir");
+        let cas = dir.path().join("cas");
+        let store = CasStore::open(&cas).expect("open cas");
+        let leaf = store
+            .put_blob(CacheArtifactKind::DepSet, b"pinned-leaf")
+            .expect("put leaf");
+        let root = store
+            .put_blob_with_refs(CacheArtifactKind::KayoTrace, 1, &[leaf], b"pinned-trace")
+            .expect("put root");
+        let orphan = store
+            .put_blob(CacheArtifactKind::LalrTable, b"unpinned-orphan")
+            .expect("put orphan");
+
+        let cas_arg = cas.to_str().expect("utf-8 tempdir").to_owned();
+        let run = |argv: &[&str], json_out: bool| {
+            let cli = crate::Cli::parse_from(
+                ["kayo", "cache", "--cache-dir", cas_arg.as_str()]
+                    .into_iter()
+                    .chain(argv.iter().copied()),
+            );
+            let crate::Command::Cache(args) = cli.command else {
+                panic!("expected Command::Cache");
+            };
+            super::run_cache(&args, json_out)
+        };
+
+        let root_hex = root.to_string();
+        let (clean, pin_json) = run(&["pin", "trace-incident-1", &root_hex], true).expect("pin");
+        assert!(clean);
+        let pin_val: Value = serde_json::from_str(&pin_json).expect("pin json");
+        assert_eq!(pin_val["pin"]["root_name"], "trace-incident-1");
+        assert_eq!(pin_val["pin"]["target"], root_hex);
+        assert_eq!(pin_val["pin"]["pinned_blobs"], 2);
+
+        let (clean, listed_json) = run(&["pins"], true).expect("pins json");
+        assert!(clean);
+        let listed_val: Value = serde_json::from_str(&listed_json).expect("pins json");
+        assert_eq!(listed_val["pins"].as_array().map(Vec::len), Some(1));
+        assert_eq!(listed_val["pins"][0]["name"], "trace-incident-1");
+
+        let (clean, listed_text) = run(&["pins"], false).expect("pins text");
+        assert!(clean);
+        assert!(listed_text.contains("trace-incident-1"), "{listed_text}");
+
+        let (clean, gc_json) = run(&["gc"], true).expect("gc with pin");
+        assert!(clean);
+        let gc_val: Value = serde_json::from_str(&gc_json).expect("gc json");
+        assert_eq!(gc_val["gc"]["kept_entries"], 2);
+        assert_eq!(gc_val["gc"]["swept_entries"], 1);
+        assert!(store.get_blob(&root).expect("root kept").is_some());
+        assert!(store.get_blob(&leaf).expect("leaf kept").is_some());
+        assert!(store.get_blob(&orphan).expect("orphan swept").is_none());
+
+        let (clean, unpin_json) = run(&["unpin", "trace-incident-1"], true).expect("unpin");
+        assert!(clean);
+        let unpin_val: Value = serde_json::from_str(&unpin_json).expect("unpin json");
+        assert_eq!(unpin_val["unpin"]["removed"], true);
+
+        let (clean, empty_pins) = run(&["pins"], true).expect("pins after unpin");
+        assert!(clean);
+        let empty_val: Value = serde_json::from_str(&empty_pins).expect("empty pins json");
+        assert_eq!(empty_val["pins"].as_array().map(Vec::len), Some(0));
+
+        let _ = run(&["gc", "--all"], true).expect("gc --all after unpin");
+        assert_eq!(store.entry_count().expect("count"), 0);
+
+        let bad = run(&["pin", "bad-root", "not-a-hex-digest"], true);
+        assert!(bad.is_err());
     }
 }

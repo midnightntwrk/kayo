@@ -414,6 +414,17 @@ pub enum DslAction {
         #[arg(long)]
         strip_mocks: bool,
     },
+    /// Compile a `.kayo` spec or `kayo.toml` machine into a `kayo:step-driver@0.1.0` WebAssembly Component.
+    BuildStepDriver {
+        /// Path to a `.kayo` file, `kayo.toml`, or project directory.
+        spec: PathBuf,
+        /// Target machine name (required when the specification declares multiple machines).
+        #[arg(long)]
+        machine: Option<String>,
+        /// Optional output `.wasm` component file path.
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+    },
     /// Execute a compiled `.kayo` spec WebAssembly Component, linking any pure hook provider Components.
     RunComponent {
         /// Path to the compiled spec `.component.wasm` file.
@@ -947,7 +958,7 @@ pub enum Command {
     Kore(Box<KoreArgs>),
     /// Direct `.kayo` language commands (`check`, `emit`, `wit`, `prove`, `compare`, `build-component`, …).
     Dsl(Box<DslArgs>),
-    /// Maintain the content-addressed cache (`gc`, `verify`, `stats`).
+    /// Maintain the content-addressed cache (`gc`, `verify`, `stats`, `pin`, `unpin`, `pins`).
     Cache(cache_adapter::CacheArgs),
     /// Built-in self tests (`prims`: 8-leg guarded-primitive parity; `frontend`: generated
     /// programs).
@@ -964,8 +975,8 @@ pub enum Command {
     SignOff(Box<signoff_cmd::SignOffArgs>),
     /// Permanently revoke a v2 certificate or verdict (CRDT record + transparency log).
     Revoke(revoke_cmd::RevokeArgs),
-    /// Inspect or deterministically replay an ADR-015 `.itf.json` trace.
-    Trace(trace_cmd::TraceArgs),
+    /// Inspect, query, slice, bisect, fork, pin, or replay `.itf.json` and `.ktrc` traces.
+    Trace(Box<trace_cmd::TraceArgs>),
     /// Discover and invoke `[tools]` effect handler machines across `CoreEval`, Native, and Wasm.
     Tools(tools_cmd::ToolsArgs),
     /// Step through an ADR-015 `.itf.json` trace via a `kayo_dap::dap::DebugView` tool handler.
@@ -1393,6 +1404,9 @@ fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError
             test,
             strip_mocks,
         } => run_dsl_build_component(target, out, test.as_deref(), *strip_mocks, json_output),
+        DslAction::BuildStepDriver { spec, machine, out } => {
+            run_dsl_build_step_driver(spec, machine.as_deref(), out.as_deref(), json_output)
+        }
         DslAction::RunComponent {
             component,
             hooks,
@@ -1841,6 +1855,61 @@ fn run_dsl_build_component(
             core.semantic_digest
         ),
     ))
+}
+
+fn run_dsl_build_step_driver(
+    spec: &Path,
+    machine: Option<&str>,
+    out_path: Option<&Path>,
+    json_output: bool,
+) -> Result<(bool, String), CliError> {
+    let core = if (spec.is_dir() && spec.join("kayo.toml").is_file())
+        || spec.file_name().is_some_and(|n| n == "kayo.toml")
+    {
+        load_project(spec)?.core
+    } else {
+        elaborate_project_or_path(spec)?
+    };
+    let artifact =
+        kayo_lang_verify::lang::step_driver_wasm::build_step_driver_component(&core, machine)
+            .map_err(|err| CliError::InvalidArgument(err.to_string()))?;
+    if let Some(path) = out_path {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, &artifact.wasm_bytes)?;
+    }
+    if json_output {
+        let describe: serde_json::Value = serde_json::from_str(&artifact.describe_json)
+            .unwrap_or_else(|_| serde_json::Value::String(artifact.describe_json.clone()));
+        let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "spec": spec,
+            "out": out_path,
+            "machine": artifact.machine,
+            "exec_digest": artifact.exec_digest,
+            "component_digest": artifact.component_digest,
+            "wasm_bytes": artifact.wasm_bytes.len(),
+            "describe": describe,
+        }))?;
+        s.push('\n');
+        return Ok((true, s));
+    }
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "built step-driver component for machine `{}` ({} bytes)",
+        artifact.machine,
+        artifact.wasm_bytes.len()
+    );
+    if let Some(path) = out_path {
+        let _ = writeln!(out, "out: {}", path.display());
+    }
+    let _ = writeln!(out, "exec_digest: {}", artifact.exec_digest);
+    let _ = writeln!(out, "component_digest: {}", artifact.component_digest);
+    let _ = writeln!(out, "describe: {}", artifact.describe_json);
+    Ok((true, out))
 }
 
 fn run_dsl_run_component(

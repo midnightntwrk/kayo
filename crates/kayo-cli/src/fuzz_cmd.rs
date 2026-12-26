@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use kayo_dsl::lang::LangError;
 use kayo_dsl::lang::ast::{self, Program, TopItem};
 use kayo_dsl::lang::audit::buckets::{BucketKey, FailureBucket, bucket_failures};
@@ -109,14 +109,45 @@ const PLACEHOLDER: &str = "kayo::fuzz::line";
 /// Rule that adds one line to the input of a source specification.
 const APPEND: &str = "append";
 
+/// Optional explicit subcommands for `kayo fuzz` (equivalent to `--crash-dst` / `--cliffs`).
+#[derive(Debug, Clone, Subcommand)]
+pub enum FuzzSubcommand {
+    /// Run deterministic crash-refinement DST (equivalent to `kayo fuzz --crash-dst <TARGET>`).
+    Crash {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Most crashes in one run; 2 also crashes the recovery.
+        #[arg(long, value_name = "N", default_value_t = 2, value_parser = positive)]
+        crash_depth: usize,
+        /// Only refinement to check; without it, every one with a `crash` clause.
+        #[arg(long, value_name = "NAME")]
+        refinement: Option<String>,
+    },
+    /// Measure function cost growth cliffs (equivalent to `kayo fuzz --cliffs <TARGET>`).
+    Cliffs {
+        /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Measure every function of the root package, not only entry exports.
+        #[arg(long, conflicts_with = "cliffs_entry")]
+        all_fns: bool,
+        /// Specific function to measure, `pub` or private.
+        #[arg(long = "entry", alias = "cliffs-entry", value_name = "FN")]
+        cliffs_entry: Option<String>,
+    },
+}
+
 /// Arguments for `kayo fuzz`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "direct CLI flag mapping for `kayo fuzz`"
 )]
 pub struct FuzzArgs {
+    /// Optional explicit subcommand (`crash`, `cliffs`).
+    #[command(subcommand)]
+    pub subcommand: Option<FuzzSubcommand>,
     /// `.kayo` file, package directory, `kayo.toml`, or `hillclimb.toml` manifest.
+    #[arg(default_value = "", value_parser = parse_optional_target, hide_default_value = true)]
     pub target: PathBuf,
     /// Longest generated trace; lengths are drawn from 3 to this number.
     #[arg(long, value_name = "N", default_value_t = 50, value_parser = positive)]
@@ -176,6 +207,14 @@ pub struct FuzzArgs {
     /// Records no campaign receipt when it leaves out a refinement with a `crash` clause.
     #[arg(long, value_name = "NAME", requires = "crash_dst")]
     pub refinement: Option<String>,
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "clap `value_parser` callback requires a `Result` return type"
+)]
+fn parse_optional_target(text: &str) -> Result<PathBuf, std::convert::Infallible> {
+    Ok(PathBuf::from(text))
 }
 
 fn positive(text: &str) -> Result<usize, String> {
@@ -4026,6 +4065,39 @@ fn output(
 /// # Errors
 /// Returns [`CliError`] on an invalid target or adapter, and for a stale finding.
 pub fn run(args: &FuzzArgs, json: bool) -> Result<(bool, String), CliError> {
+    if let Some(sub) = &args.subcommand {
+        let mut normalized = args.clone();
+        normalized.subcommand = None;
+        match sub {
+            FuzzSubcommand::Crash {
+                target,
+                crash_depth,
+                refinement,
+            } => {
+                normalized.target.clone_from(target);
+                normalized.crash_dst = true;
+                normalized.crash_depth = *crash_depth;
+                normalized.refinement.clone_from(refinement);
+            }
+            FuzzSubcommand::Cliffs {
+                target,
+                all_fns,
+                cliffs_entry,
+            } => {
+                normalized.target.clone_from(target);
+                normalized.cliffs = true;
+                normalized.all_fns = *all_fns;
+                normalized.cliffs_entry.clone_from(cliffs_entry);
+            }
+        }
+        return run(&normalized, json);
+    }
+    if args.target.as_os_str().is_empty() {
+        return Err(CliError::InvalidArgument(
+            "missing target path (pass `<TARGET>`, `kayo fuzz crash <TARGET>`, or `kayo fuzz cliffs <TARGET>`)"
+                .to_owned(),
+        ));
+    }
     if args.cliffs {
         let report = measure_cliffs(args, |receipt| {
             crate::cache_adapter::record_user_campaign_receipt(&args.target, receipt);
@@ -4236,6 +4308,7 @@ file = \"empty\"
         let target = dir.path().join("hillclimb.toml");
         fs::write(&target, MANIFEST).expect("manifest");
         let args = FuzzArgs {
+            subcommand: None,
             target,
             steps: 20,
             trials: 40,
@@ -5905,5 +5978,62 @@ machine Items emits Item {
         ));
         assert!(leg_endpoint(CompareLeg::CoreEval, Some(&args.target), None).is_err());
         assert!(leg_endpoint(CompareLeg::CoreEval, Some(&args.target), Some("Other")).is_ok());
+    }
+
+    #[test]
+    fn fuzz_cli_supports_both_flag_and_subcommand_dispatch() {
+        use clap::Parser as _;
+
+        let (_dir, crash_base) = crash_args(&wal("FixedWal", true));
+        let target = crash_base.target.to_str().expect("utf8 path");
+
+        let cli_flag = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            target,
+            "--crash-dst",
+            "--crash-depth",
+            "1",
+            "--json",
+        ])
+        .expect("parse flag crash-dst");
+        let crate::Command::Fuzz(flag_args) = cli_flag.command else {
+            panic!("expected Command::Fuzz");
+        };
+        let (ok_flag, out_flag) = run(&flag_args, true).expect("run flag crash-dst");
+        assert!(ok_flag, "{out_flag}");
+
+        let cli_sub = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "crash",
+            target,
+            "--crash-depth",
+            "1",
+            "--json",
+        ])
+        .expect("parse subcommand crash");
+        let crate::Command::Fuzz(sub_args) = cli_sub.command else {
+            panic!("expected Command::Fuzz");
+        };
+        let (ok_sub, out_sub) = run(&sub_args, true).expect("run subcommand crash");
+        assert!(ok_sub, "{out_sub}");
+
+        let cli_cliffs = crate::Cli::try_parse_from([
+            "kayo",
+            "fuzz",
+            "cliffs",
+            target,
+            "--all-fns",
+            "--json",
+        ])
+        .expect("parse subcommand cliffs");
+        let crate::Command::Fuzz(cliffs_args) = cli_cliffs.command else {
+            panic!("expected Command::Fuzz");
+        };
+        assert!(matches!(
+            cliffs_args.subcommand,
+            Some(FuzzSubcommand::Cliffs { all_fns: true, .. })
+        ));
     }
 }

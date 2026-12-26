@@ -195,6 +195,11 @@ fn mcp_initialize_and_tools_list_expose_exact_six_tools() {
             "kayo_query",
             "kayo_try_law",
             "kayo_diff_spec",
+            "kayo_trace_summary",
+            "kayo_trace_bisect",
+            "kayo_trace_watch",
+            "kayo_trace_step",
+            "kayo_trace_replay_probe",
         ]
     );
     for tool in tools {
