@@ -300,7 +300,8 @@ pub fn build_spec_component_bytes(
         let build_root = kayo_cas_core::fs::CacheRoot::user_default().ok_or_else(|| {
             LangError::Backend {
                 backend: "native-component",
-                detail: "no per-user cache directory (set XDG_CACHE_HOME or HOME)".to_owned(),
+                detail: "no per-user cache directory (set KAYO_CACHE_DIR, XDG_CACHE_HOME, or HOME)"
+                    .to_owned(),
             }
         })?;
         let build_dir = build_root

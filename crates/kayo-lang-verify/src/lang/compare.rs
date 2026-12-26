@@ -3270,13 +3270,10 @@ fn lean_module(source: &str) -> std::io::Result<LeanModule> {
     for field in [version.as_slice(), source.as_bytes()] {
         kayo_cas_core::update_len_prefixed(&mut hash, field);
     }
-    let root = kayo_cas_core::fs::CacheRoot::from_env_values(
-        kayo_process::env_config::xdg_cache_home(),
-        kayo_process::env_config::home_dir(),
-    )
-    .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
-    .lean_compare()
-    .join(LEAN_CACHE_LAYOUT);
+    let root = kayo_cas_core::fs::CacheRoot::user_default()
+        .ok_or_else(|| std::io::Error::other("no Lean comparison cache directory"))?
+        .lean_compare()
+        .join(LEAN_CACHE_LAYOUT);
     fs::create_dir_all(&root)?;
     let mut published = false;
     let module = locked_lean_module(&root, hash.finalize().to_hex().as_str(), |dir| {

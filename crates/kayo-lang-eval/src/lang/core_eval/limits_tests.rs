@@ -2,7 +2,8 @@
 
 use super::pattern::{QueryClauseFlow, eval_query_clauses};
 use super::{
-    Env, EvalFlow, EvalOutcome, Val, eval_program_all_tests_with_limits, function_world,
+    Env, EvalFlow, EvalOutcome, HostBudgetLimits, Val, eval_program,
+    eval_program_all_tests_with_budget, eval_program_all_tests_with_limits, function_world,
     outcome_at,
 };
 use crate::lang::boundary::Boundary;
@@ -215,4 +216,122 @@ fn static_nesting_evaluates_on_a_small_caller_stack() {
         .expect("spawn")
         .join()
         .expect("evaluates");
+}
+
+fn run_with_budget(src: &str, host_limits: HostBudgetLimits) -> Vec<EvalOutcome> {
+    let core = crate::lang::elaborate_spec(src).expect("valid spec");
+    eval_program_all_tests_with_budget(&core, NormativeLimits::DEFAULT, host_limits)
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect()
+}
+
+#[test]
+fn exponential_kayo_int_squaring_stops_with_incomplete() {
+    let src = "
+        #[decreases(n)]
+        fn square_loop(n: Int, x: Int) -> Int requires n >= 0 {
+            if n == 0 { x } else { square_loop(n - 1, x * x) }
+        }
+        test blowup { square_loop(30, 1000000000000) }
+    ";
+    let tight = HostBudgetLimits {
+        max_limbs: 8,
+        ..HostBudgetLimits::DEFAULT
+    };
+    assert_eq!(run_with_budget(src, tight), vec![incomplete("budget:limbs")]);
+
+    let core = crate::lang::elaborate_spec(src).expect("valid spec");
+    assert_eq!(eval_program(&core), incomplete("budget:limbs"));
+}
+
+#[test]
+fn exponential_string_list_bytes_doubling_stops_with_incomplete() {
+    let src = r#"
+        #[decreases(n)]
+        fn dbl_str(n: Int, s: Str) -> Str requires n >= 0 {
+            if n == 0 { s } else { dbl_str(n - 1, s ++ s) }
+        }
+        #[decreases(n)]
+        fn dbl_str_fn(n: Int, s: Str) -> Str requires n >= 0 {
+            if n == 0 { s } else { dbl_str_fn(n - 1, Str::concat(s, s)) }
+        }
+        #[decreases(n)]
+        fn dbl_list(n: Int, xs: List<U8>) -> List<U8> requires n >= 0 {
+            if n == 0 { xs } else { dbl_list(n - 1, xs ++ xs) }
+        }
+        #[decreases(n)]
+        fn dbl_bytes(n: Int, bs: Bytes) -> Bytes requires n >= 0 {
+            if n == 0 { bs } else { dbl_bytes(n - 1, bs ++ bs) }
+        }
+        test str_op { dbl_str(30, "abcd") }
+        test str_fn { dbl_str_fn(30, "abcd") }
+        test list_op { dbl_list(30, [1, 2, 3, 4]) }
+        test bytes_op { dbl_bytes(30, Bytes::zeros(16)) }
+    "#;
+    let tight = HostBudgetLimits {
+        max_bytes: 4096,
+        ..HostBudgetLimits::DEFAULT
+    };
+    assert_eq!(
+        run_with_budget(src, tight),
+        vec![
+            incomplete("budget:bytes"),
+            incomplete("budget:bytes"),
+            incomplete("budget:bytes"),
+            incomplete("budget:bytes"),
+        ]
+    );
+}
+
+#[test]
+fn map_and_set_growth_stops_with_incomplete() {
+    let src = "
+        #[decreases(n)]
+        fn grow_map(n: Int, m: Map<Int, Int>) -> Map<Int, Int> requires n >= 0 {
+            if n == 0 { m } else { grow_map(n - 1, Map::insert(m, n, n)) }
+        }
+        #[decreases(n)]
+        fn grow_set(n: Int, s: Set<Int>) -> Set<Int> requires n >= 0 {
+            if n == 0 { s } else { grow_set(n - 1, Set::insert(s, n)) }
+        }
+        test map_growth { grow_map(500, Map::empty()) }
+        test set_growth { grow_set(500, Set::empty()) }
+    ";
+    let tight = HostBudgetLimits {
+        max_bytes: 2048,
+        ..HostBudgetLimits::DEFAULT
+    };
+    assert_eq!(
+        run_with_budget(src, tight),
+        vec![incomplete("budget:bytes"), incomplete("budget:bytes")]
+    );
+}
+
+#[test]
+fn deep_expression_nesting_and_recursion_stop_with_ast_depth_budget() {
+    let deep_expr = format!("test nested {{ {} }}", nested_sum(40, "0"));
+    let shallow_expr = format!("test shallow {{ {} }}", nested_sum(4, "0"));
+    let deep_rec = "
+        partial fn rec(n: Int) -> Int {
+            if n == 0 { 0 } else { 1 + rec(n - 1) }
+        }
+        test deep_call { rec(40) }
+    ";
+    let tight = HostBudgetLimits {
+        ast_depth: 16,
+        ..HostBudgetLimits::DEFAULT
+    };
+    assert_eq!(
+        run_with_budget(&deep_expr, tight),
+        vec![incomplete("budget:ast-depth")]
+    );
+    assert_eq!(
+        run_with_budget(&shallow_expr, tight),
+        vec![EvalOutcome::Finished(Val::Z(4_i128.into()))]
+    );
+    assert_eq!(
+        run_with_budget(deep_rec, tight),
+        vec![incomplete("budget:ast-depth")]
+    );
 }

@@ -236,11 +236,48 @@ impl<'p> PreparedProgram<'p> {
         }
     }
 
+    /// Evaluates `body` in a fresh world under an explicit host [`Budget`].
+    #[must_use]
+    pub fn eval_test_body_with_budget(
+        &self,
+        body: &Expr,
+        limits: NormativeLimits,
+        budget: Arc<Budget>,
+    ) -> EvalOutcome {
+        match self.check_closed() {
+            Ok(()) => {
+                let mut world = self.world(limits);
+                world.set_budget(budget);
+                eval_test_body_in_world(&[], body, &mut world)
+            }
+            Err(refused) => refused,
+        }
+    }
+
     /// Evaluates the function `fn_name` on `args` in a fresh world without hook runtimes.
     #[must_use]
     pub fn eval_fn(&self, fn_name: &str, args: Vec<Val>, limits: NormativeLimits) -> EvalOutcome {
         match self.check_closed() {
             Ok(()) => eval_fn_in_world(&self.world(limits), fn_name, args),
+            Err(refused) => refused,
+        }
+    }
+
+    /// Evaluates the function `fn_name` on `args` under an explicit host [`Budget`].
+    #[must_use]
+    pub fn eval_fn_with_budget(
+        &self,
+        fn_name: &str,
+        args: Vec<Val>,
+        limits: NormativeLimits,
+        budget: Arc<Budget>,
+    ) -> EvalOutcome {
+        match self.check_closed() {
+            Ok(()) => {
+                let mut world = self.world(limits);
+                world.set_budget(budget);
+                eval_fn_in_world(&world, fn_name, args)
+            }
             Err(refused) => refused,
         }
     }
@@ -363,11 +400,32 @@ impl World<'_> {
 
     #[inline]
     pub(super) fn charge_limbs(&self, result_limbs: usize) -> Option<EvalFlow> {
-        let budget = self.budget.as_ref()?;
+        if let Some(budget) = self.budget.as_ref() {
+            return budget
+                .charge_limbs(result_limbs)
+                .err()
+                .map(|err| EvalFlow::Incomplete(err.reason()));
+        }
+        if result_limbs > HostBudgetLimits::DEFAULT_MAX_LIMBS {
+            let err = kayo_budget::BudgetError {
+                kind: kayo_budget::BudgetKind::Limbs,
+                requested: u64::try_from(result_limbs).unwrap_or(u64::MAX),
+                limit: u64::try_from(HostBudgetLimits::DEFAULT_MAX_LIMBS).unwrap_or(u64::MAX),
+            };
+            return Some(EvalFlow::Incomplete(err.reason()));
+        }
+        None
+    }
+
+    #[inline]
+    pub(super) fn enter_depth(&self) -> Result<Option<kayo_budget::DepthGuard<'_>>, EvalFlow> {
+        let Some(budget) = self.budget.as_ref() else {
+            return Ok(None);
+        };
         budget
-            .charge_limbs(result_limbs)
-            .err()
-            .map(|err| EvalFlow::Incomplete(err.reason()))
+            .enter_depth()
+            .map(Some)
+            .map_err(|err| EvalFlow::Incomplete(err.reason()))
     }
 
     /// Attaches a cooperative [`CancelToken`] and expected generation snapshot to this world.
@@ -792,6 +850,53 @@ pub fn eval_program_all_tests_with_limits(
             (test.name.clone(), outcome)
         })
         .collect()
+}
+
+/// Evaluate every `test` block independently under explicit normative `limits` and a fresh
+/// [`Budget`] per test created from `host_limits`.
+#[must_use]
+pub fn eval_program_all_tests_with_budget(
+    program: &CoreProgram,
+    limits: NormativeLimits,
+    host_limits: HostBudgetLimits,
+) -> Vec<(String, EvalOutcome)> {
+    let closed = match closed_program(program) {
+        Ok(closed) => closed,
+        Err(refused) => {
+            let refused = |t: &TestDecl| (t.name.clone(), refused.clone());
+            return program.tests.iter().map(refused).collect();
+        }
+    };
+    let prepared = PreparedProgram::index(closed);
+    closed
+        .tests
+        .iter()
+        .map(|test| {
+            let mut world = prepared.world(limits);
+            world.set_budget(Arc::new(Budget::new(host_limits)));
+            let outcome = eval_test_in_world(test, &mut world);
+            (test.name.clone(), outcome)
+        })
+        .collect()
+}
+
+/// Evaluate the first `test` block in a sealed [`CoreProgram`] under explicit normative `limits`
+/// and a host [`Budget`].
+#[must_use]
+pub fn eval_program_with_budget(
+    program: &CoreProgram,
+    limits: NormativeLimits,
+    budget: Arc<Budget>,
+) -> EvalOutcome {
+    let Some(test) = program.tests.first() else {
+        return EvalOutcome::Finished(Val::Unit);
+    };
+    with_closed_test(program, test, |closed, test| {
+        let mut world = function_world_with_limits(closed, &BTreeMap::new(), limits);
+        world.set_budget(budget);
+        eval_test_in_world(test, &mut world)
+    })
+    .unwrap_or_else(|refused| refused)
 }
 
 /// Evaluate the first `test` block in a sealed [`CoreProgram`] and return its outcome,

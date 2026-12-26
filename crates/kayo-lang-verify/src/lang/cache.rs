@@ -39,56 +39,11 @@ pub fn detect_external_tools() -> ToolchainId {
     id
 }
 
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileStatKey {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime: i64,
-    mtime_nsec: i64,
-    ctime: i64,
-    ctime_nsec: i64,
-}
-
-#[cfg(unix)]
-impl FileStatKey {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-            size: meta.size(),
-            mtime: meta.mtime(),
-            mtime_nsec: meta.mtime_nsec(),
-            ctime: meta.ctime(),
-            ctime_nsec: meta.ctime_nsec(),
-        }
-    }
-}
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileStatKey {
-    size: u64,
-    modified: Option<std::time::SystemTime>,
-}
-
-#[cfg(all(not(unix), not(target_arch = "wasm32")))]
-impl FileStatKey {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        Self {
-            size: meta.len(),
-            modified: meta.modified().ok(),
-        }
-    }
-}
-
 /// Returns the `BLAKE3` digest of the resolved `kore-lean` binary.
 ///
-/// The digest is memoized under the binary's `(dev, ino, size, mtime, ctime)` stat key, so a
-/// long-lived process re-hashes after an in-place rebuild while Nix store paths (fixed `mtime`)
-/// stay distinguished by inode. Non-unix hosts key on `(len, modified)`, which is weaker.
+/// The digest is memoized under the binary's [`kayo_cas_core::FileStat`] (`dev`, `ino`, `size`,
+/// `mtime`, `ctime` on Unix), so a long-lived process re-hashes after an in-place rebuild while
+/// Nix store paths (fixed `mtime`) stay distinguished by inode.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn kore_lean_digest() -> Option<String> {
@@ -97,11 +52,11 @@ pub fn kore_lean_digest() -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn kore_lean_digest_at(path: &std::path::Path) -> Option<String> {
-    type Memo = Option<(std::path::PathBuf, FileStatKey, String)>;
+    type Memo = Option<(std::path::PathBuf, kayo_cas_core::FileStat, String)>;
     static MEMO: std::sync::Mutex<Memo> = std::sync::Mutex::new(None);
 
     let file = std::fs::File::open(path).ok()?;
-    let stat = FileStatKey::of(&file.metadata().ok()?);
+    let stat = kayo_cas_core::FileStat::from_metadata(&file.metadata().ok()?)?;
     {
         let memo = MEMO.lock().ok()?;
         if let Some((memo_path, memo_stat, digest)) = memo.as_ref()

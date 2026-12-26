@@ -47,7 +47,7 @@ use serde_json::Value as JsonValue;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::ide_wit::IDE_PROVIDER_WIT;
 #[cfg(feature = "wasm-hooks")]
-use kayo_hooks::wasm_component::is_epoch_interrupted;
+use kayo_hooks::wasm_component::{WasmEpochHandle, is_epoch_interrupted};
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{
     ComponentVal, DEFAULT_MAX_MEMORY_BYTES, GuestPoolConfig, HookError, WasmComponentDispatcher,
@@ -847,20 +847,172 @@ fn encode_query_envelope(
 }
 
 #[cfg(feature = "wasm-hooks")]
-struct WatcherGuard {
-    done: Arc<(Mutex<bool>, Condvar)>,
-    handle: Option<std::thread::JoinHandle<()>>,
+#[cfg(feature = "wasm-hooks")]
+enum EpochTarget {
+    Wasm(WasmEpochHandle),
+    #[cfg(test)]
+    Counter(Arc<AtomicU64>),
 }
 
 #[cfg(feature = "wasm-hooks")]
-impl Drop for WatcherGuard {
-    fn drop(&mut self) {
-        if let Ok(mut finished) = self.done.0.lock() {
-            *finished = true;
-            self.done.1.notify_one();
+impl EpochTarget {
+    fn increment_epoch(&self) {
+        match self {
+            Self::Wasm(handle) => handle.increment_epoch(),
+            #[cfg(test)]
+            Self::Counter(counter) => {
+                counter.fetch_add(1, Ordering::AcqRel);
+            }
         }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct ActiveCancelWatch {
+    id: u64,
+    cancel: CancelToken,
+    expected_gen: u64,
+    cancel_flag: Arc<AtomicBool>,
+    target: EpochTarget,
+}
+
+#[cfg(feature = "wasm-hooks")]
+#[derive(Default)]
+struct WatcherState {
+    next_id: u64,
+    watches: Vec<ActiveCancelWatch>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct SharedEpochWatcher {
+    state: Arc<(Mutex<WatcherState>, Condvar)>,
+    #[cfg(test)]
+    thread_id: Arc<OnceLock<std::thread::ThreadId>>,
+}
+
+#[cfg(feature = "wasm-hooks")]
+impl SharedEpochWatcher {
+    fn global() -> Result<&'static Self, String> {
+        static WATCHER: OnceLock<Result<SharedEpochWatcher, String>> = OnceLock::new();
+        WATCHER
+            .get_or_init(|| {
+                let state = Arc::new((Mutex::new(WatcherState::default()), Condvar::new()));
+                let state_bg = Arc::clone(&state);
+                #[cfg(test)]
+                let thread_id = Arc::new(OnceLock::new());
+                #[cfg(test)]
+                let thread_id_bg = Arc::clone(&thread_id);
+                std::thread::Builder::new()
+                    .name("kayo-wasm-epoch".to_owned())
+                    .spawn(move || {
+                        #[cfg(test)]
+                        let _ = thread_id_bg.set(std::thread::current().id());
+                        let (lock, cvar) = &*state_bg;
+                        let mut triggered = Vec::new();
+                        loop {
+                            triggered.clear();
+                            {
+                                let Ok(mut guard) = lock.lock() else {
+                                    return;
+                                };
+                                while guard.watches.is_empty() {
+                                    let Ok(next) = cvar.wait(guard) else {
+                                        return;
+                                    };
+                                    guard = next;
+                                }
+                                for watch in &guard.watches {
+                                    if watch.cancel.is_cancelled()
+                                        || watch.cancel.is_stale(watch.expected_gen)
+                                    {
+                                        watch.cancel_flag.store(true, Ordering::Release);
+                                        triggered.push(match &watch.target {
+                                            EpochTarget::Wasm(handle) => {
+                                                EpochTarget::Wasm(handle.clone())
+                                            }
+                                            #[cfg(test)]
+                                            EpochTarget::Counter(counter) => {
+                                                EpochTarget::Counter(Arc::clone(counter))
+                                            }
+                                        });
+                                    }
+                                }
+                                if triggered.is_empty() {
+                                    let Ok((_guard, _)) =
+                                        cvar.wait_timeout(guard, Duration::from_millis(1))
+                                    else {
+                                        return;
+                                    };
+                                    continue;
+                                }
+                            }
+                            for target in &triggered {
+                                target.increment_epoch();
+                            }
+                            let Ok(guard) = lock.lock() else {
+                                return;
+                            };
+                            if !guard.watches.is_empty() {
+                                let Ok((_guard, _)) =
+                                    cvar.wait_timeout(guard, Duration::from_millis(1))
+                                else {
+                                    return;
+                                };
+                            }
+                        }
+                    })
+                    .map_err(|e| format!("failed to spawn shared wasm epoch watcher thread: {e}"))?;
+                Ok(Self {
+                    state,
+                    #[cfg(test)]
+                    thread_id,
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn register(
+        &'static self,
+        cancel: CancelToken,
+        expected_gen: u64,
+        cancel_flag: Arc<AtomicBool>,
+        target: EpochTarget,
+    ) -> Result<WatchGuard, String> {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "shared wasm epoch watcher mutex poisoned".to_owned())?;
+        let id = guard.next_id;
+        guard.next_id = guard.next_id.wrapping_add(1);
+        let was_empty = guard.watches.is_empty();
+        guard.watches.push(ActiveCancelWatch {
+            id,
+            cancel,
+            expected_gen,
+            cancel_flag,
+            target,
+        });
+        if was_empty {
+            cvar.notify_one();
+        }
+        drop(guard);
+        Ok(WatchGuard { watcher: self, id })
+    }
+}
+
+#[cfg(feature = "wasm-hooks")]
+struct WatchGuard {
+    watcher: &'static SharedEpochWatcher,
+    id: u64,
+}
+
+#[cfg(feature = "wasm-hooks")]
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        let (lock, _cvar) = &*self.watcher.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.watches.retain(|w| w.id != self.id);
         }
     }
 }
@@ -878,36 +1030,15 @@ fn invoke_with_cancel_bridge(
     check_cancel(cancel, expected_gen)?;
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let cancel_flag_bg = Arc::clone(&cancel_flag);
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let done_bg = Arc::clone(&done);
-    let cancel_bg = cancel.clone();
-    let epoch_handle = dispatcher.epoch_handle();
-    let watcher = std::thread::Builder::new()
-        .name("kayo-wasm-epoch".to_owned())
-        .spawn(move || {
-            let (lock, cvar) = &*done_bg;
-            let Ok(mut finished) = lock.lock() else {
-                return;
-            };
-            while !*finished {
-                if cancel_bg.is_cancelled() || cancel_bg.is_stale(expected_gen) {
-                    cancel_flag_bg.store(true, Ordering::Release);
-                    epoch_handle.increment_epoch();
-                }
-                let Ok((guard, _)) = cvar.wait_timeout(finished, Duration::from_millis(1)) else {
-                    break;
-                };
-                finished = guard;
-            }
-        })
-        .map_err(|e| {
-            IdeProviderError::SpecError(format!("failed to spawn wasm epoch watcher thread: {e}"))
-        })?;
-    let watcher_guard = WatcherGuard {
-        done,
-        handle: Some(watcher),
-    };
+    let watcher = SharedEpochWatcher::global().map_err(IdeProviderError::SpecError)?;
+    let watcher_guard = watcher
+        .register(
+            cancel.clone(),
+            expected_gen,
+            Arc::clone(&cancel_flag),
+            EpochTarget::Wasm(dispatcher.epoch_handle()),
+        )
+        .map_err(IdeProviderError::SpecError)?;
 
     let call_res = dispatcher.call_interface_func_cancellable(
         IDE_PROVIDER_INTERFACE,
@@ -1047,10 +1178,7 @@ fn dispatcher_cache_insert(
 
 #[cfg(feature = "wasm-hooks")]
 fn ide_wasm_cache_root() -> Result<PathBuf, String> {
-    if let Some(root) = kayo_cas_core::fs::CacheRoot::from_env_values(
-        kayo_process::env_config::xdg_cache_home(),
-        kayo_process::env_config::home_dir(),
-    ) {
+    if let Some(root) = kayo_cas_core::fs::CacheRoot::user_default() {
         return Ok(root.ide_wasm());
     }
     static FALLBACK: std::sync::OnceLock<Result<tempfile::TempDir, String>> =
@@ -1518,13 +1646,11 @@ pub(crate) fn build_or_load_component_bytes_with_sources(
     let component_bytes = compile_wasm_component_in_dir(&tc, tmp.path(), lib_rs, shim_rs)?;
 
     // Step 2d: atomically publish `.wasm` component bytes to disk cache.
-    let staged = tmp.path().join("component.wasm");
-    fs::write(&staged, &component_bytes).map_err(|e| format!("write staged component: {e}"))?;
-    if let Err(err) = fs::rename(&staged, &cached_wasm)
-        && !cached_wasm.is_file()
-    {
-        return Err(format!("publish cached wasm component: {err}"));
-    }
+    kayo_cas_core::fs::atomic_replace(
+        kayo_cas_core::fs::ReplaceSpec::new(&cached_wasm),
+        &component_bytes,
+    )
+    .map_err(|e| format!("publish cached wasm component: {e}"))?;
 
     drop(lock_file);
     let _ = tc.rustc_version;
@@ -4701,5 +4827,62 @@ pub fn inspect(s: Shape) -> U64 {
         assert!(emitted.contains("impl Decode for spec::"), "{emitted}");
         assert!(emitted.contains("Shape"), "{emitted}");
         assert!(emitted.contains("Point"), "{emitted}");
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn shared_epoch_watcher_reuses_one_thread_and_triggers_cancel() {
+        use super::{CancelToken, EpochTarget, SharedEpochWatcher};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::time::{Duration, Instant};
+
+        let watcher_a = SharedEpochWatcher::global().expect("start shared watcher");
+        let watcher_b = SharedEpochWatcher::global().expect("reuse shared watcher");
+        assert!(std::ptr::eq(watcher_a, watcher_b));
+
+        let cancel = CancelToken::new();
+        let expected_gen = cancel.snapshot_gen();
+        let flag = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicU64::new(0));
+
+        let guard = watcher_a
+            .register(
+                cancel.clone(),
+                expected_gen,
+                Arc::clone(&flag),
+                EpochTarget::Counter(Arc::clone(&ticks)),
+            )
+            .expect("register watch");
+
+        assert!(!flag.load(Ordering::Acquire));
+        cancel.cancel();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!flag.load(Ordering::Acquire) || ticks.load(Ordering::Acquire) == 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(flag.load(Ordering::Acquire), "cancel flag must flip");
+        assert!(ticks.load(Ordering::Acquire) > 0, "epoch must tick");
+
+        let tid_first = *watcher_a.thread_id.get().expect("watcher thread started");
+        drop(guard);
+
+        let guard2 = watcher_b
+            .register(
+                CancelToken::new(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+                EpochTarget::Counter(Arc::new(AtomicU64::new(0))),
+            )
+            .expect("register second watch");
+        assert_eq!(
+            watcher_b.thread_id.get().copied(),
+            Some(tid_first),
+            "subsequent calls must reuse the same background epoch thread"
+        );
+        drop(guard2);
     }
 }

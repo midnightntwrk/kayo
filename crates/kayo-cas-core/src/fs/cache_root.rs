@@ -33,8 +33,8 @@ impl CacheMode {
     }
 }
 
-/// The single per-user cache root (`$XDG_CACHE_HOME/kayo` or `$HOME/.cache/kayo`) and the
-/// fixed location of every cache family beneath it.
+/// The single per-user cache root (`$KAYO_CACHE_DIR`, `$XDG_CACHE_HOME/kayo`, or
+/// `$HOME/.cache/kayo`) and the fixed location of every cache family beneath it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CacheRoot {
     base: PathBuf,
@@ -44,6 +44,9 @@ impl CacheRoot {
     /// Directory name of the Kayo cache inside the user cache directory.
     pub const APP_DIR: &'static str = "kayo";
 
+    /// Environment variable overriding the per-user cache root directly.
+    pub const ENV_VAR: &'static str = "KAYO_CACHE_DIR";
+
     /// Uses `base` as the cache root. Callers must pass an absolute path.
     #[must_use]
     pub fn new(base: impl Into<PathBuf>) -> Self {
@@ -52,12 +55,17 @@ impl CacheRoot {
 
     /// Resolves the per-user cache root from the process environment.
     ///
-    /// Returns `None` when neither `XDG_CACHE_HOME` nor `HOME` yields an absolute path; it never
-    /// falls back to a working-directory-relative or shared temporary directory.
+    /// Checks `KAYO_CACHE_DIR`, then `XDG_CACHE_HOME`, then `HOME`.
+    /// Returns `None` when none of them yields an absolute path; it never falls back to a
+    /// working-directory-relative or shared temporary directory.
     #[must_use]
     #[expect(clippy::disallowed_methods, reason = "leaf crate without kayo-process; the only environment reads in this crate")]
     pub fn user_default() -> Option<Self> {
-        Self::from_env_values(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"))
+        Self::from_env_with_override(
+            std::env::var_os(Self::ENV_VAR),
+            std::env::var_os("XDG_CACHE_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
 
     /// Resolves the per-user cache root from explicit `XDG_CACHE_HOME` and `HOME` values.
@@ -65,11 +73,28 @@ impl CacheRoot {
     /// Empty and relative values are ignored, as the XDG Base Directory specification requires.
     #[must_use]
     pub fn from_env_values(xdg_cache_home: Option<OsString>, home: Option<OsString>) -> Option<Self> {
+        Self::from_env_with_override(None, xdg_cache_home, home)
+    }
+
+    /// Resolves the per-user cache root from explicit `KAYO_CACHE_DIR`, `XDG_CACHE_HOME`, and
+    /// `HOME` values.
+    ///
+    /// An absolute `KAYO_CACHE_DIR` is used directly as the root; otherwise `XDG_CACHE_HOME/kayo`
+    /// or `HOME/.cache/kayo` is used. Empty and relative values are ignored.
+    #[must_use]
+    pub fn from_env_with_override(
+        kayo_cache_dir: Option<OsString>,
+        xdg_cache_home: Option<OsString>,
+        home: Option<OsString>,
+    ) -> Option<Self> {
         let absolute = |value: Option<OsString>| {
             value
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
+        if let Some(dir) = absolute(kayo_cache_dir) {
+            return Some(Self::new(dir));
+        }
         absolute(xdg_cache_home)
             .or_else(|| absolute(home).map(|home| home.join(".cache")))
             .map(|dir| Self::new(dir.join(Self::APP_DIR)))
@@ -177,6 +202,22 @@ mod tests {
         );
         assert_eq!(CacheRoot::from_env_values(None, os("home")), None);
         assert_eq!(CacheRoot::from_env_values(None, None), None);
+        assert_eq!(
+            CacheRoot::from_env_with_override(os("/kayo-custom"), os("/xdg"), os("/home/u")),
+            Some(CacheRoot::new("/kayo-custom"))
+        );
+        assert_eq!(
+            CacheRoot::from_env_with_override(os("rel/kayo"), os("/xdg"), os("/home/u")),
+            Some(CacheRoot::new("/xdg/kayo"))
+        );
+        assert_eq!(
+            CacheRoot::from_env_with_override(os(""), None, os("/home/u")),
+            Some(CacheRoot::new("/home/u/.cache/kayo"))
+        );
+        assert_eq!(
+            CacheRoot::from_env_with_override(os("rel/kayo"), None, None),
+            None
+        );
     }
 
     #[test]
