@@ -467,6 +467,10 @@ test equations_apply_to_function_symbols {
 test hooks_compute_values {
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(I{}, I{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"INT.add\")]", "#default", "o{}(\\dv{I{}}(\"2\"), \\dv{I{}}(\"-5\"))")), "finals:[\\dv{I{}}(\"-3\")]"));
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(B{}, B{}) : B{} [function{}(), functional{}(), total{}(), hook{}(\"BOOL.and\")]", "#default", "o{}(\\dv{B{}}(\"true\"), \\dv{B{}}(\"false\"))")), "finals:[\\dv{B{}}(\"false\")]"));
+    true
+}
+
+test string_hooks_compute_values {
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}, T{}) : T{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.concat\")]", "#default", "o{}(\\dv{T{}}(\"ab\"), \\dv{T{}}(\"c\"))")), "finals:[\\dv{T{}}(\"abc\")]"));
     assert(is_ok(eval_kore_source(run_in(HOOKED ++ "hooked-symbol o{}(T{}) : I{} [function{}(), functional{}(), total{}(), hook{}(\"STRING.length\")]", "#default", "o{}(\\dv{T{}}(\"abc\"))")), "finals:[\\dv{I{}}(\"3\")]"));
     true

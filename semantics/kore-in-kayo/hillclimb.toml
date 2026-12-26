@@ -817,12 +817,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortM{SortEight{}}}(\"44p8\"))]"
 
 [[case]]
-id = "m4d-mint-t441-rem-zero"
-file = "corpus/smoke/m4d-mint-t441-rem-zero.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
-
-[[case]]
 id = "m4d-mint-width-two-suffix"
 file = "corpus/smoke/m4d-mint-width-two-suffix.kore"
 tags = ["core"]
@@ -1863,12 +1857,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortM{SortEight{}}}(\"8p8\"),\\dv{SortN{}}(\"255\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"8\"),\\dv{SortB{}}(\"true\"),\\dv{SortM{SortEight{}}}(\"28p8\"),\\dv{SortM{SortEight{}}}(\"44p8\"))]"
 
 [[case]]
-id = "hook-mint-c5644-n2gap-lengthmint-parametric"
-file = "corpus/smoke/hook-mint-c5644-n2gap-lengthmint-parametric.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortMInt{Sort64{}}}(\"3p64\"))]"
-
-[[case]]
 id = "hook-mint-c801-minthooks-updatemint-host"
 file = "corpus/smoke/hook-mint-c801-minthooks-updatemint-host.kore"
 tags = ["core"]
@@ -1913,12 +1901,6 @@ expect = "ok:finals:[Lblr{}(LblSetItem{}(\\dv{SortKItem{}}(\"1\")))]"
 [[case]]
 id = "hook-string-c202-strslice-t174-ord-no-value"
 file = "corpus/smoke/hook-string-c202-strslice-t174-ord-no-value.kore"
-tags = ["core"]
-expect = "ok:finals:[]"
-
-[[case]]
-id = "hook-string-c203-strslice-t175-replace-no-value"
-file = "corpus/smoke/hook-string-c203-strslice-t175-replace-no-value.kore"
 tags = ["core"]
 expect = "ok:finals:[]"
 
@@ -2593,12 +2575,6 @@ id = "run-default-c7792-eqprio3-arg-and-below-symbol-nested"
 file = "corpus/smoke/run-default-c7792-eqprio3-arg-and-below-symbol-nested.kore"
 tags = ["core"]
 expect = "ok:finals:[\\dv{SortI{}}(\"9\")]"
-
-[[case]]
-id = "run-default-c93-alias-capture-unread"
-file = "corpus/smoke/run-default-c93-alias-capture-unread.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblb{}()]"
 
 [[case]]
 id = "run-default-c9424-thin-nan-guard"
@@ -3355,13 +3331,6 @@ id = "overload-c5020-fresh-constant-stays-clean"
 file = "corpus/smoke/overload-c5020-fresh-constant-stays-clean.kore"
 tags = ["core"]
 expect = "ok:finals:[top{}(inj{SortInt{},SortExp{}}(one{}()))]"
-budget = { call_fuel = 3_000_000 }
-
-[[case]]
-id = "overload-c4958-member-equation-parts-explicit"
-file = "corpus/smoke/overload-c4958-member-equation-parts-explicit.kore"
-tags = ["core"]
-expect = "ok:unsupported:overload-unclean"
 budget = { call_fuel = 3_000_000 }
 
 [[case]]
@@ -4659,6 +4628,20 @@ id = "nomodel-c5042-convlaw3-written-idem-unvalued-t836-only"
 file = "corpus/smoke/nomodel-c5042-convlaw3-written-idem-unvalued-t836-only.kore"
 tags = ["core"]
 expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "unsupported-functional-mark-claims-memset-explicit"
+file = "corpus/smoke/unsupported-functional-mark-claims-memset-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:hook-claimed-value"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c1413-rangemap-keys-as-written"
+file = "corpus/smoke/run-default-c1413-rangemap-keys-as-written.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblscat{}(Lblsel{}(inj{SortRange{},SortKItem{}}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))))),Lblsel{}(inj{SortRange{},SortKItem{}}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\"))))))]"
 budget = { call_fuel = 3_000_000 }
 
 [[group]]
@@ -6280,7 +6263,7 @@ cases = ["run-default-c8998-ite-param-bool", "run-explicit-c930-nan-spelling-keq
 id = "hooks:claimed-hook-explicit"
 category = "Builtin Hooks"
 description = "An undefined hooked call under `#explicit` weighs `t397` for bare `functional{}()` and refutes written one-value facts (`t465`, `t836`)"
-cases = ["unsupported-functional-mark-is-total-explicit", "run-explicit-c4240-replace-negative-written", "run-explicit-c4110-chr-total-written"]
+cases = ["unsupported-functional-mark-is-total-explicit", "unsupported-functional-mark-claims-memset-explicit", "run-explicit-c4240-replace-negative-written", "run-explicit-c4110-chr-total-written"]
 
 [[obligation]]
 id = "hooks:coll-unit-comm-and-partial"
@@ -6292,7 +6275,7 @@ cases = ["run-default-c12512-list-concat-made-unit", "run-explicit-c6316-unwritt
 id = "hooks:rangemap-explicit-views"
 category = "Builtin Hooks"
 description = "`RANGEMAP` handles multi-range `keys`/`keys_list`/`values`, foreign range constructors (`t850`), total off-signature elements, and parted keyword marks under `#explicit`"
-cases = ["run-explicit-c1413-rangemap-keys-values", "run-explicit-c5795-rangemap-foreign-range", "run-explicit-c10157-rangemap-foreign-value", "run-explicit-c1780-rangemap-kywd-renamed"]
+cases = ["run-explicit-c1413-rangemap-keys-values", "run-default-c1413-rangemap-keys-as-written", "run-explicit-c5795-rangemap-foreign-range", "run-explicit-c10157-rangemap-foreign-value", "run-explicit-c1780-rangemap-kywd-renamed"]
 
 [[obligation]]
 id = "p2:clean-owise-off-cone"

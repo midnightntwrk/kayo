@@ -4,6 +4,7 @@ public import Spec.AstCanon
 public import Spec.BuiltinsIntCanon
 public import Spec.HookViewsCanon
 public import Spec.MintWidthCanon
+public import Spec.NormalizeCanon
 public import Spec.OverloadCanon
 public import Spec.SignatureCanon
 public import Spec.TheoryCanon
@@ -43,6 +44,7 @@ def __kayo_canon_Spread (x : Spread) : String :=
   match x with
   | .NoVal => "ctor(Spread::NoVal" ++ String.intercalate ", " [] ++ ")"
   | .One => "ctor(Spread::One" ++ String.intercalate ", " [] ++ ")"
+  | .TotalOne => "ctor(Spread::TotalOne" ++ String.intercalate ", " [] ++ ")"
   | .Nan a0 a1 => "ctor(Spread::Nan(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .Zero a0 a1 => "ctor(Spread::Zero(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
   | .AnyNan a0 a1 => "ctor(Spread::AnyNan(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"

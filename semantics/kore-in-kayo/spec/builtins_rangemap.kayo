@@ -1351,6 +1351,17 @@ partial fn holds_key(b: Basis, p: KorePattern) -> Bool {
     }
 }
 
+partial fn has_typed_range(b: Basis, t: KorePattern) -> Bool {
+    match t {
+        KorePattern::App(KoreApp::App(f, _, qs)) => (range_app(b.th, t) && match Map::get(b.th.syms, f) {
+            Option::Some(SymInfo::Sym([], _, res)) => !(Map::get(b.th.hooks, f) == Option::Some("RANGEMAP.elementRng") && roles(b, res) == Option::None && written_total_elem(b.th, f)),
+            _ => true,
+        }) || List::fold(qs, false, |acc, q| acc || has_typed_range(b, q)),
+        _ => false,
+    }
+}
+
 pub fn split_unread(th: Theory, l: KorePattern, t: KorePattern) -> Bool {
-    range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(basis(th), l))))
+    let b = basis(th);
+    (range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(b, l))))) && (has_typed_range(b, l) || has_typed_range(b, t))
 }

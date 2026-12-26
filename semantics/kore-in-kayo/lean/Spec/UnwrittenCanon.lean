@@ -7,6 +7,7 @@ public import Spec.BuiltinsIntCanon
 public import Spec.BuiltinsScalarCanon
 public import Spec.HookViewsCanon
 public import Spec.MintWidthCanon
+public import Spec.NormalizeCanon
 public import Spec.OverloadCanon
 public import Spec.SignatureCanon
 public import Spec.TheoryCanon

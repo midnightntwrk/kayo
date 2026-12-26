@@ -1,6 +1,5 @@
 import Spec.Theory
-import Spec.TheoryEqns
-import Spec.SignatureEqns
+import Spec.Signature
 import Proofs.Fold
 import Equiv.RoundTrip
 

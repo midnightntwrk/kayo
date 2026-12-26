@@ -1,0 +1,13 @@
+[normalize]
+chain_junction = ["request_run", "succ"]
+chain_right = ["request_run", "succ"]
+norm_app = ["request_run", "succ"]
+norm_pat = ["request_run", "succ"]
+norm_sentences = ["request_run", "succ"]
+
+[signature]
+lookup_sort = ["request_run", "succ"]
+subst_sort = ["request_run", "succ"]
+
+[theory]
+subst_sort_pat = ["request_run", "succ"]

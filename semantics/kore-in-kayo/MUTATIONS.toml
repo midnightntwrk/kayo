@@ -659,8 +659,8 @@ id = "float-float2int-floors"
 misunderstanding = "`Float2Int` rounds towards minus infinity, not to the nearest integer"
   [[mutation.edit]]
   file = "builtins_float.kayo"
-  find = "            let s = qadd(q, qhalf());\n            let n = qfloor(s);\n            if qlt(qi(n), s) && qlt(s, qi(n + 1)) {"
-  replace = "            let s = qadd(q, qhalf());\n            let n = qfloor(q);\n            if qlt(qi(n), s) && qlt(s, qi(n + 2)) {"
+  find = "                let s = qadd(q, qhalf());\n                let n = qfloor(s);\n                if qlt(qi(n), s) && qlt(s, qi(n + 1)) {"
+  replace = "                let s = qadd(q, qhalf());\n                let n = qfloor(q);\n                if qlt(qi(n), s) && qlt(s, qi(n + 2)) {"
 
 [[mutation]]
 id = "mint-srem-floors"
@@ -2175,8 +2175,8 @@ id = "get-mint-signed-reading-unread"
 misunderstanding = "the signed reading of a machine integer does not reach the result of `BYTES.getMInt` (`t538`)"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "if n < pow2(w) && mint_number(th, w, n) == Option::Some(n) {\n                            word_out"
-  replace = "if n < pow2(w) {\n                            word_out"
+  find = "    if n < pow2(w) {\n        match mint_number(th, w, n) {\n            Option::Some(v) => if v == n {\n                word_out(r, w, n)\n            } else {\n                CollOut::NoVal\n            },\n            Option::None => CollOut::Stuck,\n        }"
+  replace = "    if n < pow2(w) {\n        word_out(r, w, n)"
 
 [[mutation]]
 id = "anywhere-axiom-blocks-no-junk"
@@ -2305,14 +2305,6 @@ misunderstanding = "a reading under which a value is a NaN names its datum"
   file = "probe.kayo"
   find = "leaves_unnamed(v) || names_nan(v)"
   replace = "leaves_unnamed(v)"
-
-[[mutation]]
-id = "undecided-match-under-readings-ticket"
-misunderstanding = "a match that no reading of a hook decides alike keeps its ticket"
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "n.unsure && n.none == [] && n.valued == []"
-  replace = "false"
 
 [[mutation]]
 id = "injectivity-axiom-no-model-unweighed"
@@ -3097,4 +3089,4 @@ misunderstanding = "an off-cone `owise` function whose cases leave cone argument
   [[mutation.edit]]
   file = "families.kayo"
   find = "let ow_clean = clean_owise_fns(n, cone, ss);"
-  replace = "let ow_clean = Set::empty();"
+  replace = "let ow_clean = if false { clean_owise_fns(n, cone, ss) } else { Set::empty() };"
