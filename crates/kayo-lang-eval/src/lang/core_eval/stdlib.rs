@@ -36,8 +36,16 @@ fn charge_builtin_budget(op: B, args: &[Val], w: &World<'_>) -> Option<EvalFlow>
         (B::BytesConcat, [Val::Bytes(a), Val::Bytes(b)]) => {
             w.charge_bytes(a.len().saturating_add(b.len()))
         }
+        (B::BytesFromU256Be, [_]) => w.charge_bytes(32),
+        (B::U256ToHex, [_]) => w.charge_bytes(64),
         (B::StrConcat, [Val::Str(a), Val::Str(b)]) => {
             w.charge_bytes(a.len().saturating_add(b.len()))
+        }
+        (B::StrStripPrefix, [Val::Str(a), Val::Str(b)]) if a.starts_with(b.as_str()) => {
+            w.charge_bytes(a.len().saturating_sub(b.len()))
+        }
+        (B::StrStripSuffix, [Val::Str(a), Val::Str(b)]) if a.ends_with(b.as_str()) => {
+            w.charge_bytes(a.len().saturating_sub(b.len()))
         }
         (B::StrSlice, [Val::Str(s), start, end]) => {
             let a = val_as_usize(start)?.min(s.len());
@@ -45,7 +53,12 @@ fn charge_builtin_budget(op: B, args: &[Val], w: &World<'_>) -> Option<EvalFlow>
             w.charge_bytes(b - a)
         }
         (B::StrUnescapeLit, [Val::Str(s)]) => w.charge_bytes(s.len()),
-        (B::IntToStr(_), [Val::Z(n)]) => w.charge_bytes(kayo_int_limbs(n).saturating_mul(20)),
+        (B::IntToStr(_), [Val::Z(n)]) => {
+            let limbs = kayo_int_limbs(n);
+            w.charge_bytes(limbs.saturating_mul(20)).or_else(|| {
+                w.charge_work(u64::try_from(limbs.saturating_mul(limbs)).unwrap_or(u64::MAX))
+            })
+        }
         (B::ListPush, [Val::List(vs), _]) => {
             let elems = if vs.is_unique() {
                 1
@@ -175,6 +188,12 @@ pub(super) fn eval_qual_call(target: &QualTarget, args: Vec<Val>, w: &World<'_>)
         QualTarget::Ctor {
             enum_name, variant, ..
         } => {
+            if !args.is_empty()
+                && let Some(stop) =
+                    w.charge_bytes(args.len().saturating_mul(std::mem::size_of::<Val>()))
+            {
+                return stop;
+            }
             let v = Val::ctor(enum_name.clone(), variant.clone(), args);
             match w.check_payload(&v, enum_name) {
                 Ok(()) => EvalFlow::Ok(v),

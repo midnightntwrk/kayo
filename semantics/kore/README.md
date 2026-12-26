@@ -30,7 +30,6 @@ For the manifest and file schema, see [docs/kore-spec/CORPUS-SCHEMA.md](../../do
 | [`malformed/`](malformed/) | 28 ill-formed KORE syntax and validity negative cases | Live negative suite |
 | [`snapshots/`](snapshots/) | Compressed Tier-0 Reference-K 7.1.337 cached oracle snapshot (`ref-k-7.1.337.zst`) | Live cached oracle |
 | [`FLOW.toml`](FLOW.toml) / [`LEGACY-FLOW.toml`](LEGACY-FLOW.toml) | Differential check manifests (2,846 `FLOW` + 71 `LEGACY` cases) | Live verification gates |
-| [`kayo.toml`](kayo.toml) | Kayo-native manifest with per-control policy declarations | Live manifest |
 | [`READINGS.toml`](READINGS.toml) / [`coherence-policy.toml`](coherence-policy.toml) | Reading admissibility and expected-end coherence rules | Live corpus lint config |
 | `kore*.k`, [`MUTATIONS.toml`](MUTATIONS.toml), [`DEFAULTS.toml`](DEFAULTS.toml), [`PREMISES.toml`](PREMISES.toml), [`STAMPS.toml`](STAMPS.toml) | KORE-in-K specification and mutation evidence | Live empirical oracle |
 | [`specs/SPECS.toml`](specs/SPECS.toml) | SHA-256 provenance index of external reference specifications (MPFR, WG14 C) | Frozen provenance archive |

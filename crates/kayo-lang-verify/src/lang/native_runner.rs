@@ -27,6 +27,7 @@ use pool::{Pool, Reply};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+#[cfg(test)]
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -331,13 +332,12 @@ const EVICTION_GRACE: Duration = Duration::from_secs(3600);
 
 /// Directory of compiled runners. It can be deleted at any time that no runner is in use.
 fn cache_dir() -> Result<PathBuf, String> {
-    cache_dir_from(
-        kayo_process::env_config::native_runner_cache(),
-        kayo_process::env_config::xdg_cache_home(),
-        kayo_process::env_config::home_dir().map(PathBuf::from),
-    )
-    .map(|root| root.join(CACHE_LAYOUT))
-    .ok_or_else(|| "no native runner cache directory".to_owned())
+    let base = kayo_process::env_config::native_runner_cache()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| kayo_cas_core::fs::CacheRoot::user_default().map(|root| root.native_runners()));
+    base.map(|root| root.join(CACHE_LAYOUT))
+        .ok_or_else(|| "no native runner cache directory".to_owned())
 }
 
 fn tree_bytes(dir: &Path) -> u64 {
@@ -461,27 +461,25 @@ fn evict(root: &Path, max_bytes: u64, grace: Duration) -> std::io::Result<()> {
 }
 
 /// Resolves the runner cache root: a non-empty `KAYO_NATIVE_RUNNER_CACHE` override, else
-/// `$XDG_CACHE_HOME/kayo/native-runners`, else `$HOME/.cache/kayo/native-runners`.
-/// Relative `XDG_CACHE_HOME` and home values are ignored, as the XDG Base Directory
-/// specification requires.
+/// [`kayo_cas_core::fs::CacheRoot::native_runners`] (`$KAYO_CACHE_DIR/native-runners`,
+/// `$XDG_CACHE_HOME/kayo/native-runners`, or `$HOME/.cache/kayo/native-runners`).
+#[cfg(test)]
 fn cache_dir_from(
     explicit: Option<OsString>,
+    kayo_cache_dir: Option<OsString>,
     xdg_cache_home: Option<OsString>,
-    home: Option<PathBuf>,
+    home: Option<OsString>,
 ) -> Option<PathBuf> {
-    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
     explicit
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            xdg_cache_home
-                .map(PathBuf::from)
-                .and_then(absolute)
-                .map(|cache| cache.join("kayo").join("native-runners"))
-        })
-        .or_else(|| {
-            home.and_then(absolute)
-                .map(|home| home.join(".cache").join("kayo").join("native-runners"))
+            kayo_cas_core::fs::CacheRoot::from_env_with_override(
+                kayo_cache_dir,
+                xdg_cache_home,
+                home,
+            )
+            .map(|root| root.native_runners())
         })
 }
 
@@ -1604,26 +1602,35 @@ mod runtime_cache_tests {
     #[test]
     fn cache_dir_prefers_override_then_absolute_xdg_cache_home_then_home() {
         let os = |value: &str| Some(OsString::from(value));
-        let home = || Some(PathBuf::from("/home/u"));
+        let home = || os("/home/u");
         let home_cache = Some(PathBuf::from("/home/u/.cache/kayo/native-runners"));
         assert_eq!(
-            cache_dir_from(os("/override"), os("/xdg"), home()),
+            cache_dir_from(os("/override"), os("/kayo-cache"), os("/xdg"), home()),
             Some(PathBuf::from("/override"))
         );
         assert_eq!(
-            cache_dir_from(None, os("/xdg"), home()),
+            cache_dir_from(None, os("/kayo-cache"), os("/xdg"), home()),
+            Some(PathBuf::from("/kayo-cache/native-runners"))
+        );
+        assert_eq!(
+            cache_dir_from(None, os("relative/kayo"), os("/xdg"), home()),
             Some(PathBuf::from("/xdg/kayo/native-runners"))
         );
         assert_eq!(
-            cache_dir_from(os(""), os("/xdg"), home()),
+            cache_dir_from(None, None, os("/xdg"), home()),
+            Some(PathBuf::from("/xdg/kayo/native-runners"))
+        );
+        assert_eq!(
+            cache_dir_from(os(""), os(""), os("/xdg"), home()),
             Some(PathBuf::from("/xdg/kayo/native-runners"))
         );
         for ignored in [None, os(""), os("relative/cache")] {
-            assert_eq!(cache_dir_from(None, ignored, home()), home_cache);
+            assert_eq!(cache_dir_from(None, None, ignored, home()), home_cache);
         }
-        assert_eq!(cache_dir_from(None, None, Some(PathBuf::from("relative"))), None);
-        assert_eq!(cache_dir_from(None, os("relative"), None), None);
-        assert_eq!(cache_dir_from(None, None, None), None);
+        assert_eq!(cache_dir_from(None, None, None, os("relative")), None);
+        assert_eq!(cache_dir_from(None, None, os("relative"), None), None);
+        assert_eq!(cache_dir_from(None, os("relative"), None, None), None);
+        assert_eq!(cache_dir_from(None, None, None, None), None);
     }
 
     #[test]

@@ -479,6 +479,9 @@ fn machine_loop(
         if let (Some(steps), Some(fired)) = (recorded.as_deref_mut(), fired) {
             record_step(steps, fired, &step);
         }
+        if let Some(stop) = w.charge_bytes(std::mem::size_of::<Val>()) {
+            return stop;
+        }
         trace.push(step);
     }
 }
