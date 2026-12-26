@@ -978,17 +978,14 @@ pub fn collect_ub_observations(
 ///
 /// # Errors
 ///
-/// Returns the uncovered branches (with the Stage 5 handoff size).
+/// Returns the first uncovered branch.
 pub fn q4_branch_coverage(report: &CoverageFloorReport) -> GateResult {
     let (covered, dead, waived, uncovered) = report.counts();
     if let Some(first) = report.uncovered().first() {
         return Err(GateFailure::new(
             GateId::Q4,
             BlameTarget::SpecContract,
-            format!(
-                "{uncovered} branch(es) neither covered, Z3-proven dead, nor waived; {} handed off to Stage 5 kayo-fuzz",
-                report.handoff.entries.len()
-            ),
+            format!("{uncovered} branch(es) neither covered, Z3-proven dead, nor waived"),
         )
         .with_witness(*first));
     }
@@ -1842,56 +1839,6 @@ pub fn harness_submission(
         },
         generated,
     })
-}
-
-/// `Q7` on harness-recomputed evidence: runs [`q7_six_tuple_discipline`] on
-/// [`harness_submission`] and then rejects a `claim` whose own changed files, package, or
-/// recomputed 6-tuple disagree with what the harness observed.
-///
-/// # Errors
-///
-/// Returns the first discipline violation or claim/harness disagreement.
-pub fn q7_recomputed(
-    dir: &Path,
-    baseline: &PackageSnapshot,
-    claim: &ProofLaneSubmission,
-) -> GateResult {
-    let trusted = harness_submission(dir, baseline, claim)?;
-    let outcome = q7_six_tuple_discipline(&trusted)?;
-    let paths = |s: &ProofLaneSubmission| -> BTreeSet<String> {
-        s.changed_files.iter().map(|f| f.path.clone()).collect()
-    };
-    if claim.package != trusted.package {
-        return Err(GateFailure::new(
-            GateId::Q7,
-            BlameTarget::Toolchain,
-            format!(
-                "submission claims package `{}` but the harness verified `{}`",
-                claim.package, trusted.package
-            ),
-        ));
-    }
-    let hidden: Vec<String> = paths(&trusted).difference(&paths(claim)).cloned().collect();
-    if let Some(first) = hidden.first() {
-        return Err(GateFailure::new(
-            GateId::Q7,
-            path_blame(&trusted.package, first),
-            format!("submission hides changed file(s) {hidden:?} from its changed-file list"),
-        )
-        .with_witness(first.clone()));
-    }
-    let drift = claim.recomputed.drift(&trusted.recomputed);
-    if let Some(first) = drift.first() {
-        return Err(GateFailure::new(
-            GateId::Q7,
-            BlameTarget::Toolchain,
-            format!(
-                "submission's claimed 6-tuple differs from the harness recomputation in {drift:?}"
-            ),
-        )
-        .with_witness(*first));
-    }
-    Ok(outcome)
 }
 
 // ---------------------------------------------------------------------------------------------

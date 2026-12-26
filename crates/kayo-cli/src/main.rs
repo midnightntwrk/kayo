@@ -772,7 +772,7 @@ pub struct CheckArgs {
     /// Disable the content-addressed run cache for this invocation.
     #[arg(long, conflicts_with = "cache_dir")]
     pub no_cache: bool,
-    /// Optional canonical `kayo.lock` path to load and verify.
+    /// Optional canonical `flow-verdicts.lock` path to load and verify.
     #[arg(long)]
     pub lockfile: Option<PathBuf>,
     /// Optional `MUTATIONS.toml` catalog to resolve and run through the mutation gate.
@@ -3611,7 +3611,7 @@ fn enforce_check_lockfile_policy(args: &CheckArgs) -> Result<(), CliError> {
     let Some(lock_path) = &args.lockfile else {
         if args.deny_assumed {
             return Err(CliError::InvalidArgument(
-                "--deny-assumed requires --lockfile <kayo.lock>: without a lockfile there are no \
+                "--deny-assumed requires --lockfile <flow-verdicts.lock>: without a lockfile there are no \
                  assumptions to check, so the policy cannot be enforced"
                     .to_owned(),
             ));
@@ -3873,7 +3873,7 @@ mod tests {
             "--cache-dir",
             "/tmp/cas",
             "--lockfile",
-            "kayo.lock",
+            "flow-verdicts.lock",
             "--deny-assumed",
         ])
         .expect("parse kayo check --deny-assumed");
@@ -3881,7 +3881,7 @@ mod tests {
             Command::Check(args) => {
                 assert_eq!(args.manifest, PathBuf::from("FLOW.toml"));
                 assert_eq!(args.cache_dir, Some(PathBuf::from("/tmp/cas")));
-                assert_eq!(args.lockfile, Some(PathBuf::from("kayo.lock")));
+                assert_eq!(args.lockfile, Some(PathBuf::from("flow-verdicts.lock")));
                 assert!(args.deny_assumed);
             }
             other => panic!("expected Command::Check, got {other:?}"),
@@ -4077,7 +4077,7 @@ mod tests {
 
         let manifest_path = dir.path().join("FLOW.toml");
         fs::write(&manifest_path, "").expect("write empty manifest");
-        let lock_path = dir.path().join("kayo.lock");
+        let lock_path = dir.path().join(kayo_check::DEFAULT_LOCKFILE);
         let lock = Lockfile {
             coverage_assumptions: ReachableAssumptions {
                 assumed_totals: 1,

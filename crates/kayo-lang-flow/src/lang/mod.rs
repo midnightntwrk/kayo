@@ -3,7 +3,7 @@
 //! built atop [`kayo_lang_core`], [`kayo_lang_eval`], and [`kayo_lang_verify`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project};
+pub use kayo_lang_eval::lang::{core_eval, eval_spec, ide_provider, project};
 pub use kayo_lang_verify::lang::{
     CompiledSpec, EmitReport, backend, build_spec_component_bytes, cache, campaign, compare,
     compile_path, compile_project_or_path, compile_spec, depset, emit_editor_bundles_for_path,

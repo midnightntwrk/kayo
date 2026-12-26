@@ -16,7 +16,6 @@ pub mod workspace;
 
 use std::path::PathBuf;
 
-use kayo_bundle::{BundleManifest, TelemetrySink};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -149,22 +148,6 @@ pub enum FrontendError {
     /// Underlying bundle serialization error.
     #[error("bundle error: {0}")]
     Bundle(#[from] kayo_bundle::BundleError),
-}
-
-/// Compiled workspace contract shared across compilation, mutation patching, and bundling.
-pub trait FrontendWorkspace: Send + Sync {
-    /// Returns the manifest describing the compiled workspace.
-    fn manifest(&self) -> &BundleManifest;
-
-    /// Applies one or more rule edits incrementally, or reports why full compilation is required.
-    ///
-    /// # Errors
-    /// Returns an error if parsing or lowering the replacement rule text fails.
-    fn patch_rules(
-        &self,
-        patches: &[RulePatch],
-        telemetry: &dyn TelemetrySink,
-    ) -> Result<PatchOutcome, FrontendError>;
 }
 
 #[cfg(test)]

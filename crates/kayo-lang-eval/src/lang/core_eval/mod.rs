@@ -17,10 +17,7 @@ mod stdlib;
 mod type_gen;
 mod wasm_hooks;
 
-pub use checkpoint::{
-    FiredStep, MachineCheckpoint, MachineSession, RunSuffix, SavedSession, SessionStep,
-    capture_checkpoint, restore_checkpoint, step_from_checkpoint,
-};
+pub use checkpoint::{FiredStep, MachineSession, SavedSession, SessionStep};
 pub use crash_dst::{
     BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
     CrashRefinementFailure, CrashRefinementReport, CrashStatus, check_all_crash_refinements,

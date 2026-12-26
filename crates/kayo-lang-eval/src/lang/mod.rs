@@ -3,7 +3,6 @@
 
 pub use kayo_lang_core::lang::*;
 
-pub mod bisect;
 pub mod core_eval;
 pub mod ide_provider;
 pub mod project;

@@ -26,8 +26,8 @@ use crate::native::definedness::{
     check_terms_apart_with_table, contains_held_invalid_domain_value, infer_float_class,
 };
 use crate::native::hooks_extra::{
-    eval_buffer_hook, eval_id_hook, eval_json_hook, eval_kreflection_hook, eval_rangemap_hook,
-    eval_rat_hook, eval_string_float_format,
+    eval_buffer_hook, eval_id_hook, eval_json_hook, eval_rangemap_hook, eval_rat_hook,
+    eval_string_float_format,
 };
 use crate::native::collections::{PersistentMap, PersistentSet};
 use crate::native::matcher::conjoin_predicates;
@@ -1889,7 +1889,7 @@ fn eval_reflection_hook(
     table: &SymbolTable,
 ) -> HookEval {
     if name.starts_with("KREFLECTION.") {
-        return eval_kreflection_hook(name, result_sort, args, table);
+        return HookEval::Symbolic;
     }
     match (name, args) {
         ("KEQUAL.eq", [a, b]) => {

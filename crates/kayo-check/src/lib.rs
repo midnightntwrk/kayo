@@ -12,7 +12,7 @@ pub use cas::{
     ActiveKeySource, ArtifactKind, CAS_BLOB_SCHEMA_VERSION, CAS_REF_SCHEMA_VERSION, CasLease,
     CasStore, GC_REPORT_SCHEMA, GC_REPORT_SCHEMA_VERSION, GcOptions, GcReport, StoreError,
     StoredBlob, atomic_write, compute_blob_digest, compute_blob_digest_with_refs,
-    current_exe_digest, lockfile_source, parse_digest_hex, run_keys_source,
+    current_exe_digest, parse_digest_hex,
 };
 pub use flow_gate::{
     AnswerKind, AnswerShapeCheck, AnswerTerm, BoundaryStatus, CaseGateOutcome, CaseInput, CompiledFlowSpec,
@@ -46,14 +46,10 @@ pub use frontend::{
 };
 pub use kayo_cas_core::fs::CacheMode;
 pub use lockfile::{
-    CaseHint, HINTS_SCHEMA_VERSION, HintsFile, LOCKFILE_SCHEMA_VERSION, LockDiff, LockSectionDiff,
-    LockVerdictEntry, Lockfile, ReachableAssumptions,
+    CaseHint, DEFAULT_LOCKFILE, HINTS_SCHEMA_VERSION, HintsFile, LOCKFILE_SCHEMA_VERSION,
+    LockDiff, LockSectionDiff, LockVerdictEntry, Lockfile, ReachableAssumptions,
 };
-pub use model::{
-    ArtifactStore, CHECK_SUMMARY_SCHEMA, CHECK_SUMMARY_SCHEMA_VERSION, CaseId, CheckError,
-    CheckSummary, EvaluatorId, MutantOutcome, RunArtifact, SpecId, Verdict, VerdictKind,
-    gate_passed,
-};
+pub use model::{CaseId, CheckError, MutantOutcome, VerdictKind, gate_passed};
 pub use mutation::{
     DEFAULT_MUTATION_FILE, MutationCatalog, MutationCatalogStats, MutationEdit,
     MutationExpectation, MutationInsert, MutationKind, MutationParseFailure, MutationParseReport,

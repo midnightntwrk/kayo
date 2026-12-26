@@ -1494,104 +1494,6 @@ pub fn componentize_core_module(core_wasm: &[u8]) -> Result<Vec<u8>, HookError> 
         .map_err(|err| HookError::Host(format!("failed to encode wasm component: {err}")))
 }
 
-/// Core WebAssembly scalar value exchanged with [`run_core_wasm_export`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreWasmVal {
-    /// 32-bit integer bit pattern.
-    I32(u32),
-    /// 64-bit integer bit pattern.
-    I64(u64),
-    /// 32-bit IEEE-754 float bit pattern.
-    F32(u32),
-    /// 64-bit IEEE-754 float bit pattern.
-    F64(u64),
-}
-
-/// Executes an exported function on a pure Core WebAssembly binary using `wasmtime` with
-/// deterministic fuel metering and zero host imports (used as live WebAssembly reference oracle).
-///
-/// # Errors
-///
-/// Returns [`HookError::GuestResourceExhausted`] on host limits and [`HookError::GuestTrap`] on guest errors.
-pub fn run_core_wasm_export(
-    wasm_bytes: &[u8],
-    export_name: &str,
-    args: &[CoreWasmVal],
-    fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
-    run_core_wasm_sequence(wasm_bytes, &[(export_name, args)], fuel)
-}
-
-/// Compile and instantiate a Core WebAssembly module once, execute a sequence of exported
-/// calls in order against the same instance, and return the final call's results.
-///
-/// # Errors
-///
-/// Returns [`HookError::GuestResourceExhausted`] on host limits, [`HookError::GuestTrap`] when
-/// the guest traps, and [`HookError::Host`] when the module is invalid, an export is missing, or
-/// an argument does not match the export signature.
-pub fn run_core_wasm_sequence(
-    wasm_bytes: &[u8],
-    calls: &[(&str, &[CoreWasmVal])],
-    fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
-    let engine = WasmProfile::CORE.engine()?;
-    let module = wasmtime::Module::from_binary(&engine, wasm_bytes)
-        .map_err(|e| HookError::Host(format!("core wasm compile: {e:#}")))?;
-    let limits = GuestLimits::default();
-    let mut store = Store::try_new(&engine, ComponentStoreState { limits })
-        .map_err(|e| classify_wasmtime_error(&e))?;
-    store.limiter(|state| &mut state.limits);
-    store
-        .set_fuel(fuel)
-        .map_err(|e| HookError::Host(format!("set fuel: {e}")))?;
-    let instance = wasmtime::Instance::new(&mut store, &module, &[])
-        .map_err(|e| classify_wasmtime_error(&e))?;
-
-    let mut last_out = Vec::new();
-    for &(export_name, args) in calls {
-        let func = instance
-            .get_func(&mut store, export_name)
-            .ok_or_else(|| HookError::Host(format!("missing export `{export_name}`")))?;
-        let ty = func.ty(&store);
-        let wt_args: Vec<wasmtime::Val> = args
-            .iter()
-            .map(|v| match *v {
-                CoreWasmVal::I32(bits) => {
-                    wasmtime::Val::I32(i32::from_ne_bytes(bits.to_ne_bytes()))
-                }
-                CoreWasmVal::I64(bits) => {
-                    wasmtime::Val::I64(i64::from_ne_bytes(bits.to_ne_bytes()))
-                }
-                CoreWasmVal::F32(bits) => wasmtime::Val::F32(bits),
-                CoreWasmVal::F64(bits) => wasmtime::Val::F64(bits),
-            })
-            .collect();
-        let mut wt_results = vec![wasmtime::Val::I32(0); ty.results().len()];
-        func.call(&mut store, &wt_args, &mut wt_results)
-            .map_err(|e| classify_wasmtime_error(&e))?;
-        last_out.clear();
-        for v in wt_results {
-            match v {
-                wasmtime::Val::I32(x) => {
-                    last_out.push(CoreWasmVal::I32(u32::from_ne_bytes(x.to_ne_bytes())));
-                }
-                wasmtime::Val::I64(x) => {
-                    last_out.push(CoreWasmVal::I64(u64::from_ne_bytes(x.to_ne_bytes())));
-                }
-                wasmtime::Val::F32(bits) => last_out.push(CoreWasmVal::F32(bits)),
-                wasmtime::Val::F64(bits) => last_out.push(CoreWasmVal::F64(bits)),
-                other => {
-                    return Err(HookError::Host(format!(
-                        "unsupported core wasm result value: {other:?}"
-                    )));
-                }
-            }
-        }
-    }
-    Ok(last_out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{WasmBinaryKind, WasmComponentDispatcher, WasmHookRuntime, interface_matches};
@@ -1825,22 +1727,6 @@ mod tests {
 
     #[test]
     fn table_growth_bomb_fails_with_resource_exhausted() {
-        // Core Wasm table-growth bomb: tries to grow a funcref table by 200_000 elements.
-        let core_bomb = encode_wat(
-            r#"(module
-                (table 1 funcref)
-                (func (export "bomb") (result i32)
-                    (table.grow 0 (ref.null func) (i32.const 200000))
-                )
-            )"#,
-        );
-        let core_err = super::run_core_wasm_export(&core_bomb, "bomb", &[], 1_000_000)
-            .expect_err("core wasm table.grow past StoreLimits must fail");
-        assert!(
-            matches!(core_err, HookError::GuestResourceExhausted(_)),
-            "expected GuestResourceExhausted for core table bomb, got: {core_err:?}"
-        );
-
         // Component Model table-growth bomb: declares a core module whose table exceeds limit.
         let comp_bomb = encode_wat(
             r#"(component

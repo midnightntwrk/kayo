@@ -2609,6 +2609,8 @@ pub fn native_rustc(dir: &Path) -> Result<kayo_process::ProcessSpec, String> {
             fs::write(&input, super::native_runner::RUNTIME).map_err(|e| e.to_string())?;
             fs::write(build.path().join("float.rs"), super::native_runner::FLOAT)
                 .map_err(|e| e.to_string())?;
+            fs::write(build.path().join("u256.rs"), super::native_runner::U256)
+                .map_err(|e| e.to_string())?;
             let result = kayo_process::ProcessSpec::new(rustc)
                 .args(super::native_runner::RUNTIME_FLAGS)
                 .arg(&output)

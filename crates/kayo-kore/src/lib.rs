@@ -25,9 +25,8 @@ pub use digest::{
 };
 pub use kast_bridge::{
     ALL_KORE_SYNTAX_SYMBOLS, KastBridgeError, KastTerm, definition_to_kast,
-    kast_label_to_kore_symbol, kast_to_definition, kast_to_pattern, kast_to_sort,
-    kore_symbol_to_kast_label, kore_token_sort, parse_definition_to_kast, parse_pattern_to_kast,
-    parse_sort_to_kast, pattern_to_kast, sort_to_kast,
+    kast_label_to_kore_symbol, kast_to_definition, kast_to_pattern, kore_symbol_to_kast_label,
+    kore_token_sort, parse_definition_to_kast, parse_pattern_to_kast, pattern_to_kast,
 };
 pub use parser::{
     DefinitionAttributeSpans, ModuleAttributeSpans, parse_definition,
@@ -41,13 +40,9 @@ pub use string::{
     unquote_as,
 };
 pub use tools::{
-    AttributeEdit, AttributeTarget, FreeVariables, KastDifference, KoreLabelDecodeError,
-    PatternDifference, SentenceKind, SentenceSelector, decode_kore_label, drop_sentence_attributes,
-    encode_kore_ident, encode_kore_label, free_variables, kast_first_difference,
-    kore_sentences_equal, kore_sentences_equal_modulo, kore_sentences_equal_str,
-    kore_sentences_equal_str_modulo, pattern_first_difference, renumber_generated_variables,
-    replace_definition_attributes, replace_kore_attributes, replace_kore_attributes_many,
-    try_decode_kore_ident, try_decode_kore_label,
+    AttributeEdit, AttributeTarget, FreeVariables, KastDifference, SentenceKind, SentenceSelector,
+    decode_kore_label, encode_kore_ident, free_variables, kast_first_difference,
+    kore_sentences_equal_str_modulo, replace_definition_attributes, replace_kore_attributes,
 };
 pub use validate::{
     validate_definition, validate_pattern, validate_pattern_in_module,

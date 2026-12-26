@@ -184,10 +184,8 @@ pub const COMPONENT_ENGINE_PROFILE: &str = if cfg!(target_arch = "wasm32") {
     "component_model;consume_fuel;total_memory_cap;nan_canonicalization;multi_value;bulk_memory;reference_types;simd;no_relaxed_simd;tail_call;multi_memory;extended_const;no_function_references;no_gc;no_memory64;no_exceptions;max_wasm_stack=524288"
 };
 
-/// Whether guest dispatchers serve their pooled tier from a Wasmtime pooling allocator
-/// (`pooling-allocator` feature on non-`wasm` targets).
-pub const POOLING_ALLOCATOR_ENABLED: bool =
-    cfg!(all(feature = "pooling-allocator", not(target_family = "wasm")));
+/// Whether guest dispatchers serve their pooled tier from a Wasmtime pooling allocator.
+pub const POOLING_ALLOCATOR_ENABLED: bool = false;
 
 /// Runtime digest of a loaded guest: its [`guest_module_identity`], the compilation target,
 /// whether the pooling allocator is active, every [`GuestPoolConfig`] field, and the sorted

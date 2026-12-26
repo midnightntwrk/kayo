@@ -567,37 +567,10 @@ fn validate_guest_abi(module: &Module) -> Result<(), HookError> {
     Ok(())
 }
 
-/// Pooling-allocator engine whose slots mirror the per-call [`GuestLimits`]: one memory of at
-/// most [`GuestPoolConfig::per_instance_memory_bytes`] and the default table caps per instance.
-#[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
-fn build_pooling_core_engine(config: &GuestPoolConfig) -> Result<Engine, HookError> {
-    use crate::guest::{DEFAULT_MAX_TABLE_ELEMENTS, DEFAULT_MAX_TABLES};
-
-    let memory_bytes = config.per_instance_memory_bytes();
-    let tables_per_instance = u32::try_from(DEFAULT_MAX_TABLES).unwrap_or(u32::MAX);
-    let mut pool = wasmtime::PoolingAllocationConfig::default();
-    pool.total_core_instances(config.max_instances)
-        .total_memories(config.max_instances)
-        .total_tables(config.max_instances.saturating_mul(tables_per_instance))
-        .max_memories_per_module(1)
-        .max_tables_per_module(tables_per_instance)
-        .table_elements(DEFAULT_MAX_TABLE_ELEMENTS)
-        .max_memory_size(memory_bytes);
-    let mut cfg = WasmProfile::CORE.wasmtime_config()?;
-    cfg.memory_reservation(u64::try_from(memory_bytes).unwrap_or(u64::MAX));
-    cfg.allocation_strategy(pool);
-    crate::wasm_profile::engine_from_config(&cfg)
-}
-
 fn compile_primary_tier(
     wasm_bytes: &[u8],
-    config: &GuestPoolConfig,
+    _config: &GuestPoolConfig,
 ) -> Result<(CoreTier, bool), HookError> {
-    #[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
-    if config.max_instances > 0 {
-        return Ok((CoreTier::compile(build_pooling_core_engine(config)?, wasm_bytes)?, true));
-    }
-    let _ = config;
     Ok((CoreTier::compile(WasmProfile::CORE.engine()?, wasm_bytes)?, false))
 }
 

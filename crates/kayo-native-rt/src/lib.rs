@@ -3,7 +3,9 @@
 extern crate alloc;
 
 pub mod float;
+pub mod u256;
 pub use float::{KayoF32, KayoF64};
+pub use u256::KayoU256;
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::{

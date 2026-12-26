@@ -12,7 +12,7 @@ name = "kayo"
 path = "src/main.rs"
 
 [features]
-default = ["embedded-k-prelude", "wit-validate"]
+default = ["wit-validate"]
 flow-adapters = ["dep:kayo-flow-adapters"]
 wit-validate = ["kayo-hooks/wit-validate"]
 embedded-k-prelude = [

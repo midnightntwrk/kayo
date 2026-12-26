@@ -3,7 +3,7 @@
 //! [`kayo_lang_core`] and [`kayo_lang_eval`].
 
 pub use kayo_lang_core::lang::*;
-pub use kayo_lang_eval::lang::{bisect, core_eval, eval_spec, ide_provider, project, tool_registry};
+pub use kayo_lang_eval::lang::{core_eval, eval_spec, ide_provider, project, tool_registry};
 
 pub mod adapter_proto;
 pub mod backend;
@@ -11,7 +11,6 @@ pub mod cache;
 pub mod campaign;
 pub mod compare;
 pub mod depset;
-pub mod exploit_fixtures;
 pub mod funnel_v2;
 pub mod hillclimb;
 pub mod ide_native;

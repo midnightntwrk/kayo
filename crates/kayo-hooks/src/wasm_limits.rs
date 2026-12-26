@@ -310,10 +310,6 @@ pub(crate) fn classify_wasmtime_error(err: &wasmtime::Error) -> HookError {
         {
             return HookError::GuestResourceExhausted(format!("{err:#}"));
         }
-        #[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
-        if cause.is::<wasmtime::PoolConcurrencyLimitError>() {
-            return HookError::GuestResourceExhausted(format!("{err:#}"));
-        }
         if is_canonical_abi_trap(cause) {
             return HookError::GuestTrap(format!("{err:#}"));
         }
