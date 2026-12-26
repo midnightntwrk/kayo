@@ -11,8 +11,10 @@
 /// Stack size of every worker thread in [`pool`].
 pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_RED_ZONE_BYTES: usize = 512 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Runs `f` with stack for one level of a recursion whose depth is dynamic.

@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::fs::{ReplaceSpec, atomic_replace};
 use kayo_lang_verify::lang::adapter_proto::{Blame, Finding};
 use serde::{Deserialize, Serialize};
@@ -172,10 +173,19 @@ fn io_error(context: &Path, detail: &dyn ToString) -> LangError {
 }
 
 /// Replaces `path` with `text` through a uniquely named temporary file in the same directory.
+#[cfg(not(target_arch = "wasm32"))]
 fn write_atomic(path: &Path, text: &str) -> Result<(), LangError> {
     atomic_replace(ReplaceSpec::new(path), text.as_bytes())
         .map(|_| ())
         .map_err(|e| io_error(path, &e))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_atomic(path: &Path, _text: &str) -> Result<(), LangError> {
+    Err(io_error(
+        path,
+        &"atomic writes are unsupported on wasm32",
+    ))
 }
 
 /// Canonical directories of the files that a promotion into `manifest_path` rewrites.

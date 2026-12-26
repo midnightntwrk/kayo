@@ -193,6 +193,7 @@ impl fmt::Display for ReplaceRefusal {
 
 impl std::error::Error for ReplaceRefusal {}
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ReplaceRefusal {
     fn into_io(self) -> io::Error {
         let kind = match self {

@@ -254,93 +254,105 @@ pub fn build_spec_component_bytes(
     test_name: Option<&str>,
     strip_inline_mocks: bool,
 ) -> Result<Vec<u8>, LangError> {
-    let mut tests = if let Some(tname) = test_name {
-        let chosen = core
-            .tests
-            .iter()
-            .find(|t| t.name == tname)
-            .cloned()
-            .ok_or_else(|| LangError::Backend {
-                backend: "native-component",
-                detail: format!("test `{tname}` not found"),
-            })?;
-        vec![chosen]
-    } else {
-        core.tests.clone()
-    };
-    if strip_inline_mocks {
-        for t in &mut tests {
-            t.hook_binds.clear();
-        }
-    }
-    let target_core = core.with_tests(tests)?;
-
-    let pkg_slug = component_package_slug(package_name)?;
-    let crate_out = backend::native::emit_component_crate(&target_core, Some(&pkg_slug))?;
-
-    let build_root = kayo_cas_core::fs::CacheRoot::user_default().ok_or_else(|| {
-        LangError::Backend {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (core, package_name, test_name, strip_inline_mocks);
+        Err(LangError::Backend {
             backend: "native-component",
-            detail: "no per-user cache directory (set XDG_CACHE_HOME or HOME)".to_owned(),
+            detail: "building WebAssembly components is unsupported on wasm32".to_owned(),
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut tests = if let Some(tname) = test_name {
+            let chosen = core
+                .tests
+                .iter()
+                .find(|t| t.name == tname)
+                .cloned()
+                .ok_or_else(|| LangError::Backend {
+                    backend: "native-component",
+                    detail: format!("test `{tname}` not found"),
+                })?;
+            vec![chosen]
+        } else {
+            core.tests.clone()
+        };
+        if strip_inline_mocks {
+            for t in &mut tests {
+                t.hook_binds.clear();
+            }
         }
-    })?;
-    let build_dir = build_root
-        .private_build_dir("comp-build")
-        .map_err(|e| LangError::Io {
-            context: build_root.build().display().to_string(),
+        let target_core = core.with_tests(tests)?;
+
+        let pkg_slug = component_package_slug(package_name)?;
+        let crate_out = backend::native::emit_component_crate(&target_core, Some(&pkg_slug))?;
+
+        let build_root = kayo_cas_core::fs::CacheRoot::user_default().ok_or_else(|| {
+            LangError::Backend {
+                backend: "native-component",
+                detail: "no per-user cache directory (set XDG_CACHE_HOME or HOME)".to_owned(),
+            }
+        })?;
+        let build_dir = build_root
+            .private_build_dir("comp-build")
+            .map_err(|e| LangError::Io {
+                context: build_root.build().display().to_string(),
+                detail: e.to_string(),
+            })?;
+        let tmp_dir = build_dir.path();
+        write_backend_files(tmp_dir, &crate_out)?;
+
+        let status = kayo_process::run(
+            &kayo_process::ProcessSpec::new("cargo")
+                .current_dir(tmp_dir)
+                .env("RUSTC_WRAPPER", "")
+                .args([
+                    "build",
+                    "--offline",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                    "--release",
+                    "--manifest-path",
+                ])
+                .arg(tmp_dir.join("Cargo.toml"))
+                .timeout(std::time::Duration::from_secs(300)),
+        )
+        .map_err(|e| LangError::Backend {
+            backend: "native-component",
+            detail: format!("failed to invoke cargo for wasm32-unknown-unknown: {e}"),
+        })?;
+
+        if !status.success() {
+            let stderr = status.stderr_lossy();
+            return Err(LangError::Backend {
+                backend: "native-component",
+                detail: format!("cargo wasm32 build failed:\n{stderr}"),
+            });
+        }
+
+        let crate_ident = format!("kayo_component_{}", pkg_slug.replace('-', "_"));
+        let core_wasm_path = tmp_dir
+            .join("target/wasm32-unknown-unknown/release")
+            .join(format!("{crate_ident}.wasm"));
+        let core_bytes = std::fs::read(&core_wasm_path).map_err(|e| LangError::Io {
+            context: core_wasm_path.display().to_string(),
             detail: e.to_string(),
         })?;
-    let tmp_dir = build_dir.path();
-    write_backend_files(tmp_dir, &crate_out)?;
+        drop(build_dir);
 
-    let status = kayo_process::run(
-        &kayo_process::ProcessSpec::new("cargo")
-            .current_dir(tmp_dir)
-            .env("RUSTC_WRAPPER", "")
-            .args([
-                "build",
-                "--offline",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--release",
-                "--manifest-path",
-            ])
-            .arg(tmp_dir.join("Cargo.toml"))
-            .timeout(std::time::Duration::from_secs(300)),
-    )
-    .map_err(|e| LangError::Backend {
-        backend: "native-component",
-        detail: format!("failed to invoke cargo for wasm32-unknown-unknown: {e}"),
-    })?;
-
-    if !status.success() {
-        let stderr = status.stderr_lossy();
-        return Err(LangError::Backend {
+        kayo_hooks::componentize_core_module(&core_bytes).map_err(|e| LangError::Backend {
             backend: "native-component",
-            detail: format!("cargo wasm32 build failed:\n{stderr}"),
-        });
+            detail: e.to_string(),
+        })
     }
-
-    let crate_ident = format!("kayo_component_{}", pkg_slug.replace('-', "_"));
-    let core_wasm_path = tmp_dir
-        .join("target/wasm32-unknown-unknown/release")
-        .join(format!("{crate_ident}.wasm"));
-    let core_bytes = std::fs::read(&core_wasm_path).map_err(|e| LangError::Io {
-        context: core_wasm_path.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    drop(build_dir);
-
-    kayo_hooks::componentize_core_module(&core_bytes).map_err(|e| LangError::Backend {
-        backend: "native-component",
-        detail: e.to_string(),
-    })
 }
 
 /// WIT package slug of a component built for `package_name`.
 ///
 /// `package_name` must be a valid [`kayo_cas_core::fs::PackageName`]; the slug is used only in
 /// identifiers, never in a filesystem path.
+#[cfg(not(target_arch = "wasm32"))]
 fn component_package_slug(package_name: Option<&str>) -> Result<String, LangError> {
     let Some(raw) = package_name else {
         return Ok("spec".to_owned());

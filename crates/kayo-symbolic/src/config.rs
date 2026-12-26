@@ -127,7 +127,14 @@ impl RuntimeConfig {
     /// Reads the `KAYO_SELF_CHECK` environment variable (`1`, `true`, `yes` enable self-check).
     #[must_use]
     pub fn with_self_check_from_env(mut self) -> Self {
-        self.self_check = kayo_process::env_config::self_check();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.self_check = kayo_process::env_config::self_check();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.self_check = false;
+        }
         self
     }
 
