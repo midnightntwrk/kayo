@@ -24,6 +24,11 @@ def primitiveSupported (x : Request) : Bool :=
   BooleanModel.supports x || IntegerModel.supports x ||
     (MixedModel.supports x && MixedModel.conditionalSafe x.signature x.readings)
 
+def deploymentSupported (x : Request) : Bool :=
+  primitiveSupported x ||
+    (Builtin.noDomains x.signature && (SingletonModel.supports x || GeneratedModel.supports x)) ||
+    TokenModel.supports Registry.parameters x
+
 inductive Finding where
   | realized
   | inconsistentProfile
@@ -55,7 +60,7 @@ def deployed (x : Request) : Option Bool :=
     | some true =>
       match Conditional.citations (Exec.Context.make x (Backend.runtime.host x)) with
       | some _ => some false
-      | none => if primitiveSupported x then some true else none
+      | none => if deploymentSupported x then some true else none
 
 def parseDeployed (text root initial : String) (rs : Readings) :
     Except String {p : Request × Request //

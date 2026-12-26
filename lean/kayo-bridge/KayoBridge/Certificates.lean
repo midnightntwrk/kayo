@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck
 import KayoBridge.Model
 import KayoBridge.Machine
 import KoreLean.Bridge.Ground
@@ -166,6 +167,34 @@ theorem sourceStationary (priority : Choice → Formula → Option Nat)
     P2 (Structural.deployed priority) { y with evalMode := .cbv } [p] :=
   ⟨(Parser.RuleAliases.source read).1, (Parser.RuleAliases.source read).2.2.2.2,
     Parser.RuleAliases.meaning read, writes, stationaryEq ty empty eq⟩
+
+/-- The conclusion emitted by the stationary trace generator. -/
+def StationaryTrace {α : Type} [ToKore α] (priority : Choice → Formula → Option Nat)
+    (body initial : String) (trace : List α) : Prop :=
+  ∃ x y, Parser.SourceRequest body "KAYO-SPEC" initial strictReadings x ∧ P1.Answerable y ∧
+    (Parser.RuleAliases.written body x).meaning = some y ∧
+    Writable { y with evalMode := .cbv } [valList (encodeList toKore trace)] ∧
+    P2 (Structural.deployed priority) { y with evalMode := .cbv } [valList (encodeList toKore trace)]
+
+/-- Identify both source and elaboration before joining the generated
+    fixed-input theorem to the deployed witness. -/
+theorem verified_stationary_nonvacuous {α : Type} [ToKore α]
+    (priority : Choice → Formula → Option Nat) {body initial : String} {trace : List α}
+    (p2_closed : StationaryTrace priority body initial trace)
+    (r : ModelCheck.DeployedReport priority body "KAYO-SPEC" initial strictReadings)
+    (yes : r.decision.map ModelCheck.DeploymentDecision.positive = some true) :
+    ∃ x y, Parser.SourceRequest body "KAYO-SPEC" initial strictReadings x ∧ P1.Answerable y ∧
+      (Parser.RuleAliases.written body x).meaning = some y ∧
+      Writable { y with evalMode := .cbv } [valList (encodeList toKore trace)] ∧
+      P2 (Structural.deployed priority) { y with evalMode := .cbv } [valList (encodeList toKore trace)] ∧
+      P3 (Structural.deployed priority) { y with evalMode := .cbv } := by
+  obtain ⟨x,y,source,valid,meaning,writes,finals⟩ := p2_closed
+  obtain ⟨decision,_,positive⟩ := Option.map_eq_some_iff.mp yes
+  have same := source.unique (Parser.RuleAliases.source r.parsed).1
+  subst x
+  have request := Option.some.inj (meaning.symm.trans (Parser.RuleAliases.meaning r.parsed))
+  subst y
+  exact ⟨_,_,source,valid,meaning,writes,finals,decision.sound.mp positive⟩
 
 /-- A nullary alias is an unconditional denotational equality, even for
     partial or many-valued terms. -/

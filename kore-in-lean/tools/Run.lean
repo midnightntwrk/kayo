@@ -1,3 +1,4 @@
+import tools.Deployment
 import tools.Explicit
 import tools.Resources
 import tools.Predicates
@@ -8,6 +9,7 @@ open KoreLean KoreLean.Rulings
 def main : IO Unit := do
   resourceChecks
   explicitChecks
+  deploymentChecks
   exclusionChecks
   lookupChecks
   localCoverChecks

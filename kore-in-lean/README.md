@@ -16,6 +16,7 @@ Targets:
 - `kore-lean model DEFINITION MODULE START` checks P3 under the source-preserving standard, including restored source assertions.
 - `kore-lean model DEFINITION MODULE START --deployed` checks P3 under `Structural.deployed` on the interpreted request from `Parser.RuleAliases.read`.
   Positive decisions cover the Boolean, Integer and guarded Mixed profiles.
+  Static, unopposed definitions also admit finite constructor terms, singleton carriers under the one-step reading, and hookless tokens when no constructor coverage is required.
   A disconnected conditional can yield a proved negative, and unsupported cases return unknown (exit 3).
   `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
 - `kore-lean corpus` streams replayed answers and both comparison results.
