@@ -238,6 +238,16 @@ impl<'p> MachineSession<'p> {
     /// Progress of a session whose last call completed.
     #[must_use]
     pub fn save(&self) -> SavedSession {
+        let hook_cursors = self
+            .world
+            .wasm_hooks
+            .iter()
+            .filter_map(|(name, rt)| {
+                rt.hook_tape()
+                    .and_then(kayo_hooks::SharedHookTape::cursor)
+                    .map(|cursor| (name.clone(), cursor))
+            })
+            .collect();
         SavedSession {
             tapes: self.tapes.clone(),
             state: self.state.clone(),
@@ -246,7 +256,7 @@ impl<'p> MachineSession<'p> {
             call_fuel: self.remaining_call_fuel(),
             consts: self.world.const_slots.iter().map(|c| c.get().cloned()).collect(),
             end: self.end.clone(),
-            hook_cursors: BTreeMap::new(),
+            hook_cursors,
         }
     }
 
@@ -1143,5 +1153,21 @@ mod tests {
                 reason: "budget:limbs".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn save_captures_empty_hook_cursors_when_no_hooks_attached() {
+        let program = core(
+            "machine M {
+                 tapes { x: U64, }
+                 rule inc { x: v => v + 1, }
+             }",
+        );
+        let prepared = PreparedProgram::new(&program);
+        let tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U64, 0))]);
+
+        let empty_sess =
+            MachineSession::init(&prepared, "M", tapes, NormativeLimits::DEFAULT).expect("init");
+        assert!(empty_sess.save().hook_cursors().is_empty());
     }
 }

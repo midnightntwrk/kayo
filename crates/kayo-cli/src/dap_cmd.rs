@@ -10,22 +10,27 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use kayo_cas_core::ArtifactKind;
+use kayo_cas_core::store::CasStore;
 use kayo_dsl::lang::core_eval::{
     CrashEpochTrace, CrashPhase, CrashRefinementCheck, CrashRefinementConfig, CrashSession,
-    INIT_RULE_NAME, MachineTraceRecorder, NormativeLimits, TraceAction,
+    HostBudgetLimits, INIT_RULE_NAME, MachineTraceRecorder, NormativeLimits, TraceAction,
 };
-use kayo_dsl::lang::core_ir::CoreProgram;
+use kayo_dsl::lang::core_ir::{CoreProgram, VariantKind};
 use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_dsl::lang::ide::uri_to_local_path;
 use kayo_dsl::lang::manifest::KayoManifest;
-use kayo_dsl::lang::project::{WasmHooks, load_project};
+use kayo_dsl::lang::project::{WasmHooks, check_hook_replay, load_project};
 use kayo_dsl::lang::val::Val;
+use kayo_hooks::tape::HookCassette;
 use kayo_lang_verify::lang::itf_export::itf_value;
 use kayo_lang_verify::lang::itf_replay::{
     REPLAY_SCHEMA_V1, REPLAY_SCHEMA_V2, ReplayAction, ReplayError, decode_itf_value,
     machine_exec_digest, replay_itf_trace,
 };
-use kayo_lang_verify::lang::kayotrc::{KAYOTRC_MAGIC, KayotrcReader, WireTraceEnd};
+use kayo_lang_verify::lang::kayotrc::{
+    KAYOTRC_MAGIC, KayotrcReader, WireTraceEnd, build_replaying_hooks_at,
+};
 use kayo_lang_verify::lang::tool_provider::{ToolSandbox, call_tool_rule};
 use kayo_lang_verify::lang::tool_registry::{
     DiscoveredToolHandler, discover_project_tools, select_handler_for_effect,
@@ -39,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::CliError;
+use crate::cache_adapter::default_user_cas_dir;
 use crate::inspect_cmd::read_bounded_utf8;
 use crate::tools_cmd::ToolSandboxArg;
 
@@ -70,6 +76,11 @@ const MAX_CACHED_STEPS: usize = 512;
 const MAX_CACHED_FRAMES: usize = 512;
 const MAX_CACHED_STEP_KINDS: usize = 512;
 const MAX_FORK_PREFIX_STEPS: usize = 4 * 1024;
+const MAX_FORK_PROBE_ACTIONS: usize = 2 * 1024;
+const MAX_FORK_TAPE_OVERRIDES: usize = 256;
+const DAP_PROBE_MAX_WORK_STEPS: u64 = 1_000_000;
+const DAP_PROBE_MAX_HEAP_BYTES: usize = 32 * 1024 * 1024;
+const DAP_PROBE_MAX_LIMBS: usize = 4_096;
 const MAX_TIMELINE_WINDOW_STEPS: u64 = 256;
 const MAX_CRASH_LOG_OPS: usize = 512;
 
@@ -1585,16 +1596,18 @@ fn compare_ktrc_replayed_steps(
         let Val::Step(sv) = &step.state_after else {
             continue;
         };
-        if rec_tapes != sv.tapes || rec_state != sv.state {
-            let recorded_json: Map<String, Value> = rec_tapes
+        if recorded_entry.rule_name != step.rule_name || rec_tapes != sv.tapes || rec_state != sv.state {
+            let mut recorded_json: Map<String, Value> = rec_tapes
                 .iter()
                 .map(|(k, v)| (k.clone(), itf_value(v)))
                 .collect();
-            let replayed_json: Map<String, Value> = sv
+            recorded_json.insert(RULE_VAR.to_owned(), Value::String(recorded_entry.rule_name));
+            let mut replayed_json: Map<String, Value> = sv
                 .tapes
                 .iter()
                 .map(|(k, v)| (k.clone(), itf_value(v)))
                 .collect();
+            replayed_json.insert(RULE_VAR.to_owned(), Value::String(step.rule_name.clone()));
             return Err(ReplayError::StateMismatch {
                 step: idx,
                 recorded: Box::new(Value::Object(recorded_json)),
@@ -1603,6 +1616,94 @@ fn compare_ktrc_replayed_steps(
         }
     }
     Ok(())
+}
+
+fn prepare_dap_core_for_init_state<'a>(
+    core: &'a CoreProgram,
+    machine_name: &str,
+    init_state: Option<&str>,
+) -> Result<std::borrow::Cow<'a, CoreProgram>, ReplayError> {
+    let Some(state_name) = init_state else {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    };
+    let machine = core
+        .machines
+        .iter()
+        .find(|m| m.name == machine_name)
+        .ok_or_else(|| ReplayError::UnknownMachine {
+            machine: machine_name.to_owned(),
+        })?;
+    let idx = machine
+        .states
+        .iter()
+        .position(|v| v.name == state_name)
+        .ok_or_else(|| ReplayError::InvalidInitState {
+            machine: machine_name.to_owned(),
+            state: state_name.to_owned(),
+            detail: "state variant not declared on machine".to_owned(),
+        })?;
+    if !matches!(machine.states[idx].kind, VariantKind::Unit) {
+        return Err(ReplayError::InvalidInitState {
+            machine: machine_name.to_owned(),
+            state: state_name.to_owned(),
+            detail: "init_state must be a unit variant".to_owned(),
+        });
+    }
+    if idx == 0 {
+        return Ok(std::borrow::Cow::Borrowed(core));
+    }
+    let target = machine_name.to_owned();
+    let resealed = core
+        .try_reseal(|d| {
+            for m in d.machines.iter_mut().filter(|m| m.name == target) {
+                m.states.swap(0, idx);
+            }
+        })
+        .map_err(|e| ReplayError::Lang(Box::new(e)))?;
+    Ok(std::borrow::Cow::Owned(resealed))
+}
+
+fn load_dap_ktrc_hook_cassettes(
+    hook_tape_digests: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, HookCassette>, ReplayError> {
+    if hook_tape_digests.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let cas_dir = default_user_cas_dir().ok_or_else(|| {
+        ReplayError::Malformed(
+            "ktrc archive references HookTape CAS blobs, but no user CAS cache dir is configured"
+                .to_owned(),
+        )
+    })?;
+    let store = CasStore::open(&cas_dir)
+        .map_err(|e| ReplayError::Malformed(format!("failed opening CAS store: {e}")))?;
+    let mut out = BTreeMap::new();
+    for (hook, hex) in hook_tape_digests {
+        let digest = kayo_cas_core::store::parse_digest_hex(hex).map_err(|e| {
+            ReplayError::Malformed(format!(
+                "invalid CAS HookTape digest `{hex}` for hook `{hook}`: {e}"
+            ))
+        })?;
+        let Some((kind, payload)) = store
+            .get_blob(&digest)
+            .map_err(|e| ReplayError::Malformed(format!("CAS read error for `{hook}`: {e}")))?
+        else {
+            return Err(ReplayError::Malformed(format!(
+                "missing CAS HookTape blob {digest} for hook `{hook}` in {}",
+                cas_dir.display()
+            )));
+        };
+        if kind != ArtifactKind::HookTape {
+            return Err(ReplayError::Malformed(format!(
+                "CAS blob {digest} for hook `{hook}` has kind {kind:?}, expected HookTape"
+            )));
+        }
+        let cassette = HookCassette::decode(&payload).map_err(|e| {
+            ReplayError::Malformed(format!("failed decoding HookTape `{hook}`: {e}"))
+        })?;
+        out.insert(hook.clone(), cassette);
+    }
+    Ok(out)
 }
 
 fn verify_ktrc_replay(
@@ -1654,15 +1755,8 @@ fn verify_ktrc_replay(
         }
     }
 
-    if let Some(ref state_name) = header.init_state
-        && !machine.states.iter().any(|s| s.name == *state_name)
-    {
-        return Err(ReplayError::InvalidInitState {
-            machine: machine.name.clone(),
-            state: state_name.clone(),
-            detail: "state variant not declared on machine".to_owned(),
-        });
-    }
+    let effective_core =
+        prepare_dap_core_for_init_state(core, &machine.name, header.init_state.as_deref())?;
 
     let mut init_tapes = BTreeMap::new();
     for (k, wv) in header.init_tapes {
@@ -1680,24 +1774,34 @@ fn verify_ktrc_replay(
         .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc actions: {e}")))?;
 
     if actions.is_empty() && header.total_steps > 1 {
-        if header.incarnations.is_empty() {
-            return Err(ReplayError::Malformed(
-                "ktrc trace has multiple steps without recorded replay actions".to_owned(),
-            ));
-        }
-        return Ok(());
+        return Err(ReplayError::Malformed(
+            "ktrc trace has multiple steps without recorded replay actions".to_owned(),
+        ));
     }
+
+    let cassettes = load_dap_ktrc_hook_cassettes(&header.hook_tape_digests)?;
+    let effective_hooks = if cassettes.is_empty() {
+        wasm_hooks.clone()
+    } else {
+        build_replaying_hooks_at(wasm_hooks, &cassettes, &BTreeMap::new())
+            .map_err(|e| ReplayError::Malformed(format!("ktrc hook replay setup: {e}")))?
+    };
 
     let trace_actions: Vec<TraceAction<'_>> =
         actions.iter().map(ReplayAction::to_trace_action).collect();
     let replayed = MachineTraceRecorder::record(
-        core,
+        &effective_core,
         &machine.name,
         init_tapes,
         &trace_actions,
-        wasm_hooks,
+        &effective_hooks,
         limits,
     );
+
+    if !cassettes.is_empty() {
+        check_hook_replay(&effective_hooks)
+            .map_err(|e| ReplayError::Malformed(format!("ktrc hook replay mismatch: {e}")))?;
+    }
 
     let recorded_steps = usize::try_from(header.total_steps).unwrap_or(usize::MAX);
     if replayed.steps().len() != recorded_steps {
@@ -3342,9 +3446,35 @@ fn handle_kayo_fork_replay_probe(
     }
 
     let actions: Vec<ProbeAction> = match arguments.and_then(|a| a.get("actions")) {
-        Some(v) => serde_json::from_value(v.clone())
-            .map_err(|e| format!("invalid `actions` in kayo/fork: {e}"))?,
+        Some(Value::Array(arr)) => {
+            if arr.len() > MAX_FORK_PROBE_ACTIONS {
+                return Err(format!(
+                    "`actions` in kayo/fork exceeds MAX_FORK_PROBE_ACTIONS ({MAX_FORK_PROBE_ACTIONS})"
+                ));
+            }
+            serde_json::from_value(Value::Array(arr.clone()))
+                .map_err(|e| format!("invalid `actions` in kayo/fork: {e}"))?
+        }
+        Some(_) => return Err("`actions` in kayo/fork must be a JSON array".to_owned()),
         None => Vec::new(),
+    };
+    let tape_overrides: BTreeMap<String, Value> = match arguments.and_then(|a| a.get("overrides")) {
+        Some(Value::Object(obj)) => {
+            if obj.len() > MAX_FORK_TAPE_OVERRIDES {
+                return Err(format!(
+                    "`overrides` in kayo/fork exceeds MAX_FORK_TAPE_OVERRIDES ({MAX_FORK_TAPE_OVERRIDES})"
+                ));
+            }
+            obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
+        Some(_) => return Err("`overrides` in kayo/fork must be a JSON object".to_owned()),
+        None => BTreeMap::new(),
+    };
+    let host_budget = HostBudgetLimits {
+        max_bytes: DAP_PROBE_MAX_HEAP_BYTES,
+        max_limbs: DAP_PROBE_MAX_LIMBS,
+        work_steps: DAP_PROBE_MAX_WORK_STEPS,
+        ..HostBudgetLimits::default()
     };
     let opts = Box::new(ReplayProbeOptions {
         fork_at: fork_at as u64,
@@ -3352,11 +3482,7 @@ fn handle_kayo_fork_replay_probe(
             .and_then(|a| a.get("machine"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
-        tape_overrides: arguments
-            .and_then(|a| a.get("overrides"))
-            .and_then(Value::as_object)
-            .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default(),
+        tape_overrides,
         state_override: arguments.and_then(|a| a.get("stateOverride")).cloned(),
         actions,
         guided_by_remaining_trace: arguments
@@ -3373,6 +3499,8 @@ fn handle_kayo_fork_replay_probe(
             .and_then(Value::as_u64)
             .unwrap_or(MAX_QUERY_FUEL)
             .min(MAX_QUERY_FUEL),
+        host_budget: Some(host_budget),
+        cas_store_path: default_user_cas_dir(),
         ..ReplayProbeOptions::default()
     });
 
@@ -5813,5 +5941,116 @@ pub machine CountingDap : DebugView {
             json!(false),
             "crashAction must fail when cursor is not at tip of crash-backed universe"
         );
+    }
+
+    #[test]
+    fn final_review_ktrc_replay_rejects_empty_actions_supports_init_state_and_bounds_fork() {
+        use kayo_dsl::lang::core_ir::IntWidth;
+        use kayo_lang_verify::lang::itf_replay::{ReplayCrashEpoch, ReplayItfMeta};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec_path = dir.path().join("spec.kayo");
+        let spec_src = r"
+machine Counter {
+    states { Init, Second, Done }
+    tapes { n: U64, }
+    rule finish: Second -> Done {
+        n: v => v + 1,
+    }
+}
+";
+        std::fs::write(&spec_path, spec_src).expect("write spec");
+        let core = elaborate_project_or_path(&spec_path).expect("elaborate");
+        let resealed =
+            prepare_dap_core_for_init_state(&core, "Counter", Some("Second")).expect("reseal");
+        let init_tapes = BTreeMap::from([("n".to_owned(), Val::Int(IntWidth::U64, 0))]);
+        let trace_actions = [TraceAction::Resume { handle_arms: &[] }];
+        let rec = MachineTraceRecorder::record(
+            &resealed,
+            "Counter",
+            init_tapes.clone(),
+            &trace_actions,
+            &WasmHooks::new(),
+            NormativeLimits::DEFAULT,
+        );
+        assert_eq!(rec.steps().len(), 2);
+
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Counter",
+            init_tapes,
+            Some("Second".to_owned()),
+            NormativeLimits::DEFAULT,
+            vec![ReplayAction::Resume],
+            BTreeMap::new(),
+        )
+        .expect("meta")
+        .with_crash_epochs(vec![ReplayCrashEpoch {
+            incarnation: 0,
+            start_step: 0,
+            faults: Vec::new(),
+        }]);
+
+        // 1) Forged .ktrc with actions: [] and non-empty incarnations must fail closed.
+        let mut forged_input = KayotrcWriteInput::from_recorder_and_meta(&rec, &meta);
+        forged_input.actions.clear();
+        let forged_path = dir.path().join("forged.ktrc");
+        write_kayotrc_file(&forged_path, &forged_input).expect("write forged");
+        let forged_err = verify_ktrc_replay(&forged_path, &core, &WasmHooks::new())
+            .expect_err("empty actions with total_steps > 1 must fail closed even with incarnations");
+        assert!(matches!(forged_err, ReplayError::Malformed(_)));
+
+        // 2) Valid .ktrc with non-default init_state ("Second") must pass replay verification.
+        let valid_input = KayotrcWriteInput::from_recorder_and_meta(&rec, &meta);
+        let valid_path = dir.path().join("valid_init_state.ktrc");
+        write_kayotrc_file(&valid_path, &valid_input).expect("write valid");
+        verify_ktrc_replay(&valid_path, &core, &WasmHooks::new())
+            .expect("valid non-default init_state ktrc must verify cleanly");
+
+        // 3) kayo/fork must reject oversized actions & overrides arrays/maps.
+        std::fs::write(dir.path().join("dap.kayo"), TOY_DAP_TOOL_SRC).expect("write dap.kayo");
+        std::fs::write(
+            dir.path().join("kayo.toml"),
+            "[package]\nname = \"counter\"\nversion = \"0.1.0\"\nentry = \"spec.kayo\"\n\n[tools]\ndap = \"dap.kayo\"\n",
+        )
+        .expect("write kayo.toml");
+        let mut session = DapSession::open(&DapArgs {
+            spec: dir.path().to_path_buf(),
+            trace: valid_path,
+            tool: None,
+            handler: None,
+            replay: false,
+            sandbox: ToolSandboxArg::Core,
+            at: Some(0),
+            steps: None,
+            stdio: true,
+            refinement: None,
+        })
+        .expect("open")
+        .expect("session");
+        let too_many_actions = vec![json!({"kind": "resume"}); MAX_FORK_PROBE_ACTIONS + 1];
+        let mut too_many_overrides = Map::new();
+        for i in 0..=MAX_FORK_TAPE_OVERRIDES {
+            too_many_overrides.insert(format!("k{i}"), json!(0));
+        }
+        let msgs = run_requests(
+            &mut session,
+            &[
+                json!({
+                    "seq": 1,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": { "actions": too_many_actions }
+                }),
+                json!({
+                    "seq": 2,
+                    "type": "request",
+                    "command": "kayo/fork",
+                    "arguments": { "overrides": too_many_overrides }
+                }),
+            ],
+        );
+        assert_eq!(find_resp(&msgs, 1)["success"], json!(false));
+        assert_eq!(find_resp(&msgs, 2)["success"], json!(false));
     }
 }

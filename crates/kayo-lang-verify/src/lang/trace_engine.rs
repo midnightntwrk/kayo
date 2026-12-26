@@ -2052,7 +2052,10 @@ impl TraceEngine {
                     return Ok(BTreeMap::new());
                 }
                 let Some(cas_path) = cas_store_path else {
-                    return Ok(BTreeMap::new());
+                    return Err(TraceEngineError::CasSnapshot(
+                        "ktrc archive references HookTape CAS blobs, but no cas_store_path was provided"
+                            .to_owned(),
+                    ));
                 };
                 #[cfg(target_arch = "wasm32")]
                 {

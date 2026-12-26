@@ -3367,6 +3367,11 @@ mod tests {
         )
         .expect("init");
         sess.fire("sample", vec![Val::Z(1.into())]).expect("first call");
+        assert_eq!(
+            sess.save().hook_cursors().get("Sensor"),
+            Some(&1),
+            "MachineSession::save() must capture live hook tape cursor directly"
+        );
         let cp1 = save_session_with_hooks(&sess, &hooks);
         assert_eq!(cp1.hook_cursors().get("Sensor"), Some(&1));
 
