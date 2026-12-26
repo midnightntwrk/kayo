@@ -435,8 +435,10 @@ theorem gate_error (h : gate x = some err) : Classified x.readings (Bearing x) e
   unfold gate at h
   dsimp only at h
   by_cases bears : (x.signature.predicateRequires.isNone &&
-      (x.signature.rules.map fun r => x.signature.guard r.writtenLeft).any (· != .absent)) = true
+      (x.signature.rules.map fun r => x.signature.guard r.writtenLeft).any (· != .absent) &&
+      !((selected x.readings Point.requires).isNone && inactiveGuards x)) = true
   · rw [ite_eq_left bears] at h
+    have bears := (Bool.and_eq_true_iff.mp bears).1
     rw [Bool.and_eq_true, List.any_eq_true] at bears
     obtain ⟨_, guard, member, present⟩ := bears
     obtain ⟨r, known, rfl⟩ := List.mem_map.mp member
