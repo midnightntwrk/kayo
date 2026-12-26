@@ -18,10 +18,13 @@ use std::path::PathBuf;
 use clap::Args;
 use kayo_cas_core::v2::{EdgeSet, ImportPin};
 use kayo_dsl::lang::core_ir::{CoreProgram, DeclKey, DeclNamespace};
+use kayo_dsl::lang::lockfile::{KAYO_LOCK_FILE, KayoLock};
+use kayo_dsl::lang::manifest::{KayoManifest, KayoWorkspace};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::CliError;
+use crate::tlog_cmd::{checkpoint_pin, log_pins, open_log, resolve_log_file};
 use crate::v2_pkg::{LoadedPackage, PinView, load_package, ns_tag};
 
 /// Command-line arguments for `kayo resolve`.
@@ -38,6 +41,13 @@ pub struct ResolveArgs {
     /// Restrict the roots to one refinement.
     #[arg(long)]
     pub refinement: Option<String>,
+    /// Write or update `kayo.lock` beside `kayo.toml` (enforcing monotonic `min_checkpoint`).
+    #[arg(long)]
+    pub write_lock: bool,
+    /// Optional transparency log whose current checkpoint is pinned as `min_checkpoint` when
+    /// `--write-lock` is passed.
+    #[arg(long, requires = "write_lock")]
+    pub log: Option<PathBuf>,
 }
 
 /// Impact class of one imported symbol.
@@ -93,6 +103,9 @@ pub struct ResolveReport {
     /// Elaboration refusal of the new package (its imports no longer resolve).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Written `kayo.lock` path when `--write-lock` is passed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lockfile: Option<PathBuf>,
 }
 
 type PinMap = BTreeMap<(String, String), (ImportPin, Option<DeclKey>)>;
@@ -364,6 +377,37 @@ fn classify_pair(
     }
 }
 
+fn write_workspace_lock(args: &ResolveArgs) -> Result<PathBuf, CliError> {
+    let manifest_input = if args.path.is_dir() && args.path.join("kayo.toml").is_file() {
+        args.path.clone()
+    } else if args.path.file_name().is_some_and(|n| n == "kayo.toml") {
+        args.path.clone()
+    } else {
+        return Err(CliError::InvalidArgument(
+            "--write-lock requires a package directory or kayo.toml manifest".to_owned(),
+        ));
+    };
+    let manifest = KayoManifest::load(&manifest_input)?;
+    let ws = KayoWorkspace::load(manifest.clone())
+        .map_err(|e| CliError::InvalidArgument(format!("kayo workspace: {e:?}")))?;
+    let mut lock = KayoLock::from_workspace(&ws)
+        .map_err(|e| CliError::PolicyViolation(format!("{KAYO_LOCK_FILE}: {e}")))?;
+    let lock_path = manifest.root_dir.join(KAYO_LOCK_FILE);
+    if let Some(log_arg) = &args.log {
+        let log_file = resolve_log_file(log_arg);
+        let pins = log_pins(&log_file, Some(&args.path))?;
+        let log = open_log(&log_file, &pins)?;
+        lock.min_checkpoint = Some(checkpoint_pin(&log)?);
+    } else if lock_path.is_file() {
+        let existing = KayoLock::load(&lock_path)
+            .map_err(|e| CliError::PolicyViolation(format!("{KAYO_LOCK_FILE}: {e}")))?;
+        lock.min_checkpoint = existing.min_checkpoint;
+    }
+    lock.store(&manifest)
+        .map_err(|e| CliError::PolicyViolation(format!("{KAYO_LOCK_FILE}: {e}")))?;
+    Ok(lock_path)
+}
+
 /// Builds the resolve report.
 ///
 /// # Errors
@@ -433,6 +477,11 @@ pub fn build(args: &ResolveArgs) -> Result<ResolveReport, CliError> {
     for s in &symbols {
         *counts.entry(format!("{:?}", s.impact)).or_insert(0) += 1;
     }
+    let lockfile = if args.write_lock {
+        Some(write_workspace_lock(args)?)
+    } else {
+        None
+    };
     Ok(ResolveReport {
         package: new.name.clone(),
         against: old.map(|o| o.name),
@@ -440,6 +489,7 @@ pub fn build(args: &ResolveArgs) -> Result<ResolveReport, CliError> {
         counts,
         symbols,
         error: None,
+        lockfile,
     })
 }
 
@@ -493,6 +543,7 @@ fn unresolvable(
         counts,
         symbols,
         error: Some(message),
+        lockfile: None,
     })
 }
 
@@ -537,6 +588,9 @@ pub fn run(args: &ResolveArgs, json_output: bool) -> Result<(bool, String), CliE
                 let _ = writeln!(out, "      - {r}");
             }
         }
+    }
+    if let Some(lock) = &report.lockfile {
+        let _ = writeln!(out, "  wrote {}", lock.display());
     }
     if let Some(e) = &report.error {
         let _ = writeln!(out, "  new package no longer elaborates:\n{e}");

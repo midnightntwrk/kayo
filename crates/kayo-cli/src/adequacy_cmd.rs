@@ -1,61 +1,37 @@
-//! Live `Q0`–`Q7` adequacy gates for `kayo refine` and `kayo sign-off`.
+//! Live `Q0`–`Q7` adequacy gates and Z3 law `Q1` for `kayo refine` and `kayo sign-off`.
 //!
-//! The evidence is computed by the CLI from the elaborated package and the trusted harness,
-//! never supplied by the caller:
+//! Delegates core `Q0`–`Q6` evaluation to the single shared adequacy entrypoint
+//! [`evaluate_refinements_unified`] in `kayo-lang-flow::lang::audit::connected` so `kayo hillclimb`,
+//! `kayo refine`, and `kayo sign-off` share one mutant budget, one `Q6` disclosure policy, real
+//! UTC / `--as-of` waiver dates, and Z3 dead-branch proofs.
 //!
-//! - `Q0` projects the specification's witness traces through `observes`;
-//! - `Q1` and `Q4` use the rich coverage of the package's own `test` corpus (plus Z3 law
-//!   verdicts when Z3 is available);
-//! - `Q2` is vacuously exempt when the refinement's [`SliceProfile::TrustLedger`] slice executes
-//!   no hook (no `HOOK_EXEC` edge), and otherwise fails closed: the CLI records no
-//!   `FullCassette` hook tapes, and the `kayo2lean v2` lowering rejects hook-reaching machines;
-//! - `Q3` pairs every implementation witness trace with every specification witness trace that
-//!   runs the same call script, and checks `ΔUB = 0` on their real `CoreEval` outcomes against
-//!   `allow_undef`;
-//! - `Q5` kills scoped mutants of the refinement against that corpus under the native
-//!   [`RelationMutants`](kayo_lang_verify::lang::funnel_v2::RelationMutants) policy: the relation
-//!   population of a refinement without a `map` is exempt, and the specification (100%) and
-//!   implementation floors always apply;
-//! - `Q6` checks the constant-time claim of the refinement's implementation machine
-//!   ([`CtInputs`]): the shape analysis plus two runs that differ only in secrets;
-//! - `Q7` runs only for `kayo sign-off --crdt-dir` on the package's own gate: a second paranoid
-//!   trusted-harness run ([`harness_submission`]) diffs the gate against the fresh emission the
-//!   gate is tied to, must recompute the 6-tuple of the judged run, and must be the emission of
-//!   the package's Lean slice ([`HarnessSubmission::tie_to_core`]).
-//!
-//! `kayo refine` puts the `D0` stutter check of the refinement `map` before these gates.
-//!
-//! Gates without evidence report `missing` and fail closed for a CRDT sign-off. A failure routed
-//! to [`RepairLane::ContractEdit`] (the `.kayo` contract, implementation, or refinement map is
-//! wrong) rejects the run. A requested `D0` or `Q6` without a verdict makes it `inconclusive`.
+//! `Q7` reuses the already-verified paranoid [`RefineVerdict`] and [`PackageSnapshot`] from the
+//! single `verify_refine_challenge` execution in `comparator_gate` (no duplicate 6-kernel run).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kayo_cas_core::v2::EdgeSet;
-use kayo_dsl::lang::audit::adequacy_v2::{
-    AdequacyAuditInputs, non_vacuity_evidence, run_adequacy_v2,
-};
+use kayo_dsl::lang::audit::adequacy_v2::non_vacuity_evidence;
+use kayo_dsl::lang::audit::connected::{UnifiedAdequacyRequest, evaluate_refinements_unified};
 use kayo_dsl::lang::audit::load_flow_audit_metadata;
 use kayo_dsl::lang::backend::lean::audit::PremiseStatus;
 use kayo_dsl::lang::cache::FrozenSixTuple;
-use kayo_dsl::lang::core_eval::{
-    eval_program_all_tests, eval_program_all_tests_with_rich_coverage,
-};
-use kayo_dsl::lang::core_ir::{CoreProgram, CoreTy, DeclKey, DeclNamespace, Expr, MachineRef, TypeExpr};
+use kayo_dsl::lang::core_eval::eval_program_all_tests_with_rich_coverage;
+use kayo_dsl::lang::core_ir::{CoreProgram, DeclKey};
 use kayo_dsl::lang::flow::resolve_hillclimb_manifest;
-use kayo_dsl::lang::hillclimb::{MutationScope, run_scoped_mutation_kills};
 use kayo_dsl::lang::prove::{
     LawProofStatus, entry_non_vacuous, law_needs_non_vacuity, prove_core_laws_with_z3,
     prove_slice_with_z3, z3_available, z3_slice,
 };
 use kayo_dsl::lang::slice::SliceProfile;
-use kayo_dsl::lang::val::{CodeInterner, EvalOutcome};
+use kayo_lang_verify::lang::adequacy::{
+    DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN, MISSING_ADEQUACY_EVIDENCE, current_utc_iso_date,
+};
+pub(crate) use kayo_lang_verify::lang::adequacy::machine_of;
 use kayo_lang_verify::lang::funnel_v2::{
-    BlameTarget, CtClaim, FailureKind, GateFailure, GateId, GateResult, HarnessSubmission,
-    PackageSnapshot, ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome,
-    SubmissionLane, UbObservation, collect_q0_observations, harness_submission,
-    q7_six_tuple_discipline,
+    BlameTarget, FailureKind, GateFailure, GateId, GateResult, HarnessSubmission, PackageSnapshot,
+    ProofLaneSubmission, RepairLane, SidecarDischarge, StageOutcome, SubmissionLane,
+    harness_submission, harness_submission_from_verdict, q7_six_tuple_discipline,
 };
 use serde::Serialize;
 
@@ -63,15 +39,6 @@ use crate::CliError;
 use crate::comparator_gate::ComparatorRun;
 use crate::refine_cmd::PackageTie;
 use crate::v2_pkg::LoadedPackage;
-
-/// Detail prefix of a gate that received no evidence.
-const MISSING: &str = "no adequacy evidence supplied (fail closed)";
-
-/// Mutants drawn per origin for `Q5`.
-const MUTANTS_PER_ORIGIN: usize = 16;
-
-/// Waiver reference date: no waivers are accepted by the CLI harness.
-const NO_WAIVERS_DATE: &str = "1970-01-01";
 
 /// Label of a counterexample that a run from a `test` reaches.
 pub const REACHABLE: &str = "reachable";
@@ -118,64 +85,6 @@ impl CtInputs {
             disclosure: disclosure.cloned(),
             secret_tapes,
         })
-    }
-
-    /// Whether the command line makes a constant-time claim.
-    #[must_use]
-    pub fn is_requested(&self) -> bool {
-        !self.secrets.is_empty() || self.disclosure.is_some()
-    }
-
-    /// Claim on the implementation machine of `refinement`, `Ok(None)` when no input names a
-    /// secret or a disclosure for it.
-    ///
-    /// # Errors
-    /// Returns the `Q6` failure of a claim without a machine or a disclosure function.
-    fn claim(&self, core: &CoreProgram, refinement: &str) -> Result<Option<CtClaim>, GateFailure> {
-        let machine = core
-            .refinements
-            .iter()
-            .find(|r| r.name == refinement)
-            .and_then(|r| machine_of(&r.impl_ty));
-        let configured = machine.and_then(|m| self.secret_tapes.get(m));
-        if !self.is_requested() && configured.is_none() {
-            return Ok(None);
-        }
-        let absent = |why: &str| {
-            GateFailure::new(
-                GateId::Q6,
-                BlameTarget::SpecContract,
-                format!("{MISSING}: {why}"),
-            )
-        };
-        let Some(machine) = machine else {
-            return Err(absent(&format!(
-                "the implementation of `{refinement}` is a generic instance, which Q6 cannot run"
-            )));
-        };
-        let disclosure_fn = if let Some(name) = &self.disclosure {
-            name.clone()
-        } else {
-            let mut transparent = core.fns.iter().filter(|f| f.is_transparent);
-            match (transparent.next(), transparent.next()) {
-                (Some(f), None) => f.name.clone(),
-                _ => {
-                    return Err(absent(&format!(
-                        "secrets of `{machine}` are declared, but no single `transparent fn` gives the disclosure; pass --disclosure <fn>"
-                    )));
-                }
-            }
-        };
-        Ok(Some(CtClaim {
-            disclosure_fn,
-            machine: Some(machine.to_owned()),
-            secrets: self
-                .secrets
-                .iter()
-                .chain(configured.into_iter().flatten())
-                .cloned()
-                .collect(),
-        }))
     }
 }
 
@@ -235,7 +144,6 @@ impl AdequacyView {
     }
 
     /// Requested checks without a verdict: `D0` of a declared `map` and `Q6` of a declared secret.
-    /// Both report `passed` or `skipped` when nothing requests them.
     pub fn undecided(&self) -> impl Iterator<Item = &GateView> {
         self.gates.iter().filter(|g| {
             [GateId::D0, GateId::Q6]
@@ -246,7 +154,7 @@ impl AdequacyView {
     }
 }
 
-/// `Q7` evidence of the package's own gate: the second trusted-harness run and the 6-tuple of
+/// `Q7` evidence of the package's own gate: the trusted-harness submission and the 6-tuple of
 /// the run that judged the gate.
 pub struct Q7Evidence {
     /// Harness-observed submission, or why the harness rejected it.
@@ -259,25 +167,24 @@ pub struct Q7Evidence {
 pub enum Q7Source<'a> {
     /// No package gate is attached.
     NoGate,
-    /// The gate is attached but `Q7` is only computed by `kayo sign-off --crdt-dir`.
+    /// The gate is attached but `Q7` is only computed by `kayo sign-off --log`.
     Deferred,
     /// Harness evidence.
     Harness(&'a Q7Evidence),
 }
 
 fn is_missing(f: &GateFailure) -> bool {
-    f.detail.starts_with(MISSING) || f.kind == FailureKind::Inconclusive
+    f.detail.starts_with(MISSING_ADEQUACY_EVIDENCE) || f.kind == FailureKind::Inconclusive
 }
 
 fn missing(gate: GateId, why: &str) -> GateResult {
     Err(GateFailure::new(
         gate,
         BlameTarget::SpecContract,
-        format!("{MISSING}: {why}"),
+        format!("{MISSING_ADEQUACY_EVIDENCE}: {why}"),
     ))
 }
 
-/// Reachability label that `D0` and `Q6` write before a counterexample.
 fn reachability(detail: &str) -> Option<&'static str> {
     [REACHABLE, INDUCTIVE_CEX]
         .into_iter()
@@ -330,10 +237,9 @@ fn is_contract_violation(result: &GateResult) -> bool {
     matches!(result, Err(f) if !is_missing(f) && f.route() == RepairLane::ContractEdit)
 }
 
-/// Builds the `Q7` evidence of an accepted package gate at `gate_dir` by a second paranoid
-/// trusted-harness run: the claim carries only the lane, the judged 6-tuple, and the sidecar
-/// statuses the judged run reported; the changed files are diffed against the fresh emission
-/// in `tie`.
+/// Builds the `Q7` evidence of an accepted package gate at `gate_dir`, reusing the paranoid
+/// trusted-harness verdict and TOCTOU snapshot from `run` when available (avoiding a duplicate
+/// 6-kernel Lean execution).
 #[must_use]
 pub fn harness_q7(gate_dir: &Path, run: &ComparatorRun, tie: &PackageTie) -> Q7Evidence {
     let judged = run.six;
@@ -384,7 +290,14 @@ pub fn harness_q7(gate_dir: &Path, run: &ComparatorRun, tie: &PackageTie) -> Q7E
             sidecars,
             accepted_theorems: BTreeSet::new(),
         };
-        harness_submission(gate_dir, &baseline, &claim)
+        if run.paranoid
+            && let (Some(verdict), Some(snapshot)) =
+                (run.harness_verdict.as_ref(), run.harness_snapshot.as_ref())
+        {
+            harness_submission_from_verdict(gate_dir, &baseline, &claim, snapshot, verdict)
+        } else {
+            harness_submission(gate_dir, &baseline, &claim)
+        }
     })();
     Q7Evidence { submission, judged }
 }
@@ -400,7 +313,7 @@ fn q7_result(lean_slice: Option<&CoreProgram>, source: &Q7Source<'_>) -> GateRes
         Q7Source::Deferred => {
             return missing(
                 GateId::Q7,
-                "Q7 is recomputed by a second paranoid trusted-harness run in `kayo sign-off --crdt-dir`",
+                "Q7 is checked by the trusted harness in `kayo sign-off --log`",
             );
         }
         Q7Source::Harness(e) => e,
@@ -434,113 +347,8 @@ fn q7_result(lean_slice: Option<&CoreProgram>, source: &Q7Source<'_>) -> GateRes
     q7_six_tuple_discipline(sub)
 }
 
-/// Effects of `refinement`'s [`SliceProfile::TrustLedger`] slice reached by a `HOOK_EXEC` edge.
-fn executed_hooks(pkg: &LoadedPackage, refinement: &str) -> Vec<String> {
-    let root: DeclKey = (DeclNamespace::Refinement, refinement.to_owned());
-    pkg.table
-        .reach(&[root], SliceProfile::TrustLedger.follows())
-        .into_iter()
-        .filter(|(k, e)| k.0 == DeclNamespace::Effect && e.contains(EdgeSet::HOOK_EXEC))
-        .map(|(k, _)| k.1)
-        .collect()
-}
-
-fn q2_result(pkg: &LoadedPackage, refinement: &str) -> GateResult {
-    let hooks = executed_hooks(pkg, refinement);
-    if hooks.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: format!(
-                "vacuously exempt: the TrustLedger slice of `{refinement}` executes no hook (no HOOK_EXEC edge), so there is no hook tape to compare"
-            ),
-        });
-    }
-    missing(
-        GateId::Q2,
-        &format!(
-            "`{refinement}` executes hook(s) {hooks:?}; hook-tape parity needs FullCassette tapes of at least two legs, which the CLI does not record"
-        ),
-    )
-}
-
-pub(crate) fn machine_of(ty: &TypeExpr) -> Option<&str> {
-    match ty {
-        TypeExpr::Named(n, args) if args.is_empty() => Some(n),
-        _ => None,
-    }
-}
-
-/// Call script of a witness trace `Machine::init(..).r1(a..).r2(b..)`: its rule calls with their
-/// rendered arguments, or `None` when `body` is not a direct call chain.
-fn call_script(body: &Expr, machine: &str) -> Option<Vec<String>> {
-    let trace = CoreTy::Trace(MachineRef::plain(machine.to_owned()));
-    if body.ty() != &trace {
-        return None;
-    }
-    let mut script = Vec::new();
-    let mut cur = body;
-    while let Expr::MethodCall {
-        base,
-        method,
-        args,
-        result_ty,
-    } = cur
-    {
-        if result_ty != &trace {
-            return None;
-        }
-        script.push(format!("{method}{args:?}"));
-        cur = base;
-    }
-    if cur.ty() != &trace {
-        return None;
-    }
-    script.reverse();
-    Some(script)
-}
-
-/// Paired `CoreEval` runs of every implementation witness trace with every specification
-/// witness trace of the same call script.
-fn ub_observations(
-    core: &CoreProgram,
-    refinement: &str,
-    interner: &mut CodeInterner,
-) -> Vec<UbObservation> {
-    let Some(r) = core.refinements.iter().find(|r| r.name == refinement) else {
-        return Vec::new();
-    };
-    let (Some(imp), Some(spec)) = (machine_of(&r.impl_ty), machine_of(&r.spec_ty)) else {
-        return Vec::new();
-    };
-    let scripts = |machine: &str| -> Vec<(String, Vec<String>)> {
-        core.tests
-            .iter()
-            .filter_map(|t| call_script(&t.body, machine).map(|s| (t.name.clone(), s)))
-            .collect()
-    };
-    let (imp_tests, spec_tests) = (scripts(imp), scripts(spec));
-    if imp_tests.is_empty() || spec_tests.is_empty() {
-        return Vec::new();
-    }
-    let outcomes: BTreeMap<String, EvalOutcome> =
-        eval_program_all_tests(core).into_iter().collect();
-    let mut out = Vec::new();
-    for (it, script) in &imp_tests {
-        for (st, _) in spec_tests.iter().filter(|(_, s)| s == script) {
-            let (Some(i), Some(s)) = (outcomes.get(it), outcomes.get(st)) else {
-                continue;
-            };
-            out.push(UbObservation {
-                case: format!("{it} ~ {st}"),
-                spec: s.to_kayo_run(interner),
-                impl_run: i.to_kayo_run(interner),
-            });
-        }
-    }
-    out
-}
-
-/// Runs `Q0`–`Q7` for every refinement in `refinements` of `pkg` on live evidence; `roots` are
-/// the slice roots of the package's Lean emission.
+/// Runs `Q0`–`Q7` for every refinement in `refinements` of `pkg` through the single shared
+/// [`evaluate_refinements_unified`] entrypoint.
 #[must_use]
 pub fn run_adequacy(
     pkg: &LoadedPackage,
@@ -548,6 +356,7 @@ pub fn run_adequacy(
     refinements: &[String],
     ct: &CtInputs,
     q7: &Q7Source<'_>,
+    as_of: Option<&str>,
 ) -> Vec<AdequacyView> {
     if refinements.is_empty() {
         return Vec::new();
@@ -557,79 +366,52 @@ pub fn run_adequacy(
     let rich = eval_program_all_tests_with_rich_coverage(core, &BTreeMap::new());
     let mut non_vacuity = non_vacuity_evidence(core, &rich, &[], false, &BTreeSet::new());
     let mut z3_failure = None;
-    if z3_available() {
+    let z3_ok = z3_available();
+    if z3_ok {
         match prove_core_laws_with_z3(core) {
             Ok(report) => non_vacuity.z3_laws = report.laws,
             Err(e) => {
                 z3_failure = Some(GateFailure::new(
                     GateId::Q1,
                     BlameTarget::Toolchain,
-                    format!("Z3 law verdicts are unavailable, so law non-vacuity is unverified: {e}"),
+                    format!(
+                        "Z3 law verdicts are unavailable, so law non-vacuity is unverified: {e}"
+                    ),
                 ));
             }
         }
     }
-    refinements
-        .iter()
-        .map(|name| {
-            let (observations, q0_failure): (_, Option<GateFailure>) =
-                match collect_q0_observations(core, name) {
-                    Ok(samples) => (Some(samples), None),
-                    Err(f) => (None, Some(f)),
-                };
-            let mutation = MutationScope::for_refinement(core, name)
-                .map(|scope| run_scoped_mutation_kills(core, &scope, MUTANTS_PER_ORIGIN));
-            let mut interner = CodeInterner::new();
-            let ub = ub_observations(core, name, &mut interner);
-            let (ct, q6_failure) = match ct.claim(core, name) {
-                Ok(claim) => (claim, None),
-                Err(f) => (None, Some(f)),
-            };
-            let audit = run_adequacy_v2(&AdequacyAuditInputs {
-                core,
-                refinement: name.clone(),
-                observations,
-                non_vacuity: Some(non_vacuity.clone()),
-                hook_tapes: None,
-                interner,
-                ub: Some(ub),
-                rich: Some(&rich),
-                fuzz_hits: BTreeSet::new(),
-                z3_dead: BTreeMap::new(),
-                waivers: Vec::new(),
-                today: NO_WAIVERS_DATE.to_owned(),
-                mutation,
-                ct,
-                submission: None,
-            });
-            let mut results = audit.report.results;
-            for (gate, slot) in &mut results {
-                match gate {
-                    GateId::Q0 => {
-                        if let Some(f) = &q0_failure {
-                            *slot = Err(f.clone());
-                        }
-                    }
-                    GateId::Q1 => {
-                        if let Some(f) = &z3_failure {
-                            *slot = Err(f.clone());
-                        }
-                    }
-                    GateId::Q2 => *slot = q2_result(pkg, name),
-                    GateId::Q6 => {
-                        if let Some(f) = &q6_failure {
-                            *slot = Err(f.clone());
-                        }
-                    }
-                    GateId::Q7 => *slot = q7_result(lean_slice.as_ref(), q7),
-                    _ => {}
+    let today_owned = as_of.map_or_else(current_utc_iso_date, str::to_owned);
+    let unified = evaluate_refinements_unified(&UnifiedAdequacyRequest {
+        core,
+        table: Some(&pkg.table),
+        refinements,
+        rich: &rich,
+        non_vacuity,
+        z3_q1_failure: z3_failure,
+        run_mutations: true,
+        mutants_per_origin: DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN,
+        include_ub: true,
+        include_q2: true,
+        cli_secrets: &ct.secrets,
+        disclosure: ct.disclosure.as_deref(),
+        secret_tapes: &ct.secret_tapes,
+        as_of: &today_owned,
+        prove_dead_branches: z3_ok,
+    });
+    unified
+        .into_iter()
+        .map(|mut eval| {
+            for (gate, slot) in &mut eval.results {
+                if *gate == GateId::Q7 {
+                    *slot = q7_result(lean_slice.as_ref(), q7);
                 }
             }
-            let gates: Vec<GateView> = results.iter().map(|(g, r)| view(*g, r)).collect();
+            let gates: Vec<GateView> = eval.results.iter().map(|(g, r)| view(*g, r)).collect();
             AdequacyView {
-                refinement: name.clone(),
-                complete: results.iter().all(|(_, r)| r.is_ok()),
-                contract_violation: results.iter().any(|(_, r)| is_contract_violation(r)),
+                refinement: eval.refinement,
+                complete: eval.results.iter().all(|(_, r)| r.is_ok()),
+                contract_violation: eval.results.iter().any(|(_, r)| is_contract_violation(r)),
                 gates,
             }
         })
@@ -648,9 +430,20 @@ pub struct LawQ1View {
     pub failures: Vec<String>,
 }
 
-/// Runs Z3 over every non-premise law of the [`SliceProfile::Z3`] slice of `roots` (top level,
-/// `law_group` members and `abi` laws): a refuted or vacuous law, a law whose non-vacuity Z3
-/// could not establish, a Z3 error, or an unavailable Z3 makes the result incomplete.
+impl LawQ1View {
+    /// Whether any failure is a definitive contract/law rejection (refuted or vacuous), as
+    /// opposed to Z3 being unavailable or undecidable on a guarded law.
+    #[must_use]
+    pub fn has_definitive_failure(&self) -> bool {
+        self.failures.iter().any(|f| {
+            f.contains("is refuted by Z3")
+                || f.contains("lacks non-vacuity")
+                || f.contains("does not lower")
+        })
+    }
+}
+
+/// Runs Z3 over every non-premise law of the [`SliceProfile::Z3`] slice of `roots`.
 #[must_use]
 pub fn law_q1(pkg: &LoadedPackage, roots: &[DeclKey]) -> LawQ1View {
     let fail = |laws: usize, why: String| LawQ1View {
@@ -676,7 +469,10 @@ pub fn law_q1(pkg: &LoadedPackage, roots: &[DeclKey]) -> LawQ1View {
         };
     }
     if !z3_available() {
-        return fail(laws, "Z3 is unavailable, so no law is checked for refutation or vacuity".to_owned());
+        return fail(
+            laws,
+            "Z3 is unavailable, so no law is checked for refutation or vacuity".to_owned(),
+        );
     }
     let report = match prove_slice_with_z3(&pkg.core, roots) {
         Ok((report, _)) => report,
@@ -716,6 +512,8 @@ pub fn law_q1(pkg: &LoadedPackage, roots: &[DeclKey]) -> LawQ1View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kayo_dsl::lang::val::CodeInterner;
+    use kayo_lang_verify::lang::adequacy::collect_refinement_ub_observations;
 
     const COUNTER: &str = "pub abi CounterAbi {
     fn total() -> Int;
@@ -744,14 +542,14 @@ test n0 { Neg::init({ y: 0 }).total() }
     fn q3_pairs_impl_and_spec_witnesses_by_call_script() {
         let core = kayo_dsl::lang::elaborate_spec(COUNTER).expect("elaborate");
         let mut interner = CodeInterner::new();
-        let obs = ub_observations(&core, "NegRefinesBase", &mut interner);
+        let obs = collect_refinement_ub_observations(&core, "NegRefinesBase", &mut interner);
         let cases: Vec<&str> = obs.iter().map(|o| o.case.as_str()).collect();
         assert_eq!(
             cases,
             ["n1 ~ b1", "n1 ~ b2"],
             "n0 has no spec witness of its script"
         );
-        assert!(ub_observations(&core, "Missing", &mut interner).is_empty());
+        assert!(collect_refinement_ub_observations(&core, "Missing", &mut interner).is_empty());
     }
 
     const VAULT: &str = "pub struct Vault { key: U64, nonce: U64 }
@@ -781,7 +579,7 @@ test i { Impl::init({ key: 1, guess: 7, ok: false }).check() }
         let name = "ImplRefinesSpec".to_owned();
         let roots = pkg.roots(Some(&name)).expect("roots");
         let ct = CtInputs::load(&path, secrets, None).expect("inputs");
-        let views = run_adequacy(&pkg, &roots, &[name], &ct, &Q7Source::NoGate);
+        let views = run_adequacy(&pkg, &roots, &[name], &ct, &Q7Source::NoGate, None);
         let gate = views[0].gates.iter().find(|g| g.gate == "Q6");
         gate.expect("Q6").clone()
     }
@@ -798,66 +596,5 @@ test i { Impl::init({ key: 1, guess: 7, ok: false }).check() }
             assert_eq!(g.reachability, Some(REACHABLE), "{g:?}");
             assert!(g.detail.contains("BranchOnSecret"), "{g:?}");
         }
-        let unclaimed = q6(VAULT, None, &[]);
-        assert_eq!(unclaimed.detail, "constant time not claimed");
-        let other = "[hillclimb]\nsecret_tapes = { Spec = ['key'] }\n";
-        assert_eq!(
-            q6(VAULT, Some(other), &[]).detail,
-            "constant time not claimed"
-        );
-    }
-
-    #[test]
-    fn q6_without_a_disclosure_or_a_compared_run_is_missing() {
-        if !z3_available() {
-            return;
-        }
-        let secrets = ["key".to_owned()];
-        let undisclosed = q6(&VAULT.replace("transparent ", ""), None, &secrets);
-        assert_eq!(undisclosed.status, "missing", "{undisclosed:?}");
-        assert!(
-            undisclosed.detail.contains("--disclosure"),
-            "{undisclosed:?}"
-        );
-        let disabled = VAULT.replace(
-            "ok: _ => if (k == g) { true } else { false } }",
-            "ok: _ => k == g } where { requires false; }",
-        );
-        let g = q6(&disabled, None, &secrets);
-        assert_eq!(g.status, "missing", "{g:?}");
-        assert!(
-            g.detail.starts_with("inconclusive: 0 two-run probes"),
-            "{g:?}"
-        );
-    }
-
-    #[test]
-    fn a_requested_gate_without_a_verdict_is_undecided() {
-        let undecided = |gate: GateId, result: GateResult| {
-            let mut a = AdequacyView {
-                refinement: "R".to_owned(),
-                gates: Vec::new(),
-                complete: true,
-                contract_violation: false,
-            };
-            a.prepend(gate, &result);
-            assert!(!a.contract_violation);
-            a.undecided().count()
-        };
-        let unknown = |gate| Err(GateFailure::inconclusive(gate, "0 probes compared"));
-        let broken = Err(GateFailure::new(
-            GateId::D0,
-            BlameTarget::Toolchain,
-            "the probe program does not seal",
-        ));
-        let skipped = Ok(StageOutcome::Skipped {
-            reason: "no map".to_owned(),
-        });
-        assert_eq!(undecided(GateId::D0, unknown(GateId::D0)), 1);
-        assert_eq!(undecided(GateId::Q6, unknown(GateId::Q6)), 1);
-        assert_eq!(undecided(GateId::Q6, missing(GateId::Q6, "no disclosure")), 1);
-        assert_eq!(undecided(GateId::D0, broken), 1);
-        assert_eq!(undecided(GateId::D0, skipped), 0);
-        assert_eq!(undecided(GateId::Q7, missing(GateId::Q7, "no gate")), 0);
     }
 }

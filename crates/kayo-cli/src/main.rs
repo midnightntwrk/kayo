@@ -719,6 +719,10 @@ pub struct HillclimbArgs {
         conflicts_with_all = ["next", "prune", "prune_domain", "gate", "html", "serve"]
     )]
     pub check_law: Option<PathBuf>,
+    /// Transparency log file (or directory) to check for revoked v2 certificates/verdicts;
+    /// also auto-discovers `<target-dir>/transparency-log.ndjson` when present.
+    #[arg(long, value_name = "PATH")]
+    pub log: Option<PathBuf>,
 }
 
 /// Command-line arguments for `kayo review`.
@@ -959,10 +963,11 @@ pub enum Command {
     Refine(Box<refine_cmd::RefineArgs>),
     /// Stateful differential fuzzer (`kayo fuzz`) with key-reuse pools, complexity cliffs, and promotion.
     Fuzz(Box<fuzz_cmd::FuzzArgs>),
-    /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and a CRDT sign-off.
+    /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and an optional
+    /// transparency-log sign-off.
     #[command(name = "sign-off")]
     SignOff(Box<signoff_cmd::SignOffArgs>),
-    /// Permanently revoke a v2 certificate or verdict (CRDT record + transparency log).
+    /// Permanently revoke a v2 certificate or verdict in the transparency log.
     Revoke(revoke_cmd::RevokeArgs),
     /// Inspect or deterministically replay an ADR-015 `.itf.json` trace.
     Trace(trace_cmd::TraceArgs),
@@ -1212,6 +1217,7 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 serve: args.serve,
                 port: args.port,
                 check_law: args.check_law.as_deref(),
+                log: args.log.as_deref(),
                 json_output: cli.json,
             })?;
             print!("{rendered}");

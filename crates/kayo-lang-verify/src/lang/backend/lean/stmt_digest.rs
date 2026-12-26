@@ -1250,7 +1250,7 @@ mod tests {
     /// Exact and claim digests of the rooted export under `pkg`, plus the verdict digest of a
     /// certificate over them.
     fn rooted_claim(body: &str, pkg: &str) -> (ExportDigests, ContentDigest, ContentDigest) {
-        use kayo_cas_core::v2::{JudgeKey, ObligationKey, ToolchainDigest};
+        use crate::lang::v2_store::{JudgeKey, ObligationKey, ToolchainDigest};
         let text = with_prelude(&rooted(&export(body, "0", "x"), pkg));
         let targets = [format!("{pkg}.t")];
         let subjects = [format!("{pkg}.impl")];

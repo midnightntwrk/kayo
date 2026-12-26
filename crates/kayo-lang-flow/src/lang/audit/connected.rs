@@ -13,13 +13,17 @@ use kayo_lang_eval::lang::core_eval::{
     CrashRefinementReport, CrashStatus, check_all_crash_refinements,
     eval_program_all_tests_with_rich_coverage,
 };
+use kayo_lang_verify::lang::adequacy::{
+    DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN, collect_refinement_ub_observations, current_utc_iso_date,
+    prove_dead_branches_for_refinement, q2_executed_hooks_gate, resolve_ct_claim,
+};
 use kayo_lang_verify::lang::campaign::{
     CampaignFreshness, CampaignFreshnessRow, CampaignKind, CampaignRequirements, CampaignStatus,
     canonical_project_id, inspect_campaign_freshness,
 };
 use kayo_lang_verify::lang::funnel_v2::{
-    CtClaim, GateId, GateResult, MutationScope, StageOutcome, collect_q0_observations,
-    run_scoped_mutation_kills,
+    GateFailure, GateId, GateResult, MutationScope, NonVacuityEvidence, StageOutcome,
+    collect_q0_observations, run_scoped_mutation_kills,
 };
 use kayo_lang_verify::lang::hillclimb::is_root_package_decl;
 use serde::{Deserialize, Serialize};
@@ -28,11 +32,10 @@ use super::adequacy_v2::{AdequacyAuditInputs, non_vacuity_evidence, run_adequacy
 use super::{AuditReport, AxisScore, FlowAuditMetadata, GapItem, GapSeverity};
 use crate::lang::cache::{ArtifactCache, ToolchainId};
 use crate::lang::canonical::canonicalize_val;
+use crate::lang::core_hash::CoreDigestTable;
 use crate::lang::core_ir::{CoreProgram, DeclNamespace, FnOrigin, TypeExpr};
+use crate::lang::coverage::RichCaseCoverage;
 use crate::lang::val::CodeInterner;
-
-const REFINEMENT_MUTANTS_PER_ORIGIN: usize = 8;
-const NO_WAIVERS_DATE: &str = "1970-01-01";
 
 /// One adequacy gate determination recorded for a refinement during `kayo hillclimb`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,29 +179,247 @@ fn gate_row(gate: GateId, result: &GateResult) -> RefinementGateRow {
     }
 }
 
-fn build_ct_claim(
-    core: &CoreProgram,
-    impl_machine: &str,
-    flow_meta: &FlowAuditMetadata,
-) -> Option<CtClaim> {
-    let secrets = flow_meta.audit.secret_tapes.get(impl_machine)?;
-    if secrets.is_empty() {
-        return None;
+/// Unified inputs for evaluating `Q0`–`Q7` refinement adequacy across `kayo hillclimb`,
+/// `kayo refine`, and `kayo sign-off`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "explicit per-gate evaluation toggles shared across CLI entrypoints"
+)]
+pub struct UnifiedAdequacyRequest<'a> {
+    /// Sealed Core-IR program.
+    pub core: &'a CoreProgram,
+    /// Optional precomputed digest table (computed on demand when `include_q2` is set).
+    pub table: Option<&'a CoreDigestTable>,
+    /// Refinement names to evaluate.
+    pub refinements: &'a [String],
+    /// Rich coverage of `core`'s `test` corpus.
+    pub rich: &'a RichCaseCoverage,
+    /// `Q1` non-vacuity evidence.
+    pub non_vacuity: NonVacuityEvidence,
+    /// Optional `Q1` Z3 failure override.
+    pub z3_q1_failure: Option<GateFailure>,
+    /// Whether to run `Q5` scoped mutations.
+    pub run_mutations: bool,
+    /// Mutants drawn per origin for `Q5` (defaults to [`DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN`]).
+    pub mutants_per_origin: usize,
+    /// Whether to collect `Q3` UB witness pairs.
+    pub include_ub: bool,
+    /// Whether to evaluate `Q2` executed-hook parity.
+    pub include_q2: bool,
+    /// CLI `--secret` names for `Q6`.
+    pub cli_secrets: &'a BTreeSet<String>,
+    /// Optional CLI `--disclosure` function for `Q6`.
+    pub disclosure: Option<&'a str>,
+    /// Manifest `secret_tapes` map for `Q6`.
+    pub secret_tapes: &'a BTreeMap<String, Vec<String>>,
+    /// Waiver evaluation date (`YYYY-MM-DD`, e.g. [`current_utc_iso_date`] or `--as-of`).
+    pub as_of: &'a str,
+    /// Whether to prove unreachable branches dead with Z3 for `Q4`.
+    pub prove_dead_branches: bool,
+}
+
+/// Unified per-refinement gate results returned by [`evaluate_refinements_unified`].
+#[derive(Debug, Clone)]
+pub struct UnifiedRefinementResult {
+    /// Refinement name.
+    pub refinement: String,
+    /// Per-gate results in `Q0`…`Q7` order.
+    pub results: Vec<(GateId, GateResult)>,
+}
+
+/// Single shared adequacy entrypoint consumed by both `kayo hillclimb` and `kayo refine` /
+/// `kayo sign-off`.
+#[must_use]
+pub fn evaluate_refinements_unified(
+    req: &UnifiedAdequacyRequest<'_>,
+) -> Vec<UnifiedRefinementResult> {
+    if req.refinements.is_empty() {
+        return Vec::new();
     }
-    let disclosure = core
-        .fns
+    let owned_table = if req.include_q2 && req.table.is_none() {
+        Some(req.core.digest_table())
+    } else {
+        None
+    };
+    let table = req.table.or(owned_table.as_ref());
+
+    req.refinements
         .iter()
-        .find(|f| f.origin == FnOrigin::Source && f.is_transparent)?;
-    Some(CtClaim {
-        disclosure_fn: disclosure.name.clone(),
-        machine: Some(impl_machine.to_owned()),
-        secrets: secrets.iter().cloned().collect(),
-    })
+        .map(|name| {
+            let (observations, q0_failure) = match collect_q0_observations(req.core, name) {
+                Ok(samples) => (Some(samples), None),
+                Err(f) => (None, Some(f)),
+            };
+            let mutation = if req.run_mutations {
+                MutationScope::for_refinement(req.core, name)
+                    .map(|scope| run_scoped_mutation_kills(req.core, &scope, req.mutants_per_origin))
+            } else {
+                None
+            };
+            let mut interner = CodeInterner::new();
+            let ub = req
+                .include_ub
+                .then(|| collect_refinement_ub_observations(req.core, name, &mut interner));
+            let (ct, q6_failure) = match resolve_ct_claim(
+                req.core,
+                name,
+                req.cli_secrets,
+                req.disclosure,
+                req.secret_tapes,
+            ) {
+                Ok(claim) => (claim, None),
+                Err(f) => (None, Some(f)),
+            };
+            let z3_dead = if req.prove_dead_branches {
+                prove_dead_branches_for_refinement(req.core, name, req.rich)
+            } else {
+                BTreeMap::new()
+            };
+            let audit = run_adequacy_v2(&AdequacyAuditInputs {
+                core: req.core,
+                refinement: name.clone(),
+                observations,
+                non_vacuity: Some(req.non_vacuity.clone()),
+                hook_tapes: None,
+                interner,
+                ub,
+                rich: Some(req.rich),
+                fuzz_hits: BTreeSet::new(),
+                z3_dead,
+                waivers: Vec::new(),
+                today: req.as_of.to_owned(),
+                mutation,
+                ct,
+                submission: None,
+            });
+            let mut results = audit.report.results;
+            for (gate, slot) in &mut results {
+                match gate {
+                    GateId::Q0 => {
+                        if let Some(f) = &q0_failure {
+                            *slot = Err(f.clone());
+                        }
+                    }
+                    GateId::Q1 => {
+                        if let Some(f) = &req.z3_q1_failure {
+                            *slot = Err(f.clone());
+                        }
+                    }
+                    GateId::Q2 => {
+                        if let Some(tbl) = table {
+                            *slot = q2_executed_hooks_gate(tbl, name);
+                        }
+                    }
+                    GateId::Q6 => {
+                        if let Some(f) = &q6_failure {
+                            *slot = Err(f.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            UnifiedRefinementResult {
+                refinement: name.clone(),
+                results,
+            }
+        })
+        .collect()
+}
+
+/// Checks a v2 transparency log for active (unsuperseded) revocations or integrity failures and
+/// attaches soundness failures / gaps to `report`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn attach_trust_revocations(
+    log_path: &Path,
+    target_display: &str,
+    report: &mut AuditReport,
+) {
+    use kayo_lang_verify::lang::v2_store::{RevocationScope, TransparencyLog};
+
+    let log = match TransparencyLog::open(log_path) {
+        Ok(log) => log,
+        Err(err) => {
+            let msg = format!(
+                "Transparency log `{}` failed verification: {err}",
+                log_path.display()
+            );
+            report.soundness_ok = false;
+            report.soundness_failures.push(msg.clone());
+            report.gate_ok = false;
+            report.gate_failures.push(msg.clone());
+            report.gaps.push(GapItem {
+                severity: GapSeverity::Soundness,
+                axis: "trust-ledger".to_owned(),
+                id: "trust-ledger::log-integrity".to_owned(),
+                file: Some(target_display.to_owned()),
+                summary: msg,
+                action: format!(
+                    "Repair or restore the transparency log at `{}`",
+                    log_path.display()
+                ),
+            });
+            return;
+        }
+    };
+    let active = match log.active_revocations() {
+        Ok(active) => active,
+        Err(err) => {
+            let msg = format!(
+                "Transparency log `{}` could not be read: {err}",
+                log_path.display()
+            );
+            report.soundness_ok = false;
+            report.soundness_failures.push(msg.clone());
+            report.gate_ok = false;
+            report.gate_failures.push(msg.clone());
+            return;
+        }
+    };
+    if active.is_empty() {
+        return;
+    }
+    report.axes.push(AxisScore::build(
+        "proofs",
+        "trust-ledger",
+        "V2 Trust Log Revocations",
+        true,
+        0,
+        active.len(),
+        0,
+        0,
+        "gaps",
+    ));
+    for rev in active {
+        let (kind, digest) = match rev.scope {
+            RevocationScope::Cert(d) => ("cert", d),
+            RevocationScope::Verdict(d) => ("verdict", d),
+        };
+        let msg = format!(
+            "Revoked {kind} `blake3:{digest}` in `{}` (by {}, reason: {})",
+            log_path.display(),
+            rev.revoker,
+            rev.reason
+        );
+        report.soundness_ok = false;
+        report.soundness_failures.push(msg.clone());
+        report.gate_ok = false;
+        report.gate_failures.push(msg.clone());
+        report.gaps.push(GapItem {
+            severity: GapSeverity::Soundness,
+            axis: "trust-ledger".to_owned(),
+            id: format!("trust-ledger::revoked::{kind}::{digest}"),
+            file: Some(target_display.to_owned()),
+            summary: msg,
+            action: format!(
+                "Re-verify and sign off a replacement certificate for `{target_display}`"
+            ),
+        });
+    }
 }
 
 /// Runs in-process refinement adequacy (`Q0`, `Q1`, `Q4`, `Q5`, `Q6`) for every root `refinement`
-/// declared in `core` and attaches the `refinement-adequacy` scorecard row and gaps.
-#[expect(clippy::too_many_lines, reason = "evaluates refinement adequacy gates and populates scorecard and gaps")]
+/// declared in `core` via [`evaluate_refinements_unified`] and attaches the
+/// `refinement-adequacy` scorecard row and gaps.
 pub(super) fn attach_refinement_adequacy(
     core: &CoreProgram,
     target_display: &str,
@@ -229,46 +450,38 @@ pub(super) fn attach_refinement_adequacy(
         .or(fallback_rich.as_ref())
         .expect("fallback_rich populated when coverage.rich is None");
     let non_vacuity = non_vacuity_evidence(core, rich, &report.proofs.laws, z3_checked, waived);
+    let refinement_names: Vec<String> = root_refs.iter().map(|r| r.name.clone()).collect();
+    let empty_secrets = BTreeSet::new();
+    let today = current_utc_iso_date();
+
+    let unified = evaluate_refinements_unified(&UnifiedAdequacyRequest {
+        core,
+        table: None,
+        refinements: &refinement_names,
+        rich,
+        non_vacuity,
+        z3_q1_failure: None,
+        run_mutations,
+        mutants_per_origin: DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN,
+        include_ub: false,
+        include_q2: false,
+        cli_secrets: &empty_secrets,
+        disclosure: None,
+        secret_tapes: &flow_meta.audit.secret_tapes,
+        as_of: &today,
+        prove_dead_branches: z3_checked,
+    });
 
     let mut rows = Vec::with_capacity(root_refs.len());
     let mut passed = 0usize;
     let mut failed = 0usize;
 
-    for r in root_refs {
-        let (observations, q0_failure) = match collect_q0_observations(core, &r.name) {
-            Ok(samples) => (Some(samples), None),
-            Err(f) => (None, Some(f)),
-        };
-        let mutation = if run_mutations {
-            MutationScope::for_refinement(core, &r.name)
-                .map(|scope| run_scoped_mutation_kills(core, &scope, REFINEMENT_MUTANTS_PER_ORIGIN))
-        } else {
-            None
-        };
+    for (r, eval) in root_refs.into_iter().zip(unified) {
         let impl_name = type_head_name(&r.impl_ty);
         let spec_name = type_head_name(&r.spec_ty);
-        let ct = build_ct_claim(core, &impl_name, flow_meta);
-        let audit = run_adequacy_v2(&AdequacyAuditInputs {
-            core,
-            refinement: r.name.clone(),
-            observations,
-            non_vacuity: Some(non_vacuity.clone()),
-            hook_tapes: None,
-            interner: CodeInterner::new(),
-            ub: None,
-            rich: Some(rich),
-            fuzz_hits: BTreeSet::new(),
-            z3_dead: BTreeMap::new(),
-            waivers: Vec::new(),
-            today: NO_WAIVERS_DATE.to_owned(),
-            mutation,
-            ct,
-            submission: None,
-        });
-
         let mut gates = Vec::new();
         let mut all_ok = true;
-        for (gate, mut result) in audit.report.results {
+        for (gate, result) in eval.results {
             // Q2 (hook tapes), Q3 (fn-level UB), and Q7 (comparator harness) require external
             // `kayo refine` / `kayo sign-off` context when omitted in `hillclimb`; Q5 (mutation
             // adequacy) is skipped when mutations are explicitly disabled (`--no-mutations`).
@@ -276,11 +489,6 @@ pub(super) fn attach_refinement_adequacy(
                 || (gate == GateId::Q5 && !run_mutations)
             {
                 continue;
-            }
-            if gate == GateId::Q0
-                && let Some(f) = &q0_failure
-            {
-                result = Err(f.clone());
             }
             if result.is_err() {
                 all_ok = false;
@@ -315,7 +523,10 @@ pub(super) fn attach_refinement_adequacy(
                     id: format!("{}::{}", r.name, g.gate),
                     file: Some(target_display.to_owned()),
                     summary,
-                    action: format!("Run `kayo refine {target_display}` and resolve `{}` on `{}`", g.gate, r.name),
+                    action: format!(
+                        "Run `kayo refine {target_display}` and resolve `{}` on `{}`",
+                        g.gate, r.name
+                    ),
                 });
             }
         }

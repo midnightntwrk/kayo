@@ -6,6 +6,7 @@ pub use kayo_lang_core::lang::*;
 pub use kayo_lang_eval::lang::{core_eval, eval_spec, ide_provider, project, tool_registry};
 
 pub mod adapter_proto;
+pub mod adequacy;
 pub mod backend;
 pub mod cache;
 pub mod campaign;
@@ -29,6 +30,7 @@ pub mod tool_judges;
 pub mod tool_provider;
 pub mod tool_verify;
 pub mod trace_engine;
+pub mod v2_store;
 
 use backend::lean::LeanBackend;
 use backend::native::NativeBackend;

@@ -835,10 +835,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror",
- "toml",
  "zstd",
 ]
 
@@ -1104,6 +1102,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "sha2",
  "smallvec",
  "tempfile",
  "thiserror",
