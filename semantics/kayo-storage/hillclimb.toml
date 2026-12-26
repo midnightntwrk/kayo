@@ -35,6 +35,14 @@ file = "cas_gc_sweep_roundtrip"
 id = "cas-refinement-witnesses"
 file = "cas_refinement_witnesses"
 
+[[case]]
+id = "cas-read-pinned-unpinned-and-dangling"
+file = "cas_read_pinned_unpinned_and_dangling"
+
+[[case]]
+id = "cas-gc-sweep-lease-boot-repin-and-live-root"
+file = "cas_gc_sweep_lease_boot_repin_and_live_root"
+
 [[obligation]]
 id = "kv-disk-fault-model"
 category = "Storage Fault Model"
@@ -53,4 +61,6 @@ cases = [
     "cas-durable-pin-roundtrip",
     "cas-gc-sweep-roundtrip",
     "cas-refinement-witnesses",
+    "cas-read-pinned-unpinned-and-dangling",
+    "cas-gc-sweep-lease-boot-repin-and-live-root",
 ]

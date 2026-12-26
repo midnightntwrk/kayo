@@ -75,6 +75,16 @@ pub fn read_disk_pin(m: Map<Str, Bytes>) -> PinRead {
     }
 }
 
+pub fn gc_can_sweep(lease: Option<Bytes>, root: Option<Bytes>, stale: Option<U8>) -> Bool {
+    match lease {
+        Option::Some(_) => false,
+        Option::None => match stale {
+            Option::None => false,
+            Option::Some(v) => decode_opt(root) != Option::Some(v),
+        },
+    }
+}
+
 pub machine CasDurablePin : CasAbi {
     tapes {
         disk: KvDisk,
@@ -241,13 +251,7 @@ pub machine CasGcSweepOrder : CasAbi {
     } where {
         let (d1, lease) = d.get("lease:pin");
         let (d2, root) = d1.get("gcroot:main");
-        let can_sweep = match lease {
-            Option::Some(_) => false,
-            Option::None => match s {
-                Option::None => false,
-                Option::Some(stale) => decode_opt(root) != Option::Some(stale),
-            },
-        };
+        let can_sweep = gc_can_sweep(lease, root, s);
     }
 
     rule gc_sweep_blob: GcSweepBlob -> GcSyncSweep {
@@ -347,5 +351,55 @@ test cas_fresh_boots_match_spec {
     let spec1 = spec0.pin(7);
     assert(cas_durable_pin_abs(d0.pin(7).resume(), spec1));
     assert(cas_gc_sweep_abs(g0.pin(7).resume().gc_sweep().resume(), spec1));
+    assert(!cas_durable_pin_abs(d0, spec1));
+    assert(!cas_durable_pin_abs(d0.pin(7), spec0));
+    assert(!cas_gc_sweep_abs(g0, spec1));
+    assert(!cas_gc_sweep_abs(g0.pin(7), spec0));
     spec1.read_pinned()
+}
+
+test cas_defensive_read_and_sweep_edges {
+    assert(unwrap_u8(Option::None) == 0);
+    assert(unwrap_u8(Option::Some(42)) == 42);
+    let empty_disk = KvDisk::init({ durable: Map::empty(), pending: [], next_id: 0 });
+    let dangling_map = Map::insert(Map::empty(), "gcroot:main", encode_u8(5));
+    let dangling_disk = KvDisk::init({ durable: dangling_map, pending: [], next_id: 0 });
+    let corrupt_map = Map::insert(dangling_map, blob_key(5), encode_u8(9));
+    let corrupt_disk = KvDisk::init({ durable: corrupt_map, pending: [], next_id: 0 });
+    assert(read_disk_pin(Map::empty()) == PinRead::Unpinned);
+    assert(read_disk_pin(dangling_map) == PinRead::Dangling);
+    assert(read_disk_pin(corrupt_map) == PinRead::Dangling);
+    let _ = CasDurablePin::init({ disk: empty_disk, pending_blob: Option::None }).read_pinned();
+    let _ = CasDurablePin::init({ disk: dangling_disk, pending_blob: Option::None }).read_pinned();
+    let _ = CasDurablePin::init({ disk: corrupt_disk, pending_blob: Option::None }).read_pinned();
+    let _ = CasGcSweepOrder::init({ disk: empty_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    let _ = CasGcSweepOrder::init({ disk: dangling_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    let _ = CasGcSweepOrder::init({ disk: corrupt_disk, pending_blob: Option::None, stale_blob: Option::None }).resume().read_pinned();
+    let leased_disk = KvDisk::init({
+        durable: Map::insert(Map::empty(), "lease:pin", encode_u8(1)),
+        pending: [],
+        next_id: 0,
+    });
+    let booted = CasGcSweepOrder::init({
+        disk: leased_disk,
+        pending_blob: Option::None,
+        stale_blob: Option::None,
+    }).resume();
+    assert(booted.last.state is CasGcSweepOrder::Ready);
+    assert(!Map::contains(booted.last.tapes.disk.durable, "lease:pin"));
+    let repinned = booted.pin(10).resume().pin(10).resume().gc_sweep().resume();
+    assert(repinned.last.tapes.stale_blob == Option::None);
+    let live_map = Map::insert(Map::insert(Map::empty(), "gcroot:main", encode_u8(10)), blob_key(10), encode_u8(10));
+    let live_disk = KvDisk::init({ durable: live_map, pending: [], next_id: 0 });
+    let live_sweep = CasGcSweepOrder::init({
+        disk: live_disk,
+        pending_blob: Option::None,
+        stale_blob: Option::Some(10),
+    }).resume().gc_sweep().resume();
+    assert(live_sweep.last.tapes.stale_blob == Option::Some(10));
+    assert(!gc_can_sweep(Option::Some(encode_u8(1)), Option::Some(encode_u8(20)), Option::Some(10)));
+    assert(!gc_can_sweep(Option::None, Option::Some(encode_u8(10)), Option::Some(10)));
+    assert(!gc_can_sweep(Option::None, Option::Some(encode_u8(20)), Option::None));
+    assert(gc_can_sweep(Option::None, Option::Some(encode_u8(20)), Option::Some(10)));
+    live_sweep.read_pinned()
 }
