@@ -93,4 +93,92 @@ theorem verified_finals_unique {text root initial : String} {rs : Readings}
   cases eq
   rfl
 
+theorem sourceGraph
+    (priority : Choice → Formula → Option Nat)
+    {d root t : String}
+    {rs : Readings}
+    {x y : Request}
+    {rows : Certificate}
+    {p : Pat}
+    (read :
+      Parser.RuleAliases.read d root t rs =
+        .ok (.accepted x y))
+    (replay :
+      verify Backend.runtime.host
+        { y with evalMode := .cbv }
+        ⟨.finals [p], .graph rows⟩ = true) :
+    Parser.SourceRequest d root t rs x ∧
+    P1.Answerable y ∧
+    (Parser.RuleAliases.written d x).meaning = some y ∧
+    Writable { y with evalMode := .cbv } [p] ∧
+    P2 (Structural.deployed priority)
+      { y with evalMode := .cbv } [p] :=
+  ⟨(Parser.RuleAliases.source read).1,
+   (Parser.RuleAliases.source read).2.2.2.2,
+   Parser.RuleAliases.meaning read,
+   (Backend.runtime_sound.graph
+     (Backend.deployed_support priority) replay).2⟩
+
+theorem oneFinal
+    {std : Standard}
+    {x : Request}
+    {s : KSort}
+    {p : Pat}
+    (ty : x.signature.result? x.start = some s)
+    (off :
+      ∀ r ∈ x.signature.rules, ∀ σ : SortEnv,
+        r.ty.subst σ ≠ s)
+    (eq :
+      ∀ w : Frame, w.Realizes std x →
+      ∀ ρ : Valuation w.M,
+      ρ.Sorted w.sig KSort.var →
+      SameRegion
+        (w.M.denotes ρ p)
+        (w.M.denotes ρ x.start)) :
+    P2 std x [p] := by
+  intro w hw t ht ρ hρ z
+  have st : t = s := Option.some.inj (ht.symm.trans ty)
+  subst t
+  have hf : Included (w.M.denotes ρ x.start) (w.Final s) := by
+    rintro a _ r ⟨σ,η,matchAt,_⟩
+    exact off r (hw.2.1 ▸ matchAt.1) σ matchAt.2.2.1
+  rw [Frame.stationary hw.2.2.2 hf z]
+  simpa [Model.unionOf] using eq w hw ρ hρ z
+
+theorem stationaryEq (ty : x.signature.result? x.start = some s)
+    (empty : x.signature.rules = []) (eq : Equivalent std x x.start p) :
+    P2 std x [p] :=
+  oneFinal ty (by simp [empty]) fun w hw ρ sorted => by
+    rw [eq w hw ρ sorted]
+    exact fun _ => Iff.rfl
+
+theorem sourceStationary (priority : Choice → Formula → Option Nat)
+    {d root t : String} {rs : Readings} {y : Request}
+    (read : Parser.RuleAliases.read d root t rs = .ok (.accepted x y))
+    (ty : y.signature.result? y.start = some s)
+    (empty : y.signature.rules = [])
+    (writes : Writable { y with evalMode := .cbv } [p])
+    (eq : Equivalent (Structural.deployed priority) { y with evalMode := .cbv } y.start p) :
+    Parser.SourceRequest d root t rs x ∧
+    P1.Answerable y ∧
+    (Parser.RuleAliases.written d x).meaning = some y ∧
+    Writable { y with evalMode := .cbv } [p] ∧
+    P2 (Structural.deployed priority) { y with evalMode := .cbv } [p] :=
+  ⟨(Parser.RuleAliases.source read).1, (Parser.RuleAliases.source read).2.2.2.2,
+    Parser.RuleAliases.meaning read, writes, stationaryEq ty empty eq⟩
+
+/-- A nullary alias is an unconditional denotational equality, even for
+    partial or many-valued terms. -/
+theorem aliasEq {std : Standard} {x : Request} {name : String} {s : KSort} {rhs : Pat}
+    (decl : Sentence.aliasDecl ⟨name, [], [], s, false, []⟩ (ctor name []) rhs ∈
+      x.signature.sentences) : Equivalent std x (ctor name []) rhs := by
+  intro w hw ρ sorted
+  rw [← hw.2.1] at decl
+  exact funext fun z => propext
+    (hw.2.2.2.text.aliases _ _ _ decl KSort.var (by simp [GroundEnv]) ρ sorted z)
+
+theorem survivorLookup (xs : List String) : (Std.HashSet.ofList xs).contains = xs.contains := by
+  funext n
+  simp [Std.HashSet.contains_ofList]
+
 end KayoBridge.Certificates
