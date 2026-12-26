@@ -83,15 +83,6 @@ end KoreLean.Backend
 
 namespace KoreLean.GeneratedModel
 
-/-- Every sort in the selected text is monomorphic and is the result
-    sort of a constructor. The constructor can have recursive arguments. -/
-def covered (sig : Signature) : Bool :=
-  sig.sentences.all fun
-    | .sortDecl d => d.params.isEmpty && sig.declarations.any fun a =>
-        decide (a.params = [] ∧ bare a.attrs "constructor" = true ∧
-          (a.operation []).result = .app d.name [])
-    | _ => true
-
 variable {sig : Signature} {V : Sentence → Prop} {x : Request}
   {ps : Registry.Table} {answer : Bool}
 
@@ -125,21 +116,6 @@ theorem seeds_of_no_missing (pr : sig.Presents V) (cover : covered sig = true)
     rw [eq] at present
     exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr ⟨empty, List.contains_iff_mem.mpr present⟩))
   | _ => rfl
-
-/-- The negative branch can also recognize requests outside the complete
-    fragment. A bare failed seed search still never returns a verdict. -/
-def finiteModel? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings)
-  else if P1.refusal x = none ∧ seedConflict x = true then some false
-  else none
-
-/-- Sufficient conditions for a decision in both directions, including
-    mutually recursive signatures with no finite terms of a required sort. -/
-def finiteFragment (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ unopposed x.signature = true ∧
-    constructors x.signature = true ∧ monomorphic x.signature = true ∧
-    covered x.signature = true ∧ staticRules x.signature = true ∧
-    noHookedSorts x.signature = true ∧ finiteReading x.readings = true)
 
 theorem finiteModel?_complete (ok : finiteFragment x = true) (ps : Registry.Table) :
     finiteModel? ps x = some (seeds x.signature && Registry.satisfiable ps x.readings) := by
@@ -307,12 +283,6 @@ def Unique (sig : Signature) : Prop :=
   ∀ f g, isConstructor sig f → isConstructor sig g → f.result = g.result →
     f.head.name = g.head.name
 
-/-- At most one constructor name per monomorphic result sort. -/
-def unique (sig : Signature) : Bool :=
-  sig.declarations.all fun d => sig.declarations.all fun e =>
-    decide (bare d.attrs "constructor" = true → bare e.attrs "constructor" = true →
-      (d.operation []).result = (e.operation []).result → d.name = e.name)
-
 variable {sig : Signature} {c : Choice} {std : Standard}
 
 private theorem instance_empty (mono : GeneratedModel.monomorphic sig = true)
@@ -440,12 +410,6 @@ end KoreLean.SingletonModel
 
 namespace KoreLean.SingletonModel
 
-/-- If there are no marked constructors, every operation may be
-    interpreted as the unique possible singleton. Neither monomorphism
-    nor a reading for constructor generation is needed in this case. -/
-def noConstructors (sig : Signature) : Bool :=
-  sig.declarations.all fun d => !bare d.attrs "constructor"
-
 theorem without_constructors {sig : Signature} (c : Choice) (none : noConstructors sig = true) :
     Unique sig ∧ NoGeneration sig c := by
   have impossible : ∀ f, ¬ isConstructor sig f := by
@@ -454,13 +418,6 @@ theorem without_constructors {sig : Signature} (c : Choice) (none : noConstructo
     simp [mark] at off
   exact ⟨fun f _ ctor => False.elim (impossible f ctor),
     fun f ctor => False.elim (impossible f ctor)⟩
-
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ unopposed x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true ∧
-    (noConstructors x.signature = true ∨
-      (Point.finiteTerms.key, "one-step") ∈ x.readings ∧
-      GeneratedModel.monomorphic x.signature = true ∧ unique x.signature = true))
 
 end KoreLean.SingletonModel
 
@@ -488,14 +445,6 @@ theorem PreservesPlain.shallow_iff (plain : b.PreservesPlain)
       (plain.hooks (x := x) valid clear guarded c w.maximal.M) trivial
   · rintro ⟨_, c, _, assign, lawful⟩
     exact ⟨c, assign, lawful.readings⟩
-
-/-- This check concerns model existence alone. It never modifies the
-    selected readings and does not classify an interpreter halt. -/
-def constructorModel? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if Builtin.noDomains x.signature then
-    if SingletonModel.supports x then some (Registry.satisfiable ps x.readings)
-    else GeneratedModel.finiteModel? ps x
-  else none
 
 theorem PreservesPlain.constructorModel?_sound (plain : b.PreservesPlain)
     (priority : Choice → Formula → Option Nat)

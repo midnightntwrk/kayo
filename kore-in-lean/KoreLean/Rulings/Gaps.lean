@@ -1,3 +1,4 @@
+import KoreLean.Backend.Runtime
 import KoreLean.Parser.Checked
 import KoreLean.Rulings.CollectionClash
 import KoreLean.Parser.Verbatim

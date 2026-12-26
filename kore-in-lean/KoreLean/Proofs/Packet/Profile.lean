@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Packet
 import KoreLean.Proofs.Generated.Finite
 import KoreLean.Builtins.Coherence
 
@@ -7,19 +8,6 @@ import KoreLean.Builtins.Coherence
     when the chosen readings require finite construction. -/
 namespace KoreLean.PacketModel
 open Builtin
-
-def marks : List (Option String) :=
-  [none, some integers.hook, some booleans.hook, some strings.hook]
-
-def shape (sig : Signature) : Bool :=
-  sig.sentences.all fun
-    | .sortDecl d =>
-      decide (hookName? d.attrs ∈ marks ∧ Text.hookless sig (.app d.name []) = false ∧
-        (hookName? d.attrs = none ∨ d.hooked = true))
-    | .symbol d =>
-      decide (d.params = [] ∧ bare d.attrs "constructor" = true ∧
-        hookName? d.attrs = none ∧ domainName? sig (d.operation []).result = none)
-    | _ => true
 
 structure Profile (sig : Signature) : Prop where
   presents : ∃ V, sig.Presents V

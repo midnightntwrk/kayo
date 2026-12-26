@@ -47,9 +47,12 @@ if len(logic) != 73 or "KoreLean.Semantics.BinarySpec" not in logic:
     raise SystemExit(f"expected 73 Logic modules including BinarySpec, got {sorted(logic)}")
 longest = max(map(depth, imports))
 main_depth = depth("Main")
-if "KoreLean.ModelCheck" in closure("Main"):
+main_closure = closure("Main")
+main_proofs = sum(name.startswith("KoreLean.Proofs.") for name in main_closure)
+if "KoreLean.ModelCheck" in main_closure:
     raise SystemExit("Main imports model-checking proofs")
-print(f"Import depth {longest}, Main {main_depth}, Logic closure {len(logic)} modules")
+print(f"Import depth {longest}, Main {main_depth}, Main closure {len(main_closure)} modules "
+      f"({main_proofs} proof modules), Logic closure {len(logic)} modules")
 if longest > 48:
     raise SystemExit(f"Excessive import depth: {longest} > 48")
 if main_depth > 42:
