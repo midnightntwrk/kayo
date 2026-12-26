@@ -392,6 +392,8 @@ fn register_hook_alt_lits(lex: InnerLexer, env: ResolvedEnv) -> InnerLexer {
             add_literal_list(acc, ["[", "<-", "undef", "]"])
         } else if hk == "MAP.lookup" || hk == "LIST.get" {
             add_literal_list(acc, ["[", "]"])
+        } else if hk == "MAP.lookupOrDefault" {
+            add_literal_list(acc, ["[", "]", "orDefault"])
         } else if hk == "MAP.size" || hk == "LIST.size" || hk == "SET.size" {
             add_literal_list(acc, ["size", "(", ")"])
         } else if hk == "SET.in" || hk == "LIST.in" {
@@ -409,6 +411,7 @@ fn register_rule_tokens(lex: InnerLexer, env: ResolvedEnv) -> Result<InnerLexer,
         "~>",
         ".K",
         ".KList",
+        ".Bag",
         "HOLE",
         "#if",
         "#then",

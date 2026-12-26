@@ -244,7 +244,7 @@ pub fn emit_kore_source(src: Str) -> Result<Str, Str> {
     let kore_text = emit_k_as_kore_text(prep.env, prep.config, prep.rules, prep.req.profile)?;
     match check_kore_source(kore_text) {
         Result::Err(e) => Result::Err(e),
-        Result::Ok(_) => Result::Ok("kore-valid"),
+        Result::Ok(_) => Result::Ok("kore-valid:" ++ U64::to_str(Str::len(kore_text))),
     }
 }
 
@@ -508,12 +508,12 @@ partial fn kterm_to_kast(env: ResolvedEnv, t: KTerm) -> KastNode {
                 Result::Ok(c) => c,
                 Result::Err(_) => sort,
             };
-            KastNode::Token(cs, val)
+            KastNode::Token(val, cs)
         },
         KTerm::App(lbl, _, args) => KastNode::Apply(lbl, List::map(args, |a| kterm_to_kast(env, a))),
         KTerm::KSeq(a, b) => KastNode::Apply("#KSequence", [kterm_to_kast(env, a), kterm_to_kast(env, b)]),
         KTerm::DotK => KastNode::Apply("#EmptyK", []),
-        KTerm::Var(name, sort) => KastNode::Token(sort, name),
+        KTerm::Var(name, sort) => KastNode::Token(name, sort),
         KTerm::Cell(name, items, _, _) => KastNode::Apply("<" ++ name ++ ">", List::map(items, |it| kterm_to_kast(env, it))),
         KTerm::Rewrite(l, r) => KastNode::Apply("#KRewrite", [kterm_to_kast(env, l), kterm_to_kast(env, r)]),
         KTerm::Ite(_, c, th, el) => KastNode::Apply("#if_#then_#else_#fi", [kterm_to_kast(env, c), kterm_to_kast(env, th), kterm_to_kast(env, el)]),
@@ -547,7 +547,17 @@ test direct_step_minimal {
 
 test emit_kore_minimal {
     let src = "module M\n  syntax S ::= \"a\" | \"b\"\nendmodule\n";
-    assert(emit_kore_source(src) == Result::Ok("kore-valid"));
+    let ok1 = match emit_kore_source(src) {
+        Result::Ok(s) => Str::starts_with(s, "kore-valid:"),
+        Result::Err(_) => false,
+    };
+    assert(ok1);
+    let param_src = "module M\n  syntax {W} Box{W}\n  syntax Box{8}\n  syntax S ::= wrap(Box{8})\nendmodule\n";
+    let param_ok = match compile_k_to_kore_text(param_src) {
+        Result::Ok(txt) => Str::len(txt) == 3392,
+        Result::Err(_) => false,
+    };
+    assert(param_ok);
     true
 }
 
@@ -630,6 +640,15 @@ test kfrontend_fingerprint_and_kast {
     };
     assert(bad_fp_ok);
     let kast = parse_syntax_to_kast(files, "S-SYN", "E", "(1 + 2)");
-    assert(kast == Result::Ok(KastNode::Apply("add", [KastNode::Token("Int", "1"), KastNode::Token("Int", "2")])));
+    assert(kast == Result::Ok(KastNode::Apply("add", [KastNode::Token("1", "Int"), KastNode::Token("2", "Int")])));
+    true
+}
+
+test fallback_builtin_tokens_without_syntax_imports {
+    let src = "#run FB #direct { id(42, true, \"ok\", foo) }\nmodule FB\n  syntax Int [hook(INT.Int)]\n  syntax Bool [hook(BOOL.Bool)]\n  syntax String [hook(STRING.String)]\n  syntax Id [hook(STRING.String)]\n  syntax Exp ::= id(Int, Bool, String, Id) | done(Int, Bool, String, Id)\n  configuration <k> $PGM:Exp </k>\n  rule id(N:Int, B:Bool, S:String, X:Id) => done(N, B, S, X)\nendmodule\n";
+    let d = eval_k_direct(src);
+    assert(
+        d == Result::Ok("finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortExp{},SortKItem{}}(Lbldone'LParUndsCommUndsCommUndsCommUndsRParUnds'FB'Unds'Exp'Unds'Int'Unds'Bool'Unds'String'Unds'Id{}(\\dv{SortInt{}}(\"42\"),\\dv{SortBool{}}(\"true\"),\\dv{SortString{}}(\"ok\"),\\dv{SortId{}}(\"foo\"))),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"),
+    );
     true
 }

@@ -136,6 +136,10 @@ fn imp_pub(name: Str) -> KSentence {
     KSentence::Import(new KImport { is_public: true, module_name: name })
 }
 
+fn imp_priv(name: Str) -> KSentence {
+    KSentence::Import(new KImport { is_public: false, module_name: name })
+}
+
 fn syn_sort(name: Str, attrs: List<KAttr>) -> KSentence {
     KSentence::Syntax([], sref(name), KSyntaxBody::SortDecl(attrs))
 }
@@ -179,8 +183,11 @@ fn mk_module(name: Str, sentences: List<KSentence>) -> KModule {
 }
 
 pub fn builtin_prelude_modules() -> List<KModule> {
-    let basic_k = mk_module("BASIC-K", [
+    let sort_k = mk_module("SORT-K", [
         syn_sort("K", []),
+    ]);
+    let basic_k = mk_module("BASIC-K", [
+        imp_pub("SORT-K"),
         syn_sort("KItem", []),
         syn_subsort("K", "KItem"),
     ]);
@@ -328,13 +335,27 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("List", "makeList", ["Int", "KItem"], "LIST.make", false),
         syn_hook_fn("List", "updateList", ["List", "Int", "List"], "LIST.updateAll", false),
         syn_hook_fn("List", "fillList", ["List", "Int", "Int", "KItem"], "LIST.fill", false),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::Terminal("size"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [kattr("function"), kattr_val("symbol", "sizeMInt"), kattr_val("hook", "LIST.sizeMInt")],
+                }],
+            },
+        ])),
     ]);
     let map_mod = mk_module("MAP", [
         imp_pub("BASIC-K"),
-        imp_pub("BOOL"),
-        imp_pub("INT"),
-        imp_pub("SET"),
-        imp_pub("LIST"),
+        imp_priv("BOOL-SYNTAX"),
+        imp_priv("INT-SYNTAX"),
+        imp_priv("SET"),
+        imp_priv("LIST"),
         syn_sort("Map", [
             kattr_val("hook", "MAP.Map"),
             kattr_val("unit", ".Map"),
@@ -395,9 +416,46 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         imp_pub("STRING"),
         syn_sort("Endianness", []),
         syn_sort("Signedness", []),
+        KSentence::Syntax([], sref("Endianness"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd { items: [KSyntaxItem::Terminal("LE")], attrs: [kattr_val("symbol", "littleEndianBytes")] },
+                    new KProd { items: [KSyntaxItem::Terminal("BE")], attrs: [kattr_val("symbol", "bigEndianBytes")] },
+                ],
+            },
+        ])),
+        KSentence::Syntax([], sref("Signedness"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd { items: [KSyntaxItem::Terminal("Signed")], attrs: [kattr_val("symbol", "signedBytes")] },
+                    new KProd { items: [KSyntaxItem::Terminal("Unsigned")], attrs: [kattr_val("symbol", "unsignedBytes")] },
+                ],
+            },
+        ])),
         syn_hook_fn("Bytes", ".Bytes", [], "BYTES.empty", true),
         syn_hook_fn("Bytes", "_+Bytes_", ["Bytes", "Bytes"], "BYTES.concat", true),
         syn_hook_fn("Int", "lengthBytes", ["Bytes"], "BYTES.length", true),
+        KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::Terminal("lengthBytes"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Bytes")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [
+                        kattr("function"),
+                        kattr("total"),
+                        kattr_val("symbol", "lengthBytes(_)_BYTES-HOOKED_MInt_Bytes"),
+                        kattr_val("hook", "BYTES.lengthMInt"),
+                    ],
+                }],
+            },
+        ])),
         syn_hook_fn("Int", "Bytes:get", ["Bytes", "Int"], "BYTES.get", false),
         syn_hook_fn("Bytes", "Bytes:set", ["Bytes", "Int", "Int"], "BYTES.update", false),
         syn_hook_fn("Bytes", "substrBytes", ["Bytes", "Int", "Int"], "BYTES.substr", false),
@@ -409,16 +467,19 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         syn_hook_fn("String", "Bytes2String", ["Bytes"], "BYTES.bytes2string", true),
         syn_hook_fn("Bytes", "String2Bytes", ["String"], "BYTES.string2bytes", true),
     ]);
-    let mint_mod = mk_module("MINT", [
-        imp_pub("BOOL"),
-        imp_pub("INT"),
+    let mint_syntax = mk_module("MINT-SYNTAX", [
         KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::SortDecl([kattr_val("hook", "MINT.MInt")])),
         KSentence::Syntax(["Width"], sref1("MInt", "Width"), KSyntaxBody::Productions([
             new KPriorityBlock {
                 assoc: KAssoc::None,
-                prods: [new KProd { items: [KSyntaxItem::Regex("[+-]?[0-9]+[pP][0-9]+")], attrs: [kattr("token")] }],
+                prods: [new KProd { items: [KSyntaxItem::Regex("[+-]?[0-9]+[pP][0-9]+")], attrs: [kattr("token"), kattr_val("prec", "2")] }],
             },
         ])),
+    ]);
+    let mint_mod = mk_module("MINT", [
+        imp_pub("MINT-SYNTAX"),
+        imp_pub("BOOL"),
+        imp_pub("INT"),
         KSentence::Syntax(["Width"], sref("Int"), KSyntaxBody::Productions([
             new KPriorityBlock {
                 assoc: KAssoc::None,
@@ -619,7 +680,139 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         imp_pub("K-EQUAL"),
         imp_pub("ID"),
     ]);
+    let array_syntax = mk_module("ARRAY-SYNTAX", [
+        imp_priv("LIST"),
+        syn_sort("Array", []),
+        KSentence::Syntax([], sref("KItem"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                        KSyntaxItem::Terminal("["),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("]"),
+                    ],
+                    attrs: [kattr("function")],
+                }],
+            },
+        ])),
+        KSentence::Syntax([], sref("Array"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal("["),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal("<-"),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal("]"),
+                        ],
+                        attrs: [kattr("function"), kattr_val("symbol", "_[_<-_]")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal("["),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal("<-"),
+                            KSyntaxItem::Terminal("undef"),
+                            KSyntaxItem::Terminal("]"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("updateArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("fillArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function")],
+                    },
+                ],
+            },
+        ])),
+        KSentence::Syntax([], sref("Bool"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [new KProd {
+                    items: [
+                        KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                        KSyntaxItem::Terminal("in_keys"),
+                        KSyntaxItem::Terminal("("),
+                        KSyntaxItem::NonTerminal(Option::None, sref("Array")),
+                        KSyntaxItem::Terminal(")"),
+                    ],
+                    attrs: [kattr("function"), kattr("total")],
+                }],
+            },
+        ])),
+    ]);
+    let array_in_k = mk_module("ARRAY-IN-K", [
+        imp_pub("ARRAY-SYNTAX"),
+        imp_priv("LIST"),
+        imp_priv("K-EQUAL"),
+        imp_priv("INT"),
+        imp_priv("BOOL"),
+        KSentence::Syntax([], sref("Array"), KSyntaxBody::Productions([
+            new KPriorityBlock {
+                assoc: KAssoc::None,
+                prods: [
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("makeArray"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [kattr("function"), kattr("public")],
+                    },
+                    new KProd {
+                        items: [
+                            KSyntaxItem::Terminal("arr"),
+                            KSyntaxItem::Terminal("("),
+                            KSyntaxItem::NonTerminal(Option::None, sref("List")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("Int")),
+                            KSyntaxItem::Terminal(","),
+                            KSyntaxItem::NonTerminal(Option::None, sref("KItem")),
+                            KSyntaxItem::Terminal(")"),
+                        ],
+                        attrs: [],
+                    },
+                ],
+            },
+        ])),
+    ]);
+    let array_symbolic = mk_module("ARRAY-SYMBOLIC", [imp_pub("ARRAY-IN-K")]);
+    let array_kore = mk_module("ARRAY-KORE", [imp_pub("ARRAY-IN-K")]);
+    let array_mod = mk_module("ARRAY", [imp_pub("ARRAY-SYMBOLIC"), imp_pub("ARRAY-KORE")]);
     [
+        sort_k,
         basic_k,
         k_mod,
         kast_mod,
@@ -640,10 +833,16 @@ pub fn builtin_prelude_modules() -> List<KModule> {
         float_mod,
         bytes_syntax,
         bytes_mod,
+        mint_syntax,
         mint_mod,
         json_syntax,
         json_mod,
         rangemap_mod,
+        array_syntax,
+        array_in_k,
+        array_symbolic,
+        array_kore,
+        array_mod,
         id_syntax,
         id_mod,
         kvar_syntax,

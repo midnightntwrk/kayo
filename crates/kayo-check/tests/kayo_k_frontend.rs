@@ -18,9 +18,22 @@ fn repo_root() -> PathBuf {
 }
 
 fn k_ref_benchmark_dir() -> Option<PathBuf> {
+    if let Ok(env_dir) = std::env::var("KAYO_BENCHMARKS_DIR") {
+        let p = PathBuf::from(&env_dir);
+        let nested = p.join("kernels/k-ref");
+        if nested.is_dir() {
+            return Some(nested);
+        }
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
     let candidates = [
         repo_root().join("kayo-benchmarks/kernels/k-ref"),
         repo_root().join("../kayo-benchmarks/kernels/k-ref"),
+        PathBuf::from(
+            "/home/sebastiengllmt/git/workspaces/matching-logic/kayo-benchmarks/kernels/k-ref",
+        ),
     ];
     candidates.into_iter().find(|p| p.is_dir())
 }
@@ -177,13 +190,26 @@ fn kayo_k_frontend_compiles_kore_case_definitions() {
         .filter(|path| path.join("def.k").is_file())
         .collect();
     dirs.sort();
-    assert!(!dirs.is_empty(), "expected semantics/kore/cases/*/def.k");
+    assert_eq!(
+        dirs.len(),
+        71,
+        "expected all 71 semantics/kore/cases/*/def.k"
+    );
 
     let rust_fe = RustKFrontend;
     let kayo_fe = KayoKFrontend::interpreted();
 
-    let mut compared = 0_usize;
-    for dir in dirs.into_iter().take(5) {
+    let mut kayo_compiled = 0_usize;
+    let mut rust_compiled = 0_usize;
+    let mut compared_symbols = 0_usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for dir in dirs {
+        let case_name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_owned();
         let def_path = dir.join("def.k");
         let text = fs::read_to_string(&def_path).expect("read def.k");
         let Some(main_module) = text
@@ -193,6 +219,7 @@ fn kayo_k_frontend_compiles_kore_case_definitions() {
             .next_back()
             .map(str::to_owned)
         else {
+            failures.push(format!("{case_name}: no module declaration found"));
             continue;
         };
         let req = KCompileRequest {
@@ -203,75 +230,209 @@ fn kayo_k_frontend_compiles_kore_case_definitions() {
             include_dirs: vec![dir],
             emit_standard_kore: false,
         };
-        let Ok(rust_ws) = rust_fe.compile(&req, &NullTelemetrySink) else {
-            continue;
+        let kayo_ws = match kayo_fe.compile(&req, &NullTelemetrySink) {
+            Ok(ws) => ws,
+            Err(err) => {
+                failures.push(format!("{case_name}: KayoKFrontend compile failed: {err}"));
+                continue;
+            }
         };
-        let kayo_ws = kayo_fe
-            .compile(&req, &NullTelemetrySink)
-            .expect("KayoKFrontend compiles case definition");
-
-        let rust_syms = extract_symbols(rust_ws.definition());
         let kayo_syms = extract_symbols(kayo_ws.definition());
-        assert!(
-            !kayo_syms.is_empty(),
-            "KayoKFrontend emitted empty symbol table"
-        );
-        for (name, sig) in &kayo_syms {
-            if let Some(expected) = rust_syms.get(name) {
-                assert_eq!(sig, expected, "symbol `{name}` signature mismatch");
+        if kayo_syms.is_empty() {
+            failures.push(format!(
+                "{case_name}: KayoKFrontend emitted empty symbol table"
+            ));
+            continue;
+        }
+        kayo_compiled += 1;
+
+        if let Ok(rust_ws) = rust_fe.compile(&req, &NullTelemetrySink) {
+            rust_compiled += 1;
+            let rust_syms = extract_symbols(rust_ws.definition());
+            for (name, sig) in &kayo_syms {
+                if let Some(expected) = rust_syms.get(name) {
+                    if sig != expected {
+                        failures.push(format!(
+                            "{case_name}: symbol `{name}` mismatch\n  kayo: {sig:?}\n  rust: {expected:?}"
+                        ));
+                    } else {
+                        compared_symbols += 1;
+                    }
+                }
             }
         }
-        compared += 1;
     }
-    assert!(compared >= 1, "expected at least one kore case compared");
+
+    eprintln!(
+        "kore/cases summary: kayo_compiled={kayo_compiled}/71, rust_compiled={rust_compiled}/71, compared_symbols={compared_symbols}, failures={}",
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "KayoKFrontend kore/cases failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_eq!(kayo_compiled, 71);
 }
 
 #[test]
 fn kayo_k_frontend_compiles_k_ref_benchmark_kernels() {
-    let Some(bench_dir) = k_ref_benchmark_dir() else {
-        return;
+    let bench_dir = k_ref_benchmark_dir()
+        .expect("kayo-benchmarks/kernels/k-ref directory must be discoverable");
+
+    let rust_fe = RustKFrontend;
+    let kayo_fe = KayoKFrontend::interpreted();
+
+    let benchmarks: [(&str, &str, bool); 6] = [
+        ("imp/imp.k", "IMP", false),
+        ("fn.k", "FN", true),
+        ("map-build.k", "MAP-BUILD", true),
+        ("owise-functions.k", "OWISE-FUNCTIONS", true),
+        ("shared-branch.k", "SHARED-BRANCH", false),
+        ("append/test.k", "TEST", true),
+    ];
+
+    let mut kayo_passed = 0_usize;
+    let mut rust_passed = 0_usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for (rel_path, main_module, expect_rust_ok) in benchmarks {
+        let path = bench_dir.join(rel_path);
+        assert!(path.is_file(), "missing benchmark file {}", path.display());
+        let parent_dir = path.parent().unwrap_or(&bench_dir).to_path_buf();
+        let req = KCompileRequest {
+            sources: KSourceSet::Disk,
+            main_file: path.clone(),
+            main_module: main_module.to_owned(),
+            syntax_module: None,
+            include_dirs: vec![parent_dir, bench_dir.clone()],
+            emit_standard_kore: false,
+        };
+        let rust_res = rust_fe.compile(&req, &NullTelemetrySink);
+        if rust_res.is_ok() {
+            rust_passed += 1;
+        }
+        if expect_rust_ok {
+            assert!(
+                rust_res.is_ok(),
+                "expected RustKFrontend to compile {rel_path}: {:?}",
+                rust_res.err()
+            );
+        }
+        match kayo_fe.compile(&req, &NullTelemetrySink) {
+            Ok(kayo_ws) => {
+                if kayo_ws.definition().modules.is_empty() {
+                    failures.push(format!("{rel_path}: empty definition"));
+                    continue;
+                }
+                if let Ok(rust_ws) = rust_res {
+                    let rust_syms = extract_symbols(rust_ws.definition());
+                    let kayo_syms = extract_symbols(kayo_ws.definition());
+                    for (name, sig) in &kayo_syms {
+                        if let Some(expected) = rust_syms.get(name)
+                            && sig != expected
+                        {
+                            failures.push(format!(
+                                "{rel_path}: symbol `{name}` mismatch\n  kayo: {sig:?}\n  rust: {expected:?}"
+                            ));
+                        }
+                    }
+                }
+                kayo_passed += 1;
+            }
+            Err(err) => {
+                failures.push(format!("{rel_path}: KayoKFrontend compile failed: {err}"));
+            }
+        }
+    }
+
+    eprintln!(
+        "k-ref benchmarks summary: kayo_passed={kayo_passed}/6, rust_passed={rust_passed}/6, failures={}",
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "KayoKFrontend k-ref failures ({}):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert_eq!(kayo_passed, 6);
+}
+
+#[test]
+fn kayo_k_frontend_syntax_parser_and_parse_to_kast_matches_rust_frontend() {
+    let src = r#"
+module CALC-KAST-SYNTAX
+  syntax Num ::= r"[0-9]+" [token]
+  syntax KorePattern ::= Num
+                       | "(" KorePattern ")" [bracket]
+                       | KorePattern "*" KorePattern [left, klabel(mul)]
+                       > KorePattern "+" KorePattern [left, klabel(add)]
+  syntax KoreDefinition ::= "def" KorePattern [klabel(mkDef)]
+endmodule
+
+module CALC-KAST
+  imports CALC-KAST-SYNTAX
+  configuration <k> $PGM:KorePattern </k>
+endmodule
+"#;
+
+    let req = KCompileRequest {
+        sources: KSourceSet::Memory(vec![KSource::new("calc_kast.k", src)]),
+        main_file: PathBuf::from("calc_kast.k"),
+        main_module: "CALC-KAST".to_owned(),
+        syntax_module: Some("CALC-KAST-SYNTAX".to_owned()),
+        include_dirs: Vec::new(),
+        emit_standard_kore: false,
     };
 
     let rust_fe = RustKFrontend;
     let kayo_fe = KayoKFrontend::interpreted();
 
-    let mut k_files: Vec<PathBuf> = fs::read_dir(&bench_dir)
-        .expect("read k-ref dir")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "k"))
-        .collect();
-    k_files.sort();
+    let rust_ws = rust_fe
+        .compile(&req, &NullTelemetrySink)
+        .expect("RustKFrontend compiles calc_kast");
+    let kayo_ws = kayo_fe
+        .compile(&req, &NullTelemetrySink)
+        .expect("KayoKFrontend compiles calc_kast");
 
-    for path in k_files {
-        let text = fs::read_to_string(&path).expect("read benchmark .k");
-        let Some(main_module) = text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("module "))
-            .filter_map(|rest| rest.split_whitespace().next())
-            .next_back()
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let req = KCompileRequest {
-            sources: KSourceSet::Disk,
-            main_file: path.clone(),
-            main_module,
-            syntax_module: None,
-            include_dirs: vec![bench_dir.clone()],
-            emit_standard_kore: false,
-        };
-        if rust_fe.compile(&req, &NullTelemetrySink).is_err() {
-            continue;
-        }
-        let kayo_ws = kayo_fe
-            .compile(&req, &NullTelemetrySink)
-            .unwrap_or_else(|err| panic!("KayoKFrontend failed on {}: {err}", path.display()));
-        assert!(
-            !kayo_ws.definition().modules.is_empty(),
-            "empty definition for {}",
-            path.display()
+    let rust_parser = rust_fe
+        .syntax_parser(&*rust_ws, "CALC-KAST-SYNTAX")
+        .expect("RustKFrontend builds syntax_parser");
+    let kayo_parser_1 = kayo_fe
+        .syntax_parser(&*kayo_ws, "CALC-KAST-SYNTAX")
+        .expect("KayoKFrontend builds syntax_parser");
+    let kayo_parser_2 = kayo_fe
+        .syntax_parser(&*kayo_ws, "CALC-KAST-SYNTAX")
+        .expect("KayoKFrontend builds second syntax_parser");
+
+    assert_eq!(
+        kayo_parser_1.grammar_digest(),
+        kayo_parser_2.grammar_digest(),
+        "grammar_digest must be deterministic"
+    );
+
+    for (input, is_def) in [
+        ("1 + 2 * 3", false),
+        ("(1 + 2) * 3", false),
+        ("42", false),
+        ("def 1 + 2 * 3", true),
+    ] {
+        let rust_kast = rust_parser
+            .parse_to_kast(input, is_def)
+            .unwrap_or_else(|err| panic!("RustKFrontend parse_to_kast `{input}` failed: {err}"));
+        let kayo_kast = kayo_parser_1
+            .parse_to_kast(input, is_def)
+            .unwrap_or_else(|err| panic!("KayoKFrontend parse_to_kast `{input}` failed: {err}"));
+        assert_eq!(
+            kayo_kast, rust_kast,
+            "KAST mismatch on `{input}` (is_definition={is_def})"
         );
     }
+
+    assert!(
+        kayo_parser_1.parse_to_kast("1 + * 2", false).is_err(),
+        "invalid input must fail closed"
+    );
 }

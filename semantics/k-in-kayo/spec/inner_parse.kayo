@@ -69,6 +69,9 @@ pub enum ProdOrigin {
     CellEmpty(Bool, Bool),
     CellWrap(Bool, Bool, Int),
     CellWrapDirect(Bool, Bool, Int),
+    CellDotBag,
+    CellInnerSeqRewrite,
+    CellParenRewrite,
     CellSeqSingle,
     CellSeqCons,
     CellInnerTerm,
@@ -819,6 +822,7 @@ fn add_hook_alt_prods(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, is_rule:
     let has_map_upd = has_hook_in_env(env, "MAP.update");
     let has_map_rem = has_hook_in_env(env, "MAP.remove");
     let has_map_lkp = has_hook_in_env(env, "MAP.lookup");
+    let has_map_lkp_def = has_hook_in_env(env, "MAP.lookupOrDefault");
     let has_map_sz = has_hook_in_env(env, "MAP.size");
     let has_list_upd = has_hook_in_env(env, "LIST.update");
     let has_list_get = has_hook_in_env(env, "LIST.get");
@@ -954,10 +958,41 @@ fn add_hook_alt_prods(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, is_rule:
         },
         _ => a1,
     };
+    let a2b = if has_map_lkp_def {
+        match (lexer_literal_kind(lex, "["), lexer_literal_kind(lex, "]"), lexer_literal_kind(lex, "orDefault")) {
+            (Option::Some(lb), Option::Some(rb), Option::Some(od)) => {
+                let (c1, map_nt) = ensure_nt(a2, "Map");
+                let (c2, ki_nt) = ensure_nt(c1, "KItem");
+                let (c3, pid) = add_prod(
+                    c2,
+                    ki_nt,
+                    [
+                        SymKind::NonTerm(map_nt),
+                        SymKind::Term(lb),
+                        SymKind::NonTerm(ki_nt),
+                        SymKind::Term(rb),
+                        SymKind::Term(od),
+                        SymKind::NonTerm(ki_nt),
+                    ],
+                    1,
+                    false,
+                    false,
+                    false,
+                    0,
+                    ProdOrigin::UserProd("KItem", "Map:lookupOrDefault", [], [0, 2, 5]),
+                    true,
+                );
+                add_hook_tier_prod(c3, 19, pid)
+            },
+            _ => a2,
+        }
+    } else {
+        a2
+    };
     let a3 = match (lexer_literal_kind(lex, "size"), lexer_literal_kind(lex, "("), lexer_literal_kind(lex, ")")) {
         (Option::Some(sz), Option::Some(lp), Option::Some(rp)) => if has_map_sz || has_list_sz || has_set_sz {
             if is_rule {
-                let (c1, int_nt) = ensure_nt(a2, "Int");
+                let (c1, int_nt) = ensure_nt(a2b, "Int");
                 let (c2, k_nt) = ensure_nt(c1, "K");
                 let (c3, _) = add_prod(
                     c2,
@@ -974,7 +1009,7 @@ fn add_hook_alt_prods(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, is_rule:
                 c3
             } else {
                 let b0 = if has_map_sz {
-                    let (c1, int_nt) = ensure_nt(a2, "Int");
+                    let (c1, int_nt) = ensure_nt(a2b, "Int");
                     let (c2, map_nt) = ensure_nt(c1, "Map");
                     let (c3, _) = add_prod(
                         c2,
@@ -1032,9 +1067,9 @@ fn add_hook_alt_prods(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, is_rule:
                 }
             }
         } else {
-            a2
+            a2b
         },
-        _ => a2,
+        _ => a2b,
     };
     match lexer_literal_kind(lex, "in") {
         Option::Some(ink) => if is_rule && has_set_in && has_list_in {
@@ -1271,6 +1306,7 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, cell_so
     let kseq_tok = require_lit(lex, "~>")?;
     let dot_k_tok = require_lit(lex, ".K")?;
     let dot_klist_tok = require_lit(lex, ".KList")?;
+    let dot_bag_tok = require_lit(lex, ".Bag")?;
     let hole_tok = require_lit(lex, "HOLE")?;
     let kw_if = require_lit(lex, "#if")?;
     let kw_then = require_lit(lex, "#then")?;
@@ -1458,7 +1494,7 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, cell_so
                     false,
                     false,
                     true,
-                    0,
+                    sub_depth,
                     ProdOrigin::Bracket(s, 1),
                     false,
                 );
@@ -1594,7 +1630,32 @@ fn add_rule_extensions(acc: BuildAcc, lex: InnerLexer, env: ResolvedEnv, cell_so
     let (b3, cell_inner_nt) = ensure_nt(b2, "$KCellInner");
     let (b4, _) = add_prod(b3, cell_inner_nt, [SymKind::NonTerm(cell_term_nt)], 0, false, false, true, 0, ProdOrigin::CellInnerTerm, false);
     let (b5, _) = add_prod(b4, cell_inner_nt, [SymKind::NonTerm(cell_seq_nt)], 0, false, false, true, 0, ProdOrigin::CellInnerSeq, false);
-    let (b6, _) = add_prod(b5, cell_nt, [SymKind::Term(lex.cell_self_close_kind)], 0, false, false, false, 0, ProdOrigin::CellSelfClose, false);
+    let (b5b, _) = add_prod(
+        b5,
+        cell_inner_nt,
+        [SymKind::NonTerm(cell_seq_nt), SymKind::Term(arrow), SymKind::NonTerm(cell_seq_nt)],
+        3,
+        false,
+        false,
+        false,
+        0,
+        ProdOrigin::CellInnerSeqRewrite,
+        false,
+    );
+    let (b5c, _) = add_prod(b5b, cell_nt, [SymKind::Term(dot_bag_tok)], 0, false, false, false, 0, ProdOrigin::CellDotBag, false);
+    let (b5d, _) = add_prod(
+        b5c,
+        cell_nt,
+        [SymKind::Term(lparen), SymKind::NonTerm(cell_seq_nt), SymKind::Term(arrow), SymKind::NonTerm(cell_seq_nt), SymKind::Term(rparen)],
+        0,
+        false,
+        false,
+        false,
+        0,
+        ProdOrigin::CellParenRewrite,
+        false,
+    );
+    let (b6, _) = add_prod(b5d, cell_nt, [SymKind::Term(lex.cell_self_close_kind)], 0, false, false, false, 0, ProdOrigin::CellSelfClose, false);
     let (b7, _) = add_prod(
         b6,
         cell_nt,
@@ -2212,6 +2273,9 @@ fn is_structural_helper_origin(orig: ProdOrigin) -> Bool {
         ProdOrigin::UserListCons(_, _, _, _, _) => true,
         ProdOrigin::CellInnerTerm => true,
         ProdOrigin::CellInnerSeq => true,
+        ProdOrigin::CellInnerSeqRewrite => true,
+        ProdOrigin::CellDotBag => true,
+        ProdOrigin::CellParenRewrite => true,
         ProdOrigin::CellSeqSingle => true,
         ProdOrigin::CellSeqCons => true,
         ProdOrigin::RuleRootCells => true,
@@ -2502,6 +2566,13 @@ partial fn lower_cell_inner(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) 
                 let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
                 lower_cell_seq(ctx, c0, vars)
             },
+            Option::Some(ProdOrigin::CellInnerSeqRewrite) => {
+                let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
+                let c2 = List::get_or(children, 2, ParseTree::Leaf(-1, 0));
+                let (lc, v1) = lower_cell_seq(ctx, c0, vars)?;
+                let (rc, v2) = lower_cell_seq(ctx, c2, v1)?;
+                Result::Ok(([KTerm::Rewrite(wrap_cell_bag(lc), wrap_cell_bag(rc))], v2))
+            },
             _ => Result::Err("k:parse-error: unexpected node in cell body"),
         },
     }
@@ -2554,6 +2625,13 @@ fn wrap_cells_top(cells: List<KTerm>) -> KTerm {
     match cells {
         [single] => single,
         _ => KTerm::Cell("generatedTop", cells, true, true),
+    }
+}
+
+fn wrap_cell_bag(cells: List<KTerm>) -> KTerm {
+    match cells {
+        [single] => single,
+        _ => KTerm::App("$KCellBag", [], cells),
     }
 }
 
@@ -2764,6 +2842,14 @@ partial fn lower_tree(ctx: LowerCtx, tree: ParseTree, vars: List<VarUse>) -> Res
                     let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
                     let (cells, v1) = lower_cell_seq(ctx, c0, vars)?;
                     Result::Ok((wrap_cells_top(cells), "K", v1))
+                },
+                ProdOrigin::CellDotBag => Result::Ok((KTerm::App(".Bag", [], []), "K", vars)),
+                ProdOrigin::CellParenRewrite => {
+                    let c1 = List::get_or(children, 1, ParseTree::Leaf(-1, 0));
+                    let c3 = List::get_or(children, 3, ParseTree::Leaf(-1, 0));
+                    let (lc, v1) = lower_cell_seq(ctx, c1, vars)?;
+                    let (rc, v2) = lower_cell_seq(ctx, c3, v1)?;
+                    Result::Ok((KTerm::Rewrite(wrap_cell_bag(lc), wrap_cell_bag(rc)), "K", v2))
                 },
                 ProdOrigin::RuleRootCellRewrite => {
                     let c0 = List::get_or(children, 0, ParseTree::Leaf(-1, 0));
