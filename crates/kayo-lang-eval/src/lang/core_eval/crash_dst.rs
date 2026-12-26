@@ -26,7 +26,7 @@ use crate::lang::core_ir::{
 use crate::lang::val::{Env, EvalFlow, StepVal};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
 /// Nesting depth of generated values.
@@ -165,6 +165,55 @@ pub struct CrashEpochTrace {
     pub end: TraceEnd,
 }
 
+/// A single implementation-side tape mutation implicated in a crash refinement failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlamedMutation {
+    /// Incarnation in which the step executed.
+    pub incarnation: usize,
+    /// Step index within that incarnation's epoch trace.
+    pub step_index: usize,
+    /// Rule name that performed the mutation.
+    pub rule_name: String,
+    /// Tape name whose value changed at this step.
+    pub tape: String,
+    /// Whether this step occurred before the final crash (`true`) or during post-crash
+    /// recovery (`false`).
+    pub before_crash: bool,
+}
+
+/// Persistent tape state altered across a power-loss boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashTapeDelta {
+    /// Persistent tape name.
+    pub tape: String,
+    /// Crash fault value applied to this tape.
+    pub fault: Val,
+    /// Tape value immediately before power loss.
+    pub before_crash: Val,
+    /// Tape value immediately after power loss (at reboot `__init__`).
+    pub after_crash: Val,
+}
+
+/// Dual-slice blame linking pre-crash/recovery implementation mutations and crash-boundary state
+/// deltas to the post-recovery specification divergence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DualSliceBlame {
+    /// Persistent tapes altered across the final crash boundary.
+    pub lost_on_crash: Vec<CrashTapeDelta>,
+    /// Implementation-side tape mutations along the counterexample that wrote to implicated tapes.
+    pub impl_mutations: Vec<BlamedMutation>,
+    /// Allowed specification tape snapshots against which post-recovery state diverged.
+    pub allowed_spec_states: Vec<BTreeMap<String, Val>>,
+    /// Human-readable summary connecting implementation mutations, crash loss, and spec divergence.
+    pub explanation: String,
+}
+
+impl fmt::Display for DualSliceBlame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.explanation)
+    }
+}
+
 /// A crash image from which recovery does not refine the specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashRefinementFailure {
@@ -182,9 +231,195 @@ pub struct CrashRefinementFailure {
     pub observed_mismatch: String,
     /// Cause of the failure.
     pub diagnosis: CrashDiagnosis,
+    /// Dual-slice blame linking implementation-side mutations and crash deltas to the post-recovery
+    /// specification divergence.
+    pub dual_slice_blame: Option<DualSliceBlame>,
     /// The whole run, one entry per incarnation.
     pub epochs: Vec<CrashEpochTrace>,
 }
+
+/// Operational lifecycle phase of an interactive [`CrashSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrashPhase {
+    /// Implementation is online and accepts observed calls, automatic steps, barriers, or power
+    /// loss.
+    Up,
+    /// Power has been cut; the next valid transition is [`CrashSession::reboot`].
+    Down,
+    /// Rebooted into the recovery typestate; automatic recovery rules step until quiescence.
+    Recovering,
+}
+
+/// A declared crash barrier available in a [`CrashSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashBarrierSpec {
+    /// Zero-based index to pass to [`CrashSession::insert_barrier`].
+    pub index: usize,
+    /// Persistent tape flushed by this barrier.
+    pub tape: String,
+    /// Rule of the tape's machine that performs the flush.
+    pub rule: String,
+}
+
+/// One legal post-crash fault combination available from the current state of a [`CrashSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashFaultOption {
+    /// Zero-based index to pass to [`CrashSession::power_loss`].
+    pub index: usize,
+    /// Per-persistent-tape fault values applied in this crash image.
+    pub faults: Vec<(String, Val)>,
+    /// Post-crash tapes that will take effect after power loss.
+    pub resulting_tapes: BTreeMap<String, Val>,
+    /// Post-crash typestate that will take effect after power loss.
+    pub resulting_state: Val,
+}
+
+/// Result of comparing the implementation's current state against the allowed specification states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrashRefinementCheck {
+    /// Implementation agrees with at least one allowed specification state.
+    Agrees {
+        /// Number of allowed specification runs that agree with the implementation.
+        matching_spec_states: usize,
+    },
+    /// Implementation disagrees with every allowed specification state.
+    Mismatch {
+        /// Human-readable mismatch description.
+        detail: String,
+        /// Whether recovery settled in a state where no observed rule is enabled while the
+        /// specification still enables at least one observed rule.
+        recovery_stuck: bool,
+    },
+    /// Refinement check hit a resource limit or soundness fault.
+    Undecided(String),
+}
+
+/// Specification tape bounds for an in-flight observed call in a [`CrashSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCallSpecBounds {
+    /// Allowed specification states immediately before the call started.
+    pub pre_allowed: Vec<BTreeMap<String, Val>>,
+    /// Allowed specification states once the call settles to quiescence.
+    pub post_after: Vec<BTreeMap<String, Val>>,
+    /// Allowed specification states if a crash interrupts the call in-flight (`pre_allowed ∪ post_after`).
+    pub in_flight: Vec<BTreeMap<String, Val>>,
+}
+
+/// Outcome of [`CrashSession::invoke`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashInvokeOutcome {
+    /// Trace entry recorded for the invoked input rule.
+    pub step: StepTraceEntry,
+    /// Value returned by the rule, if any.
+    pub returned: Option<Val>,
+    /// Whether the call is still in-flight (automatic rules remain enabled before quiescence).
+    pub in_flight: bool,
+}
+
+/// Outcome of one [`CrashSession::step_auto`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrashAutoStep {
+    /// One automatic rule fired.
+    Stepped {
+        /// Trace entry recorded for the automatic rule.
+        step: Box<StepTraceEntry>,
+        /// Whether the machine is now quiescent (and any pending call has settled).
+        settled: bool,
+    },
+    /// No automatic rule is enabled.
+    Quiescent,
+}
+
+/// Outcome of [`CrashSession::settle_recovery`] (or the final [`CrashSession::step_recovery`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashRecoveryOutcome {
+    /// Number of automatic recovery steps taken in this incarnation.
+    pub steps_taken: usize,
+    /// Refinement verdict comparing the recovered state with the allowed specification states.
+    pub refinement: CrashRefinementCheck,
+}
+
+/// Outcome of one [`CrashSession::step_recovery`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrashRecoveryStep {
+    /// One automatic recovery rule fired; session remains in [`CrashPhase::Recovering`].
+    Stepped(Box<StepTraceEntry>),
+    /// Recovery reached quiescence and transitioned [`CrashPhase::Recovering`] ->
+    /// [`CrashPhase::Up`].
+    Settled(CrashRecoveryOutcome),
+}
+
+/// Error returned by [`CrashSession`] operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrashSessionError {
+    /// Setup error (unknown refinement, missing `crash` clause, unresolved initial state, etc.).
+    Setup(String),
+    /// Method is not valid in the session's current [`CrashPhase`].
+    InvalidPhase {
+        /// Current session phase.
+        current: CrashPhase,
+        /// Description of expected phase(s).
+        expected: &'static str,
+    },
+    /// Cannot invoke a new observed operation while a previous call is still in-flight.
+    CallInFlight {
+        /// Name of the call currently in-flight.
+        rule: String,
+    },
+    /// Both implementation and specification refused the invoked call.
+    BothRefused {
+        /// Formatted call that both machines refused.
+        call: String,
+    },
+    /// Implementation diverged from specification on an uncrashed call or auto-settle.
+    RefinementMismatch {
+        /// Human-readable mismatch description.
+        detail: String,
+    },
+    /// Recovery refused or exceeded [`CrashRefinementConfig::max_boot_steps`].
+    RecoveryFailed {
+        /// Failure detail.
+        detail: String,
+    },
+    /// Invalid barrier index or name.
+    InvalidBarrier(String),
+    /// Invalid crash fault index.
+    InvalidFaultIndex {
+        /// Requested fault index.
+        index: usize,
+        /// Number of legal fault options available.
+        available: usize,
+    },
+    /// Operation hit a resource limit or undecided condition.
+    Undecided(String),
+    /// Evaluation hit a soundness fault.
+    SoundnessFault(String),
+}
+
+impl fmt::Display for CrashSessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Setup(msg) => write!(f, "crash session setup failed: {msg}"),
+            Self::InvalidPhase { current, expected } => {
+                write!(f, "invalid crash phase {current:?}: expected {expected}")
+            }
+            Self::CallInFlight { rule } => {
+                write!(f, "call `{rule}` is still in-flight; settle automatic steps first")
+            }
+            Self::BothRefused { call } => write!(f, "both machines refused {call}"),
+            Self::RefinementMismatch { detail } => write!(f, "refinement mismatch: {detail}"),
+            Self::RecoveryFailed { detail } => write!(f, "recovery failed: {detail}"),
+            Self::InvalidBarrier(msg) => write!(f, "invalid barrier: {msg}"),
+            Self::InvalidFaultIndex { index, available } => {
+                write!(f, "fault index {index} out of bounds ({available} available)")
+            }
+            Self::Undecided(msg) => write!(f, "undecided: {msg}"),
+            Self::SoundnessFault(msg) => write!(f, "soundness fault: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for CrashSessionError {}
 
 /// Result of [`check_crash_refinement`].
 ///
@@ -228,6 +463,8 @@ pub struct CrashRefinementReport {
 type Tapes = BTreeMap<String, Val>;
 /// Rule name and arguments.
 type Call = (String, Vec<Val>);
+/// Harvested initial tapes and input call script from a test.
+type HarvestedRun = (Tapes, Vec<Call>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Config {
@@ -1006,7 +1243,7 @@ struct SpecRun {
 
 /// Places where a repaired run executes barrier `barrier`: between the rule `after` and the
 /// automatic rule `before`, or between `after` and quiescence.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Site {
     after: String,
     before: Option<String>,
@@ -1113,6 +1350,13 @@ struct Image {
     config: Config,
 }
 
+fn step_tape<'a>(step: &'a StepTraceEntry, name: &str) -> Option<&'a Val> {
+    match &step.state_after {
+        Val::Step(s) => s.tapes.get(name),
+        _ => None,
+    }
+}
+
 /// A failing image before its diagnosis.
 struct Found {
     depth: usize,
@@ -1121,7 +1365,19 @@ struct Found {
     faults: Vec<(String, Val)>,
     mismatch: String,
     recovery_failed: bool,
+    allowed: Rc<Vec<SpecRun>>,
     epochs: Vec<CrashEpochTrace>,
+}
+
+/// In-flight observed call tracking allowed specification runs before, during, and after the call.
+#[derive(Clone)]
+struct PendingCall {
+    call: Call,
+    pre_allowed: Rc<Vec<SpecRun>>,
+    post_after: Rc<Vec<SpecRun>>,
+    in_flight: Rc<Vec<SpecRun>>,
+    spec_undecided: Option<String>,
+    auto_steps_taken: usize,
 }
 
 /// Reboot configuration and allowed specification runs of an image.
@@ -1248,17 +1504,33 @@ enum Observation {
 }
 
 /// Result of a [`Engine::retest`].
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Retest {
     Passed(usize),
     Failed(Vec<Site>),
     Undecided(String),
 }
 
-struct Engine<'a> {
+/// Shared memoization cache across thin-slice pruning, fallback repair rounds, and Zeller `ddmin`.
+#[derive(Default)]
+struct RetestCache {
+    everywhere: Option<Retest>,
+    subsets: HashMap<BTreeSet<Site>, Retest>,
+}
+
+impl RetestCache {
+    fn get_or_eval_everywhere(&mut self, eval: impl FnOnce() -> Retest) -> Retest {
+        self.everywhere.get_or_insert_with(eval).clone()
+    }
+}
+
+/// Shared single-step crash execution runtime used by both the bounded BFS [`Engine`] and the
+/// interactive steppable [`CrashSession`].
+struct CrashRuntime<'a> {
     refinement: &'a CoreRefinement,
     crash: &'a CoreCrashClause,
-    config: &'a CrashRefinementConfig,
+    max_boot_steps: usize,
+    max_images_per_point: usize,
     eval: Evaluator<'a>,
     imp: Subject<'a>,
     spec: Subject<'a>,
@@ -1269,28 +1541,125 @@ struct Engine<'a> {
     calls: Vec<Call>,
     /// The members of [`Self::calls`] that return a value on both sides.
     probes: Vec<Call>,
-    /// Initial tapes and observed calls of the tests of the implementation.
-    runs: Vec<(Tapes, Vec<Call>)>,
     mutations: Mutations<'a>,
-    /// Why crashes inside a rule are not tested, for each rule with several mutations.
-    compound: BTreeMap<String, String>,
 }
 
-impl Engine<'_> {
+impl<'a> CrashRuntime<'a> {
+    fn new(
+        program: &'a CoreProgram,
+        refinement: &'a CoreRefinement,
+        max_boot_steps: usize,
+        max_images_per_point: usize,
+        limits: NormativeLimits,
+        types: &TypeGen<'_>,
+        tally: &mut Tally,
+    ) -> Result<(Self, Vec<HarvestedRun>), String> {
+        let Some(crash) = &refinement.crash else {
+            return Err("the refinement has no `crash` clause".to_owned());
+        };
+        let (Some(imp), Some(spec)) = (
+            machine_of(program, &refinement.impl_ty),
+            machine_of(program, &refinement.spec_ty),
+        ) else {
+            return Err("the refinement relates generic instances, which do not run".to_owned());
+        };
+        let map = match &refinement.map_expr {
+            Some(Expr::Const(name, _)) => program
+                .fns
+                .iter()
+                .find(|f| f.name == *name && f.params.len() == 2),
+            _ => None,
+        };
+        if map.is_none()
+            && let Some(e) = &refinement.map_expr
+        {
+            let name = match e {
+                Expr::Const(name, _) => name,
+                _ => "<expression>",
+            };
+            tally.undecided.insert(format!(
+                "refinement map `{name}` is not executable; behavioral probes alone cannot establish full state relation"
+            ));
+        }
+        let mut media = Vec::new();
+        for p in &crash.persist {
+            let persist = TapeRule::resolve(program, imp, &p.tape, &p.rule)?;
+            let faults = crash.faults.iter().find(|f| f.tape == p.tape);
+            let faults = faults
+                .map(|f| TapeRule::resolve(program, imp, &f.tape, &f.rule))
+                .transpose()?;
+            let (fixed, sampled) = match persist.helper.params.get(1) {
+                _ if faults.is_some() => (Vec::new(), false),
+                None => (vec![Val::Unit], false),
+                Some(p) => match types.exhaustive(&p.ty) {
+                    Some(all) if all.len() <= max_images_per_point => (all, false),
+                    _ => (types.samples(&p.ty, SAMPLE_DEPTH, max_images_per_point), true),
+                },
+            };
+            let generated = match persist.helper.params.get(1) {
+                Some(p) if faults.is_some() => types.samples(&p.ty, SAMPLE_DEPTH, FAULT_SAMPLES),
+                _ => Vec::new(),
+            };
+            media.push(Medium {
+                persist,
+                faults,
+                samples: generated,
+                fixed,
+                sampled,
+            });
+        }
+        let barriers = crash
+            .barrier
+            .iter()
+            .map(|b| TapeRule::resolve(program, imp, &b.tape, &b.rule))
+            .collect::<Result<_, _>>()?;
+        let mut rt = Self {
+            refinement,
+            crash,
+            max_boot_steps,
+            max_images_per_point,
+            eval: Evaluator::new(program, limits),
+            imp: Subject::new(imp),
+            spec: Subject::new(spec),
+            map,
+            media,
+            barriers,
+            calls: Vec::new(),
+            probes: Vec::new(),
+            mutations: Mutations::new(program),
+        };
+        let runs = rt.observed_calls(types, tally);
+        if rt.calls.is_empty() {
+            return Err("no observed rule can be called on both machines".to_owned());
+        }
+        if rt.map.is_none() && rt.probes.is_empty() {
+            return Err("without an executable `map` or an observed return value, no state can be compared".to_owned());
+        }
+        Ok((rt, runs))
+    }
+
+    fn step_auto(&self, config: &Config) -> Result<Option<(&'a str, Fired)>, Halt> {
+        self.imp.automatic(&self.eval, config)
+    }
+
+    fn has_enabled_auto(&self, config: &Config) -> Result<bool, Halt> {
+        self.step_auto(config).map(|next| next.is_some())
+    }
+
     /// Runs automatic rules until none is enabled.
     fn settle(&self, epoch: &mut Epoch, repair: &Repair) -> Result<(), Halt> {
         let mut taken = 0;
         let mut flushed = epoch.steps.len() == 1;
         loop {
-            let next = self.imp.automatic(&self.eval, &epoch.config)?;
+            let next = self.step_auto(&epoch.config)?;
             if !flushed {
                 flushed = true;
                 let after = epoch.steps.last().map_or("", |s| &s.rule_name).to_owned();
                 let before = next.as_ref().map(|(name, _)| *name);
                 let mut inserted = false;
-                for (i, barrier) in self.barriers.iter().enumerate() {
+                for i in 0..self.barriers.len() {
                     if repair.contains(&after, before, i) {
-                        self.flush(epoch, barrier)?;
+                        self.flush_index(epoch, i)?;
                         inserted = true;
                     }
                 }
@@ -1301,7 +1670,7 @@ impl Engine<'_> {
             let Some((rule, fired)) = next else {
                 return Ok(());
             };
-            if taken == self.config.max_boot_steps {
+            if taken == self.max_boot_steps {
                 return Err(Halt::Divergent(taken));
             }
             taken += 1;
@@ -1310,7 +1679,10 @@ impl Engine<'_> {
         }
     }
 
-    fn flush(&self, epoch: &mut Epoch, barrier: &TapeRule<'_>) -> Result<(), Halt> {
+    fn flush_index(&self, epoch: &mut Epoch, barrier_idx: usize) -> Result<(), Halt> {
+        let Some(barrier) = self.barriers.get(barrier_idx) else {
+            return Err(Halt::Disabled);
+        };
         let mut config = epoch.config.clone();
         let Some(tape) = config.tapes.get_mut(barrier.tape) else {
             return Err(Halt::Disabled);
@@ -1326,7 +1698,7 @@ impl Engine<'_> {
             let Some((_, fired)) = self.spec.automatic(&self.eval, &run.config)? else {
                 break;
             };
-            if taken == self.config.max_boot_steps {
+            if taken == self.max_boot_steps {
                 return Err(Halt::Divergent(taken));
             }
             run.trace.push(self.spec.step(&fired.config, fired.event));
@@ -1445,7 +1817,9 @@ impl Engine<'_> {
         match self.eval.function(map, args) {
             Ok(Val::Bool(true)) => Ok(None),
             Ok(_) => Ok(Some(Reason::Map(format!("map {} returned false", map.name)))),
-            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => Err(format!("map {}: {reason}", map.name)),
+            Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => {
+                Err(format!("map {}: {reason}", map.name))
+            }
             Err(halt) => Ok(Some(Reason::Map(format!("map {} {halt}", map.name)))),
         }
     }
@@ -1464,19 +1838,16 @@ impl Engine<'_> {
         }
     }
 
-    /// Runs `call` on both sides and adds its crash points.
+    /// Invokes `call` on both specification and implementation without settling automatic rules yet.
     ///
-    /// Only the result of the call narrows `allowed`: a client cannot see the probes.
-    /// An error leaves `epoch`, `allowed` and `points` unchanged.
-    fn advance(
+    /// Returns the updated epoch, the [`PendingCall`] carrying `{ pre_allowed, post_after, in_flight }`,
+    /// and the value returned by the implementation rule.
+    fn begin_call(
         &self,
-        epoch: &mut Epoch,
-        allowed: &mut Rc<Vec<SpecRun>>,
-        points: &mut Vec<CrashPoint>,
+        epoch: &Epoch,
+        allowed: &Rc<Vec<SpecRun>>,
         call: &Call,
-        next_call: usize,
-        repair: &Repair,
-    ) -> Result<(), Rejected> {
+    ) -> Result<(Epoch, PendingCall, Option<Val>), Rejected> {
         let shown = show_call(call);
         let imp = &self.imp.machine.name;
         let spec = &self.spec.machine.name;
@@ -1532,41 +1903,377 @@ impl Engine<'_> {
         if after.is_empty() {
             let detail = match &fired.returned {
                 Some(have) if !wants.is_empty() => {
-                    format!("{shown} -> {}, {spec} -> {}", show_val(have), wants.join(" or "))
+                    format!(
+                        "{shown} -> {}, {spec} -> {}",
+                        show_val(have),
+                        wants.join(" or ")
+                    )
                 }
                 _ => format!("`{imp}` accepts {shown}, which `{spec}` rejects"),
             };
             return Err(mismatch(detail, next, TraceEnd::Ok));
         }
-        match self.settle(&mut next, repair) {
+        let post_after = Rc::new(after);
+        let mut in_flight = Vec::clone(allowed);
+        in_flight.extend(post_after.iter().filter(|r| !allowed.contains(r)).cloned());
+        let pending = PendingCall {
+            call: call.clone(),
+            pre_allowed: Rc::clone(allowed),
+            post_after,
+            in_flight: Rc::new(in_flight),
+            spec_undecided: undecided,
+            auto_steps_taken: 0,
+        };
+        Ok((next, pending, fired.returned))
+    }
+
+    /// Checks post-quiescence refinement for a settled `pending` call.
+    fn finish_call(&self, epoch: &Epoch, pending: &PendingCall) -> Result<(), Rejected> {
+        let shown = show_call(&pending.call);
+        match self.observe(epoch, &pending.post_after) {
+            Observation::Agrees(_) => Ok(()),
+            Observation::Differs { text, probe } => {
+                if let Some(reason) = &pending.spec_undecided {
+                    return Err(Rejected::Undecided(reason.clone()));
+                }
+                let mut probe_epoch = epoch.clone();
+                let end = self.show_probe(&mut probe_epoch, probe);
+                Err(Rejected::Mismatch(Box::new(Mismatch {
+                    detail: format!("after {shown}: {text}"),
+                    epoch: probe_epoch,
+                    end,
+                })))
+            }
+            Observation::Undecided(reason) => Err(Rejected::Undecided(format!("{shown}: {reason}"))),
+        }
+    }
+
+    /// Whether a generated fault leaves a value of the tape that no fault in `kept` leaves.
+    fn omits_a_fault(&self, medium: &Medium<'_>, tape: &Val, kept: &[(Val, Val)]) -> bool {
+        medium.samples.iter().any(|fault| {
+            let after = medium.persist.apply(&self.eval, tape, vec![fault.clone()]);
+            after.is_ok_and(|(after, _)| !kept.iter().any(|(_, known)| *known == after))
+        })
+    }
+
+    /// Post-crash states of a crash after `step`.
+    fn images(&self, epoch: &Epoch, step: usize, init: &Config, tally: &mut Tally) -> Vec<Image> {
+        let mut columns: Vec<Vec<(Val, Val)>> = Vec::new();
+        for (index, medium) in self.media.iter().enumerate() {
+            let tape_name = medium.persist.tape;
+            let rule = medium.persist.rule;
+            let Some(tape) = epoch.tape(step, tape_name) else {
+                tally.undecided_image(format!("{tape_name}: no value at crash point"));
+                return Vec::new();
+            };
+            let declared = medium
+                .faults
+                .as_ref()
+                .map(|rule| (rule.rule, rule.apply(&self.eval, tape, Vec::new())));
+            let faults = match declared {
+                None => {
+                    tally.sampled |= medium.sampled;
+                    medium.fixed.clone()
+                }
+                Some((_, Ok((_, Val::List(faults))))) => faults.to_vec(),
+                Some((rule, other)) => {
+                    let why = other.err().map_or("no list".to_owned(), |h| h.to_string());
+                    tally.undecided_image(format!("{tape_name}.{rule}: {why}"));
+                    return Vec::new();
+                }
+            };
+            let takes_fault = medium.persist.helper.params.len() > 1;
+            let mut kept = Vec::new();
+            let mut disabled = 0_usize;
+            for fault in faults {
+                let args = if takes_fault {
+                    vec![fault.clone()]
+                } else {
+                    Vec::new()
+                };
+                match medium.persist.apply(&self.eval, tape, args) {
+                    Ok((after, _)) => kept.push((fault, after)),
+                    Err(Halt::Disabled) => disabled += 1,
+                    Err(halt) => {
+                        let shown = canonicalize_val(&fault);
+                        tally.undecided_image(format!("{tape_name}.{rule}({shown}): {halt}"));
+                    }
+                }
+            }
+            if kept.is_empty() {
+                tally.undecided_image(format!(
+                    "{tape_name}.{rule}: no fault applies at crash point"
+                ));
+                return Vec::new();
+            }
+            if let Some(faults) = &medium.faults {
+                let listing = format!("{tape_name}.{}", faults.rule);
+                if disabled > 0 {
+                    tally.undecided_image(format!("{tape_name}.{rule} rejects a fault of {listing}"));
+                }
+                if tally.listed.insert((index, tape.clone()))
+                    && self.omits_a_fault(medium, tape, &kept)
+                {
+                    tally.unlisted = true;
+                    tally.skipped.insert(format!(
+                        "{listing} leaves out faults that {tape_name}.{rule} accepts"
+                    ));
+                }
+            }
+            columns.push(kept);
+        }
+        let state = self.crash.reboot.as_ref().map_or_else(
+            || init.state.clone(),
+            |s| {
+                let machines = &self.eval.program.machines;
+                let owner = self.imp.machine.state_enum(machines);
+                Val::ctor(owner.to_owned(), s.clone(), Vec::new())
+            },
+        );
+        let lens: Vec<usize> = columns.iter().map(Vec::len).collect();
+        let cap = self.max_images_per_point;
+        tally.sampled |= product(&lens) > cap;
+        sample_rows(&lens, cap)
+            .into_iter()
+            .map(|row| {
+                let mut faults = Vec::new();
+                let mut tapes = init.tapes.clone();
+                for ((medium, column), at) in self.media.iter().zip(&columns).zip(row) {
+                    let (fault, after) = &column[at];
+                    faults.push((medium.persist.tape.to_owned(), fault.clone()));
+                    tapes.insert(medium.persist.tape.to_owned(), after.clone());
+                }
+                Image {
+                    faults,
+                    config: Config {
+                        tapes,
+                        state: state.clone(),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn is_stuck(&self, config: &Config, allowed: &[SpecRun]) -> bool {
+        let enabled = |s: &Subject<'_>, c: &Config, call: &Call| {
+            !matches!(s.call(&self.eval, c, call), Err(Halt::Disabled))
+        };
+        !self.calls.iter().any(|c| enabled(&self.imp, config, c))
+            && allowed
+                .iter()
+                .any(|run| self.calls.iter().any(|c| enabled(&self.spec, &run.config, c)))
+    }
+
+    /// `config` with every barrier applied: no rule wrote the initial tapes, so a crash cannot lose
+    /// them.
+    fn flushed(&self, mut config: Config) -> Config {
+        for barrier in &self.barriers {
+            if let Some(tape) = config.tapes.get_mut(barrier.tape)
+                && let Ok((after, _)) = barrier.apply(&self.eval, tape, Vec::new())
+            {
+                *tape = after;
+            }
+        }
+        config
+    }
+
+    /// Specification runs that may correspond to the quiescent implementation `epoch`.
+    fn spec_candidates(&self, tested: &[SpecRun], types: &TypeGen<'_>, epoch: &Epoch) -> Vec<SpecRun> {
+        let mut out = tested.to_vec();
+        for run in tested {
+            for call in &self.calls {
+                if let Ok((next, _)) = self.call_spec(run, call) {
+                    push_new(&mut out, next);
+                }
+            }
+        }
+        let shown: Vec<(&TypeExpr, Val)> = self
+            .probes
+            .iter()
+            .filter_map(|p| {
+                let ty = self.spec.input_rule(&p.0)?.ret_ty.as_ref()?;
+                let fired = self.imp.call(&self.eval, &epoch.config, p).ok()?;
+                Some((ty, fired.returned?))
+            })
+            .collect();
+        let machine = self.spec.machine;
+        let columns: Vec<Vec<Val>> = machine
+            .tapes
+            .iter()
+            .map(|t| {
+                let mut column = Vec::new();
+                for (_, v) in shown.iter().filter(|(ty, _)| **ty == t.ty) {
+                    push_new(&mut column, v.clone());
+                }
+                for v in types.samples(&t.ty, SAMPLE_DEPTH, SPEC_TAPE_SAMPLES) {
+                    push_new(&mut column, v);
+                }
+                column
+            })
+            .collect();
+        for row in rows(&columns, MAX_SPEC_CANDIDATES) {
+            let names = machine.tapes.iter().map(|t| t.name.clone());
+            if let Ok(run) = self.spec_run(names.zip(row).collect()) {
+                push_new(&mut out, run);
+            }
+        }
+        out
+    }
+
+    /// Collects the calls of the observed rules, the runs of the tests, and the probes.
+    ///
+    /// The probes of a read rule cover every value that a scheduled call uses.
+    fn observed_calls(&mut self, types: &TypeGen<'_>, tally: &mut Tally) -> Vec<HarvestedRun> {
+        let harvest = Harvest {
+            program: self.eval.program,
+            eval: &self.eval,
+        };
+        let mut tested = harvest.calls(&self.imp);
+        tested.extend(harvest.calls(&self.spec));
+        let mut runs = harvest.runs(&self.imp, self.max_boot_steps);
+        let mut observed: Vec<(&str, Vec<&TypeExpr>)> = Vec::new();
+        for name in &self.refinement.observes {
+            let (Some(i), Some(s)) = (self.imp.input_rule(name), self.spec.input_rule(name)) else {
+                tally.undecided.insert(format!("`{name}` is not an input rule of both machines"));
+                continue;
+            };
+            if params(i) != params(s) {
+                tally.undecided.insert(format!("`{name}` takes different inputs on the two machines"));
+                continue;
+            }
+            observed.push((name, params(s)));
+        }
+        let mut used: Vec<(&TypeExpr, Val)> = Vec::new();
+        for (_, script) in &mut runs {
+            let types_of = |rule: &str| observed.iter().find(|(name, _)| *name == rule);
+            let known = script.iter().take_while(|(rule, _)| types_of(rule).is_some()).count();
+            if known < script.len() {
+                tally.skipped.insert(format!(
+                    "the calls of a test from `{}`, which is not observed",
+                    script[known].0
+                ));
+                script.truncate(known);
+            }
+            for (rule, args) in script {
+                let tys = types_of(rule).into_iter().flat_map(|(_, tys)| tys);
+                for (ty, v) in tys.zip(args) {
+                    push_new(&mut used, (*ty, v.clone()));
+                }
+            }
+        }
+        let spec = &self.spec.machine.name;
+        let is_read = |name: &str| !self.mutations.mutates(spec, name);
+        let mut calls: BTreeMap<&str, Vec<Vec<Val>>> = BTreeMap::new();
+        let mut probes: BTreeMap<&str, Vec<Vec<Val>>> = BTreeMap::new();
+        for reads in [false, true] {
+            let mut found = Vec::new();
+            for (name, tys) in observed.iter().filter(|(name, _)| is_read(name) == reads) {
+                let mut rows: Vec<Vec<Val>> = Vec::new();
+                for (_, args) in tested.iter().filter(|(rule, _)| rule == name) {
+                    push_new(&mut rows, args.clone());
+                }
+                rows.truncate(MAX_TESTED_CALLS_PER_RULE);
+                let generated = argument_rows(types, tys, MAX_CALLS_PER_RULE);
+                let extra = if reads {
+                    used_rows(types, tys, &used, name, tally)
+                } else {
+                    let base = rows.first().or_else(|| generated.first());
+                    base.map_or_else(Vec::new, |row| variations(types, tys, row))
+                };
+                for row in extra.iter().cloned().chain(generated) {
+                    push_new(&mut rows, row);
+                }
+                rows.truncate(MAX_CALLS_PER_RULE);
+                if rows.is_empty() {
+                    tally.undecided.insert(format!("`{name}` has an input type without generated values"));
+                }
+                for row in &rows {
+                    found.extend(tys.iter().copied().zip(row.iter().cloned()));
+                }
+                calls.insert(name, rows.clone());
+                if reads {
+                    for row in extra {
+                        push_new(&mut rows, row);
+                    }
+                }
+                probes.insert(name, rows);
+            }
+            for item in found {
+                push_new(&mut used, item);
+            }
+        }
+        let returns = |name: &str| {
+            let returns = |s: &Subject<'_>| s.input_rule(name).is_some_and(|r| r.ret_expr.is_some());
+            returns(&self.imp) && returns(&self.spec)
+        };
+        let listed = |rows: &BTreeMap<&str, Vec<Vec<Val>>>, keep: &dyn Fn(&str) -> bool| {
+            observed
+                .iter()
+                .filter(|(name, _)| keep(name))
+                .flat_map(|(name, _)| rows[name].iter().map(|row| ((*name).to_owned(), row.clone())))
+                .collect::<Vec<Call>>()
+        };
+        self.calls = listed(&calls, &|_| true);
+        self.probes = listed(&probes, &returns);
+        runs
+    }
+}
+
+struct Engine<'a> {
+    rt: CrashRuntime<'a>,
+    config: &'a CrashRefinementConfig,
+    /// Initial tapes and observed calls of the tests of the implementation.
+    runs: Vec<(Tapes, Vec<Call>)>,
+    /// Why crashes inside a rule are not tested, for each rule with several mutations.
+    compound: BTreeMap<String, String>,
+}
+
+impl Engine<'_> {
+    /// Runs `call` on both sides and adds its crash points.
+    ///
+    /// Only the result of the call narrows `allowed`: a client cannot see the probes.
+    /// An error leaves `epoch`, `allowed` and `points` unchanged.
+    fn advance(
+        &self,
+        epoch: &mut Epoch,
+        allowed: &mut Rc<Vec<SpecRun>>,
+        points: &mut Vec<CrashPoint>,
+        call: &Call,
+        next_call: usize,
+        repair: &Repair,
+    ) -> Result<(), Rejected> {
+        let (mut next, pending, _) = self.rt.begin_call(epoch, allowed, call)?;
+        let shown = show_call(call);
+        match self.rt.settle(&mut next, repair) {
             Ok(()) => {}
             Err(Halt::Undecided(reason) | Halt::SoundnessFault(reason)) => {
                 return Err(Rejected::Undecided(format!("{shown}: {reason}")));
             }
             Err(halt) => {
+                if let Some(reason) = &pending.spec_undecided {
+                    return Err(Rejected::Undecided(reason.clone()));
+                }
                 let end = TraceEnd::from(&halt);
-                return Err(mismatch(format!("{shown}: {halt}"), next, end));
+                return Err(Rejected::Mismatch(Box::new(Mismatch {
+                    detail: format!("{shown}: {halt}"),
+                    epoch: next,
+                    end,
+                })));
             }
         }
-        match self.observe(&next, &after) {
-            Observation::Agrees(_) => {}
-            Observation::Differs { text, probe } => return Err(differs(&text, next, probe)),
-            Observation::Undecided(reason) => {
-                return Err(Rejected::Undecided(format!("{shown}: {reason}")));
-            }
-        }
-        let after = Rc::new(after);
-        let mut in_flight = Vec::clone(allowed);
-        in_flight.extend(after.iter().filter(|r| !allowed.contains(r)).cloned());
-        let in_flight = Rc::new(in_flight);
+        self.rt.finish_call(&next, &pending)?;
         let last = next.steps.len() - 1;
         points.extend((epoch.steps.len()..=last).map(|step| CrashPoint {
             step,
-            allowed: Rc::clone(if step == last { &after } else { &in_flight }),
+            allowed: Rc::clone(if step == last {
+                &pending.post_after
+            } else {
+                &pending.in_flight
+            }),
             next_call,
         }));
         *epoch = next;
-        *allowed = after;
+        *allowed = pending.post_after;
         Ok(())
     }
 
@@ -1582,8 +2289,8 @@ impl Engine<'_> {
 
     fn uncrashed(&self, schedule: &Schedule, repair: &Repair, tally: &mut Tally) -> Option<Segment> {
         tally.diverged = None;
-        let mut epoch = Epoch::boot(&self.imp, Config::clone(&schedule.init));
-        let settled = self.settle(&mut epoch, repair);
+        let mut epoch = Epoch::boot(&self.rt.imp, Config::clone(&schedule.init));
+        let settled = self.rt.settle(&mut epoch, repair);
         self.note_compound(&epoch, tally);
         if let Err(halt) = settled {
             tally.undecided.insert(format!("first boot: {halt}"));
@@ -1626,105 +2333,6 @@ impl Engine<'_> {
         })
     }
 
-    /// Whether a generated fault leaves a value of the tape that no fault in `kept` leaves.
-    fn omits_a_fault(&self, medium: &Medium<'_>, tape: &Val, kept: &[(Val, Val)]) -> bool {
-        medium.samples.iter().any(|fault| {
-            let after = medium.persist.apply(&self.eval, tape, vec![fault.clone()]);
-            after.is_ok_and(|(after, _)| !kept.iter().any(|(_, known)| *known == after))
-        })
-    }
-
-    /// Post-crash states of a crash after `step`.
-    fn images(&self, epoch: &Epoch, step: usize, init: &Config, tally: &mut Tally) -> Vec<Image> {
-        let mut columns: Vec<Vec<(Val, Val)>> = Vec::new();
-        for (index, medium) in self.media.iter().enumerate() {
-            let tape_name = medium.persist.tape;
-            let rule = medium.persist.rule;
-            let Some(tape) = epoch.tape(step, tape_name) else {
-                tally.undecided_image(format!("{tape_name}: no value at crash point"));
-                return Vec::new();
-            };
-            let declared = medium.faults.as_ref().map(|rule| {
-                (rule.rule, rule.apply(&self.eval, tape, Vec::new()))
-            });
-            let faults = match declared {
-                None => {
-                    tally.sampled |= medium.sampled;
-                    medium.fixed.clone()
-                }
-                Some((_, Ok((_, Val::List(faults))))) => faults.to_vec(),
-                Some((rule, other)) => {
-                    let why = other.err().map_or("no list".to_owned(), |h| h.to_string());
-                    tally.undecided_image(format!("{tape_name}.{rule}: {why}"));
-                    return Vec::new();
-                }
-            };
-            let takes_fault = medium.persist.helper.params.len() > 1;
-            let mut kept = Vec::new();
-            let mut disabled = 0_usize;
-            for fault in faults {
-                let args = if takes_fault { vec![fault.clone()] } else { Vec::new() };
-                match medium.persist.apply(&self.eval, tape, args) {
-                    Ok((after, _)) => kept.push((fault, after)),
-                    Err(Halt::Disabled) => disabled += 1,
-                    Err(halt) => {
-                        let shown = canonicalize_val(&fault);
-                        tally.undecided_image(format!("{tape_name}.{rule}({shown}): {halt}"));
-                    }
-                }
-            }
-            if kept.is_empty() {
-                tally.undecided_image(format!("{tape_name}.{rule}: no fault applies at crash point"));
-                return Vec::new();
-            }
-            if let Some(faults) = &medium.faults {
-                let listing = format!("{tape_name}.{}", faults.rule);
-                if disabled > 0 {
-                    tally.undecided_image(format!("{tape_name}.{rule} rejects a fault of {listing}"));
-                }
-                if tally.listed.insert((index, tape.clone()))
-                    && self.omits_a_fault(medium, tape, &kept)
-                {
-                    tally.unlisted = true;
-                    tally
-                        .skipped
-                        .insert(format!("{listing} leaves out faults that {tape_name}.{rule} accepts"));
-                }
-            }
-            columns.push(kept);
-        }
-        let state = self.crash.reboot.as_ref().map_or_else(
-            || init.state.clone(),
-            |s| {
-                let machines = &self.eval.program.machines;
-                let owner = self.imp.machine.state_enum(machines);
-                Val::ctor(owner.to_owned(), s.clone(), Vec::new())
-            },
-        );
-        let lens: Vec<usize> = columns.iter().map(Vec::len).collect();
-        let cap = self.config.max_images_per_point;
-        tally.sampled |= product(&lens) > cap;
-        sample_rows(&lens, cap)
-            .into_iter()
-            .map(|row| {
-                let mut faults = Vec::new();
-                let mut tapes = init.tapes.clone();
-                for ((medium, column), at) in self.media.iter().zip(&columns).zip(row) {
-                    let (fault, after) = &column[at];
-                    faults.push((medium.persist.tape.to_owned(), fault.clone()));
-                    tapes.insert(medium.persist.tape.to_owned(), after.clone());
-                }
-                Image {
-                    faults,
-                    config: Config {
-                        tapes,
-                        state: state.clone(),
-                    },
-                }
-            })
-            .collect()
-    }
-
     /// Calls to take after a recovery that agrees with `shown`, a part of `allowed`, and the
     /// position in the schedule after each call.
     ///
@@ -1741,9 +2349,10 @@ impl Engine<'_> {
         if let Some(call) = schedule.calls.get(next_call) {
             out.push((call.clone(), next_call + 1));
         } else {
-            for call in &self.calls {
+            for call in &self.rt.calls {
                 if !out.iter().any(|((rule, _), _)| *rule == call.0)
                     && self
+                        .rt
                         .call_spec(&shown[0], call)
                         .is_ok_and(|(next, _)| next.config != shown[0].config)
                 {
@@ -1753,10 +2362,10 @@ impl Engine<'_> {
         }
         if shown.len() < allowed.len() {
             let result = |run: &SpecRun, call| {
-                let fired = self.spec.call(&self.eval, &run.config, call);
+                let fired = self.rt.spec.call(&self.rt.eval, &run.config, call);
                 fired.map(|f| f.returned).ok()
             };
-            let telling = self.probes.iter().find(|probe| {
+            let telling = self.rt.probes.iter().find(|probe| {
                 let first = result(&allowed[0], probe);
                 allowed[1..].iter().any(|run| result(run, probe) != first)
             });
@@ -1780,7 +2389,9 @@ impl Engine<'_> {
             let mut deeper = Vec::new();
             for segment in &frontier {
                 for point in &segment.points {
-                    let images = self.images(&segment.epoch, point.step, &schedule.init, tally);
+                    let images = self
+                        .rt
+                        .images(&segment.epoch, point.step, &schedule.init, tally);
                     for image in images {
                         let lookahead = self.config.max_depth - depth + 1;
                         let next = schedule.calls.iter().skip(point.next_call);
@@ -1826,8 +2437,8 @@ impl Engine<'_> {
         depth: usize,
         tally: &mut Tally,
     ) -> Result<Vec<Segment>, Box<Found>> {
-        let mut epoch = Epoch::boot(&self.imp, image.config);
-        let settled = self.settle(&mut epoch, repair);
+        let mut epoch = Epoch::boot(&self.rt.imp, image.config);
+        let settled = self.rt.settle(&mut epoch, repair);
         self.note_compound(&epoch, tally);
         let earlier = || {
             let mut epochs = Vec::clone(&segment.earlier);
@@ -1854,6 +2465,7 @@ impl Engine<'_> {
                 faults: image.faults.clone(),
                 mismatch,
                 recovery_failed,
+                allowed: Rc::clone(&point.allowed),
                 epochs,
             }))
         };
@@ -1868,19 +2480,21 @@ impl Engine<'_> {
                 return fail(epoch, end, format!("recovery {halt}"), true);
             }
         }
-        let agreeing = match self.observe(&epoch, &point.allowed) {
+        let agreeing = match self.rt.observe(&epoch, &point.allowed) {
             Observation::Agrees(runs) => runs,
             Observation::Undecided(reason) => {
                 tally.undecided_image(reason);
                 return Ok(Vec::new());
             }
             Observation::Differs { text, probe } => {
-                if self.is_stuck(&epoch.config, &point.allowed) {
+                if self.rt.is_stuck(&epoch.config, &point.allowed) {
                     let state = canonicalize_val(&epoch.config.state);
-                    let text = format!("recovery is stuck in {state}: no observed rule is enabled; {text}");
+                    let text = format!(
+                        "recovery is stuck in {state}: no observed rule is enabled; {text}"
+                    );
                     return fail(epoch, TraceEnd::Ok, text, true);
                 }
-                let end = self.show_probe(&mut epoch, probe);
+                let end = self.rt.show_probe(&mut epoch, probe);
                 return fail(epoch, end, text, false);
             }
         };
@@ -1931,16 +2545,6 @@ impl Engine<'_> {
         Ok(out)
     }
 
-    fn is_stuck(&self, config: &Config, allowed: &[SpecRun]) -> bool {
-        let enabled = |s: &Subject<'_>, c: &Config, call: &Call| {
-            !matches!(s.call(&self.eval, c, call), Err(Halt::Disabled))
-        };
-        !self.calls.iter().any(|c| enabled(&self.imp, config, c))
-            && allowed
-                .iter()
-                .any(|run| self.calls.iter().any(|c| enabled(&self.spec, &run.config, c)))
-    }
-
     /// Explores `schedule` again with `repair`, with the same bounds.
     fn retest(&self, schedule: &Schedule, repair: &Repair) -> Retest {
         let mut tally = Tally::default();
@@ -1965,11 +2569,11 @@ impl Engine<'_> {
             let rules: Vec<&RuleDecl> = epoch
                 .steps
                 .iter()
-                .filter_map(|s| self.imp.machine.rules.iter().find(|r| r.name == s.rule_name))
+                .filter_map(|s| self.rt.imp.machine.rules.iter().find(|r| r.name == s.rule_name))
                 .collect();
             for (i, rule) in rules.iter().enumerate().rev() {
                 let before = rules.get(i + 1).filter(|r| r.is_autonomous());
-                for barrier in 0..self.barriers.len() {
+                for barrier in 0..self.rt.barriers.len() {
                     let site = Site {
                         after: rule.name.clone(),
                         before: before.map(|r| r.name.clone()),
@@ -1984,12 +2588,175 @@ impl Engine<'_> {
         out
     }
 
+    /// Thin-slice candidate pruning using static [`Mutations`] analysis and dynamic counterexample
+    /// tape deltas.
+    ///
+    /// Keeps only sites whose `after` rule statically mutates the barrier's tape AND dynamically
+    /// altered that tape in at least one crashed epoch step.
+    fn thin_slice_sites(&self, epochs: &[CrashEpochTrace], all_sites: &[Site]) -> Vec<Site> {
+        let crashed = epochs.len().saturating_sub(1);
+        let imp = self.rt.imp.machine;
+        let mut dynamic_writes: HashSet<(String, Option<String>, &str)> = HashSet::new();
+        for epoch in &epochs[..crashed] {
+            let mut rule_steps: Vec<(usize, &RuleDecl)> = Vec::new();
+            for (idx, step) in epoch.steps.iter().enumerate() {
+                if let Some(rule) = imp.rules.iter().find(|r| r.name == step.rule_name) {
+                    rule_steps.push((idx, rule));
+                }
+            }
+            for (pos, &(idx, rule)) in rule_steps.iter().enumerate() {
+                if idx == 0 {
+                    continue;
+                }
+                let before = rule_steps
+                    .get(pos + 1)
+                    .filter(|(_, r)| r.is_autonomous())
+                    .map(|(_, r)| r.name.clone());
+                for barrier in &self.rt.barriers {
+                    if step_tape(&epoch.steps[idx - 1], barrier.tape)
+                        != step_tape(&epoch.steps[idx], barrier.tape)
+                    {
+                        dynamic_writes.insert((rule.name.clone(), before.clone(), barrier.tape));
+                    }
+                }
+            }
+        }
+        all_sites
+            .iter()
+            .filter(|site| {
+                let Some(barrier) = self.rt.barriers.get(site.barrier) else {
+                    return false;
+                };
+                let Some(rule) = imp.rules.iter().find(|r| r.name == site.after) else {
+                    return false;
+                };
+                let statically_mutates = self
+                    .rt
+                    .mutations
+                    .tape_changes(imp, rule)
+                    .iter()
+                    .any(|(tape, n)| tape == barrier.tape && *n > 0);
+                statically_mutates
+                    && dynamic_writes.contains(&(
+                        site.after.clone(),
+                        site.before.clone(),
+                        barrier.tape,
+                    ))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn build_missing_barrier(
+        &self,
+        places: &[Site],
+        minimal: &[Site],
+        verified_images: usize,
+    ) -> CrashDiagnosis {
+        let chosen: BTreeSet<&Site> = minimal.iter().collect();
+        let site = |site: &Site| {
+            let barrier = &self.rt.barriers[site.barrier];
+            BarrierSite {
+                machine: self.rt.imp.machine.name.clone(),
+                before_rule: site.after.clone(),
+                after_rule: site.before.clone(),
+                barrier_tape: barrier.tape.to_owned(),
+                barrier_rule: barrier.rule.to_owned(),
+            }
+        };
+        let required = places.iter().rev().filter(|s| chosen.contains(s));
+        CrashDiagnosis::MissingBarrier {
+            sites: required.map(site).collect(),
+            verified_images,
+        }
+    }
+
+    /// Computes dual-slice blame connecting pre-crash/recovery implementation mutations and
+    /// crash-boundary state loss to the post-recovery specification divergence.
+    fn compute_dual_slice_blame(&self, found: &Found) -> Option<DualSliceBlame> {
+        let crashed_idx = found.epochs.len().checked_sub(2)?;
+        let pre_step = found.epochs[crashed_idx].steps.last()?;
+        let recovery_epoch = found.epochs.last()?;
+        let post_step = recovery_epoch.steps.first()?;
+
+        let mut lost_on_crash = Vec::new();
+        let mut implicated_tapes: BTreeSet<String> = BTreeSet::new();
+
+        for (tape_name, fault_val) in &found.faults {
+            if let (Some(before), Some(after)) =
+                (step_tape(pre_step, tape_name), step_tape(post_step, tape_name))
+                && before != after
+            {
+                implicated_tapes.insert(tape_name.clone());
+                lost_on_crash.push(CrashTapeDelta {
+                    tape: tape_name.clone(),
+                    fault: fault_val.clone(),
+                    before_crash: before.clone(),
+                    after_crash: after.clone(),
+                });
+            }
+        }
+        if let (Val::Step(pre_s), Val::Step(post_s)) = (&pre_step.state_after, &post_step.state_after)
+        {
+            for (tape_name, pre_val) in &pre_s.tapes {
+                if post_s.tapes.get(tape_name) != Some(pre_val) {
+                    implicated_tapes.insert(tape_name.clone());
+                }
+            }
+        }
+        if implicated_tapes.is_empty() {
+            for (tape_name, _) in &found.faults {
+                implicated_tapes.insert(tape_name.clone());
+            }
+        }
+
+        let mut impl_mutations = Vec::new();
+        for epoch in &found.epochs {
+            let before_crash = epoch.incarnation < found.depth;
+            for idx in 1..epoch.steps.len() {
+                let (prev, curr) = (&epoch.steps[idx - 1], &epoch.steps[idx]);
+                for tape_name in &implicated_tapes {
+                    if step_tape(prev, tape_name) != step_tape(curr, tape_name) {
+                        impl_mutations.push(BlamedMutation {
+                            incarnation: epoch.incarnation,
+                            step_index: curr.step_index,
+                            rule_name: curr.rule_name.clone(),
+                            tape: tape_name.clone(),
+                            before_crash,
+                        });
+                    }
+                }
+            }
+        }
+
+        let allowed_spec_states: Vec<BTreeMap<String, Val>> = found
+            .allowed
+            .iter()
+            .map(|run| run.config.tapes.clone())
+            .collect();
+        let explanation = format_dual_slice_explanation(
+            &found.crash_rule_name,
+            &lost_on_crash,
+            &impl_mutations,
+            &self.rt.spec.machine.name,
+            &allowed_spec_states,
+            &found.mismatch,
+        );
+
+        Some(DualSliceBlame {
+            lost_on_crash,
+            impl_mutations,
+            allowed_spec_states,
+            explanation,
+        })
+    }
+
     fn diagnose(
         &self,
         schedule: &Schedule,
         found: &Found,
         diverged: Option<&str>,
-        retests: &mut BTreeMap<Repair, Retest>,
+        retests: &mut RetestCache,
     ) -> CrashDiagnosis {
         if found.recovery_failed {
             return CrashDiagnosis::RecoveryFailed {
@@ -2000,16 +2767,10 @@ impl Engine<'_> {
         if let Some(text) = diverged {
             return unrepaired(format!("the schedule differs {text}"));
         }
-        if self.barriers.is_empty() {
+        if self.rt.barriers.is_empty() {
             return unrepaired("the `crash` clause declares no `barrier`".to_owned());
         }
-        let mut retest = |repair: Repair| {
-            retests
-                .entry(repair)
-                .or_insert_with_key(|repair| self.retest(schedule, repair))
-                .clone()
-        };
-        match retest(Repair::Everywhere) {
+        match retests.get_or_eval_everywhere(|| self.retest(schedule, &Repair::Everywhere)) {
             Retest::Passed(_) => {}
             Retest::Failed(_) => {
                 return unrepaired(
@@ -2017,65 +2778,256 @@ impl Engine<'_> {
                 );
             }
             Retest::Undecided(reason) => {
-                return unrepaired(format!("the repair with every barrier has no verdict: {reason}"));
+                return unrepaired(format!(
+                    "the repair with every barrier has no verdict: {reason}"
+                ));
             }
         }
-        let mut places = self.sites(&found.epochs);
-        let missing = |places: &[Site], sites: &BTreeSet<Site>, verified_images: usize| {
-            let site = |site: &Site| {
-                let barrier = &self.barriers[site.barrier];
-                BarrierSite {
-                    machine: self.imp.machine.name.clone(),
-                    before_rule: site.after.clone(),
-                    after_rule: site.before.clone(),
-                    barrier_tape: barrier.tape.to_owned(),
-                    barrier_rule: barrier.rule.to_owned(),
-                }
-            };
-            let required = places.iter().rev().filter(|s| sites.contains(s));
-            CrashDiagnosis::MissingBarrier {
-                sites: required.map(site).collect(),
-                verified_images,
-            }
-        };
-        for site in &places {
-            let sites = BTreeSet::from([site.clone()]);
-            if let Retest::Passed(images) = retest(Repair::At(sites.clone())) {
-                return missing(&places, &sites, images);
-            }
+        let full_places = self.sites(&found.epochs);
+        retests
+            .subsets
+            .entry(BTreeSet::new())
+            .or_insert_with(|| Retest::Failed(full_places.clone()));
+        let thin_places = self.thin_slice_sites(&found.epochs, &full_places);
+
+        if let Some((used_places, minimal, verified_images)) = minimize_repair_sites(
+            full_places,
+            thin_places,
+            &mut retests.subsets,
+            |subset| self.retest(schedule, &Repair::At(subset.clone())),
+        ) {
+            return self.build_missing_barrier(&used_places, &minimal, verified_images);
         }
-        for _ in 0..MAX_REPAIR_ROUNDS {
-            let mut sites: BTreeSet<Site> = places.iter().cloned().collect();
-            match retest(Repair::At(sites.clone())) {
-                Retest::Passed(mut images) => {
-                    for site in &places {
-                        let mut fewer = sites.clone();
-                        fewer.remove(site);
-                        if let Retest::Passed(n) = retest(Repair::At(fewer.clone())) {
-                            sites = fewer;
-                            images = n;
-                        }
-                    }
-                    return missing(&places, &sites, images);
-                }
-                Retest::Failed(mut more) => {
-                    let known = places.len();
-                    for site in places {
-                        push_new(&mut more, site);
-                    }
-                    places = more;
-                    if places.len() == known {
-                        break;
-                    }
-                }
-                Retest::Undecided(_) => break,
-            }
-        }
+
         unrepaired(
             "a barrier after every step repairs the schedule, but no set of places was found"
                 .to_owned(),
         )
     }
+}
+
+/// Formats a human-readable explanation for [`DualSliceBlame`].
+fn format_dual_slice_explanation(
+    crash_rule_name: &str,
+    lost_on_crash: &[CrashTapeDelta],
+    impl_mutations: &[BlamedMutation],
+    spec_name: &str,
+    allowed_spec_states: &[BTreeMap<String, Val>],
+    mismatch: &str,
+) -> String {
+    let mut explanation = String::new();
+    if lost_on_crash.is_empty() {
+        let _ = write!(explanation, "state reset across crash at `{crash_rule_name}`");
+    } else {
+        let deltas: Vec<String> = lost_on_crash
+            .iter()
+            .map(|d| format!("`{}` (fault {})", d.tape, show_val(&d.fault)))
+            .collect();
+        let _ = write!(
+            explanation,
+            "persistent tape(s) {} changed across crash at `{crash_rule_name}`",
+            deltas.join(", ")
+        );
+    }
+    if !impl_mutations.is_empty() {
+        let muts: Vec<String> = impl_mutations
+            .iter()
+            .map(|m| {
+                format!(
+                    "inc{}#{} {}({})",
+                    m.incarnation, m.step_index, m.rule_name, m.tape
+                )
+            })
+            .collect();
+        let _ = write!(explanation, " after mutation(s) [{}]", muts.join(", "));
+    }
+    let spec_states: Vec<String> = allowed_spec_states
+        .iter()
+        .map(|tapes| {
+            let fields: Vec<String> = tapes
+                .iter()
+                .map(|(k, v)| format!("{k}={}", show_val(v)))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        })
+        .collect();
+    let _ = write!(
+        explanation,
+        "; post-recovery diverged from `{spec_name}` ({}): {mismatch}",
+        spec_states.join(" | ")
+    );
+    explanation
+}
+
+/// Splits `items` into `n.min(items.len()).max(1)` balanced contiguous chunks.
+fn partition_chunks<T: Clone>(items: &[T], n: usize) -> Vec<Vec<T>> {
+    let count = n.min(items.len()).max(1);
+    let base = items.len() / count;
+    let rem = items.len() % count;
+    let mut out = Vec::with_capacity(count);
+    let mut start = 0;
+    for i in 0..count {
+        let len = base + usize::from(i < rem);
+        out.push(items[start..start + len].to_vec());
+        start += len;
+    }
+    out
+}
+
+/// Inverted-polarity 3-valued Zeller `ddmin` over candidate repair sites.
+///
+/// Repair predicate: `is_repair(S) := matches!(eval(S), Retest::Passed(_))`.
+/// Both `Retest::Failed(_)` and `Retest::Undecided(_)` map to `false`.
+///
+/// Reuses the caller-provided `memo` map across all subset evaluations and guarantees 1-minimality
+/// of the returned item slice (preserving original item order).
+fn ddmin_repair<T, F>(
+    mut items: Vec<T>,
+    mut verified_images: usize,
+    memo: &mut HashMap<BTreeSet<T>, Retest>,
+    mut eval: F,
+) -> (Vec<T>, usize)
+where
+    T: Clone + Ord + std::hash::Hash,
+    F: FnMut(&BTreeSet<T>) -> Retest,
+{
+    let mut is_repair = |candidate: &[T]| -> Option<usize> {
+        let key: BTreeSet<T> = candidate.iter().cloned().collect();
+        let outcome = if let Some(cached) = memo.get(&key) {
+            cached.clone()
+        } else {
+            let res = eval(&key);
+            memo.insert(key, res.clone());
+            res
+        };
+        match outcome {
+            Retest::Passed(images) => Some(images),
+            Retest::Failed(_) | Retest::Undecided(_) => None,
+        }
+    };
+
+    if items.is_empty() {
+        return (items, verified_images);
+    }
+    if items.len() == 1 {
+        if let Some(images) = is_repair(&[]) {
+            return (Vec::new(), images);
+        }
+        return (items, verified_images);
+    }
+
+    let mut n: usize = 2;
+    while items.len() >= 2 {
+        let chunks = partition_chunks(&items, n);
+        let count = chunks.len();
+        let mut reduced = false;
+
+        if count >= 2 {
+            for chunk in &chunks {
+                if let Some(images) = is_repair(chunk) {
+                    items.clone_from(chunk);
+                    verified_images = images;
+                    n = 2;
+                    reduced = true;
+                    break;
+                }
+            }
+        }
+        if reduced {
+            continue;
+        }
+
+        if count > 2 {
+            for skip in 0..count {
+                let mut complement = Vec::with_capacity(items.len() - chunks[skip].len());
+                for (i, chunk) in chunks.iter().enumerate() {
+                    if i != skip {
+                        complement.extend_from_slice(chunk);
+                    }
+                }
+                if let Some(images) = is_repair(&complement) {
+                    items = complement;
+                    verified_images = images;
+                    n = (count - 1).max(2);
+                    reduced = true;
+                    break;
+                }
+            }
+        }
+        if reduced {
+            continue;
+        }
+
+        if count < items.len() {
+            n = (count * 2).min(items.len());
+        } else {
+            break;
+        }
+    }
+
+    if items.len() == 1
+        && let Some(images) = is_repair(&[])
+    {
+        return (Vec::new(), images);
+    }
+
+    (items, verified_images)
+}
+
+/// Runs thin-slice candidate pruning with automatic fallback to the full unpruned candidate set
+/// (plus multi-round site expansion on `Retest::Failed(more)`), minimizing any passing candidate
+/// set with [`ddmin_repair`] while sharing `memo` across every phase.
+fn minimize_repair_sites<F>(
+    full_places: Vec<Site>,
+    thin_places: Vec<Site>,
+    memo: &mut HashMap<BTreeSet<Site>, Retest>,
+    mut eval: F,
+) -> Option<(Vec<Site>, Vec<Site>, usize)>
+where
+    F: FnMut(&BTreeSet<Site>) -> Retest,
+{
+    let mut eval_memo = |memo: &mut HashMap<BTreeSet<Site>, Retest>, sites: &BTreeSet<Site>| {
+        if let Some(cached) = memo.get(sites) {
+            return cached.clone();
+        }
+        let outcome = eval(sites);
+        memo.insert(sites.clone(), outcome.clone());
+        outcome
+    };
+
+    // Phase 1: thin-slice fast path (strictly smaller non-empty pruned set).
+    // Automatically falls back to `full_places` on `Failed` or `Undecided`.
+    if !thin_places.is_empty() && thin_places.len() < full_places.len() {
+        let thin_set: BTreeSet<Site> = thin_places.iter().cloned().collect();
+        if let Retest::Passed(images) = eval_memo(memo, &thin_set) {
+            let (minimal, verified) = ddmin_repair(thin_places.clone(), images, memo, eval);
+            return Some((thin_places, minimal, verified));
+        }
+    }
+
+    // Phase 2: full unpruned candidate set with multi-round expansion + ddmin.
+    let mut places = full_places;
+    for _ in 0..MAX_REPAIR_ROUNDS {
+        let candidate_set: BTreeSet<Site> = places.iter().cloned().collect();
+        match eval_memo(memo, &candidate_set) {
+            Retest::Passed(images) => {
+                let (minimal, verified) = ddmin_repair(places.clone(), images, memo, eval);
+                return Some((places, minimal, verified));
+            }
+            Retest::Failed(mut more) => {
+                let known = places.len();
+                for site in places {
+                    push_new(&mut more, site);
+                }
+                places = more;
+                if places.len() == known {
+                    break;
+                }
+            }
+            Retest::Undecided(_) => break,
+        }
+    }
+    None
 }
 
 /// Number of rows that take one item of each column; at most `usize::MAX / 2`.
@@ -2425,99 +3377,33 @@ impl<'a> Engine<'a> {
         types: &TypeGen<'_>,
         tally: &mut Tally,
     ) -> Result<Self, String> {
-        let Some(crash) = &refinement.crash else {
-            return Err("the refinement has no `crash` clause".to_owned());
-        };
-        let (Some(imp), Some(spec)) = (
-            machine_of(program, &refinement.impl_ty),
-            machine_of(program, &refinement.spec_ty),
-        ) else {
-            return Err("the refinement relates generic instances, which do not run".to_owned());
-        };
-        let map = match &refinement.map_expr {
-            Some(Expr::Const(name, _)) => program
-                .fns
-                .iter()
-                .find(|f| f.name == *name && f.params.len() == 2),
-            _ => None,
-        };
-        if map.is_none()
-            && let Some(e) = &refinement.map_expr
-        {
-            let name = match e {
-                Expr::Const(name, _) => name,
-                _ => "<expression>",
-            };
-            tally.undecided.insert(format!(
-                "refinement map `{name}` is not executable; behavioral probes alone cannot establish full state relation"
-            ));
-        }
-        let mut media = Vec::new();
-        for p in &crash.persist {
-            let persist = TapeRule::resolve(program, imp, &p.tape, &p.rule)?;
-            let faults = crash.faults.iter().find(|f| f.tape == p.tape);
-            let faults = faults
-                .map(|f| TapeRule::resolve(program, imp, &f.tape, &f.rule))
-                .transpose()?;
-            let (fixed, sampled) = match persist.helper.params.get(1) {
-                _ if faults.is_some() => (Vec::new(), false),
-                None => (vec![Val::Unit], false),
-                Some(p) => match types.exhaustive(&p.ty) {
-                    Some(all) if all.len() <= config.max_images_per_point => (all, false),
-                    _ => (types.samples(&p.ty, SAMPLE_DEPTH, config.max_images_per_point), true),
-                },
-            };
-            let generated = match persist.helper.params.get(1) {
-                Some(p) if faults.is_some() => types.samples(&p.ty, SAMPLE_DEPTH, FAULT_SAMPLES),
-                _ => Vec::new(),
-            };
-            media.push(Medium {
-                persist,
-                faults,
-                samples: generated,
-                fixed,
-                sampled,
-            });
-        }
-        let barriers = crash
-            .barrier
-            .iter()
-            .map(|b| TapeRule::resolve(program, imp, &b.tape, &b.rule))
-            .collect::<Result<_, _>>()?;
-        let mut engine = Self {
+        let (rt, runs) = CrashRuntime::new(
+            program,
             refinement,
-            crash,
+            config.max_boot_steps,
+            config.max_images_per_point,
+            config.limits,
+            types,
+            tally,
+        )?;
+        let mut engine = Self {
+            rt,
             config,
-            eval: Evaluator::new(program, config.limits),
-            imp: Subject::new(imp),
-            spec: Subject::new(spec),
-            map,
-            media,
-            barriers,
-            calls: Vec::new(),
-            probes: Vec::new(),
-            runs: Vec::new(),
-            mutations: Mutations::new(program),
+            runs,
             compound: BTreeMap::new(),
         };
         engine.compound = engine.compound_rules();
-        engine.observed_calls(types, tally);
-        if engine.calls.is_empty() {
-            return Err("no observed rule can be called on both machines".to_owned());
-        }
-        if engine.map.is_none() && engine.probes.is_empty() {
-            return Err("without an executable `map` or an observed return value, no state can be compared".to_owned());
-        }
         Ok(engine)
     }
 
     /// Rules of the implementation that change persistent tapes more than once.
     fn compound_rules(&self) -> BTreeMap<String, String> {
-        let imp = self.imp.machine;
+        let imp = self.rt.imp.machine;
         let mut out = BTreeMap::new();
         for rule in &imp.rules {
-            let mut changes = self.mutations.tape_changes(imp, rule);
-            changes.retain(|(tape, n)| *n > 0 && self.media.iter().any(|m| m.persist.tape == tape));
+            let mut changes = self.rt.mutations.tape_changes(imp, rule);
+            changes
+                .retain(|(tape, n)| *n > 0 && self.rt.media.iter().any(|m| m.persist.tape == tape));
             if changes.iter().map(|(_, n)| n).sum::<usize>() < 2 {
                 continue;
             }
@@ -2537,126 +3423,21 @@ impl<'a> Engine<'a> {
         out
     }
 
-    /// Collects the calls of the observed rules, the runs of the tests, and the probes.
-    ///
-    /// The probes of a read rule cover every value that a scheduled call uses.
-    fn observed_calls(&mut self, types: &TypeGen<'_>, tally: &mut Tally) {
-        let harvest = Harvest {
-            program: self.eval.program,
-            eval: &self.eval,
-        };
-        let mut tested = harvest.calls(&self.imp);
-        tested.extend(harvest.calls(&self.spec));
-        let mut runs = harvest.runs(&self.imp, self.config.max_boot_steps);
-        let mut observed: Vec<(&str, Vec<&TypeExpr>)> = Vec::new();
-        for name in &self.refinement.observes {
-            let (Some(i), Some(s)) = (self.imp.input_rule(name), self.spec.input_rule(name)) else {
-                tally
-                    .undecided
-                    .insert(format!("`{name}` is not an input rule of both machines"));
-                continue;
-            };
-            if params(i) != params(s) {
-                tally
-                    .undecided
-                    .insert(format!("`{name}` takes different inputs on the two machines"));
-                continue;
-            }
-            observed.push((name, params(s)));
-        }
-        let mut used: Vec<(&TypeExpr, Val)> = Vec::new();
-        for (_, script) in &mut runs {
-            let types_of = |rule: &str| observed.iter().find(|(name, _)| *name == rule);
-            let known = script.iter().take_while(|(rule, _)| types_of(rule).is_some()).count();
-            if known < script.len() {
-                tally.skipped.insert(format!(
-                    "the calls of a test from `{}`, which is not observed",
-                    script[known].0
-                ));
-                script.truncate(known);
-            }
-            for (rule, args) in script {
-                let tys = types_of(rule).into_iter().flat_map(|(_, tys)| tys);
-                for (ty, v) in tys.zip(args) {
-                    push_new(&mut used, (*ty, v.clone()));
-                }
-            }
-        }
-        let spec = &self.spec.machine.name;
-        let is_read = |name: &str| !self.mutations.mutates(spec, name);
-        let mut calls: BTreeMap<&str, Vec<Vec<Val>>> = BTreeMap::new();
-        let mut probes: BTreeMap<&str, Vec<Vec<Val>>> = BTreeMap::new();
-        for reads in [false, true] {
-            let mut found = Vec::new();
-            for (name, tys) in observed.iter().filter(|(name, _)| is_read(name) == reads) {
-                let mut rows: Vec<Vec<Val>> = Vec::new();
-                for (_, args) in tested.iter().filter(|(rule, _)| rule == name) {
-                    push_new(&mut rows, args.clone());
-                }
-                rows.truncate(MAX_TESTED_CALLS_PER_RULE);
-                let generated = argument_rows(types, tys, MAX_CALLS_PER_RULE);
-                let extra = if reads {
-                    used_rows(types, tys, &used, name, tally)
-                } else {
-                    let base = rows.first().or_else(|| generated.first());
-                    base.map_or_else(Vec::new, |row| variations(types, tys, row))
-                };
-                for row in extra.iter().cloned().chain(generated) {
-                    push_new(&mut rows, row);
-                }
-                rows.truncate(MAX_CALLS_PER_RULE);
-                if rows.is_empty() {
-                    tally
-                        .undecided
-                        .insert(format!("`{name}` has an input type without generated values"));
-                }
-                for row in &rows {
-                    found.extend(tys.iter().copied().zip(row.iter().cloned()));
-                }
-                calls.insert(name, rows.clone());
-                if reads {
-                    for row in extra {
-                        push_new(&mut rows, row);
-                    }
-                }
-                probes.insert(name, rows);
-            }
-            for item in found {
-                push_new(&mut used, item);
-            }
-        }
-        let returns = |name: &str| {
-            let returns = |s: &Subject<'_>| s.input_rule(name).is_some_and(|r| r.ret_expr.is_some());
-            returns(&self.imp) && returns(&self.spec)
-        };
-        let listed = |rows: &BTreeMap<&str, Vec<Vec<Val>>>, keep: &dyn Fn(&str) -> bool| {
-            let rules = observed.iter().filter(|(name, _)| keep(name));
-            rules
-                .flat_map(|(name, _)| rows[name].iter().map(|row| ((*name).to_owned(), row.clone())))
-                .collect::<Vec<Call>>()
-        };
-        let calls = listed(&calls, &|_| true);
-        let probes = listed(&probes, &returns);
-        self.calls = calls;
-        self.probes = probes;
-        self.runs = runs;
-    }
-
     /// Schedules of two calls, the pairs of rules that change state first.
     ///
     /// Every pair of rules gets the same share, and pairs of calls that share an argument come
     /// first in it.
     fn call_pairs(&self) -> Vec<Vec<Call>> {
         let mut rules: Vec<(u8, Vec<&Call>)> = Vec::new();
-        for call in &self.calls {
+        for call in &self.rt.calls {
             if let Some((_, known)) = rules.iter_mut().find(|(_, known)| known[0].0 == call.0) {
                 known.push(call);
                 continue;
             }
-            let changes = |s: &Subject<'_>| self.mutations.mutates(&s.machine.name, &call.0);
-            let rank = if changes(&self.spec) {
+            let changes = |s: &Subject<'_>| self.rt.mutations.mutates(&s.machine.name, &call.0);
+            let rank = if changes(&self.rt.spec) {
                 0
-            } else if changes(&self.imp) {
+            } else if changes(&self.rt.imp) {
                 1
             } else {
                 2
@@ -2692,73 +3473,18 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    /// Specification runs that may correspond to the quiescent implementation `epoch`.
-    fn spec_candidates(&self, tested: &[SpecRun], types: &TypeGen<'_>, epoch: &Epoch) -> Vec<SpecRun> {
-        let mut out = tested.to_vec();
-        for run in tested {
-            for call in &self.calls {
-                if let Ok((next, _)) = self.call_spec(run, call) {
-                    push_new(&mut out, next);
-                }
-            }
-        }
-        let shown: Vec<(&TypeExpr, Val)> = self
-            .probes
-            .iter()
-            .filter_map(|p| {
-                let ty = self.spec.input_rule(&p.0)?.ret_ty.as_ref()?;
-                let fired = self.imp.call(&self.eval, &epoch.config, p).ok()?;
-                Some((ty, fired.returned?))
-            })
-            .collect();
-        let machine = self.spec.machine;
-        let columns: Vec<Vec<Val>> = machine
-            .tapes
-            .iter()
-            .map(|t| {
-                let mut column = Vec::new();
-                for (_, v) in shown.iter().filter(|(ty, _)| **ty == t.ty) {
-                    push_new(&mut column, v.clone());
-                }
-                for v in types.samples(&t.ty, SAMPLE_DEPTH, SPEC_TAPE_SAMPLES) {
-                    push_new(&mut column, v);
-                }
-                column
-            })
-            .collect();
-        for row in rows(&columns, MAX_SPEC_CANDIDATES) {
-            let names = machine.tapes.iter().map(|t| t.name.clone());
-            if let Ok(run) = self.spec_run(names.zip(row).collect()) {
-                push_new(&mut out, run);
-            }
-        }
-        out
-    }
-
-    /// `config` with every barrier applied: no rule wrote the initial tapes, so a crash cannot lose
-    /// them.
-    fn flushed(&self, mut config: Config) -> Config {
-        for barrier in &self.barriers {
-            if let Some(tape) = config.tapes.get_mut(barrier.tape)
-                && let Ok((after, _)) = barrier.apply(&self.eval, tape, Vec::new())
-            {
-                *tape = after;
-            }
-        }
-        config
-    }
-
     /// Schedules from the initial states of the tests, or from a generated state without tests:
     /// single calls, then the calls of each test, then pairs of calls.
     fn schedules(&self, types: &TypeGen<'_>, tally: &mut Tally) -> Vec<Schedule> {
         let harvest = Harvest {
-            program: self.eval.program,
-            eval: &self.eval,
+            program: self.rt.eval.program,
+            eval: &self.rt.eval,
         };
         let max_steps = self.config.max_boot_steps;
         let mut runs = self.runs.clone();
         if runs.is_empty() {
             let generated: Option<Tapes> = self
+                .rt
                 .imp
                 .machine
                 .tapes
@@ -2771,35 +3497,36 @@ impl<'a> Engine<'a> {
             runs.extend(generated.map(|first| (first, Vec::new())));
         }
         let mut tested: Vec<SpecRun> = Vec::new();
-        for (tapes, _) in harvest.runs(&self.spec, max_steps) {
-            if let Ok(run) = self.spec_run(tapes) {
+        for (tapes, _) in harvest.runs(&self.rt.spec, max_steps) {
+            if let Ok(run) = self.rt.spec_run(tapes) {
                 push_new(&mut tested, run);
             }
         }
         let mut inits: Vec<Start> = Vec::new();
         let mut unrelated = BTreeSet::new();
         for (tapes, script) in runs {
-            let init = self.flushed(self.imp.initial(&self.eval, tapes));
+            let init = self.rt.flushed(self.rt.imp.initial(&self.rt.eval, tapes));
             if let Some((_, _, scripts)) = inits.iter_mut().find(|(known, ..)| **known == init) {
                 push_new(scripts, script);
                 continue;
             }
-            let mut epoch = Epoch::boot(&self.imp, init.clone());
-            if let Err(halt) = self.settle(&mut epoch, &Repair::none()) {
+            let mut epoch = Epoch::boot(&self.rt.imp, init.clone());
+            if let Err(halt) = self.rt.settle(&mut epoch, &Repair::none()) {
                 tally.undecided.insert(format!("first boot: {halt}"));
                 continue;
             }
             let spec = self
+                .rt
                 .spec_candidates(&tested, types, &epoch)
                 .into_iter()
                 .find(|run| {
                     let run = std::slice::from_ref(run);
-                    matches!(self.observe(&epoch, run), Observation::Agrees(_))
+                    matches!(self.rt.observe(&epoch, run), Observation::Agrees(_))
                 });
             match spec {
                 Some(spec) => inits.push((Rc::new(init), Rc::new(spec), vec![script])),
                 None => {
-                    unrelated.insert(canonicalize_val(&self.imp.step(&init, Val::None)));
+                    unrelated.insert(canonicalize_val(&self.rt.imp.step(&init, Val::None)));
                 }
             }
         }
@@ -2807,11 +3534,11 @@ impl<'a> Engine<'a> {
             tally.undecided.insert(format!(
                 "no related state of `{spec}` found for {} tested initial state(s) (add a matching `{spec}::init` test if reachable)",
                 unrelated.len(),
-                spec = self.spec.machine.name
+                spec = self.rt.spec.machine.name
             ));
         }
         let pairs = self.call_pairs();
-        let singles: Vec<Vec<Call>> = self.calls.iter().map(|c| vec![c.clone()]).collect();
+        let singles: Vec<Vec<Call>> = self.rt.calls.iter().map(|c| vec![c.clone()]).collect();
         let mut out: Vec<Schedule> = Vec::new();
         for phase in 0..3 {
             for (init, spec, scripts) in &inits {
@@ -2832,19 +3559,20 @@ impl<'a> Engine<'a> {
 
     fn run(&self, schedules: &[Schedule], tally: &mut Tally, report: &mut CrashRefinementReport) {
         for schedule in schedules {
-            if self.eval.fault.borrow().is_some() {
+            if self.rt.eval.fault.borrow().is_some() {
                 return;
             }
             let found = self.explore(schedule, &Repair::none(), tally);
             report.traces_checked += 1;
             if !found.is_empty() {
-                let mut retests = BTreeMap::new();
+                let mut retests = RetestCache::default();
                 let diverged = tally.diverged.as_deref();
                 report.failures = found
                     .into_iter()
                     .map(|f| CrashRefinementFailure {
                         diagnosis: self.diagnose(schedule, &f, diverged, &mut retests),
-                        refinement: self.refinement.name.clone(),
+                        dual_slice_blame: self.compute_dual_slice_blame(&f),
+                        refinement: self.rt.refinement.name.clone(),
                         depth: f.depth,
                         crash_step_index: f.crash_step_index,
                         crash_rule_name: f.crash_rule_name,
@@ -2863,6 +3591,832 @@ impl<'a> Engine<'a> {
                     schedules.len()
                 ));
                 return;
+            }
+        }
+    }
+}
+
+/// Interactive, steppable crash-refinement session sharing the exact single-step execution,
+/// barrier, fault-enumeration, reboot, recovery, and refinement semantics of
+/// [`check_crash_refinement`].
+#[derive(Clone)]
+pub struct CrashSession<'a> {
+    rt: Rc<CrashRuntime<'a>>,
+    init: Config,
+    phase: CrashPhase,
+    incarnation: u64,
+    epoch: Epoch,
+    current_crash_faults: Vec<(String, Val)>,
+    completed_epochs: Vec<CrashEpochTrace>,
+    allowed: Rc<Vec<SpecRun>>,
+    pending_call: Option<PendingCall>,
+    pending_reboot: Option<(Vec<(String, Val)>, Config)>,
+    idle_auto_steps: usize,
+    recovery_steps_taken: usize,
+    total_steps: usize,
+}
+
+impl<'a> CrashSession<'a> {
+    /// Creates an interactive crash session for `refinement_name` starting from the first
+    /// harvested test initial state (or a generated initial state when no test exists), with
+    /// initial boot settled and [`CrashPhase::Up`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError::Setup`] if the program does not close, the refinement or its
+    /// `crash` clause is missing, initial boot fails, or no related initial specification state
+    /// can be found.
+    pub fn new(
+        program: &'a CoreProgram,
+        refinement_name: &str,
+        config: CrashRefinementConfig,
+    ) -> Result<Self, CrashSessionError> {
+        kayo_par::with_worker_stack(|| Self::build(program, refinement_name, None, None, config))
+    }
+
+    /// Creates an interactive crash session for `refinement_name` starting from explicit
+    /// implementation initial tapes and optional specification initial tapes.
+    ///
+    /// Initial implementation tapes are flushed through declared barriers (matching
+    /// [`check_crash_refinement`]) and initial automatic boot rules are settled to quiescence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError::Setup`] if the refinement cannot be initialized or if the
+    /// initial state does not agree with the specification.
+    pub fn from_initial_tapes(
+        program: &'a CoreProgram,
+        refinement_name: &str,
+        impl_tapes: BTreeMap<String, Val>,
+        spec_tapes: Option<BTreeMap<String, Val>>,
+        config: CrashRefinementConfig,
+    ) -> Result<Self, CrashSessionError> {
+        kayo_par::with_worker_stack(|| {
+            Self::build(
+                program,
+                refinement_name,
+                Some(impl_tapes),
+                spec_tapes,
+                config,
+            )
+        })
+    }
+
+    fn build(
+        program: &'a CoreProgram,
+        refinement_name: &str,
+        explicit_impl: Option<Tapes>,
+        explicit_spec: Option<Tapes>,
+        config: CrashRefinementConfig,
+    ) -> Result<Self, CrashSessionError> {
+        let closed = closed_program(program)
+            .map_err(|e| CrashSessionError::Setup(format!("program does not close: {e:?}")))?;
+        let refinement = closed
+            .refinements
+            .iter()
+            .find(|r| r.name == refinement_name)
+            .ok_or_else(|| {
+                CrashSessionError::Setup(format!("refinement `{refinement_name}` is not declared"))
+            })?;
+        let type_gen = TypeGen::new(closed);
+        let mut tally = Tally::default();
+        let (rt, runs) = CrashRuntime::new(
+            closed,
+            refinement,
+            config.max_boot_steps,
+            config.max_images_per_point,
+            config.limits,
+            &type_gen,
+            &mut tally,
+        )
+        .map_err(CrashSessionError::Setup)?;
+
+        let init_tapes = Self::resolve_initial_impl(&rt, explicit_impl, &runs, &type_gen)?;
+        let init = rt.flushed(rt.imp.initial(&rt.eval, init_tapes));
+        let mut epoch = Epoch::boot(&rt.imp, init.clone());
+        if let Err(halt) = rt.settle(&mut epoch, &Repair::none()) {
+            return Err(CrashSessionError::Setup(format!("first boot: {halt}")));
+        }
+        let spec = Self::resolve_initial_spec(
+            &rt,
+            explicit_spec,
+            &epoch,
+            &type_gen,
+            config.max_boot_steps,
+        )?;
+
+        let total_steps = epoch.steps.len().saturating_sub(1);
+        Ok(Self {
+            rt: Rc::new(rt),
+            init,
+            phase: CrashPhase::Up,
+            incarnation: 0,
+            epoch,
+            current_crash_faults: Vec::new(),
+            completed_epochs: Vec::new(),
+            allowed: Rc::new(vec![spec]),
+            pending_call: None,
+            pending_reboot: None,
+            idle_auto_steps: 0,
+            recovery_steps_taken: 0,
+            total_steps,
+        })
+    }
+
+    fn resolve_initial_impl(
+        rt: &CrashRuntime<'_>,
+        explicit_impl: Option<Tapes>,
+        runs: &[HarvestedRun],
+        type_gen: &TypeGen<'_>,
+    ) -> Result<Tapes, CrashSessionError> {
+        if let Some(explicit) = explicit_impl {
+            return Ok(explicit);
+        }
+        if let Some((harvested, _)) = runs.first() {
+            return Ok(harvested.clone());
+        }
+        rt.imp
+            .machine
+            .tapes
+            .iter()
+            .map(|t| {
+                let first = type_gen.samples(&t.ty, SAMPLE_DEPTH, 1).pop()?;
+                Some((t.name.clone(), first))
+            })
+            .collect::<Option<Tapes>>()
+            .ok_or_else(|| {
+                CrashSessionError::Setup(format!(
+                    "could not generate initial tapes for `{}`",
+                    rt.imp.machine.name
+                ))
+            })
+    }
+
+    fn resolve_initial_spec(
+        rt: &CrashRuntime<'_>,
+        explicit_spec: Option<Tapes>,
+        epoch: &Epoch,
+        type_gen: &TypeGen<'_>,
+        max_boot_steps: usize,
+    ) -> Result<SpecRun, CrashSessionError> {
+        if let Some(spec_tapes) = explicit_spec {
+            let run = rt
+                .spec_run(spec_tapes)
+                .map_err(|h| CrashSessionError::Setup(format!("spec init: {h}")))?;
+            return match rt.observe(epoch, std::slice::from_ref(&run)) {
+                Observation::Agrees(_) => Ok(run),
+                Observation::Differs { text, .. } => Err(CrashSessionError::Setup(format!(
+                    "initial states do not agree: {text}"
+                ))),
+                Observation::Undecided(reason) => Err(CrashSessionError::Setup(format!(
+                    "initial state comparison undecided: {reason}"
+                ))),
+            };
+        }
+        let harvest = Harvest {
+            program: rt.eval.program,
+            eval: &rt.eval,
+        };
+        let mut tested: Vec<SpecRun> = Vec::new();
+        for (tapes, _) in harvest.runs(&rt.spec, max_boot_steps) {
+            if let Ok(run) = rt.spec_run(tapes) {
+                push_new(&mut tested, run);
+            }
+        }
+        rt.spec_candidates(&tested, type_gen, epoch)
+            .into_iter()
+            .find(|run| {
+                matches!(
+                    rt.observe(epoch, std::slice::from_ref(run)),
+                    Observation::Agrees(_)
+                )
+            })
+            .ok_or_else(|| {
+                CrashSessionError::Setup(format!(
+                    "no related initial state of `{}` found for `{}`",
+                    rt.spec.machine.name, rt.imp.machine.name
+                ))
+            })
+    }
+
+    /// Creates an independent clone of this session at the current point so callers can explore
+    /// alternative crash faults or schedules without mutating the original session.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        self.clone()
+    }
+
+    /// Current lifecycle phase ([`CrashPhase::Up`], [`CrashPhase::Down`], or
+    /// [`CrashPhase::Recovering`]).
+    #[must_use]
+    pub const fn phase(&self) -> CrashPhase {
+        self.phase
+    }
+
+    /// Current implementation typestate value (or pre-reboot target state while
+    /// [`CrashPhase::Down`]).
+    #[must_use]
+    pub fn state(&self) -> &Val {
+        if let Some((_, cfg)) = &self.pending_reboot {
+            &cfg.state
+        } else {
+            &self.epoch.config.state
+        }
+    }
+
+    /// Current implementation tape values (or post-crash tapes awaiting reboot while
+    /// [`CrashPhase::Down`]).
+    #[must_use]
+    pub fn tapes(&self) -> &BTreeMap<String, Val> {
+        if let Some((_, cfg)) = &self.pending_reboot {
+            &cfg.tapes
+        } else {
+            &self.epoch.config.tapes
+        }
+    }
+
+    /// Number of completed crash-reboot cycles (`0` before the first reboot).
+    #[must_use]
+    pub const fn incarnation(&self) -> u64 {
+        self.incarnation
+    }
+
+    /// Total rule and barrier transitions taken across all incarnations (excluding `__init__`).
+    #[must_use]
+    pub const fn step_count(&self) -> usize {
+        self.total_steps
+    }
+
+    /// Step trace entries recorded in the current incarnation.
+    #[must_use]
+    pub fn current_epoch_steps(&self) -> &[StepTraceEntry] {
+        &self.epoch.steps
+    }
+
+    /// Full multi-incarnation trace history including all crashed epochs and the active epoch
+    /// (when [`CrashPhase::Up`] or [`CrashPhase::Recovering`]).
+    #[must_use]
+    pub fn history(&self) -> Vec<CrashEpochTrace> {
+        let mut out = self.completed_epochs.clone();
+        if self.phase != CrashPhase::Down {
+            out.push(CrashEpochTrace {
+                incarnation: usize::try_from(self.incarnation).unwrap_or(usize::MAX),
+                crash_faults: self.current_crash_faults.clone(),
+                steps: self.epoch.steps.clone(),
+                end: TraceEnd::Ok,
+            });
+        }
+        out
+    }
+
+    /// Whether an invoked observed operation is still in-flight awaiting automatic steps to
+    /// quiescence.
+    #[must_use]
+    pub const fn has_pending_call(&self) -> bool {
+        self.pending_call.is_some()
+    }
+
+    /// Declared crash barriers available for [`Self::insert_barrier`].
+    #[must_use]
+    pub fn barriers(&self) -> Vec<CrashBarrierSpec> {
+        self.rt
+            .barriers
+            .iter()
+            .enumerate()
+            .map(|(index, b)| CrashBarrierSpec {
+                index,
+                tape: b.tape.to_owned(),
+                rule: b.rule.to_owned(),
+            })
+            .collect()
+    }
+
+    /// Specification tape snapshots currently allowed at this point (uses `in_flight` while a
+    /// call is pending, matching `Engine::advance`).
+    #[must_use]
+    pub fn allowed_spec_tapes(&self) -> Vec<BTreeMap<String, Val>> {
+        let active = self
+            .pending_call
+            .as_ref()
+            .map_or(&self.allowed, |p| &p.in_flight);
+        active.iter().map(|run| run.config.tapes.clone()).collect()
+    }
+
+    /// When an observed call is in-flight, returns its `{ pre_allowed, post_after, in_flight }`
+    /// specification tape bounds; returns `None` when no call is pending.
+    #[must_use]
+    pub fn pending_call_spec_bounds(&self) -> Option<PendingCallSpecBounds> {
+        let pending = self.pending_call.as_ref()?;
+        let map_tapes =
+            |runs: &[SpecRun]| runs.iter().map(|r| r.config.tapes.clone()).collect::<Vec<_>>();
+        Some(PendingCallSpecBounds {
+            pre_allowed: map_tapes(&pending.pre_allowed),
+            post_after: map_tapes(&pending.post_after),
+            in_flight: map_tapes(&pending.in_flight),
+        })
+    }
+
+    /// First soundness fault observed during evaluation, if any.
+    #[must_use]
+    pub fn last_soundness_fault(&self) -> Option<String> {
+        self.rt.eval.fault.borrow().clone()
+    }
+
+    /// Compares the current implementation state against the currently allowed specification
+    /// states without mutating session state.
+    #[must_use]
+    pub fn check_refinement(&self) -> CrashRefinementCheck {
+        kayo_par::with_worker_stack(|| {
+            let active = self
+                .pending_call
+                .as_ref()
+                .map_or(&self.allowed, |p| &p.in_flight);
+            self.observe_current(active)
+        })
+    }
+
+    fn observe_current(&self, allowed: &[SpecRun]) -> CrashRefinementCheck {
+        match self.rt.observe(&self.epoch, allowed) {
+            Observation::Agrees(runs) => CrashRefinementCheck::Agrees {
+                matching_spec_states: runs.len(),
+            },
+            Observation::Differs { text, .. } => {
+                let stuck = self.rt.is_stuck(&self.epoch.config, allowed);
+                let detail = if stuck {
+                    let state = canonicalize_val(&self.epoch.config.state);
+                    format!("recovery is stuck in {state}: no observed rule is enabled; {text}")
+                } else {
+                    text
+                };
+                CrashRefinementCheck::Mismatch {
+                    detail,
+                    recovery_stuck: stuck,
+                }
+            }
+            Observation::Undecided(reason) => CrashRefinementCheck::Undecided(reason),
+        }
+    }
+
+    fn map_rejected(call: &Call, rej: Rejected) -> CrashSessionError {
+        match rej {
+            Rejected::BothRefused => CrashSessionError::BothRefused {
+                call: show_call(call),
+            },
+            Rejected::Mismatch(m) => CrashSessionError::RefinementMismatch { detail: m.detail },
+            Rejected::Undecided(reason) => CrashSessionError::Undecided(reason),
+        }
+    }
+
+    fn map_halt(halt: Halt) -> CrashSessionError {
+        match halt {
+            Halt::SoundnessFault(reason) => CrashSessionError::SoundnessFault(reason),
+            Halt::Undecided(reason) => CrashSessionError::Undecided(reason),
+            other => CrashSessionError::RefinementMismatch {
+                detail: other.to_string(),
+            },
+        }
+    }
+
+    /// Invokes observed input rule `rule_name` with `args` in [`CrashPhase::Up`].
+    ///
+    /// If automatic rules become enabled, the call stays in-flight with exact
+    /// `{ pre_allowed, post_after, in_flight }` semantics until automatic steps reach quiescence
+    /// (via [`Self::step_auto`] or [`Self::settle_call`]). If no automatic rule is enabled,
+    /// refinement against `post_after` is verified immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError`] if the session is not [`CrashPhase::Up`], another call is
+    /// already in-flight, both machines refuse the call, or the implementation diverges from the
+    /// specification.
+    pub fn invoke(
+        &mut self,
+        rule_name: &str,
+        args: Vec<Val>,
+    ) -> Result<CrashInvokeOutcome, CrashSessionError> {
+        if self.phase != CrashPhase::Up {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Up",
+            });
+        }
+        if let Some(pending) = &self.pending_call {
+            return Err(CrashSessionError::CallInFlight {
+                rule: pending.call.0.clone(),
+            });
+        }
+        kayo_par::with_worker_stack(|| {
+            let call = (rule_name.to_owned(), args);
+            let (next, pending, returned) = self
+                .rt
+                .begin_call(&self.epoch, &self.allowed, &call)
+                .map_err(|rej| Self::map_rejected(&call, rej))?;
+            let has_auto = self
+                .rt
+                .has_enabled_auto(&next.config)
+                .map_err(Self::map_halt)?;
+            let step = next
+                .steps
+                .last()
+                .cloned()
+                .ok_or_else(|| CrashSessionError::Undecided("missing invoked step".to_owned()))?;
+            if has_auto {
+                self.epoch = next;
+                self.pending_call = Some(pending);
+                self.idle_auto_steps = 0;
+                self.total_steps += 1;
+                Ok(CrashInvokeOutcome {
+                    step,
+                    returned,
+                    in_flight: true,
+                })
+            } else {
+                self.rt
+                    .finish_call(&next, &pending)
+                    .map_err(|rej| Self::map_rejected(&call, rej))?;
+                self.epoch = next;
+                self.allowed = pending.post_after;
+                self.pending_call = None;
+                self.idle_auto_steps = 0;
+                self.total_steps += 1;
+                Ok(CrashInvokeOutcome {
+                    step,
+                    returned,
+                    in_flight: false,
+                })
+            }
+        })
+    }
+
+    /// Executes a single enabled automatic rule in [`CrashPhase::Up`], preserving
+    /// `{ pre_allowed, post_after, in_flight }` while the call remains in-flight and finalizing
+    /// refinement against `post_after` as soon as the machine reaches quiescence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError`] if the session is not [`CrashPhase::Up`], the automatic step
+    /// refuses/diverges, or post-quiescence refinement fails.
+    pub fn step_auto(&mut self) -> Result<CrashAutoStep, CrashSessionError> {
+        if self.phase != CrashPhase::Up {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Up",
+            });
+        }
+        kayo_par::with_worker_stack(|| {
+            let next_rule = self
+                .rt
+                .step_auto(&self.epoch.config)
+                .map_err(Self::map_halt)?;
+            let Some((rule, fired)) = next_rule else {
+                if let Some(pending) = &self.pending_call {
+                    self.rt
+                        .finish_call(&self.epoch, pending)
+                        .map_err(|rej| Self::map_rejected(&pending.call, rej))?;
+                    self.allowed = Rc::clone(&pending.post_after);
+                    self.pending_call = None;
+                }
+                self.idle_auto_steps = 0;
+                return Ok(CrashAutoStep::Quiescent);
+            };
+            let taken = self
+                .pending_call
+                .as_ref()
+                .map_or(self.idle_auto_steps, |p| p.auto_steps_taken);
+            if taken >= self.rt.max_boot_steps {
+                let halt = Halt::Divergent(taken);
+                return Err(CrashSessionError::RefinementMismatch {
+                    detail: halt.to_string(),
+                });
+            }
+            let mut next = self.epoch.clone();
+            next.push(&self.rt.imp, rule, Vec::new(), fired.config, fired.event);
+            let more_auto = self
+                .rt
+                .has_enabled_auto(&next.config)
+                .map_err(Self::map_halt)?;
+            let step = next
+                .steps
+                .last()
+                .cloned()
+                .ok_or_else(|| CrashSessionError::Undecided("missing auto step".to_owned()))?;
+            if more_auto {
+                self.epoch = next;
+                self.total_steps += 1;
+                if let Some(pending) = &mut self.pending_call {
+                    pending.auto_steps_taken += 1;
+                } else {
+                    self.idle_auto_steps += 1;
+                }
+                Ok(CrashAutoStep::Stepped {
+                    step: Box::new(step),
+                    settled: false,
+                })
+            } else {
+                if let Some(pending) = &self.pending_call {
+                    self.rt
+                        .finish_call(&next, pending)
+                        .map_err(|rej| Self::map_rejected(&pending.call, rej))?;
+                    self.allowed = Rc::clone(&pending.post_after);
+                    self.pending_call = None;
+                }
+                self.epoch = next;
+                self.idle_auto_steps = 0;
+                self.total_steps += 1;
+                Ok(CrashAutoStep::Stepped {
+                    step: Box::new(step),
+                    settled: true,
+                })
+            }
+        })
+    }
+
+    /// Runs [`Self::step_auto`] repeatedly until the machine is quiescent, returning every
+    /// automatic step taken.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from [`Self::step_auto`].
+    pub fn settle_call(&mut self) -> Result<Vec<StepTraceEntry>, CrashSessionError> {
+        let mut steps = Vec::new();
+        loop {
+            match self.step_auto()? {
+                CrashAutoStep::Stepped { step, settled } => {
+                    steps.push(*step);
+                    if settled {
+                        return Ok(steps);
+                    }
+                }
+                CrashAutoStep::Quiescent => return Ok(steps),
+            }
+        }
+    }
+
+    /// Applies declared barrier `barrier_idx` at the current step (valid in [`CrashPhase::Up`]
+    /// and [`CrashPhase::Recovering`]).
+    ///
+    /// Preserves `pending_call { pre_allowed, post_after, in_flight }` across the barrier while
+    /// automatic rules remain enabled, and finalizes `pending_call` if the barrier causes the
+    /// machine to become quiescent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError`] if the session is [`CrashPhase::Down`], `barrier_idx` is out
+    /// of range, or executing the barrier rule fails.
+    pub fn insert_barrier(
+        &mut self,
+        barrier_idx: usize,
+    ) -> Result<StepTraceEntry, CrashSessionError> {
+        if self.phase == CrashPhase::Down {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Up or Recovering",
+            });
+        }
+        if barrier_idx >= self.rt.barriers.len() {
+            return Err(CrashSessionError::InvalidBarrier(format!(
+                "barrier index {barrier_idx} out of bounds ({} declared)",
+                self.rt.barriers.len()
+            )));
+        }
+        kayo_par::with_worker_stack(|| {
+            let mut next = self.epoch.clone();
+            self.rt
+                .flush_index(&mut next, barrier_idx)
+                .map_err(Self::map_halt)?;
+            let step = next
+                .steps
+                .last()
+                .cloned()
+                .ok_or_else(|| CrashSessionError::Undecided("missing barrier step".to_owned()))?;
+            if self.phase == CrashPhase::Up
+                && let Some(pending) = &self.pending_call
+            {
+                let more_auto = self
+                    .rt
+                    .has_enabled_auto(&next.config)
+                    .map_err(Self::map_halt)?;
+                if !more_auto {
+                    self.rt
+                        .finish_call(&next, pending)
+                        .map_err(|rej| Self::map_rejected(&pending.call, rej))?;
+                    self.allowed = Rc::clone(&pending.post_after);
+                    self.pending_call = None;
+                }
+            }
+            self.epoch = next;
+            self.total_steps += 1;
+            Ok(step)
+        })
+    }
+
+    /// Convenience wrapper around [`Self::insert_barrier`] selecting a barrier by `(tape, rule)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError::InvalidBarrier`] if no declared barrier matches `(tape, rule)`,
+    /// or propagates any error from [`Self::insert_barrier`].
+    pub fn insert_barrier_by_name(
+        &mut self,
+        tape: &str,
+        rule: &str,
+    ) -> Result<StepTraceEntry, CrashSessionError> {
+        let idx = self
+            .rt
+            .barriers
+            .iter()
+            .position(|b| b.tape == tape && b.rule == rule)
+            .ok_or_else(|| {
+                CrashSessionError::InvalidBarrier(format!(
+                    "no declared barrier `{tape}.{rule}`"
+                ))
+            })?;
+        self.insert_barrier(idx)
+    }
+
+    /// Enumerates all legal disk/power-loss fault combinations available from the current state.
+    ///
+    /// Returns an empty vector while [`CrashPhase::Down`].
+    #[must_use]
+    pub fn crash_faults(&self) -> Vec<CrashFaultOption> {
+        if self.phase == CrashPhase::Down {
+            return Vec::new();
+        }
+        kayo_par::with_worker_stack(|| {
+            let mut tally = Tally::default();
+            let step = self.epoch.steps.len().saturating_sub(1);
+            self.rt
+                .images(&self.epoch, step, &self.init, &mut tally)
+                .into_iter()
+                .enumerate()
+                .map(|(index, img)| CrashFaultOption {
+                    index,
+                    faults: img.faults,
+                    resulting_tapes: img.config.tapes,
+                    resulting_state: img.config.state,
+                })
+                .collect()
+        })
+    }
+
+    /// Cuts power using fault combination `fault_idx` from [`Self::crash_faults`], transitioning
+    /// [`CrashPhase::Up`] or [`CrashPhase::Recovering`] -> [`CrashPhase::Down`].
+    ///
+    /// If an observed call is currently in-flight, the allowed specification states for recovery
+    /// become `pending_call.in_flight` (`pre_allowed ∪ post_after`), matching `Engine::advance`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError`] if the session is already [`CrashPhase::Down`] or if
+    /// `fault_idx` is out of bounds.
+    pub fn power_loss(&mut self, fault_idx: usize) -> Result<CrashFaultOption, CrashSessionError> {
+        if self.phase == CrashPhase::Down {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Up or Recovering",
+            });
+        }
+        kayo_par::with_worker_stack(|| {
+            let mut tally = Tally::default();
+            let step = self.epoch.steps.len().saturating_sub(1);
+            let images = self.rt.images(&self.epoch, step, &self.init, &mut tally);
+            let Some(image) = images.into_iter().nth(fault_idx) else {
+                let available = self.crash_faults().len();
+                return Err(CrashSessionError::InvalidFaultIndex {
+                    index: fault_idx,
+                    available,
+                });
+            };
+            let crash_allowed = self
+                .pending_call
+                .take()
+                .map_or_else(|| Rc::clone(&self.allowed), |p| p.in_flight);
+            self.completed_epochs.push(CrashEpochTrace {
+                incarnation: usize::try_from(self.incarnation).unwrap_or(usize::MAX),
+                crash_faults: self.current_crash_faults.clone(),
+                steps: self.epoch.steps.clone(),
+                end: TraceEnd::Ok,
+            });
+            let option = CrashFaultOption {
+                index: fault_idx,
+                faults: image.faults.clone(),
+                resulting_tapes: image.config.tapes.clone(),
+                resulting_state: image.config.state.clone(),
+            };
+            self.pending_reboot = Some((image.faults, image.config));
+            self.allowed = crash_allowed;
+            self.phase = CrashPhase::Down;
+            self.idle_auto_steps = 0;
+            self.recovery_steps_taken = 0;
+            Ok(option)
+        })
+    }
+
+    /// Reboots the implementation into the post-crash persistent state and reboot typestate,
+    /// transitioning [`CrashPhase::Down`] -> [`CrashPhase::Recovering`] and incrementing
+    /// [`Self::incarnation`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError::InvalidPhase`] if the session is not [`CrashPhase::Down`].
+    pub fn reboot(&mut self) -> Result<StepTraceEntry, CrashSessionError> {
+        if self.phase != CrashPhase::Down {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Down",
+            });
+        }
+        let Some((faults, config)) = self.pending_reboot.take() else {
+            return Err(CrashSessionError::Undecided(
+                "missing post-crash state for reboot".to_owned(),
+            ));
+        };
+        self.incarnation += 1;
+        self.epoch = Epoch::boot(&self.rt.imp, config);
+        self.current_crash_faults = faults;
+        self.phase = CrashPhase::Recovering;
+        self.recovery_steps_taken = 0;
+        self.epoch
+            .steps
+            .first()
+            .cloned()
+            .ok_or_else(|| CrashSessionError::Undecided("missing reboot init step".to_owned()))
+    }
+
+    /// Executes one automatic recovery step in [`CrashPhase::Recovering`].
+    ///
+    /// When an automatic rule fires, the session stays in [`CrashPhase::Recovering`] so callers
+    /// can inspect state, insert a barrier, or inject a mid-recovery crash. When no automatic rule
+    /// is enabled, transitions [`CrashPhase::Recovering`] -> [`CrashPhase::Up`] and checks
+    /// refinement against the allowed specification states.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CrashSessionError`] if the session is not [`CrashPhase::Recovering`], or if a
+    /// recovery rule refuses, diverges past `max_boot_steps`, or hits a soundness fault.
+    pub fn step_recovery(&mut self) -> Result<CrashRecoveryStep, CrashSessionError> {
+        if self.phase != CrashPhase::Recovering {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Recovering",
+            });
+        }
+        kayo_par::with_worker_stack(|| {
+            match self.rt.step_auto(&self.epoch.config) {
+                Ok(Some((rule, fired))) => {
+                    if self.recovery_steps_taken >= self.rt.max_boot_steps {
+                        return Err(CrashSessionError::RecoveryFailed {
+                            detail: format!(
+                                "recovery {}",
+                                Halt::Divergent(self.recovery_steps_taken)
+                            ),
+                        });
+                    }
+                    self.recovery_steps_taken += 1;
+                    self.epoch
+                        .push(&self.rt.imp, rule, Vec::new(), fired.config, fired.event);
+                    self.total_steps += 1;
+                    let step = self.epoch.steps.last().cloned().ok_or_else(|| {
+                        CrashSessionError::Undecided("missing recovery step".to_owned())
+                    })?;
+                    Ok(CrashRecoveryStep::Stepped(Box::new(step)))
+                }
+                Ok(None) => {
+                    let refinement = self.observe_current(&self.allowed);
+                    let steps_taken = self.recovery_steps_taken;
+                    self.phase = CrashPhase::Up;
+                    self.recovery_steps_taken = 0;
+                    Ok(CrashRecoveryStep::Settled(CrashRecoveryOutcome {
+                        steps_taken,
+                        refinement,
+                    }))
+                }
+                Err(Halt::Undecided(reason)) => Err(CrashSessionError::Undecided(reason)),
+                Err(Halt::SoundnessFault(reason)) => Err(CrashSessionError::SoundnessFault(reason)),
+                Err(halt) => Err(CrashSessionError::RecoveryFailed {
+                    detail: format!("recovery {halt}"),
+                }),
+            }
+        })
+    }
+
+    /// Runs automatic recovery steps until quiescent, transitions
+    /// [`CrashPhase::Recovering`] -> [`CrashPhase::Up`], and returns the refinement verdict.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from [`Self::step_recovery`].
+    pub fn settle_recovery(&mut self) -> Result<CrashRecoveryOutcome, CrashSessionError> {
+        if self.phase != CrashPhase::Recovering {
+            return Err(CrashSessionError::InvalidPhase {
+                current: self.phase,
+                expected: "Recovering",
+            });
+        }
+        loop {
+            match self.step_recovery()? {
+                CrashRecoveryStep::Stepped(_) => {}
+                CrashRecoveryStep::Settled(outcome) => return Ok(outcome),
             }
         }
     }
@@ -2932,7 +4486,7 @@ fn check_refinement(
         Ok(engine) => {
             let schedules = engine.schedules(&types, &mut tally);
             engine.run(&schedules, &mut tally, &mut report);
-            report.soundness_fault = engine.eval.fault.take();
+            report.soundness_fault = engine.rt.eval.fault.take();
         }
         Err(reason) => {
             tally.skipped.insert(reason);
@@ -2971,7 +4525,6 @@ pub fn check_all_crash_refinements(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fmt::Write as _;
     use crate::lang::core_ir::IntWidth;
     use crate::lang::load_and_elaborate_with_overrides;
     use std::path::{Path, PathBuf};
@@ -3810,9 +5363,9 @@ mod tests {
         let refinement = refinement.expect("refinement");
         let engine = Engine::new(&good, refinement, &config, &types, &mut Tally::default());
         let engine = engine.unwrap_or_else(|e| panic!("{e}"));
-        for (rule, args) in engine.calls.iter().filter(|(rule, _)| rule == "put") {
+        for (rule, args) in engine.rt.calls.iter().filter(|(rule, _)| rule == "put") {
             let read = ("get".to_owned(), vec![args[0].clone()]);
-            assert!(engine.probes.contains(&read), "{rule}({args:?})");
+            assert!(engine.rt.probes.contains(&read), "{rule}({args:?})");
         }
         let pairs = engine.call_pairs();
         assert_eq!(pairs.len(), MAX_CALL_PAIRS);
@@ -4183,5 +5736,594 @@ mod tests {
         );
         let program = crate::lang::elaborate_spec(&dag).expect("dag spec");
         assert_passed(&check(&program, "R", 1));
+    }
+
+    fn kv_fault_mask(option: &CrashFaultOption) -> Option<u64> {
+        let (_, Val::Struct(s)) = option.faults.first()? else {
+            return None;
+        };
+        match s.fields.get("keep_mask")? {
+            Val::Int(_, n) => u64::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
+    fn spec_u8(tapes: &BTreeMap<String, Val>, key: &str) -> u8 {
+        match tapes.get(key) {
+            Some(Val::Int(_, n)) => u8::try_from(*n).expect("u8"),
+            other => panic!("expected U8 for `{key}`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crash_session_reproduces_unsynced_read_leak_and_barrier_fix() {
+        let program = storage(|s| s, "");
+        let config = CrashRefinementConfig::default();
+        let engine_report = check(&program, "UnsyncedReadLeakRefinesKv", 1);
+        assert_eq!(engine_report.status, CrashStatus::Failed);
+        let engine_mismatch = &engine_report.failures[0].observed_mismatch;
+
+        let mut session =
+            CrashSession::new(&program, "UnsyncedReadLeakRefinesKv", config).expect("session");
+        assert_eq!(session.phase(), CrashPhase::Up);
+        assert_eq!(session.incarnation(), 0);
+        assert_eq!(session.step_count(), 0);
+        assert!(!session.has_pending_call());
+        assert_eq!(
+            session.barriers(),
+            vec![CrashBarrierSpec {
+                index: 0,
+                tape: "disk".to_owned(),
+                rule: "sync_all".to_owned(),
+            }]
+        );
+        assert_eq!(spec_u8(&session.allowed_spec_tapes()[0], "val"), 10);
+
+        let invoked = session
+            .invoke("put", vec![Val::Int(IntWidth::U8, 15)])
+            .expect("put(15)");
+        assert_eq!(invoked.step.rule_name, "put");
+        assert!(!invoked.in_flight);
+        assert!(!session.has_pending_call());
+        assert_eq!(session.step_count(), 1);
+        assert_eq!(spec_u8(&session.allowed_spec_tapes()[0], "val"), 15);
+        assert_eq!(
+            session.check_refinement(),
+            CrashRefinementCheck::Agrees {
+                matching_spec_states: 1
+            }
+        );
+
+        // Branch A (unrepaired): crash with keep_mask=0 drops unsynced put(15).
+        let mut buggy = session.fork();
+        let faults = buggy.crash_faults();
+        let drop_all = faults
+            .iter()
+            .find(|f| kv_fault_mask(f) == Some(0))
+            .expect("keep_mask=0 fault")
+            .index;
+        buggy.power_loss(drop_all).expect("power_loss");
+        assert_eq!(buggy.phase(), CrashPhase::Down);
+        assert!(buggy.crash_faults().is_empty());
+
+        let reboot_step = buggy.reboot().expect("reboot");
+        assert_eq!(reboot_step.rule_name, INIT_RULE_NAME);
+        assert_eq!(buggy.phase(), CrashPhase::Recovering);
+        assert_eq!(buggy.incarnation(), 1);
+
+        let outcome = buggy.settle_recovery().expect("settle_recovery");
+        assert_eq!(buggy.phase(), CrashPhase::Up);
+        assert_eq!(outcome.steps_taken, 0);
+        assert_eq!(
+            outcome.refinement,
+            CrashRefinementCheck::Mismatch {
+                detail: engine_mismatch.clone(),
+                recovery_stuck: false,
+            }
+        );
+        let hist = buggy.history();
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].incarnation, 0);
+        assert_eq!(hist[1].incarnation, 1);
+
+        // Branch B (repaired): inserting disk.sync_all makes every crash fault pass.
+        let mut fixed = session;
+        let barrier_step = fixed.insert_barrier(0).expect("insert_barrier");
+        assert_eq!(barrier_step.rule_name, "disk.sync_all");
+        assert_eq!(fixed.step_count(), 2);
+        for fault in fixed.crash_faults() {
+            let mut branch = fixed.fork();
+            branch.power_loss(fault.index).expect("power_loss");
+            branch.reboot().expect("reboot");
+            let outcome = branch.settle_recovery().expect("settle_recovery");
+            assert_eq!(
+                outcome.refinement,
+                CrashRefinementCheck::Agrees {
+                    matching_spec_states: 1
+                }
+            );
+        }
+    }
+
+    fn assert_pending_bounds(s: &CrashSession<'_>, pre: u8, post: u8) {
+        let bounds = s
+            .pending_call_spec_bounds()
+            .expect("pending_call active while in-flight");
+        assert_eq!(
+            bounds.pre_allowed.iter().map(|t| spec_u8(t, "val")).collect::<Vec<_>>(),
+            [pre]
+        );
+        assert_eq!(
+            bounds.post_after.iter().map(|t| spec_u8(t, "val")).collect::<Vec<_>>(),
+            [post]
+        );
+        assert_eq!(
+            bounds.in_flight.iter().map(|t| spec_u8(t, "val")).collect::<Vec<_>>(),
+            [pre, post]
+        );
+    }
+
+    #[test]
+    fn crash_session_preserves_pending_call_across_barrier_and_step_auto() {
+        let program = storage(|s| s, "");
+        let config = CrashRefinementConfig::default();
+        let mut session =
+            CrashSession::new(&program, "BuggyWalDepth2RefinesKv", config).expect("session");
+        assert_eq!(session.phase(), CrashPhase::Up);
+        assert_eq!(session.step_count(), 1); // boot_scan settled on initial boot
+
+        let put_out = session
+            .invoke("put", vec![Val::Int(IntWidth::U8, 15)])
+            .expect("put(15)");
+        assert_eq!(put_out.step.rule_name, "put");
+        assert!(put_out.in_flight);
+        assert!(session.has_pending_call());
+        assert_pending_bounds(&session, 10, 15);
+
+        // Mid-call insert_barrier + step_auto preserve { pre_allowed, post_after, in_flight }.
+        let mut with_barrier = session.fork();
+        let b_step = with_barrier.insert_barrier(0).expect("mid-call barrier");
+        assert_eq!(b_step.rule_name, "disk.sync_all");
+        assert!(with_barrier.has_pending_call());
+        assert_pending_bounds(&with_barrier, 10, 15);
+
+        let s1 = with_barrier.step_auto().expect("sync_wal");
+        assert!(matches!(
+            s1,
+            CrashAutoStep::Stepped { ref step, settled: false } if step.rule_name == "sync_wal"
+        ));
+        assert_pending_bounds(&with_barrier, 10, 15);
+
+        let s2 = with_barrier.step_auto().expect("write_data");
+        assert!(matches!(
+            s2,
+            CrashAutoStep::Stepped { ref step, settled: true } if step.rule_name == "write_data"
+        ));
+        assert!(!with_barrier.has_pending_call());
+        assert_eq!(
+            with_barrier.allowed_spec_tapes().iter().map(|t| spec_u8(t, "val")).collect::<Vec<_>>(),
+            [15]
+        );
+
+        // Mid-call power loss uses `in_flight` ([10, 15]) so losing uncommitted WAL agrees.
+        let drop_wal = session
+            .crash_faults()
+            .iter()
+            .find(|f| kv_fault_mask(f) == Some(0))
+            .expect("keep_mask=0")
+            .index;
+        session.power_loss(drop_wal).expect("mid-call power_loss");
+        session.reboot().expect("reboot");
+        let outcome = session.settle_recovery().expect("settle");
+        assert_eq!(
+            outcome.refinement,
+            CrashRefinementCheck::Agrees {
+                matching_spec_states: 1
+            }
+        );
+    }
+
+    #[test]
+    fn crash_session_reproduces_buggy_wal_depth2_step_by_step() {
+        let program = storage(|s| s, "");
+        let config = CrashRefinementConfig::default();
+        let engine_report = check(&program, "BuggyWalDepth2RefinesKv", 2);
+        assert_eq!(engine_report.status, CrashStatus::Failed);
+        let engine_mismatch = &engine_report.failures[0].observed_mismatch;
+
+        let mut session =
+            CrashSession::new(&program, "BuggyWalDepth2RefinesKv", config).expect("session");
+        session
+            .invoke("put", vec![Val::Int(IntWidth::U8, 15)])
+            .expect("put(15)");
+        let settled_steps = session.settle_call().expect("settle put(15)");
+        assert_eq!(
+            settled_steps.iter().map(|s| s.rule_name.as_str()).collect::<Vec<_>>(),
+            ["sync_wal", "write_data"]
+        );
+        assert!(!session.has_pending_call());
+        assert_eq!(session.step_auto().expect("quiescent"), CrashAutoStep::Quiescent);
+
+        // Crash #1: drop pending write_data, keep synced WAL.
+        let drop_data = session
+            .crash_faults()
+            .iter()
+            .find(|f| kv_fault_mask(f) == Some(0))
+            .expect("keep_mask=0")
+            .index;
+        session.power_loss(drop_data).expect("crash 1");
+        assert_eq!(session.phase(), CrashPhase::Down);
+
+        session.reboot().expect("reboot 1");
+        assert_eq!(session.phase(), CrashPhase::Recovering);
+        assert_eq!(session.incarnation(), 1);
+        assert!(matches!(
+            session.step_recovery().expect("boot_scan"),
+            CrashRecoveryStep::Stepped(ref s) if s.rule_name == "boot_scan"
+        ));
+        assert!(matches!(
+            session.step_recovery().expect("boot_apply"),
+            CrashRecoveryStep::Stepped(ref s) if s.rule_name == "boot_apply"
+        ));
+
+        // Branch A (unrepaired): boot_clear without barrier -> Crash #2 drops data, keeps del("wal").
+        let mut buggy = session.fork();
+        assert!(matches!(
+            buggy.step_recovery().expect("boot_clear"),
+            CrashRecoveryStep::Stepped(ref s) if s.rule_name == "boot_clear"
+        ));
+        let settled = buggy.settle_recovery().expect("settle recovery 1");
+        assert_eq!((buggy.phase(), settled.steps_taken), (CrashPhase::Up, 3));
+        let keep_del_only = buggy
+            .crash_faults()
+            .iter()
+            .find(|f| kv_fault_mask(f) == Some(0b10))
+            .expect("keep_mask=2 fault")
+            .index;
+        buggy.power_loss(keep_del_only).expect("crash 2");
+        buggy.reboot().expect("reboot 2");
+        assert_eq!(buggy.incarnation(), 2);
+        let final_outcome = buggy.settle_recovery().expect("settle recovery 2");
+        assert_eq!(
+            final_outcome.refinement,
+            CrashRefinementCheck::Mismatch {
+                detail: engine_mismatch.clone(),
+                recovery_stuck: false,
+            }
+        );
+        let hist = buggy.history();
+        assert_eq!(hist.len(), 3);
+        assert_eq!(
+            hist[1].steps.iter().map(|s| s.rule_name.as_str()).collect::<Vec<_>>(),
+            [INIT_RULE_NAME, "boot_scan", "boot_apply", "boot_clear"]
+        );
+
+        // Branch B (repaired): insert disk.sync_all between boot_apply and boot_clear.
+        let bar = session
+            .insert_barrier_by_name("disk", "sync_all")
+            .expect("recovery barrier");
+        assert_eq!(bar.rule_name, "disk.sync_all");
+        assert_eq!(session.phase(), CrashPhase::Recovering);
+        session.settle_recovery().expect("settle repaired");
+        for fault in session.crash_faults() {
+            let mut c2 = session.fork();
+            c2.power_loss(fault.index).expect("crash 2");
+            c2.reboot().expect("reboot 2");
+            let out = c2.settle_recovery().expect("settle 2");
+            assert_eq!(
+                out.refinement,
+                CrashRefinementCheck::Agrees {
+                    matching_spec_states: 1
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn crash_session_enforces_phase_guards_and_custom_initial_tapes() {
+        let program = storage(|s| s, "");
+        let config = CrashRefinementConfig::default();
+        let mut session =
+            CrashSession::new(&program, "BuggyWalDepth2RefinesKv", config).expect("session");
+
+        // Cannot reboot or step_recovery while Up.
+        assert!(matches!(
+            session.reboot(),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Up,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.step_recovery(),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Up,
+                ..
+            })
+        ));
+
+        // Cannot invoke a second call while put(15) is still in-flight.
+        session
+            .invoke("put", vec![Val::Int(IntWidth::U8, 15)])
+            .expect("put");
+        assert!(matches!(
+            session.invoke("get", Vec::new()),
+            Err(CrashSessionError::CallInFlight { ref rule }) if rule == "put"
+        ));
+        assert!(matches!(
+            session.insert_barrier(99),
+            Err(CrashSessionError::InvalidBarrier(_))
+        ));
+        assert!(matches!(
+            session.power_loss(999),
+            Err(CrashSessionError::InvalidFaultIndex { index: 999, .. })
+        ));
+
+        // Transition to Down -> verify Down phase guards.
+        session.power_loss(0).expect("power_loss");
+        assert!(matches!(
+            session.invoke("get", Vec::new()),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Down,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.step_auto(),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Down,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.insert_barrier(0),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Down,
+                ..
+            })
+        ));
+        assert!(matches!(
+            session.power_loss(0),
+            Err(CrashSessionError::InvalidPhase {
+                current: CrashPhase::Down,
+                ..
+            })
+        ));
+
+        // Custom initial tapes via from_initial_tapes.
+        let disk = Val::structure(
+            "KvDisk__Inst",
+            BTreeMap::from([
+                ("durable".to_owned(), Val::Map(BTreeMap::new().into())),
+                ("pending".to_owned(), Val::List(Vec::new().into())),
+                ("next_id".to_owned(), Val::Int(IntWidth::U64, 0)),
+            ]),
+        );
+        let impl_tapes = BTreeMap::from([("disk".to_owned(), disk)]);
+        let spec_tapes = BTreeMap::from([("val".to_owned(), Val::Int(IntWidth::U8, 0))]);
+        let mut custom = CrashSession::from_initial_tapes(
+            &program,
+            "UnsyncedReadLeakRefinesKv",
+            impl_tapes,
+            Some(spec_tapes),
+            config,
+        )
+        .expect("custom session");
+        assert_eq!(spec_u8(&custom.allowed_spec_tapes()[0], "val"), 0);
+        custom
+            .invoke("put", vec![Val::Int(IntWidth::U8, 42)])
+            .expect("put(42)");
+        assert_eq!(spec_u8(&custom.allowed_spec_tapes()[0], "val"), 42);
+    }
+
+    fn site(after: &str, before: Option<&str>, barrier: usize) -> Site {
+        Site {
+            after: after.to_owned(),
+            before: before.map(str::to_owned),
+            barrier,
+        }
+    }
+
+    #[test]
+    fn ddmin_guarantees_1_minimality_on_multi_barrier_candidates() {
+        let candidates = vec![
+            site("r0", Some("r1"), 0),
+            site("r1", Some("r2"), 0),
+            site("r2", Some("r3"), 0),
+            site("r3", Some("r4"), 0),
+            site("r4", Some("r5"), 0),
+            site("r5", None, 0),
+        ];
+        let required: BTreeSet<Site> = [
+            candidates[1].clone(),
+            candidates[3].clone(),
+            candidates[5].clone(),
+        ]
+        .into_iter()
+        .collect();
+        let mut memo = HashMap::new();
+        let mut calls = 0_usize;
+        let (minimal, verified) = ddmin_repair(candidates.clone(), 120, &mut memo, |subset| {
+            calls += 1;
+            if required.is_subset(subset) {
+                Retest::Passed(subset.len() * 10)
+            } else {
+                Retest::Failed(Vec::new())
+            }
+        });
+        assert_eq!(
+            minimal,
+            vec![
+                candidates[1].clone(),
+                candidates[3].clone(),
+                candidates[5].clone()
+            ]
+        );
+        assert_eq!(verified, 30);
+        // Verify 1-minimality: removing any single site from `minimal` no longer passes.
+        for i in 0..minimal.len() {
+            let mut fewer = minimal.clone();
+            fewer.remove(i);
+            let fewer_set: BTreeSet<Site> = fewer.into_iter().collect();
+            assert!(!required.is_subset(&fewer_set));
+        }
+        // Every unique subset evaluated at most once.
+        assert_eq!(calls, memo.len());
+    }
+
+    #[test]
+    fn ddmin_three_valued_undecided_maps_to_false() {
+        let s0 = site("a", Some("b"), 0);
+        let s1 = site("b", Some("c"), 0);
+        let s2 = site("c", None, 0);
+        let all = vec![s0.clone(), s1.clone(), s2.clone()];
+
+        // Removing s2 gives Undecided (MUST map to false, NEVER accepted as a repair!);
+        // removing s0 gives Passed; singletons give Undecided / Failed.
+        let mut memo = HashMap::new();
+        let (minimal, verified) = ddmin_repair(all, 50, &mut memo, |subset| {
+            if subset.contains(&s1) && subset.contains(&s2) {
+                Retest::Passed(25)
+            } else if subset.contains(&s0) && subset.contains(&s1) {
+                Retest::Undecided("budget exhausted".to_owned())
+            } else if subset.len() == 1 && subset.contains(&s2) {
+                Retest::Undecided("image cap reached".to_owned())
+            } else {
+                Retest::Failed(Vec::new())
+            }
+        });
+        assert_eq!(minimal, vec![s1, s2]);
+        assert_eq!(verified, 25);
+        // Also verify that if ALL strict subsets are Undecided, the full set is retained.
+        let mut memo2 = HashMap::new();
+        let pair = vec![site("x", Some("y"), 0), site("y", None, 0)];
+        let (kept, images) = ddmin_repair(pair.clone(), 99, &mut memo2, |subset| {
+            if subset.len() == 2 {
+                Retest::Passed(99)
+            } else {
+                Retest::Undecided("inconclusive".to_owned())
+            }
+        });
+        assert_eq!(kept, pair);
+        assert_eq!(images, 99);
+    }
+
+    #[test]
+    fn thin_slice_fallback_and_memo_cache_reuse() {
+        let s0 = site("irrelevant_read", Some("write_a"), 0);
+        let s1 = site("write_a", Some("noop_gate"), 0);
+        let s2 = site("noop_gate", Some("write_b"), 0);
+        let s3 = site("write_b", None, 0);
+        let full = vec![s0.clone(), s1.clone(), s2.clone(), s3.clone()];
+        let thin = vec![s1.clone(), s3.clone()];
+
+        // Case 1: thin slice yields Failed -> falls back to full set where {s1, s2} passes;
+        // shared memo ensures no subset is evaluated twice across pruning + fallback + ddmin.
+        let required: BTreeSet<Site> = [s1.clone(), s2.clone()].into_iter().collect();
+        let mut memo = HashMap::new();
+        let mut eval_counts: HashMap<BTreeSet<Site>, usize> = HashMap::new();
+        let (_, minimal, verified) =
+            minimize_repair_sites(full.clone(), thin.clone(), &mut memo, |subset| {
+                *eval_counts.entry(subset.clone()).or_default() += 1;
+                if required.is_subset(subset) {
+                    Retest::Passed(17)
+                } else {
+                    Retest::Failed(Vec::new())
+                }
+            })
+            .expect("fallback finds repair");
+        assert_eq!(minimal, vec![s1.clone(), s2.clone()]);
+        assert_eq!(verified, 17);
+        assert!(
+            eval_counts.values().all(|&c| c == 1),
+            "duplicate subset evaluated: {eval_counts:?}"
+        );
+        assert!(memo.contains_key(&thin.iter().cloned().collect()));
+
+        // Case 2: thin slice yields Undecided -> falls back to full set and finds minimal repair!
+        let mut memo2 = HashMap::new();
+        let mut eval_counts2: HashMap<BTreeSet<Site>, usize> = HashMap::new();
+        let thin_set: BTreeSet<Site> = thin.iter().cloned().collect();
+        let (_, minimal2, verified2) =
+            minimize_repair_sites(full, thin, &mut memo2, |subset| {
+                *eval_counts2.entry(subset.clone()).or_default() += 1;
+                if *subset == thin_set {
+                    Retest::Undecided("sampled out".to_owned())
+                } else if subset.contains(&s2) {
+                    Retest::Passed(33)
+                } else {
+                    Retest::Failed(Vec::new())
+                }
+            })
+            .expect("fallback after undecided finds repair");
+        assert_eq!(minimal2, vec![s2]);
+        assert_eq!(verified2, 33);
+        assert!(
+            eval_counts2.values().all(|&c| c == 1),
+            "duplicate subset evaluated: {eval_counts2:?}"
+        );
+    }
+
+    #[test]
+    fn dual_slice_blame_reports_mutations_deltas_and_spec_divergence() {
+        let program = storage(|s| s, "");
+
+        let leak = check(&program, "UnsyncedReadLeakRefinesKv", 1);
+        let leak_blame = leak.failures[0]
+            .dual_slice_blame
+            .as_ref()
+            .expect("dual-slice blame on UnsyncedReadLeak");
+        assert_eq!(leak_blame.lost_on_crash.len(), 1);
+        assert_eq!(leak_blame.lost_on_crash[0].tape, "disk");
+        assert!(
+            leak_blame
+                .impl_mutations
+                .iter()
+                .any(|m| m.rule_name == "put" && m.tape == "disk" && m.before_crash)
+        );
+        assert_eq!(
+            leak_blame
+                .allowed_spec_states
+                .iter()
+                .map(|t| spec_u8(t, "val"))
+                .collect::<Vec<_>>(),
+            [15]
+        );
+        assert!(leak_blame.explanation.contains("`disk`"));
+        assert!(leak_blame.explanation.contains("KvSpec"));
+        assert!(leak_blame.explanation.contains(&leak.failures[0].observed_mismatch));
+
+        let wal = check(&program, "BuggyWalDepth2RefinesKv", 2);
+        let wal_blame = wal.failures[0]
+            .dual_slice_blame
+            .as_ref()
+            .expect("dual-slice blame on BuggyWalDepth2");
+        assert_eq!(wal_blame.lost_on_crash[0].tape, "disk");
+        assert!(
+            wal_blame
+                .impl_mutations
+                .iter()
+                .any(|m| m.rule_name == "boot_apply" && m.tape == "disk" && m.before_crash)
+        );
+        assert!(
+            wal_blame
+                .impl_mutations
+                .iter()
+                .any(|m| m.rule_name == "boot_clear" && m.tape == "disk" && m.before_crash)
+        );
+
+        let torn = check(&program, "NonAtomicTwoWriteRefinesKv", 1);
+        let torn_blame = torn.failures[0]
+            .dual_slice_blame
+            .as_ref()
+            .expect("dual-slice blame on NonAtomicTwoWrite");
+        assert!(
+            torn_blame
+                .impl_mutations
+                .iter()
+                .any(|m| m.tape == "disk" && m.before_crash)
+        );
+        assert!(!torn_blame.allowed_spec_states.is_empty());
+        assert!(!torn_blame.to_string().is_empty());
     }
 }

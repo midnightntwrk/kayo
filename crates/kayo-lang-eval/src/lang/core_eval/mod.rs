@@ -19,8 +19,11 @@ mod wasm_hooks;
 
 pub use checkpoint::{FiredStep, MachineSession, RunSuffix, SavedSession, SessionStep};
 pub use crash_dst::{
-    BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
-    CrashRefinementFailure, CrashRefinementReport, CrashStatus, check_all_crash_refinements,
+    BarrierSite, BlamedMutation, CrashAutoStep, CrashBarrierSpec, CrashCoverageMode,
+    CrashDiagnosis, CrashEpochTrace, CrashFaultOption, CrashInvokeOutcome, CrashPhase,
+    CrashRecoveryOutcome, CrashRecoveryStep, CrashRefinementCheck, CrashRefinementConfig,
+    CrashRefinementFailure, CrashRefinementReport, CrashSession, CrashSessionError, CrashStatus,
+    CrashTapeDelta, DualSliceBlame, PendingCallSpecBounds, check_all_crash_refinements,
     check_crash_refinement,
 };
 pub use grammar_codec::{GrammarCodecReport, grammar_codec_laws};
