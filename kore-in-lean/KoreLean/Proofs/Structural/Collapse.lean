@@ -1,3 +1,4 @@
+import KoreLean.Backend.Runtime
 import KoreLean.Proofs.Alternatives
 import KoreLean.Rulings.Collapse
 import KoreLean.Proofs.Results

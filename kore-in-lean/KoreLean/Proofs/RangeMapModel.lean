@@ -617,73 +617,69 @@ theorem emptySet : model.carrier st.sort (pack []) :=
 theorem oneSet (x : V) : model.carrier st.sort (singleton x) :=
   ⟨[(x,x)],by simp [Ready],by simp [Valid],rfl⟩
 
+private theorem branch {p a b : Prop} [Decidable p] (hit : if p then a else b) :
+    (p ∧ a) ∨ b := by
+  split at hit
+  · exact .inl ⟨by assumption, hit⟩
+  · exact .inr hit
+
+private theorem resultSort {h args out} (prof : sig.profile? h = some (args,out)) :
+    (ss.reverse.findSome? (Signature.pickSymbol h.name)).map
+      (fun d => d.result.subst (KSort.inst d.params h.sorts)) = some out := by
+  rw [source,Signature.profile?,Signature.lookup_symbol] at prof
+  obtain ⟨d,found,rest⟩ := CheckedCall.bind_some prof
+  obtain ⟨_,eq⟩ := CheckedCall.guard_some rest
+  rw [found,Option.map_some]
+  exact congrArg some (Prod.mk.inj (Option.some.inj eq)).2
+
 theorem output {h args out z} {xs : List V} (prof : sig.profile? h = some (args,out))
     (hit : graph h xs z) : model.carrier out z := by
-  rw [source,Signature.profile?,Signature.lookup_symbol] at prof
+  have result := resultSort prof
   unfold graph at hit
-  split at hit
-  · subst h
-    have eq : item = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
+  rcases branch hit with ⟨rfl,_⟩ | hit
+  · rw [← show item = out from Option.some.inj result]
     trivial
   unfold coreGraph at hit
-  split at hit
-  · rename_i e
-    rcases e with rfl|rfl
-    all_goals
-      have eq : item = out := (Prod.mk.inj (Option.some.inj prof)).2
-      rw [← eq]
-      trivial
-  split at hit
-  · rename_i e
-    subst h
-    have eq : rangeSort = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
-    obtain ⟨a,b,_,hz⟩ := hit
+  rcases branch hit with ⟨rfl|rfl,_⟩ | hit
+  · rw [← show item = out from Option.some.inj result]
+    trivial
+  · rw [← show item = out from Option.some.inj result]
+    trivial
+  rcases branch hit with ⟨rfl,a,b,_,hz⟩ | hit
+  · rw [← show rangeSort = out from Option.some.inj result]
     exact ⟨a,b,hz⟩
-  split at hit
-  · subst h
-    have eq : rm.sort = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
+  rcases branch hit with ⟨rfl,_⟩ | hit
+  · rw [← show rm.sort = out from Option.some.inj result]
     trivial
-  split at hit
-  · rename_i e
-    rcases e with rfl|rfl|rfl
-    all_goals
-      have eq : rm.sort = out := (Prod.mk.inj (Option.some.inj prof)).2
-      rw [← eq]
-      trivial
-  split at hit
-  · subst h
-    have eq : rm.sort = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
+  rcases branch hit with ⟨e,_⟩ | hit
+  · rcases e with rfl|rfl|rfl <;>
+      rw [← show rm.sort = out from Option.some.inj result] <;> trivial
+  rcases branch hit with ⟨rfl,_⟩ | hit
+  · rw [← show rm.sort = out from Option.some.inj result]
     trivial
-  split at hit
-  · subst h
-    have eq : num = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
-    obtain ⟨xs,_,hz⟩ := hit
+  rcases branch hit with ⟨rfl,ys,_,hz⟩ | hit
+  · rw [← show num = out from Option.some.inj result]
     exact ⟨_,hz⟩
-  split at hit
-  · subst h
-    have eq : num = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
-    obtain ⟨xs,_,hz⟩ := hit
+  rcases branch hit with ⟨rfl,ys,_,hz⟩ | hit
+  · rw [← show num = out from Option.some.inj result]
     exact ⟨_,hz⟩
-  all_goals
-    repeat' first | split at hit | contradiction
-  all_goals
-    subst h
-    have eq : st.sort = out := (Prod.mk.inj (Option.some.inj prof)).2
-    rw [← eq]
-  · rcases hit with ⟨_,rfl⟩|⟨_,_,_,rfl⟩
-    · exact emptySet
-    · exact oneSet _
-  · rw [← hit.2]; exact emptySet
-  · obtain ⟨x,_,rfl⟩ := hit
+  rcases branch hit with ⟨rfl,found⟩ | hit
+  · rw [← show st.sort = out from Option.some.inj result]
+    split at found
+    · rcases found with ⟨_,rfl⟩|⟨_,_,_,rfl⟩
+      · exact emptySet
+      · exact oneSet _
+    · exact False.elim found
+  rcases branch hit with ⟨rfl,_,rfl⟩ | hit
+  · rw [← show st.sort = out from Option.some.inj result]
+    exact emptySet
+  rcases branch hit with ⟨rfl,x,_,rfl⟩ | hit
+  · rw [← show st.sort = out from Option.some.inj result]
     exact oneSet x
-  · obtain ⟨as,bs,_,ready,valid,rfl⟩ := hit
+  rcases branch hit with ⟨rfl,as,bs,_,ready,valid,rfl⟩ | hit
+  · rw [← show st.sort = out from Option.some.inj result]
     exact ⟨as ++ bs,ready,valid,rfl⟩
+  · exact False.elim hit
 
 theorem constructor_ok (d f) (hd : Declared sig d f) (mark : constructorTerm d = true) :
     model.Functional f := by

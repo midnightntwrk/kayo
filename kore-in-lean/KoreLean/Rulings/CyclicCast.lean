@@ -1,3 +1,4 @@
+import KoreLean.Interpreter.Step
 import KoreLean.Rulings.Stationary
 
 namespace KoreLean.Rulings.CyclicCast

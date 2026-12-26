@@ -74,10 +74,20 @@ def reqFor (k : Probe) :=
 abbrev sig (k : Probe) := (reqFor k).signature
 variable {k : Probe}
 
+private theorem singleModule (ss : List Sentence) (n : String) :
+    Signature.ofModule ⟨[],[⟨n,ss,[]⟩]⟩ n = Signature.ofSentences ss := by
+  have keep (ns : List String) (seen : Std.HashSet String) (h : n ∈ seen) :
+      (ns.foldl (fun s m => s.insert m) seen).contains n = true := by
+    induction ns generalizing seen with
+    | nil => simpa using h
+    | cons m ms ih => exact ih _ (Std.HashSet.mem_insert.mpr (.inr h))
+  simp [Signature.ofModule,Definition.scope,keep _ _ Std.HashSet.mem_insert_self]
+
 theorem source : (sig k) = { Signature.ofSentences (rows k) with
     writtenStart := (sig k).writtenStart, writtenCensus := (sig k).writtenCensus, predicateRequires := (sig k).predicateRequires } := by
-  cases k <;> simp [sig,reqFor,instanceOf,Request.signature,Signature.ofModule,Definition.scope,KModule.imports,
-    rows,extra,body,pair,identity]
+  dsimp only [sig,reqFor,instanceOf,Request.signature]
+  rw [singleModule]
+
 theorem sentences : (sig k).sentences = rows k := by rw [source,Signature.sentences_ofSentences]
 theorem axs : (sig k).axioms = [one a,one b,apart,rule.formula] ++ extra k := by
   rw [Signature.axioms,sentences]; cases k <;> rfl
@@ -150,7 +160,7 @@ theorem absent : NoDomains (sig k) := by
   have clean {n : String} {d : SortDecl} (hit : (sig k).sorts[n]? = some d) :
       hookName? d.attrs = none ∧ d.hasDomainValues = false := by
     rw [source] at hit
-    have m := (Signature.sort_origin hit).1
+    have m := (Signature.sort_origin (ss := rows k) hit).1
     simp [rows,body,pair,identity] at m
     subst d
     exact ⟨rfl,rfl⟩
@@ -163,9 +173,9 @@ theorem absent : NoDomains (sig k) := by
 theorem index : HookIndex (sig k) := by
   intro n d hit hooked
   rw [source] at hit
-  have m := (Signature.symbol_origin hit).1
+  have m := (Signature.symbol_origin (ss := rows k) hit).1
   simp [rows,body,pair,identity] at m
-  rcases m with (rfl|rfl)|⟨_,_,⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩⟩ <;> contradiction
+  rcases m with (rfl|rfl)|⟨_,_,⟨rfl,_⟩|⟨rfl,_⟩|⟨rfl,_⟩⟩ <;> exact False.elim (Bool.false_ne_true hooked)
 
 theorem plain {d} (mem : d ∈ (sig k).declarations) : d.attrs = [] ∧ d.params = [] := by
   simp [decls] at mem
@@ -271,28 +281,33 @@ private theorem contains (l : List String) :
   funext fun _ => Std.HashSet.contains_ofList
 
 set_option maxRecDepth 4096
-private theorem valid (k : Probe) (r : Request) (choice : r = rawFor k ∨ r = reqFor k) : P1.refusal r = none := by
-  have distinct : uniqueNames r.definition = true := by
-    rcases choice with rfl|rfl <;> cases k <;> simp [uniqueNames,unique_iff,rawFor,reqFor,instanceOf,rows,extra,written,body] <;> decide +kernel
-  have noCycle : survivors (dependencies r.signature) (dependencies r.signature).length = [] := by
-    rcases choice with rfl|rfl <;> cases k
-    all_goals
-      simp [dependencies,aliasDependencies,rawFor,reqFor,instanceOf,rows,extra,written,diag,cap,Request.signature,Signature.ofModule,Definition.scope,
-        KModule.imports,body,pair,identity,broken,Signature.sentences_ofSentences]
-      simp only [survivors,contains]
-      rfl
-  have finite : terminating r r.signature = true := by simp [terminating,noCycle]
-  simp only [refusal, definitionChecks,requestChecks,distinct,finite]
+private theorem acyclicFor (k : Probe) (r : Request) (choice : r = rawFor k ∨ r = reqFor k) :
+    acyclic r.signature.sentences = true := by
   rcases choice with rfl|rfl <;> cases k
   all_goals
-    simp [rawFor,reqFor,rows,extra,written,diag,cap,instanceOf,
-      PriorityPair.differs,domainOK,Request.signature,Signature.axioms,Signature.sentences_ofSentences,Signature.ofModule,Definition.scope,KModule.imports,body,pair,identity,broken]
-    simp only [patterns,declSorts,aliasOK,aliasOKWith,patternOK,
-      List.filterMap_cons,List.filterMap_nil,
-      List.all_cons,List.all_nil,negative,diagonal,Pat.every,Pat.fold,Pat.foldList,one,Models.AnywhereAlgebra.one,apart,call,a,b,mark,x,y,
-      rule,Rule.formula,namesOK,nodeOK,Signature.sortOK,argumentsOK,Signature.result?.eq_def,Signature.profile?,
-      ← Std.HashMap.isSome_getElem?_eq_contains,Signature.lookup_sort,Signature.lookup_symbol]
+    simp [acyclic,aliasDependencies,rawFor,reqFor,instanceOf,rows,extra,written,diag,cap,
+      Request.signature,singleModule,body,pair,identity,broken,Signature.sentences_ofSentences]
+    simp only [survivors,contains]
     rfl
+
+private theorem valid (k : Probe) (r : Request) (choice : r = rawFor k ∨ r = reqFor k) : P1.refusal r = none := by
+  have distinct : uniqueNames r.definition = true := by
+    rcases choice with rfl|rfl <;> cases k <;>
+      simp [uniqueNames,unique_iff,rawFor,reqFor,instanceOf,rows,extra,written,body] <;> decide +kernel
+  have noCycle : survivors (dependencies r.signature) (dependencies r.signature).length = [] := by
+    simpa only [acyclic,dependencies,List.isEmpty_iff] using acyclicFor k r choice
+  have finite : terminating r r.signature = true := by simp [terminating,noCycle]
+  simp only [refusal, definitionChecks,requestChecks,distinct,finite]
+  rcases choice with rfl|rfl
+  all_goals
+    simp only [rawFor,reqFor,instanceOf,Request.signature,singleModule,PriorityPair.differs,
+      domainOK,Signature.axioms,Signature.sentences_ofSentences,
+      List.map_cons,List.map_nil,List.all_cons,List.all_nil]
+    simp only [patternOK,aliasOK,namesOK]
+    delta nodeOK
+    simp only [Signature.sortOK,argumentsOK,Signature.result?.eq_def,Signature.profile?,
+      ← Std.HashMap.isSome_getElem?_eq_contains,Signature.lookup_sort,Signature.lookup_symbol]
+    cases k <;> rfl
 
 private def removed : Probe → List Sentence
   | .discarded => [broken]
@@ -356,15 +371,14 @@ private theorem eliminated (k : Probe) : eliminate? (rawFor k) = some (midway k)
 
 theorem elaboratedFor (k : Probe) : elaborate (rawFor k) = .ok (reqFor k) := by
   have safe : surviving (reqFor k) = true := by
-    rw [surviving,sentences]
-    apply Bool.and_eq_true_iff.mpr
-    refine ⟨?_,by cases k <;> rfl⟩
-    cases k <;> simp [acyclic,aliasDependencies,rows,extra,body,pair,identity] <;>
-      simp only [survivors,contains] <;> rfl
+    rw [surviving,Bool.and_eq_true]
+    refine ⟨acyclicFor k _ (.inr rfl),?_⟩
+    rw [sentences]
+    cases k <;> rfl
   have pre : protectedRules (rawFor k) = true := by
     have ac : acyclic ((rawFor k).definition.modules.flatMap KModule.sentences) = true := by
-      cases k <;> simp [acyclic,aliasDependencies,rawFor,instanceOf,written,diag,cap,body,pair,identity,broken] <;>
-        simp only [survivors,contains] <;> rfl
+      simpa only [rawFor,instanceOf,Request.signature,singleModule,Signature.sentences_ofSentences,
+        List.flatMap_cons,List.flatMap_nil,List.append_nil] using acyclicFor k _ (.inl rfl)
     simp only [protectedRules,ac,Bool.true_and]
     cases k <;> decide +kernel
   have mid : contained (midway k) = true := by cases k <;> rfl

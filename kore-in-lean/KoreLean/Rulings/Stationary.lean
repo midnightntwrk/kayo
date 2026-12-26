@@ -1,5 +1,7 @@
-import KoreLean.Backend.Runtime
+import KoreLean.Builtins.Buffer
 import KoreLean.Builtins.RangeMap.Support
+import KoreLean.Interpreter.Normalize.Values
+import KoreLean.Proofs.FreeVars
 
 namespace KoreLean.Rulings.Stationary
 open Builtin Exec
