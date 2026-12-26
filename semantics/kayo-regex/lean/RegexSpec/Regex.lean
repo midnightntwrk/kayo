@@ -1,5 +1,4 @@
 module
-public import RegexSpec.RegexDecls
 public import RegexSpec.RegexCmp
 public import RegexSpec.RegexCanon
 public import RegexSpec.Types

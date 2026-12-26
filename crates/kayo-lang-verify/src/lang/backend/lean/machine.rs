@@ -156,11 +156,7 @@ pub(super) fn emit_lean_machine(
     core: &CoreProgram,
     types: &TypeCtx,
     m: &CoreMachine,
-    types_emitted: bool,
 ) {
-    if !types_emitted {
-        emit_machine_types(out, core, m, m.state_enum(&core.machines), &core.tape_groups);
-    }
     let repr = machine_repr_name(&m.name);
     let has_inst = core.structs.iter().any(|s| s.name == repr);
     if has_inst {

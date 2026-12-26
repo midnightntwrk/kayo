@@ -1,11 +1,7 @@
 module
-public import IrSpec.EvalFullDecls
 public import IrSpec.EvalFullCmp
 public import IrSpec.EvalFullCanon
-public import IrSpec.Types
-public import IrSpec.CoreAst
 public import IrSpec.EvalCore
-public import IrSpec.Limits
 
 public section
 set_option autoImplicit false
@@ -42,7 +38,7 @@ def __kayo_fn_eval_full_tests (ts : (List CoreTestFull)) (w : World) : Outcome (
 def __kayo_fn_machine_state_decl (m : CoreMachine) : DataDecl :=
   Id.run ((pure (DataDecl.Enum (m).name ([] : List ParamName) (m).state_decls)) : Id DataDecl)
 @[expose] def __kayo_fn_eval_full_program (prog : CoreProgramFull) : Outcome (Except String (List (String × (Except String String)))) :=
-  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_b_3 ← (do let __k_fl_0 ← (pure (prog).machines); let __k_fi_1 ← (pure ([] : List DataDecl)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_machine_state_decl m)])))) __k_fi_1); pure (KayoConcat.kConcat (KayoConcat.kConcat (prog).enums (prog).structs) __k_b_3)); (let decls := __k_lv_4; (do let __k_lv_5 ← (KayoLift.kLift (__kayo_fn_make_world decls (prog).fns (KayoMap.empty : KayoMap String CoreVal))); (let w0 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_eval_core_consts (prog).consts w0)); KayoBody.err __k_tr_6); (let w1 := __k_lv_7; (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_eval_full_tests (prog).tests w1)); pure (Except.ok __k_arg_8)))))))) : KayoBody Unit Unit String (Except String (List (String × (Except String String))))) Except.error : KayoBody Unit Unit Empty (Except String (List (String × (Except String String))))).run (fun _ => .timeout)
+  (KayoBody.finish ((do let __k_lv_4 ← (do let __k_b_3 ← (do let __k_fl_0 ← (pure (prog).machines); kayoFilterMapGather (β := DataDecl) __k_fl_0 (fun __fold_el_1 => (let m := __fold_el_1; (pure (Option.some (__kayo_fn_machine_state_decl m)))))); pure (KayoConcat.kConcat (KayoConcat.kConcat (prog).enums (prog).structs) __k_b_3)); (let decls := __k_lv_4; (do let __k_lv_5 ← (KayoLift.kLift (__kayo_fn_make_world decls (prog).fns (KayoMap.empty : KayoMap String CoreVal))); (let w0 := __k_lv_5; (do let __k_lv_7 ← (do let __k_tr_6 ← (KayoBody.lift (__kayo_fn_eval_core_consts (prog).consts w0)); KayoBody.err __k_tr_6); (let w1 := __k_lv_7; (do let __k_arg_8 ← (KayoBody.lift (__kayo_fn_eval_full_tests (prog).tests w1)); pure (Except.ok __k_arg_8)))))))) : KayoBody Unit Unit String (Except String (List (String × (Except String String))))) Except.error : KayoBody Unit Unit Empty (Except String (List (String × (Except String String))))).run (fun _ => .timeout)
 def __kayo_fn_eval_state_args (xs : (List CoreExpr)) (locals : (KayoMap Int CoreVal)) (w : World) : Outcome (Except String (Option (List CoreVal))) :=
   (KayoBody.finish ((match xs with | [] => (pure (Except.ok (Option.some ([] : List CoreVal)))) | (x :: rest) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_rule_value x "state-eval-error" locals w)); (match __k_scrut_0 with | (StepValue.Skip ) => (pure (Except.ok Option.none)) | (StepValue.Fail code) => (pure (Except.error code)) | (StepValue.Done v) => (do let __k_scrut_2 ← (do let __k_tr_1 ← (KayoBody.lift (__kayo_fn_eval_state_args rest locals w)); KayoBody.err __k_tr_1); (match __k_scrut_2 with | Option.none => (pure (Except.ok Option.none)) | (Option.some vs) => (pure (Except.ok (Option.some (KayoConcat.kConcat [v] vs))))))))) : KayoBody Unit Unit String (Except String (Option (List CoreVal)))) Except.error : KayoBody Unit Unit Empty (Except String (Option (List CoreVal)))).run (fun _ => .timeout)
 def __kayo_fn_eval_wheres (ws : (List CoreWhere)) (locals : (KayoMap Int CoreVal)) (ev : (Option CoreVal)) (w : World) : Outcome WhereStep :=

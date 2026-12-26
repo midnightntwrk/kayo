@@ -20,6 +20,60 @@ theorem liftRows_length {α β : Type} (f : α → β) (xs : Rows α) :
     (liftRows f xs).length = xs.length := by
   simp only [liftRows, List.length_map]
 
+private def spineHeight (concat : Head) : Pat → Nat
+  | .app h [p,q] =>
+    if h = concat then max (spineHeight concat p) (spineHeight concat q) + 1 else 1
+  | _ => 1
+
+private theorem unpack_height (k : Kind) (r : Roles) (accept : Pat → Bool)
+    (n m : Nat) (p : Pat) (enough : spineHeight r.concat p ≤ n) (extra : spineHeight r.concat p ≤ m) :
+    unpack k r accept n p = unpack k r accept m p := by
+  induction n generalizing p m with
+  | zero =>
+    unfold spineHeight at enough
+    split at enough
+    · split at enough <;> omega
+    · contradiction
+  | succ n ih =>
+    rcases m with _ | m
+    · unfold spineHeight at extra
+      split at extra
+      · split at extra <;> omega
+      · contradiction
+    cases p with
+    | app h ps =>
+      rcases ps with _ | ⟨p, _ | ⟨q, _ | ⟨v,ps⟩⟩⟩
+      · rfl
+      · rfl
+      · by_cases eq : h = r.concat
+        · simp only [spineHeight,eq,ite_true,Nat.add_le_add_iff_right,Nat.max_le] at enough extra
+          simp only [eq,ite_true,unpack]
+          rw [ih m p enough.1 extra.1, ih m q enough.2 extra.2]
+        · simp [eq,unpack]
+      · rfl
+    | _ => rfl
+
+private theorem height_le (concat : Head) (p : Pat) :
+    spineHeight concat p ≤ p.fold (fun _ ns => ns.foldl max 0 + 1) := by
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨v,ps⟩⟩⟩
+    · exact Nat.le_refl _
+    · simp [spineHeight,Pat.fold]
+    · simp only [spineHeight, Pat.fold, Pat.foldList, List.foldl_cons, List.foldl_nil, Nat.zero_max]
+      have ha := height_le concat a
+      have hb := height_le concat b
+      split <;> omega
+    · simp [spineHeight,Pat.fold]
+  | _ => simp [spineHeight,Pat.fold]
+
+def readSpine (k : Kind) (r : Roles) (accept : Pat → Bool) (p : Pat) :=
+  unpack k r accept (spineHeight r.concat p) p
+
+@[csimp] theorem read_eq_spine : read = readSpine := by
+  funext k r accept p
+  exact unpack_height k r accept _ _ p (height_le _ _) (Nat.le_refl _)
+
 namespace Runtime
 
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
@@ -28,24 +82,11 @@ def checkKeys (u : Runtime) (k : Kind) (xs : Rows Pat) := status k u.cmp xs
 
 def indexedKeys (u : Runtime) (k : Kind) (xs : Rows Pat) : Option Bool :=
   if k = .list then some true else
-    match xs with
-    | (p,_) :: _ :: _ :: _ =>
-      if (u.index p).any (fun i => i.distinct {} xs) then some true else unique u.cmp xs
-    | _ => unique u.cmp xs
+    KeyBuckets.uniqueIndexed u.index xs
 
 @[csimp] theorem checkKeys_eq_indexed : @checkKeys = @indexedKeys := by
   funext u k xs
-  unfold checkKeys status indexedKeys
-  split
-  · rfl
-  split
-  · split
-    next hit =>
-      simp only [Option.any_eq_true] at hit
-      obtain ⟨i,_,ok⟩ := hit
-      exact i.unique_of_distinct _ _ ok
-    · rfl
-  · rfl
+  simp only [checkKeys, status, indexedKeys, KeyBuckets.uniqueIndexed_eq]
 
 private def inOrder (a b : Pat × Pat) : Bool :=
   !PatternOrder.before (PatternOrder.key b.1) (PatternOrder.key a.1)
@@ -104,8 +145,9 @@ theorem ordered_sound {k : Kind} {r : Roles} {accept : Pat → Bool} {compare : 
       ((congrArg (· = z) same).to_iff.trans
         ((and_iff_right valid').symm.trans (write_sound g a ready' z).symm)))
 
-def normalize (u : Runtime) (k : Kind) (c : Call) : Result :=
-  match roles? u.sig k c.op.result with
+def normalizeUsing (resolve : Signature → Kind → KSort → Option Roles)
+    (u : Runtime) (k : Kind) (c : Call) : Result :=
+  match resolve u.sig k c.op.result with
   | none => .unknown
   | some r =>
     match read k r u.accept (.app c.op.head c.args) with
@@ -116,9 +158,11 @@ def normalize (u : Runtime) (k : Kind) (c : Call) : Result :=
       | some true => .singleton (write k r (ordered k xs))
       | none => .value (write k r xs)
 
+def normalize := normalizeUsing roles?
+
 theorem normalize_correct (b : Basis u choice M ρ c) (k : Kind) :
     CorrectResult M ρ c (u.normalize k c) := by
-  unfold normalize checkKeys
+  unfold normalize normalizeUsing checkKeys
   cases role : roles? u.sig k c.op.result with
   | none => exact True.intro
   | some r =>
@@ -241,7 +285,7 @@ theorem size_correct (b : Basis u choice M ρ c) {k : Kind} {s : KSort} {p : Pat
 def member (u : Runtime) (k : Kind) (c : Call) (s : KSort) (q p : Pat) : Result :=
   if domainName? u.sig c.op.result = some booleans.hook ∧ u.accept q = true then
     u.withRows k s p fun xs =>
-      match find u.cmp q xs with
+      match KeyBuckets.findOne u.index q xs with
       | none => .unknown
       | some hit => .value (.dv c.op.result (toString hit.isSome))
   else .unknown
@@ -258,6 +302,7 @@ theorem member_correct (b : Basis u choice M ρ c) {k : Kind} {s t : KSort} {q p
     intro r sort g xs good usable val
     subst s
     subst t
+    rw [KeyBuckets.findOne_eq]
     cases test : find u.cmp q xs with
     | none => exact True.intro
     | some hit =>

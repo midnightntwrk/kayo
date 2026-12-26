@@ -16,7 +16,6 @@
 //! `--plausible-tactic` searches counterexamples of the frozen law goals with the Lean tactic
 //! `kayo_plausible` first; a counterexample rejects the package before any gate or kernel runs.
 
-use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -52,7 +51,13 @@ use kayo_lang_verify::lang::funnel_v2::{
     OracleSource, OracleVerdict, StageOutcome, d0_diff_fuzz, d1_plausible_oracle,
 };
 use kayo_lang_verify::lang::itf_export::itf_value;
-use kayo_lang_verify::lang::itf_replay::{ReplayAction, ReplayItfMeta, export_replay_itf_json};
+use kayo_lang_verify::lang::itf_replay::{
+    ReplayAction, ReplayItfMeta, collect_def_digests, prepare_core_for_init_state,
+};
+use kayo_lang_verify::lang::kayotrc::{
+    KayotrcExtensions, KayotrcReader, KayotrcWriteInput, WireRefinementMeta,
+    export_ktrc_to_itf_json, write_kayotrc_bytes,
+};
 use kayo_lang_verify::lang::slicing::{
     self, ConjunctResult, DualSliceResult, LockstepEntry, SpecStateSnapshot, ThinSliceOptions,
     WhyNotRuleResult, WhyNotRuleVerdict,
@@ -146,9 +151,9 @@ pub struct RefineArgs {
     /// Maximum abstract/spec steps (`0..=N`) used to explain one implementation step during stutter refinement.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_SPEC_STEPS)]
     pub max_spec_steps: usize,
-    /// Write the ITF+Replay JSON for the first refinement divergence to this path.
+    /// Write the first refinement divergence trace to this path (`.ktrc` by default, or `.itf.json` when the path ends with `.itf.json`).
     #[arg(long, value_name = "PATH")]
-    pub write_divergence_itf: Option<PathBuf>,
+    pub trace_out: Option<PathBuf>,
     /// Print a detailed lockstep post-mortem (last good spec states, failing `map` conjuncts,
     /// thin-slice blame on diverging impl dims, and `why_not_rule` hints) for refinement divergences.
     #[arg(long)]
@@ -1207,92 +1212,37 @@ fn bounded_resume_actions(divergence: &RefinementDivergence) -> Vec<ReplayAction
         .collect()
 }
 
-fn annotate_divergence_itf_meta(
-    itf: &mut serde_json::Value,
-    divergence: &RefinementDivergence,
-    used_exact_resume_steps: bool,
-) {
-    if let Some(kayo) = itf
-        .get_mut("#meta")
-        .and_then(serde_json::Value::as_object_mut)
-        .and_then(|meta| meta.get_mut("kayo"))
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        let mut ref_obj = serde_json::json!({
-            "name": divergence.refinement,
-            "verdict": "Diverged",
-            "step": divergence.step,
-            "mismatched_field": divergence.mismatched_field,
-        });
-        if let Some(obj) = ref_obj.as_object_mut() {
-            if used_exact_resume_steps {
-                obj.insert(
-                    "resume_steps".to_owned(),
-                    serde_json::json!(divergence.resume_steps),
-                );
-            }
-            if let Some(pm) = &divergence.post_mortem {
-                obj.insert("lockstep".to_owned(), serde_json::json!(pm.lockstep));
-                obj.insert(
-                    "last_good_spec_states".to_owned(),
-                    serde_json::json!(pm.last_good_spec_states),
-                );
-                obj.insert(
-                    "dead_spec_candidates".to_owned(),
-                    serde_json::json!(pm.dead_spec_candidates),
-                );
-            }
-        }
-        kayo.insert("refinement".to_owned(), ref_obj);
-    }
-}
-
-/// Exports a concrete [`RefinementDivergence`] as an ADR-015 ITF JSON trace with both
-/// `#meta.kayo.replay` and `#meta.kayo.refinement` embedded, replayable via `replay_itf_trace`.
+/// Builds a lossless `KAYOTRC` v2 [`KayotrcWriteInput`] for a concrete [`RefinementDivergence`]
+/// with replay actions, declaration digests, and full [`WireRefinementMeta`] (`lockstep`,
+/// `last_good_spec_states`, and `dead_spec_candidates_json`).
 ///
-/// Replays the recorded actions before returning to verify the exported trace reaches the exact
-/// recorded divergence, using exact per-segment `Resume` step counts when an intermediate
-/// automatic segment stopped before quiescence.
+/// Replays the recorded actions before returning to verify the trace reaches the exact recorded
+/// divergence, using exact per-segment `Resume` step counts when an intermediate automatic
+/// segment stopped before quiescence.
 ///
 /// # Errors
 /// Returns [`CliError`] if the implementation machine is missing, its initial typestate cannot be
 /// resealed, replay metadata construction fails, or replay fails to reproduce the recorded
 /// divergence.
-pub fn export_refinement_divergence_itf(
+#[expect(
+    clippy::too_many_lines,
+    reason = "replays and packages refinement divergence into lossless KAYOTRC v2"
+)]
+pub fn build_refinement_divergence_ktrc(
     core: &CoreProgram,
     divergence: &RefinementDivergence,
-) -> Result<serde_json::Value, CliError> {
+) -> Result<KayotrcWriteInput, CliError> {
     let machine = core
-        .machines
-        .iter()
-        .find(|m| m.name == divergence.impl_machine)
+        .resolve_machine(&divergence.impl_machine)
         .ok_or_else(|| {
             CliError::InvalidArgument(format!(
                 "unknown implementation machine `{}` for refinement divergence",
                 divergence.impl_machine
             ))
         })?;
-    let effective_core = match &divergence.init_state {
-        Some(state_name) if !machine.states.is_empty() && machine.states[0].name != *state_name => {
-            let idx = machine
-                .states
-                .iter()
-                .position(|v| v.name == *state_name)
-                .ok_or_else(|| {
-                    CliError::InvalidArgument(format!(
-                        "unknown init_state `{state_name}` on machine `{}`",
-                        machine.name
-                    ))
-                })?;
-            let machine_name = machine.name.clone();
-            Cow::Owned(core.try_reseal(|d| {
-                for m in d.machines.iter_mut().filter(|m| m.name == machine_name) {
-                    m.states.swap(0, idx);
-                }
-            })?)
-        }
-        _ => Cow::Borrowed(core),
-    };
+    let effective_core =
+        prepare_core_for_init_state(core, machine, divergence.init_state.as_deref())
+            .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
     let trace_actions: Vec<TraceAction<'_>> = divergence
         .actions
         .iter()
@@ -1354,10 +1304,65 @@ pub fn export_refinement_divergence_itf(
         effective_limits,
         effective_actions,
         BTreeMap::new(),
-    )?;
-    let mut itf = export_replay_itf_json(&trace, &replay_meta);
-    annotate_divergence_itf_meta(&mut itf, divergence, used_exact_resume_steps);
-    Ok(itf)
+    )?
+    .with_def_digests(collect_def_digests(core));
+
+    let ref_meta = WireRefinementMeta {
+        name: divergence.refinement.clone(),
+        verdict: "Diverged".to_owned(),
+        step: divergence.step as u64,
+        mismatched_field: divergence.mismatched_field.clone(),
+        resume_steps: if used_exact_resume_steps {
+            divergence
+                .resume_steps
+                .iter()
+                .map(|opt| opt.map(|n| n as u64))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        spec_machine: divergence.post_mortem.as_ref().map(|pm| pm.spec_machine.clone()),
+        map_fn: divergence.post_mortem.as_ref().map(|pm| pm.map_fn.clone()),
+        lockstep: divergence
+            .post_mortem
+            .as_ref()
+            .map_or_else(Vec::new, |pm| pm.lockstep.clone()),
+        last_good_spec_states: divergence
+            .post_mortem
+            .as_ref()
+            .map_or_else(Vec::new, |pm| pm.last_good_spec_states.clone()),
+        dead_spec_candidates_json: divergence.post_mortem.as_ref().map_or_else(Vec::new, |pm| {
+            pm.dead_spec_candidates
+                .iter()
+                .filter_map(|c| serde_json::to_value(c).ok())
+                .collect()
+        }),
+    };
+
+    let mut write_input = KayotrcWriteInput::from_recorder_and_meta(&trace, &replay_meta);
+    write_input.extensions = Some(KayotrcExtensions {
+        crash: None,
+        refinement: Some(ref_meta),
+    });
+    Ok(write_input)
+}
+
+/// Exports a concrete [`RefinementDivergence`] as an ADR-015 ITF JSON trace with both
+/// `#meta.kayo.replay` and `#meta.kayo.refinement` embedded via [`export_ktrc_to_itf_json`].
+///
+/// # Errors
+/// Returns [`CliError`] if building the underlying `.ktrc` archive or exporting ITF fails.
+pub fn export_refinement_divergence_itf(
+    core: &CoreProgram,
+    divergence: &RefinementDivergence,
+) -> Result<serde_json::Value, CliError> {
+    let write_input = build_refinement_divergence_ktrc(core, divergence)?;
+    let bytes = write_kayotrc_bytes(&write_input)
+        .map_err(|e| CliError::InvalidArgument(format!("divergence ktrc encode failed: {e}")))?;
+    let mut reader = KayotrcReader::from_bytes(bytes)
+        .map_err(|e| CliError::InvalidArgument(format!("divergence ktrc decode failed: {e}")))?;
+    export_ktrc_to_itf_json(&mut reader)
+        .map_err(|e| CliError::InvalidArgument(format!("divergence ITF export failed: {e}")))
 }
 
 /// Candidate spec states discovered by bounded multi-step BFS for one implementation transition.
@@ -4020,21 +4025,37 @@ fn export_and_write_divergences(
     subject: &Subject,
     write_path: Option<&Path>,
 ) -> Result<Vec<serde_json::Value>, CliError> {
-    let divergence_itf = match &subject.package {
-        Some(pkg) => subject
-            .divergences
-            .iter()
-            .map(|div| export_refinement_divergence_itf(&pkg.core, div))
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
-    };
-    if let (Some(path), Some(first)) = (write_path, divergence_itf.first()) {
+    let mut ktrc_blobs: Vec<Vec<u8>> = Vec::new();
+    let mut divergence_itf: Vec<serde_json::Value> = Vec::new();
+    if let Some(pkg) = &subject.package {
+        for div in &subject.divergences {
+            let write_input = build_refinement_divergence_ktrc(&pkg.core, div)?;
+            let bytes = write_kayotrc_bytes(&write_input).map_err(|e| {
+                CliError::InvalidArgument(format!("divergence ktrc encode failed: {e}"))
+            })?;
+            let mut reader = KayotrcReader::from_bytes(bytes.clone()).map_err(|e| {
+                CliError::InvalidArgument(format!("divergence ktrc decode failed: {e}"))
+            })?;
+            let itf = export_ktrc_to_itf_json(&mut reader).map_err(|e| {
+                CliError::InvalidArgument(format!("divergence ITF export failed: {e}"))
+            })?;
+            ktrc_blobs.push(bytes);
+            divergence_itf.push(itf);
+        }
+    }
+    if let (Some(path), Some(first_ktrc), Some(first_itf)) =
+        (write_path, ktrc_blobs.first(), divergence_itf.first())
+    {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut text = serde_json::to_string_pretty(first)?;
-        text.push('\n');
-        std::fs::write(path, text)?;
+        if path.to_string_lossy().ends_with(".itf.json") {
+            let mut text = serde_json::to_string_pretty(first_itf)?;
+            text.push('\n');
+            std::fs::write(path, text)?;
+        } else {
+            std::fs::write(path, first_ktrc)?;
+        }
     }
     Ok(divergence_itf)
 }
@@ -4387,8 +4408,7 @@ fn evaluate_report(args: &RefineArgs) -> Result<RefineReport, CliError> {
         Some(pkg) => Some(package_view(pkg, &subject.roots, &pins)?),
         None => None,
     };
-    let divergence_itf =
-        export_and_write_divergences(&subject, args.write_divergence_itf.as_deref())?;
+    let divergence_itf = export_and_write_divergences(&subject, args.trace_out.as_deref())?;
     let divergence_debug = if args.debug_divergence {
         build_divergence_debug_views(&subject, &divergence_itf)
     } else {
@@ -5485,7 +5505,7 @@ pub machine Base : CounterAbi {{
 machine Neg : CounterAbi {{
     tapes {{ y: Int }}
     rule bump() {{ y: n => n - 1 }}
-    rule total() -> Int {{ y: n }} where {{ 0 - n }}
+    rule total() -> Int {{ y: n }} where {{ -n }}
 }}
 fn agree(i: Trace<Neg>, s: Trace<Base>) -> Bool {{ i.last.tapes.y + s.last.tapes.x == 0 }}
 refinement NegRefinesBase : Neg => Base {{ {map} observes = {{ total, bump }}; }}
@@ -5719,25 +5739,48 @@ test i0 { Impl::init({ committed: 0, pending: 0 }) }
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let pkg_path = tmp.path().join("wal.kayo");
+        let ktrc_path = tmp.path().join("out/divergence.ktrc");
         let itf_path = tmp.path().join("out/divergence.itf.json");
         std::fs::write(&pkg_path, &buggy_src).expect("write pkg");
+
+        // Default `.ktrc` output via `--trace-out`:
         let (clean, out) = run(
-            &refine_args(
-                &pkg_path,
-                &[
-                    "--write-divergence-itf",
-                    itf_path.to_str().expect("utf8"),
-                ],
-            ),
+            &refine_args(&pkg_path, &["--trace-out", ktrc_path.to_str().expect("utf8")]),
             true,
         )
-        .expect("refine");
+        .expect("refine ktrc");
         assert!(!clean, "{out}");
         let report: serde_json::Value = serde_json::from_str(&out).expect("json");
         assert_eq!(
             report["divergence_itf"][0]["#meta"]["kayo"]["refinement"]["verdict"],
             "Diverged"
         );
+        let engine = TraceEngine::open(&ktrc_path).expect("TraceEngine::open divergence .ktrc");
+        assert_eq!(engine.source_kind(), "ktrc");
+        let rm = engine.refinement_meta().expect("refinement_meta");
+        assert_eq!(rm.name, "WalRefinesSpec");
+        assert_eq!(rm.verdict, "Diverged");
+        assert_eq!(rm.step, div.step as u64);
+        assert_eq!(rm.mismatched_field, div.mismatched_field);
+        assert!(!rm.lockstep.is_empty());
+        assert!(!rm.last_good_spec_states.is_empty());
+        assert!(!rm.dead_spec_candidates_json.is_empty());
+        let mut ktrc_reader = KayotrcReader::open(&ktrc_path).expect("open ktrc reader");
+        kayo_lang_verify::lang::kayotrc::verify_ktrc_replay(
+            &mut ktrc_reader,
+            &core,
+            &BTreeMap::new(),
+            None,
+        )
+        .expect("verify divergence .ktrc replay");
+
+        // Explicit `.itf.json` export via `--trace-out`:
+        let (clean_itf, out_itf) = run(
+            &refine_args(&pkg_path, &["--trace-out", itf_path.to_str().expect("utf8")]),
+            true,
+        )
+        .expect("refine itf");
+        assert!(!clean_itf, "{out_itf}");
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&itf_path).expect("read itf"))
                 .expect("parse written itf");

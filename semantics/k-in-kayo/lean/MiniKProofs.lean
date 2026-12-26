@@ -40,8 +40,8 @@ theorem minik_step (hooks : __KayoHooks) (a b : MiniKCompilerCfg)
     case skip_apply_k_rule_1 _ impossible => cases impossible
   all_goals
     rename_i hit
-    dsimp only [MiniKSpec.KayoStepOut.toRule, MiniKCompiler_rule_compile_rule_0,
-      MiniKCompiler_rule_apply_k_rule_1, Bind.bind, pure, MiniKSpec.KayoRule.unwrap] at hit
+    dsimp only [KayoStepOut.toRule, MiniKCompiler_rule_compile_rule_0,
+      MiniKCompiler_rule_apply_k_rule_1, Bind.bind, pure, KayoRule.unwrap] at hit
     repeat split at hit
     all_goals cases hit <;> simp_all [minik_remaining, Nat.add_right_comm]
 

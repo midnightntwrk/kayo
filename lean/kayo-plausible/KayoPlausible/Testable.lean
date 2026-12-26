@@ -27,6 +27,7 @@ structure Property where
   shrink : Input → List Input
   check : Input → Option Bool
   render : Input → String
+  [shrinkSearch : ShrinkSearch shrink]
 
 class Testable {P : Sort _} (p : P) where
   property : Property
@@ -38,7 +39,7 @@ instance (p : Property) : Testable p := ⟨p⟩
 variable {α : Type}
 
 def forAllWith (gen : Gen α) (smaller : α → List α) (render : α → String)
-    (p : α → Bool) : Property :=
+    (p : α → Bool) [ShrinkSearch smaller] : Property :=
   ⟨α, some <$> gen, smaller, fun x => some (p x), render⟩
 
 def forAll [Arbitrary α] [Shrinkable α] [Repr α] (p : α → Bool) : Property :=
@@ -69,6 +70,17 @@ def Property.Sample.draw (body : α → Property) (cfg : GenConfig) (rng : Rng) 
   (p.generate.run cfg rng).1.map fun inner =>
     ⟨x, cfg, rng, inner, Thunk.mk fun _ => p.check inner, rfl⟩
 
+def Property.Sample.replace {body : α → Property} (s : Property.Sample body)
+    (y : (body s.x).Input) : Property.Sample body :=
+  ⟨s.x, s.cfg, s.rng, y, Thunk.mk fun _ => (body s.x).check y, rfl⟩
+
+private theorem findSome_filterMap {β γ : Type} (xs : List α) (g : α → Option β) (f : β → Option γ) :
+    (xs.filterMap g).findSome? f = xs.findSome? (fun x => (g x).bind f) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    cases h : g x <;> simp [h, ih, List.findSome?_cons]
+
 def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Property) : Property where
   Input := Property.Sample body
   generate := ⟨fun cfg r =>
@@ -78,8 +90,16 @@ def Property.quantify [Arbitrary α] [Shrinkable α] [Repr α] (body : α → Pr
   shrink s :=
     let p := body s.x
     (Shrinkable.shrink s.x).filterMap (Property.Sample.draw body s.cfg s.rng) ++
-      (p.shrink s.inner).map fun y =>
-        ⟨s.x, s.cfg, s.rng, y, Thunk.mk fun _ => p.check y, rfl⟩
+      (p.shrink s.inner).map s.replace
+  shrinkSearch := {
+    find? := fun s f =>
+      (shrinkFind? s.x fun x => (Property.Sample.draw body s.cfg s.rng x).bind f).orElse fun _ =>
+        (body s.x).shrinkSearch.find? s.inner (f ∘ s.replace)
+    correct := by
+      intro β s f
+      simp only [Option.orElse_eq_or, shrinkFind?_eq, List.findSome?_append, findSome_filterMap,
+        List.findSome?_map, (body s.x).shrinkSearch.correct]
+  }
   check s := s.verdict.get
   render s :=
     let rest := (body s.x).render s.inner
@@ -111,9 +131,16 @@ def failure? (x : p.Input) : Option p.Failure :=
 def minimize : Nat → p.Failure → Nat → p.Failure × Nat
   | 0, x, n => (x, n)
   | fuel + 1, x, n =>
-    match (p.shrink x.val).findSome? p.failure? with
+    match p.shrinkSearch.find? x.val p.failure? with
     | none => (x, n)
     | some y => minimize fuel y (n + 1)
+
+theorem minimize_succ (fuel : Nat) (x : p.Failure) (n : Nat) :
+    p.minimize (fuel + 1) x n =
+      match (p.shrink x.val).findSome? p.failure? with
+      | none => (x, n)
+      | some y => p.minimize fuel y (n + 1) := by
+  rw [minimize, p.shrinkSearch.correct]
 
 inductive SearchResult where
   | passed (accepted : List p.Input)

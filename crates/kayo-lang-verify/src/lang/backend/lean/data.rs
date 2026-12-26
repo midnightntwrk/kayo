@@ -456,6 +456,7 @@ pub(super) fn emit_traversal(
     let mut gen_ctx = Traversal {
         scc,
         nested: vec![],
+        builder: recursive && kind == TraversalKind::Canon,
         kind,
         subjects: if scc.iter().any(|&name| generics(&items[name]).iter().any(is_const_nat)) {
             (X, Y)
@@ -472,14 +473,7 @@ pub(super) fn emit_traversal(
         let ps = params(item);
         let app = lean_type_app(name, &ps);
         let binders = gen_ctx.binders(generics(item));
-        if kind == TraversalKind::Cmp
-            && !recursive
-            && let DataItem::Enum(e) = item
-            && e.variants.len() > 1
-            && e.variants
-                .iter()
-                .all(|v| matches!(v.kind, VariantKind::Unit))
-        {
+        if kind == TraversalKind::Cmp && !recursive && compares_tags(item) {
             let _ = writeln!(
                 out,
                 "def __kayo_cmp_{name}{binders} ({lhs} {rhs} : {app}) : Ordering :=\n  compare (__kayo_tag_{name} {lhs}) (__kayo_tag_{name} {rhs})"
@@ -506,7 +500,7 @@ pub(super) fn emit_traversal(
             }
             continue;
         }
-        gen_ctx.header(out, name, &app, &binders, "String");
+        gen_ctx.header(out, name, &app, &binders);
         gen_ctx.branches(out, name, item);
         if recursive {
             let _ = writeln!(out, "termination_by structural {lhs}");
@@ -527,11 +521,14 @@ pub(super) fn emit_traversal(
         let binders = gen_ctx.binders(generics(&items[name]));
         match kind {
             TraversalKind::Canon => {
-                let _ = writeln!(
-                    out,
-                    "instance{binders} : KayoCanon {app} := ⟨{}⟩",
-                    gen_ctx.function(name)
-                );
+                let canon = format!("__kayo_canon_{name}");
+                if recursive {
+                    let _ = writeln!(
+                        out,
+                        "def {canon}{binders} ({lhs} : {app}) : String := ({canon}.build {lhs}).render"
+                    );
+                }
+                let _ = writeln!(out, "instance{binders} : KayoCanon {app} := ⟨{canon}⟩");
                 let _ = writeln!(
                     out,
                     "instance{binders} : Repr {app} where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)"
@@ -540,10 +537,15 @@ pub(super) fn emit_traversal(
             TraversalKind::Cmp => {
                 let cmp_fn = gen_ctx.function(name);
                 let _ = writeln!(out, "instance{binders} : KayoCmp {app} := ⟨{cmp_fn}⟩");
-                let _ = writeln!(
-                    out,
-                    "instance{binders} : BEq {app} := ⟨fun x y => {cmp_fn} x y == .eq⟩"
-                );
+                let beq = if !recursive
+                    && binders.is_empty()
+                    && emit_direct_beq(out, name, &items[name], &cmp_fn)
+                {
+                    format!("{cmp_fn}.beq")
+                } else {
+                    format!("fun x y => {cmp_fn} x y == .eq")
+                };
+                let _ = writeln!(out, "instance{binders} : BEq {app} := ⟨{beq}⟩");
                 let _ = writeln!(
                     out,
                     "instance{binders} : KayoKeyOrd {app} := ⟨fun x y => {cmp_fn} x y == .lt⟩"
@@ -551,6 +553,74 @@ pub(super) fn emit_traversal(
             }
         }
     }
+}
+
+fn traversal_args(count: usize, prefix: &str) -> String {
+    let mut args = String::new();
+    for i in 0..count {
+        let _ = write!(args, " {prefix}{i}");
+    }
+    args
+}
+
+fn compares_tags(item: &DataItem<'_>) -> bool {
+    matches!(item, DataItem::Enum(e) if e.variants.len() > 1
+        && e.variants.iter().all(|v| matches!(v.kind, VariantKind::Unit)))
+}
+
+fn emit_direct_beq(out: &mut String, name: &str, item: &DataItem<'_>, cmp: &str) -> bool {
+    let cases = constructors(item);
+    let proof = if compares_tags(item) {
+        let _ = writeln!(
+            out,
+            "def {cmp}.beq (x y : {name}) : Bool := __kayo_tag_{name} x == __kayo_tag_{name} y"
+        );
+        "Std.compare_beq_eq_beq.symm".to_owned()
+    } else if let [(ctor, fields)] = cases.as_slice()
+        && !fields.is_empty()
+        && fields.iter().all(|(_, ty)| {
+            matches!(
+                ty,
+                TypeExpr::Bool
+                    | TypeExpr::Str
+                    | TypeExpr::Int
+                    | TypeExpr::U8
+                    | TypeExpr::U16
+                    | TypeExpr::U32
+                    | TypeExpr::U64
+                    | TypeExpr::I64
+            )
+        })
+    {
+        let checks = (0..fields.len())
+            .map(|i| format!("a{i} == b{i}"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let a_args = traversal_args(fields.len(), "a");
+        let b_args = traversal_args(fields.len(), "b");
+        let _ = writeln!(
+            out,
+            "def {cmp}.beq (x y : {name}) : Bool :=\n  match x, y with\n  | .{ctor}{a_args}, .{ctor}{b_args} => {checks}"
+        );
+        let mut proof = format!(
+            "by\n  cases x with | {ctor}{a_args} =>\n  cases y with | {ctor}{b_args} =>\n  simp only [{cmp}.beq, {cmp}, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]"
+        );
+        for i in 0..fields.len().saturating_sub(1) {
+            if i + 2 == fields.len() {
+                let _ = write!(proof, "\n  cases compare a{i} b{i} <;> rfl");
+            } else {
+                let _ = write!(proof, "\n  cases compare a{i} b{i} <;> try rfl");
+            }
+        }
+        proof
+    } else {
+        return false;
+    };
+    let _ = writeln!(
+        out,
+        "theorem {cmp}.beq_eq (x y : {name}) : {cmp}.beq x y = ({cmp} x y == .eq) := {proof}"
+    );
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -562,6 +632,7 @@ pub(super) enum TraversalKind {
 struct Traversal<'a> {
     scc: &'a [&'a str],
     nested: Vec<TypeExpr>,
+    builder: bool,
     kind: TraversalKind,
     /// Names of the traversed values, reserved when a const `Nat` parameter may share a name.
     subjects: (&'static str, &'static str),
@@ -573,13 +644,7 @@ impl Traversal<'_> {
         let cases = constructors(item);
         let multi = cases.len() > 1;
         for (idx, (ctor, fields)) in cases.iter().enumerate() {
-            let args = |p| {
-                let mut args = String::new();
-                for i in 0..fields.len() {
-                    let _ = write!(args, " {p}{i}");
-                }
-                args
-            };
+            let args = |p| traversal_args(fields.len(), p);
             let _ = write!(out, "  | .{ctor}{}", args("a"));
             match self.kind {
                 TraversalKind::Cmp => {
@@ -608,22 +673,9 @@ impl Traversal<'_> {
                     let mut parts = fields
                         .iter()
                         .enumerate()
-                        .map(|(i, (k, t))| {
-                            let v = self.apply(t, &format!("a{i}"), "");
-                            (
-                                *k,
-                                k.map_or_else(|| v.clone(), |key| format!("(\"{key}: \" ++ {v})")),
-                            )
-                        })
+                        .map(|(i, (key, ty))| (*key, self.apply(ty, &format!("a{i}"), "")))
                         .collect::<Vec<_>>();
-                    if parts.iter().any(|p| p.0.is_some()) {
-                        parts.sort_by_key(|p| p.0);
-                    }
-                    let body = parts
-                        .into_iter()
-                        .map(|p| p.1)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    parts.sort_by_key(|(key, _)| *key);
                     let is_struct_variant = matches!(
                         item,
                         DataItem::Enum(e)
@@ -638,13 +690,30 @@ impl Traversal<'_> {
                     } else {
                         (format!("ctor({name}::{ctor}("), "))")
                     };
-                    let _ = write!(
-                        out,
-                        " => \"{start}\" ++ String.intercalate \", \" [{body}] ++ \"{end}\""
-                    );
+                    let mut before = start;
+                    out.push_str(" => ");
+                    for (key, val) in parts {
+                        if let Some(key) = key {
+                            let _ = write!(before, "{key}: ");
+                        }
+                        let _ = write!(out, "{} ++ {val} ++ ", self.chunk(&before));
+                        ", ".clone_into(&mut before);
+                    }
+                    if fields.is_empty() {
+                        out.push_str(&self.chunk(&format!("{before}{end}")));
+                    } else {
+                        out.push_str(&self.chunk(end));
+                    }
                 }
             }
             out.push('\n');
+        }
+    }
+    fn chunk(&self, text: &str) -> String {
+        if self.builder {
+            format!("kayoChunk \"{text}\"")
+        } else {
+            format!("\"{text}\"")
         }
     }
     fn function(&self, name: &str) -> String {
@@ -652,7 +721,8 @@ impl Traversal<'_> {
             TraversalKind::Canon => "canon",
             TraversalKind::Cmp => "cmp",
         };
-        format!("__kayo_{op}_{name}")
+        let suffix = if self.builder { ".build" } else { "" };
+        format!("__kayo_{op}_{name}{suffix}")
     }
     fn binders(&self, ps: &[CoreGenericParam]) -> String {
         match self.kind {
@@ -660,7 +730,7 @@ impl Traversal<'_> {
             TraversalKind::Cmp => lean_implicit_binders(ps, &["KayoCmp"]),
         }
     }
-    fn header(&self, out: &mut String, name: &str, app: &str, binders: &str, ret: &str) {
+    fn header(&self, out: &mut String, name: &str, app: &str, binders: &str) {
         let fun = self.function(name);
         let (lhs, rhs) = self.subjects;
         match self.kind {
@@ -671,6 +741,11 @@ impl Traversal<'_> {
                 );
             }
             TraversalKind::Canon => {
+                let ret = if self.builder {
+                    "KayoCanon.Builder"
+                } else {
+                    "String"
+                };
                 let _ = writeln!(
                     out,
                     "def {fun}{binders} ({lhs} : {app}) : {ret} :=\n  match {lhs} with"
@@ -687,6 +762,7 @@ impl Traversal<'_> {
         if !self.scc.iter().any(|n| deps.contains(*n)) {
             return match self.kind {
                 TraversalKind::Cmp => format!("(KayoCmp.kCmp {a} {b})"),
+                TraversalKind::Canon if self.builder => format!("kayoChunk (KayoCanon.kCanon {a})"),
                 TraversalKind::Canon => format!("(KayoCanon.kCanon {a})"),
             };
         }
@@ -703,7 +779,7 @@ impl Traversal<'_> {
         match self.kind {
             TraversalKind::Cmp => format!("({f} {a} {b})"),
             TraversalKind::Canon if matches!(t, TypeExpr::List(_)) => {
-                format!("(\"list([\" ++ String.intercalate \", \" ({f} {a}) ++ \"])\" )")
+                format!("(kayoChunk \"list([\" ++ {f} {a} ++ kayoChunk \"])\")")
             }
             TraversalKind::Canon => format!("({f} {a})"),
         }
@@ -734,14 +810,9 @@ impl Traversal<'_> {
                 );
             }
             TraversalKind::Canon => {
-                let ret = if matches!(t, TypeExpr::List(_)) {
-                    "List String"
-                } else {
-                    "String"
-                };
                 let _ = writeln!(
                     out,
-                    "def {func}{binders} ({lhs} : {ty}) : {ret} :=\n  match {lhs} with"
+                    "def {func}{binders} ({lhs} : {ty}) : KayoCanon.Builder :=\n  match {lhs} with"
                 );
             }
         }
@@ -756,7 +827,10 @@ impl Traversal<'_> {
                         );
                     }
                     TraversalKind::Canon => {
-                        let _ = writeln!(out, "  | [] => []\n  | a :: xs => {hd} :: {func} xs");
+                        let _ = writeln!(
+                            out,
+                            "  | [] => kayoChunk \"\"\n  | a :: xs => KayoCanon.Builder.cons ({hd}) xs.isEmpty ({func} xs)"
+                        );
                     }
                 }
             }
@@ -772,7 +846,7 @@ impl Traversal<'_> {
                     TraversalKind::Canon => {
                         let _ = writeln!(
                             out,
-                            "  | none => \"none\"\n  | some a => \"some(\" ++ {v} ++ \")\""
+                            "  | none => kayoChunk \"none\"\n  | some a => kayoChunk \"some(\" ++ {v} ++ kayoChunk \")\""
                         );
                     }
                 }
@@ -786,13 +860,15 @@ impl Traversal<'_> {
                         format!("(a,c), (b,d) => match {left} with | .eq => {right} | o => o")
                     }
                     (true, TraversalKind::Canon) => {
-                        format!("(a,c) => \"tuple(\" ++ {left} ++ \", \" ++ {right} ++ \")\"")
+                        format!(
+                            "(a,c) => kayoChunk \"tuple(\" ++ {left} ++ kayoChunk \", \" ++ {right} ++ kayoChunk \")\""
+                        )
                     }
                     (false, TraversalKind::Cmp) => format!(
                         ".ok a, .ok b => {left}\n  | .error c, .error d => {right}\n  | .ok _, .error _ => .lt\n  | .error _, .ok _ => .gt"
                     ),
                     (false, TraversalKind::Canon) => format!(
-                        ".ok a => \"ok(\" ++ {left} ++ \")\"\n  | .error c => \"err(\" ++ {right} ++ \")\""
+                        ".ok a => kayoChunk \"ok(\" ++ {left} ++ kayoChunk \")\"\n  | .error c => kayoChunk \"err(\" ++ {right} ++ kayoChunk \")\""
                     ),
                 };
                 let _ = writeln!(out, "  | {rhs}");
@@ -811,11 +887,11 @@ impl Traversal<'_> {
                     TraversalKind::Canon => {
                         let _ = writeln!(
                             out,
-                            "  | ⟨a⟩ => \"{kind}({{\" ++ String.intercalate \", \" ({func}_entries a) ++ \"}})\"\ntermination_by structural {lhs}"
+                            "  | ⟨a⟩ => kayoChunk \"{kind}({{\" ++ {func}_entries a ++ kayoChunk \"}})\"\ntermination_by structural {lhs}"
                         );
                         let _ = writeln!(
                             out,
-                            "def {func}_entries{binders} ({lhs} : List {}) : List String :=\n  match {lhs} with\n  | [] => []",
+                            "def {func}_entries{binders} ({lhs} : List {}) : KayoCanon.Builder :=\n  match {lhs} with\n  | [] => kayoChunk \"\"",
                             lean_type(&scope, &elem)
                         );
                         let key = self.apply(l, "a", "");
@@ -823,10 +899,13 @@ impl Traversal<'_> {
                             let val = self.apply(r, "b", "");
                             let _ = writeln!(
                                 out,
-                                "  | (a,b) :: xs => ({key} ++ \" => \" ++ {val}) :: {func}_entries xs"
+                                "  | (a,b) :: xs => KayoCanon.Builder.cons ({key} ++ kayoChunk \" => \" ++ {val}) xs.isEmpty ({func}_entries xs)"
                             );
                         } else {
-                            let _ = writeln!(out, "  | a :: xs => {key} :: {func}_entries xs");
+                            let _ = writeln!(
+                                out,
+                                "  | a :: xs => KayoCanon.Builder.cons ({key}) xs.isEmpty ({func}_entries xs)"
+                            );
                         }
                     }
                 }
@@ -834,5 +913,57 @@ impl Traversal<'_> {
             _ => unreachable!(),
         }
         let _ = writeln!(out, "termination_by structural {lhs}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{TOOLCHAIN, emit_lean_spec};
+
+    #[test]
+    fn recursive_canon_bytes_and_closed_equality() {
+        let core = crate::lang::elaborate_spec(
+            "enum Flag { On, Off }
+             struct Key { z: Str, a: U8, b: Bool }
+             struct Single { x: U16 }
+             enum Words { Words(U32, U64) }
+             struct Signed { x: I64, y: Int }
+             enum Node {
+                 Tip, Wrap { z: Node, a: Key }, Many(List<Option<Node>>),
+                 Pair((Node, Node)), Choice(Result<Node, Node>),
+                 Dict(Map<U8, Node>), Bag(Set<Node>)
+             }
+             test t { Node::Tip }",
+        )
+        .expect("elaborate recursive fixture");
+        let mut source = emit_lean_spec(&core).expect("emit recursive fixture");
+        assert!(source.contains("__kayo_canon_Node.build"));
+        assert!(source.contains("__kayo_cmp_Key.beq_eq"));
+        assert!(source.contains("__kayo_cmp_Flag.beq_eq"));
+        source.push_str(r#"
+namespace KayoSpec
+#guard __kayo_canon_Node (.Wrap .Tip ⟨"λ\n", 7, true⟩) ==
+  "ctor_struct(Node::Wrap{a: struct(Key{a: int(7), b: bool(true), z: str(\"λ\\n\")}), z: ctor(Node::Tip)})"
+#guard __kayo_canon_Node (.Many [none, some .Tip, some (.Many [])]) ==
+  "ctor(Node::Many(list([none, some(ctor(Node::Tip)), some(ctor(Node::Many(list([]))))])))"
+#guard __kayo_canon_Node (.Pair (.Choice (.ok .Tip), .Choice (.error .Tip))) ==
+  "ctor(Node::Pair(tuple(ctor(Node::Choice(ok(ctor(Node::Tip)))), ctor(Node::Choice(err(ctor(Node::Tip)))))))"
+#guard __kayo_canon_Node (.Dict ⟨[(1, .Tip), (3, .Bag ⟨[.Tip, .Tip]⟩)]⟩) ==
+  "ctor(Node::Dict(map({int(1) => ctor(Node::Tip), int(3) => ctor(Node::Bag(set({ctor(Node::Tip), ctor(Node::Tip)})))})))"
+end KayoSpec
+"#);
+        let out = kayo_process::ProcessSpec::new("lean")
+            .env("ELAN_TOOLCHAIN", TOOLCHAIN)
+            .arg("-DwarningAsError=true")
+            .arg("--stdin")
+            .stdin_bytes(source)
+            .run()
+            .expect("check generated Lean");
+        assert!(
+            out.success(),
+            "{}{}",
+            out.stdout_lossy(),
+            out.stderr_lossy()
+        );
     }
 }

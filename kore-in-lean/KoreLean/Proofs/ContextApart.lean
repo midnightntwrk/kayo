@@ -1,3 +1,4 @@
+import KoreLean.Builtins.Equality.Cache
 import KoreLean.Builtins.MInt.Graph
 import KoreLean.Proofs.ContextFacts
 import KoreLean.Proofs.Uniqueness
@@ -8,20 +9,6 @@ namespace KoreLean.Exec.Context
 
 variable {x : Request} {host : Builtin.Host} {std : Standard} {w : Frame}
   {σ : SortEnv} {η : Valuation w.M}
-
-theorem app_profile {sig : Signature} {h : Head} {ps : List Pat}
-    (ok : (Pat.app h ps).every (P1.nodeOK sig []) = true) :
-    ∃ ts s, Written.Profiled sig ⟨h, ts, s⟩ ∧ P1.argumentsOK sig ps ts = true ∧
-      ∀ p ∈ ps, p.every (P1.nodeOK sig []) = true := by
-  cases found : sig.profile? h with
-  | none =>
-    have node := P1.checked_node ok
-    simp [P1.nodeOK, found] at node
-  | some pair =>
-    obtain ⟨ts, s⟩ := pair
-    have out : sig.result? (.app h ps) = some s := by simp [Signature.result?, found]
-    obtain ⟨us, decl, sorts, typed, children⟩ := P1.checked_app ok out
-    exact ⟨us, s, ⟨decl, sorts⟩, typed, children⟩
 
 theorem head_fixed {sig : Signature} {op : Operation}
     (typed : Written.Profiled sig op) (σ : SortEnv) : op.head.subst σ = op.head :=
@@ -52,14 +39,6 @@ theorem valueFacts (valid : P1.Answerable x) (hw : w.Realizes std x) (sorted : �
     obtain ⟨ts, s, typed, args, children⟩ := app_profile ok
     exact ⟨⟨h, ts, s⟩, (head_fixed typed σ).symm, singleValued_sound valid hw typed check,
       hw.2.2.2.text.sorted.args_of_every ps ts children args η sorted⟩
-
-theorem all_fold {f : Pat → List Bool → Bool} {ps : List Pat}
-    (ok : (Pat.foldList f ps).all id = true) : ∀ p ∈ ps, p.fold f = true := by
-  induction ps with
-  | nil => exact fun _ h => False.elim (List.not_mem_nil h)
-  | cons p ps ih =>
-    rw [Pat.foldList, List.all_cons, Bool.and_eq_true] at ok
-    exact List.forall_mem_cons.mpr ⟨ok.1, ih ok.2⟩
 
 def SingleCalls (ctx : Context) (M : Model) (sig : Signature) (σ : SortEnv) : Prop :=
   ∀ η : Valuation M, η.Sorted sig σ → ∀ h ps, ctx.hostSingleton h ps = true →

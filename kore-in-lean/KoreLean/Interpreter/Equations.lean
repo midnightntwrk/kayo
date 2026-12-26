@@ -1,3 +1,5 @@
+import KoreLean.Interpreter.Dispatch
+import KoreLean.Interpreter.Normalize.GuardPlan
 import KoreLean.Rewriting
 import KoreLean.Interpreter.Exclusion
 
@@ -31,6 +33,40 @@ structure Equation where
   deriving Inhabited, Repr
 
 namespace Equation
+
+open Context.GuardPlan
+
+structure Prepared where
+  source : Equation
+  guardPlan : Thunk (Option Plan)
+  exactPlan : guardPlan.get = source.premise.map compile
+
+def prepare (e : Equation) : Prepared :=
+  ⟨e, .mk fun _ => e.premise.map compile, rfl⟩
+
+def Prepared.tag (e : Prepared) : Option Dispatch.Key :=
+  Dispatch.discriminator e.source.args e.source.premise
+
+structure Family where
+  source : List Equation
+  buckets : Dispatch.Buckets Prepared
+  exactBuckets : buckets = Dispatch.build Prepared.tag (source.map prepare)
+
+def family (es : List Equation) : Family :=
+  ⟨es, Dispatch.build Prepared.tag (es.map prepare), rfl⟩
+
+private local instance : DecidableEq Equation := by
+  intro a b
+  cases a
+  cases b
+  simp only [mk.injEq]
+  infer_instance
+
+def Family.matches (f : Family) (es : List Equation) : Bool :=
+  withPtrEq f.source es (fun _ => decide (f.source = es)) (fun h => decide_eq_true h)
+
+theorem Family.matches_eq (f : Family) (es : List Equation) :
+    f.matches es = true ↔ f.source = es := decide_eq_true_iff
 
 def headOf? : Pat → Option Head
   | .cmp .eq _ _ (.app h _) _ => some h

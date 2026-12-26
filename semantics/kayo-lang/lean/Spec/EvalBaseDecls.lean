@@ -1,6 +1,4 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.HelpersDecls
 public import RegexSpec.AstDecls
 public import RegexSpec.RegexDecls

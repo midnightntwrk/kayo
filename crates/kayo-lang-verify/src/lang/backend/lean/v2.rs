@@ -1267,8 +1267,46 @@ fn header(imports: &[String]) -> String {
     out
 }
 
+// Generated Sem values use only these qualified names. A custom declaration or
+// bind_sem override can refer to the rest of the proof library.
+fn needs_v2_extensions(pkg: &V2Package, side: SemSide) -> bool {
+    let decls = match side {
+        SemSide::Spec => pkg.spec.iter().chain(&[]),
+        SemSide::Subject => pkg.impl_reviewed.iter().chain(&pkg.impl_subject),
+    };
+    let laws = pkg
+        .laws
+        .iter()
+        .chain(pkg.law_groups.iter().flat_map(|g| &g.laws));
+    decls
+        .map(|d| d.source.as_str())
+        .chain(
+            pkg.sems
+                .iter()
+                .filter(|s| s.side == side)
+                .map(|s| s.source.as_str()),
+        )
+        .chain(laws.filter(|l| l.side == side).map(|l| l.source.as_str()))
+        .any(|src| {
+            src.contains("KayoPrelude")
+                && tokens(src).any(|word| {
+                    let word = word.strip_prefix("_root_.").unwrap_or(word);
+                    word == "KayoPrelude"
+                        || word.strip_prefix("KayoPrelude.").is_some_and(|name| {
+                            !matches!(name, "Iface" | "Iface.empty" | "Sem" | "Out" | "Refines")
+                        })
+                })
+                || src.contains("KayoLRAT")
+        })
+}
+
 fn spec_source(pkg: &V2Package) -> String {
-    let mut imports = vec!["public import KayoPrelude.V2".to_owned()];
+    let prelude = if needs_v2_extensions(pkg, SemSide::Spec) {
+        "V2"
+    } else {
+        "V2Core"
+    };
+    let mut imports = vec![format!("public import KayoPrelude.{prelude}")];
     if pkg.v1_helpers {
         imports.push("public import KayoPrelude".to_owned());
     }
@@ -1323,7 +1361,11 @@ fn source_lines<'a>(sources: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 fn impl_source(pkg: &V2Package) -> String {
-    let mut out = header(&[format!("public import {}.Spec", pkg.name)]);
+    let mut imports = vec![format!("public import {}.Spec", pkg.name)];
+    if needs_v2_extensions(pkg, SemSide::Subject) {
+        imports.push("public import KayoPrelude.V2".to_owned());
+    }
+    let mut out = header(&imports);
     let reviewed = source_lines(pkg.impl_reviewed.iter().map(|d| d.source.as_str()));
     section(&mut out, true, &pkg.name, &reviewed, &opens(pkg));
     let subject = source_lines(
@@ -1359,7 +1401,7 @@ pub const IMPORTS_END: &str = "-- kayo:imports end";
 
 fn proofs_imports(pkg: &V2Package) -> String {
     let mut out = format!(
-        "{IMPORTS_BEGIN}\npublic import {0}.Spec\npublic import {0}.Impl\nimport all {0}.Impl\n",
+        "{IMPORTS_BEGIN}\npublic import KayoPrelude.V2\npublic import {0}.Spec\npublic import {0}.Impl\nimport all {0}.Impl\n",
         pkg.name
     );
     for s in &pkg.sidecars {
@@ -1595,6 +1637,15 @@ pub(crate) fn v2_lake_manifest(
     prelude: &Path,
     plausible: Option<&Path>,
 ) -> Result<String, LangError> {
+    prelude_manifest(&v2_lake_package(pkg), prelude, plausible)
+}
+
+/// Manifest for a generated Lake package with local prelude dependencies.
+pub(super) fn prelude_manifest(
+    name: &str,
+    prelude: &Path,
+    plausible: Option<&Path>,
+) -> Result<String, LangError> {
     let entry = |name: &str, dir: &Path| -> Result<serde_json::Value, LangError> {
         Ok(serde_json::json!({
             "type": "path",
@@ -1616,7 +1667,7 @@ pub(crate) fn v2_lake_manifest(
         "version": "1.3.0",
         "packagesDir": ".lake/packages",
         "packages": packages,
-        "name": format!("«{}»", v2_lake_package(pkg)),
+        "name": format!("«{name}»"),
         "lakeDir": ".lake",
         "fixedToolchain": false,
     });
@@ -2493,7 +2544,7 @@ pub(crate) mod tests {
     fn emits_spec_impl_proofs_challenge_and_gen_modules() {
         let files = files(&toy(), true);
         let spec = &files["Toy/Spec.lean"];
-        assert!(spec.starts_with("module\n\npublic import KayoPrelude.V2\n"));
+        assert!(spec.starts_with("module\n\npublic import KayoPrelude.V2Core\n"));
         assert!(spec.contains("@[expose] public section\nnamespace Toy\n"));
         assert!(spec.contains("def B.sem"));
         assert!(spec.contains("namespace Toy.Laws.arith\n"));
@@ -2529,7 +2580,7 @@ pub(crate) mod tests {
         );
 
         let proofs = &files["Toy/Proofs.lean"];
-        assert!(proofs.contains("-- kayo:imports begin\npublic import Toy.Spec\npublic import Toy.Impl\nimport all Toy.Impl\npublic import Toy.Sidecar.Proofs.Fast\n-- kayo:imports end"));
+        assert!(proofs.contains("-- kayo:imports begin\npublic import KayoPrelude.V2\npublic import Toy.Spec\npublic import Toy.Impl\nimport all Toy.Impl\npublic import Toy.Sidecar.Proofs.Fast\n-- kayo:imports end"));
         assert!(proofs.contains("open scoped Toy.Laws.arith in\npublic theorem refines"));
         assert!(proofs.contains(":= by\n"));
         assert!(proofs.contains(
@@ -2679,6 +2730,23 @@ pub(crate) mod tests {
         let mut pkg = toy();
         pkg.refinements[0].using[0].version = "2.0.0".to_owned();
         assert!(emit_v2_package(&pkg, &opts(false)).is_err());
+    }
+
+    #[test]
+    fn custom_v2_dependencies_are_imported_on_the_using_side() {
+        let mut pkg = toy();
+        assert!(!impl_source(&pkg).contains("import KayoPrelude.V2"));
+        pkg.impl_reviewed.push(V2Decl {
+            name: "Tape".into(),
+            source: "abbrev Tape := KayoPrelude.HookTape F".into(),
+        });
+        assert!(impl_source(&pkg).contains("public import KayoPrelude.V2\n"));
+        assert!(spec_source(&pkg).contains("public import KayoPrelude.V2Core\n"));
+        pkg.spec.push(V2Decl {
+            name: "Entry".into(),
+            source: "abbrev Entry := KayoPrelude.HookEntry F".into(),
+        });
+        assert!(spec_source(&pkg).contains("public import KayoPrelude.V2\n"));
     }
 
     #[test]

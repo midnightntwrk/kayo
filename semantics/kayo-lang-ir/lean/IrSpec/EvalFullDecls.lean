@@ -1,6 +1,4 @@
 module
-public import KayoPrelude
-public import IrSpec.CoreAstDecls
 public import IrSpec.EvalCoreDecls
 
 @[expose] public section

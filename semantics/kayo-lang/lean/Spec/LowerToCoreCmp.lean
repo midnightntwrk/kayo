@@ -1,16 +1,7 @@
 module
 public import Spec.LowerToCoreDecls
-public import Spec.AstCmp
 public import Spec.CheckCmp
-public import Spec.ElaborateCmp
-public import Spec.EvalBaseCmp
-public import Spec.HelpersCmp
 public import IrSpec.CoreAstCmp
-public import RegexSpec.AstCmp
-public import RegexSpec.RegexCmp
-public import Spec.TyformsCmp
-public import Spec.UsefulnessCmp
-public import Spec.VerifyCmp
 
 @[expose] public section
 set_option autoImplicit false

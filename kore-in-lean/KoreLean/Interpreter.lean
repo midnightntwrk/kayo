@@ -369,6 +369,129 @@ private def confirmShared (detect : Detector) (compile : HostCompiler) (x : Requ
   funext detect compile x r
   exact (confirmPrepared_eq detect (preparation compile x) r).symm
 
+section
+open Equation EquationOrder
+variable (sig : Signature) (start : Pat)
+private abbrev withStart := { sig with writtenStart := some start }
+local notation "updated" => withStart sig start
+
+private theorem rules_start : (updated).rules = sig.rules := by
+  have post : postSide updated = postSide sig := by
+    funext p
+    induction p using postSide.induct sig <;> unfold postSide <;>
+      first | rfl | assumption | (simp only [*] <;> rfl) | (split <;> grind)
+  have meet : meetTrue updated = meetTrue sig := by
+    funext p
+    induction p using meetTrue.induct sig <;> unfold meetTrue <;>
+      first | rfl | (congr 1 <;> assumption) | (split <;> grind)
+  unfold Signature.rules
+  have eq : ruleOf? updated = ruleOf? sig := by
+    funext f
+    simp only [ruleOf?, readRequirement, requirement, post, meet]
+    rfl
+  rw [eq]
+  rfl
+
+private theorem prepared_start : prepare? updated = prepare? sig := by
+  have mem : memberships updated = memberships sig := by
+    funext t xs ys
+    induction xs generalizing ys <;> cases ys <;> try rfl
+    unfold memberships
+    rename_i ih _ _
+    rw [ih]
+    rfl
+  have excl : exclusions? updated = exclusions? sig := by
+    funext rs f lhs gs
+    induction gs with
+    | nil => rfl
+    | cons g gs ih =>
+      unfold exclusions?
+      rw [ih]
+      simp only [blocker?, sharpBlocker?, mem]
+      rfl
+  funext rs g s
+  simp only [prepare?, restrict?, restrictBody?, excl]
+  rfl
+
+private theorem reverse_start : reversed updated = reversed sig := by
+  funext p
+  induction p using reversed.induct <;> unfold reversed <;>
+    first | rfl | assumption | (simp only [*] <;> rfl) | (split <;> grind)
+
+private theorem readings_start : readings updated = readings sig := by
+  have peelEq : Equation.peel updated = Equation.peel sig := by
+    funext p
+    have hs : sideOK updated = sideOK sig := rfl
+    induction p using Equation.peel.induct sig <;> unfold Equation.peel <;>
+      first | rfl | assumption | (simp only [*, ↓reduceIte] <;> rfl) | (split <;> grind)
+  funext p
+  have rep : representation updated = representation sig := rfl
+  have sorts : (updated).sortOK = sig.sortOK := rfl
+  induction p using readings.induct sig <;> unfold readings <;>
+    first | rfl | (simp only [*, orient, reverse_start, ↓reduceIte] <;> rfl) | (split <;> grind)
+
+private theorem flipped_start : flipped updated = flipped sig := by
+  funext p
+  simp only [flipped, rules_start]
+  rfl
+
+private theorem derived_start : derived updated = derived sig := by
+  funext q f
+  simp only [derived, derivedBodies, flipped_start, readings_start, reverse_start]
+  rfl
+
+private theorem mirror_start : mirrored updated = mirrored sig := by
+  funext q f
+  simp only [mirrored, readings_start]
+  rfl
+
+private theorem index_start : semanticIndex updated = semanticIndex sig := by
+  have step : derivedStep updated = derivedStep sig := by
+    funext rs g skip s m
+    simp only [derivedStep, derived_start]
+  funext rs g
+  simp only [semanticIndex, reverse_start, flipped_start, prepared_start, step]
+  rfl
+
+private theorem overloads_start : buildOverloads updated = buildOverloads sig := by
+  have step : overloadStep updated = overloadStep sig := by
+    funext q m f
+    simp only [overloadStep, derived_start, mirror_start]
+  funext rs g
+  simp only [buildOverloads, step]
+  rfl
+
+private theorem ties_start : tieRules updated = tieRules sig := by
+  have norm : Tie.normal updated = Tie.normal sig := by
+    funext rules n p
+    induction n generalizing p with
+    | zero => rfl
+    | succ n ih => simp only [Tie.normal, ih]; rfl
+  have round : Tie.round updated = Tie.round sig := by
+    funext rules
+    have ins : Tie.insert updated = Tie.insert sig := by
+      funext acc e
+      simp only [Tie.insert, norm]
+      rfl
+    simp only [Tie.round, ins]
+  have comp : Tie.complete updated = Tie.complete sig := by
+    funext n rules
+    induction n generalizing rules with
+    | zero => rfl
+    | succ n ih => simp only [Tie.complete, round, ih]
+  funext rs g
+  simp only [tieRules, writtenTies, comp, derived_start, mirror_start]
+  rfl
+
+/-- Changing the written start leaves the definition facts, including the lazy
+    equation, overload and tie tables, unchanged. -/
+theorem facts_start (rs : Readings) :
+    facts { sig with writtenStart := some start } rs = facts sig rs := by
+  change facts updated rs = _
+  simp only [facts, index_start, overloads_start, ties_start]
+  rfl
+
+end
 structure Session (compile : HostCompiler) (x : Request) where
   valid : P1.refusal x = none
   ctx : Thunk Context
@@ -381,14 +504,27 @@ namespace Session
 
 variable {compile : HostCompiler} {x : Request}
 
-def make (compile : HostCompiler) (x : Request) (valid : P1.refusal x = none)
-    (host : Builtin.Host) (h : host = compile x) : Session compile x :=
-  let ctx := Thunk.mk fun _ => Context.make x host
-  have eq : ctx.get = Context.make x (compile x) := by rw [← h]; rfl
+def withContext (compile : HostCompiler) (x : Request) (valid : P1.refusal x = none)
+    (ctx : Thunk Context) (eq : ctx.get = Context.make x (compile x)) : Session compile x :=
   { valid, ctx, ctx_eq := eq
     prepared := ⟨.mk fun _ => prepareWith x ctx, prepareWith_eq x _ ctx eq⟩
     audit := .mk fun _ => auditWith compile x ctx.get
     audit_eq := congrArg (auditWith compile x) eq }
+
+def make (compile : HostCompiler) (x : Request) (valid : P1.refusal x = none)
+    (host : Builtin.Host) (h : host = compile x) : Session compile x :=
+  let ctx := Thunk.mk fun _ => Context.make x host
+  have eq : ctx.get = Context.make x (compile x) := by rw [← h]; rfl
+  withContext compile x valid ctx eq
+
+def verifyFinals (s : Session compile x) (ps : List Pat) (rows : Certificate) : Bool :=
+  match s.prepared.step.get with
+  | .ok step => writable x ps && (check step x.start rows && ps == outputs rows)
+  | .error _ => false
+
+theorem verifyFinals_eq (s : Session compile x) (ps : List Pat) (rows : Certificate) :
+    s.verifyFinals ps rows = verify compile x ⟨.finals ps, .graph rows⟩ := by
+  simp only [verifyFinals, verify, s.valid, s.prepared.step_eq]
 
 def run (s : Session compile x) (budget : Nat) : Option Report :=
   match inconsistent? x.signature with

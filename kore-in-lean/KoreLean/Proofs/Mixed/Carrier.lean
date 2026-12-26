@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Primitive.Attributes
 import KoreLean.Proofs.ValiditySpecInstantiation
 
@@ -23,7 +24,6 @@ namespace KoreLean.MixedModel
 open Builtin
 
 abbrev Declarations := Primitive.Declarations .mixed
-abbrev declarationShape := Primitive.declarationShape .mixed
 abbrev Steps := KSort → Int → Int → Prop
 
 def bit (b : Bool) : Int := if b then 1 else 0

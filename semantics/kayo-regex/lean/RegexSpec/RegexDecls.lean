@@ -1,5 +1,4 @@
 module
-public import KayoPrelude
 public import RegexSpec.AstDecls
 
 @[expose] public section

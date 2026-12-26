@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Primitive.Profile
 
 namespace KoreLean.BooleanModel
@@ -7,10 +8,6 @@ open Builtin
 abbrev keys := Primitive.Kind.boolean.keys
 abbrev allowed := Primitive.allowed .boolean
 abbrev keyOf := Primitive.keyOf
-
-/-- Every sort in this model has a two-element carrier. Ordinary
-    unmarked sorts may coexist with the Boolean sorts. -/
-abbrev declarationShape := Primitive.declarationShape .boolean
 
 structure Declarations (sig : Signature) : Prop where
   checked : declarationShape sig = true
@@ -81,11 +78,6 @@ theorem injections (a : Declarations sig) (M : Model) : M.InjectionLaws sig :=
   a.primitive.injections M
 
 end Declarations
-
-/-- The decision procedure also checks that the text demands no
-    assertions. Clients proving them separately can use Declarations. -/
-def shape (sig : Signature) : Bool :=
-  declarationShape sig && sig.axioms.all fun f => !asserted f
 
 structure Ready (sig : Signature) : Prop extends Declarations sig where
   noAssertions : sig.axioms.all (fun f => !asserted f) = true

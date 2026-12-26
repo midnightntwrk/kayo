@@ -1,6 +1,4 @@
 module
-public import RegexSpec.Types
-public import RegexSpec.Ast
 public import RegexSpec.Syntax
 public import RegexSpec.Regex
 

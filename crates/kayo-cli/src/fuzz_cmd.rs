@@ -61,9 +61,10 @@ use kayo_lang_verify::lang::adapter_proto::{
     run_differential,
 };
 use kayo_lang_verify::lang::itf_export::{
-    CrashIncarnationInput, CrashItfMeta, decode_itf_value as decode,
-    decode_itf_variant as decode_variant, export_crash_trace_to_itf_string, itf_values,
+    CrashIncarnationInput, decode_itf_value as decode, decode_itf_variant as decode_variant,
+    itf_values,
 };
+use kayo_lang_verify::lang::kayotrc::{KayotrcWriteInput, WireCrashMeta, write_kayotrc_file};
 use kayo_process::{ProcessSpec, StreamingChild};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -95,7 +96,7 @@ const STATE_VAR: &str = "kayo::state";
 /// State variable of a leg observation that holds the canonical steps before the last one.
 const EARLIER_VAR: &str = "kayo::earlier";
 const NO_CRASH_CLAUSE: &str = "no refinement with a `crash = { ... }` clause found";
-const ITF_NOTE: &str = "each .itf.json file is for trace viewers only; the same `kayo fuzz crash-dst` command reproduces every failure deterministically";
+const TRACE_NOTE: &str = "inspect each .ktrc trace with `kayo inspect trace` (or `--export-itf` for trace viewers); the same `kayo fuzz crash-dst` command reproduces every failure deterministically";
 const PARTIAL_RECEIPT_NOTE: &str =
     "no campaign receipt recorded: `--refinement` leaves other crash refinements unchecked";
 /// Failures of one crash refinement listed in text output.
@@ -3201,8 +3202,8 @@ struct CrashFailureSummary {
     faults: BTreeMap<String, String>,
     observed_mismatch: String,
     diagnosis: CrashDiagnosisSummary,
-    /// ITF trace of every incarnation of the run.
-    itf: PathBuf,
+    /// Lossless `.ktrc` trace of every incarnation of the run.
+    trace: PathBuf,
 }
 
 /// One barrier that the implementation needs.
@@ -3401,9 +3402,11 @@ fn remove_crash_traces(dir: &Path, refinement: &str) -> Result<(), CliError> {
     for entry in entries {
         let entry = entry?;
         let is_trace = entry.file_name().to_str().is_some_and(|name| {
-            // The digits keep the traces of a refinement whose name extends this one.
             name.strip_prefix(&prefix)
-                .and_then(|rest| rest.strip_suffix(".itf.json"))
+                .and_then(|rest| {
+                    rest.strip_suffix(".ktrc")
+                        .or_else(|| rest.strip_suffix(".itf.json"))
+                })
                 .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
         });
         if is_trace {
@@ -3415,6 +3418,7 @@ fn remove_crash_traces(dir: &Path, refinement: &str) -> Result<(), CliError> {
 
 fn persist_crash_trace(
     store: &CrashTraceStore<'_>,
+    impl_machine: &str,
     index: usize,
     failure: &CrashRefinementFailure,
 ) -> Result<PathBuf, CliError> {
@@ -3433,22 +3437,22 @@ fn persist_crash_trace(
             trace,
         })
         .collect();
-    let mut text = export_crash_trace_to_itf_string(
-        &incarnations,
-        &CrashItfMeta {
-            entry: &store.entry,
-            spec_world1_digest: store.spec_world1_digest,
-            refinement: &failure.refinement,
-            depth: failure.depth,
-            diagnosis: crash_diagnosis_kind(&failure.diagnosis),
-            observed_mismatch: &failure.observed_mismatch,
-        },
-    )?;
-    text.push('\n');
+    let crash_meta = WireCrashMeta {
+        entry: store.entry.clone(),
+        spec_world1_digest: store.spec_world1_digest.to_owned(),
+        refinement: failure.refinement.clone(),
+        depth: failure.depth as u64,
+        diagnosis: crash_diagnosis_kind(&failure.diagnosis).to_owned(),
+        observed_mismatch: failure.observed_mismatch.clone(),
+    };
+    let write_input =
+        KayotrcWriteInput::from_crash_incarnations(impl_machine, &incarnations, crash_meta, None)
+            .map_err(|e| CliError::InvalidArgument(format!("crash trace encode failed: {e}")))?;
     std::fs::create_dir_all(&store.dir)?;
     let prefix = crash_trace_prefix(&failure.refinement);
-    let path = store.dir.join(format!("{prefix}{index}.itf.json"));
-    std::fs::write(&path, text)?;
+    let path = store.dir.join(format!("{prefix}{index}.ktrc"));
+    write_kayotrc_file(&path, &write_input)
+        .map_err(|e| CliError::InvalidArgument(format!("crash trace write failed: {e}")))?;
     Ok(path)
 }
 
@@ -3473,7 +3477,7 @@ fn summarize_crash_report(
                     .collect(),
                 observed_mismatch: f.observed_mismatch.clone(),
                 diagnosis: (&f.diagnosis).into(),
-                itf: persist_crash_trace(store, i, f)?,
+                trace: persist_crash_trace(store, &report.impl_machine, i, f)?,
             })
         })
         .collect::<Result<_, CliError>>()?;
@@ -3683,14 +3687,14 @@ impl CrashSummary {
                     .collect();
                 let _ = writeln!(
                     out,
-                    "    depth {}, crash after step {} `{}`, faults [{}]\n      {}\n      {}\n      itf: {}",
+                    "    depth {}, crash after step {} `{}`, faults [{}]\n      {}\n      {}\n      trace: {}",
                     f.depth,
                     f.crash_step_index,
                     f.crash_rule,
                     faults.join(", "),
                     f.observed_mismatch,
                     f.diagnosis,
-                    f.itf.display()
+                    f.trace.display()
                 );
             }
             let more = r.failures.len().saturating_sub(MAX_SHOWN_CRASHES);
@@ -3708,7 +3712,7 @@ impl CrashSummary {
             let _ = writeln!(out, "  note: {PARTIAL_RECEIPT_NOTE}");
         }
         if self.refinements.iter().any(|r| !r.failures.is_empty()) {
-            let _ = writeln!(out, "  note: {ITF_NOTE}");
+            let _ = writeln!(out, "  note: {TRACE_NOTE}");
         }
         out
     }
@@ -5694,8 +5698,8 @@ test two_writes {{
             "FAILED",
             "depth 2, crash after step",
             "MissingBarrier { insert `disk.sync` in `BuggyWal` after `apply` and before `clear`",
-            ".itf.json",
-            "trace viewers only",
+            ".ktrc",
+            "kayo inspect trace",
         ] {
             assert!(text.contains(part), "no `{part}` in {text}");
         }
@@ -5719,10 +5723,26 @@ test two_writes {{
             assert_eq!(sites.len(), 1, "{failure}");
             assert_eq!(sites[0]["before_rule"], "apply");
             assert!(failure["faults"]["disk"].is_string(), "{failure}");
-            let path = Path::new(failure["itf"].as_str().expect("path"));
+            let path = Path::new(failure["trace"].as_str().expect("trace path"));
             assert!(path.starts_with(dir.path().join(".kayo-fuzz")));
-            let itf: Value =
-                serde_json::from_str(&fs::read_to_string(path).expect("ITF file")).expect("ITF");
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("ktrc"));
+
+            let engine = kayo_lang_verify::lang::trace_engine::TraceEngine::open(path)
+                .expect("TraceEngine::open crash .ktrc");
+            assert_eq!(engine.source_kind(), "ktrc");
+            let cm = engine.crash_meta().expect("crash_meta");
+            assert_eq!(cm.refinement.as_deref(), Some("BuggyWalRefinesKv"));
+            assert_eq!(cm.entry.as_deref(), Some("main.kayo"));
+            assert_eq!(cm.spec_world1_digest.as_deref(), Some(digest.as_str()));
+            assert_eq!(cm.depth, Some(2));
+            assert_eq!(cm.diagnosis.as_deref(), Some("missing-barrier"));
+            assert_eq!(cm.mismatch.as_deref(), failure["observed_mismatch"].as_str());
+            assert!(engine.incarnations().len() >= 3);
+
+            let mut reader = kayo_lang_verify::lang::kayotrc::KayotrcReader::open(path)
+                .expect("KayotrcReader::open crash .ktrc");
+            let itf = kayo_lang_verify::lang::kayotrc::export_ktrc_to_itf_json(&mut reader)
+                .expect("export_ktrc_to_itf_json roundtrip");
             let crash = &itf["#meta"]["kayo"]["crash"];
             assert_eq!(crash["refinement"], "BuggyWalRefinesKv");
             assert_eq!(crash["entry"], "main.kayo");
@@ -5744,7 +5764,7 @@ test two_writes {{
         assert_eq!(report.verdict, "failed", "{text}");
         assert!(text.contains("AtomicityOrRecovery {"), "{text}");
         let failures = &report.refinements[0].failures;
-        assert!(failures.iter().all(|f| f.itf.is_file()));
+        assert!(failures.iter().all(|f| f.trace.is_file()));
         assert_eq!(
             receipt_status(receipt),
             kayo_dsl::lang::campaign::CampaignStatus::Findings {
@@ -5798,17 +5818,20 @@ test two_writes {{
         assert!(failures > 0, "{}", report.render());
         let traces = dir.path().join(".kayo-fuzz");
         let kept = [
-            "crash-OtherRefinesKv-0.itf.json",
+            "crash-OtherRefinesKv-0.ktrc",
             "crash-WalRefinesKv--More-0.itf.json",
             "finding.json",
         ];
-        for name in kept.iter().chain(&["crash-WalRefinesKv-99.itf.json"]) {
+        for name in kept.iter().chain(&[
+            "crash-WalRefinesKv-99.ktrc",
+            "crash-WalRefinesKv-98.itf.json",
+        ]) {
             fs::write(traces.join(name), "{}").expect("write");
         }
 
         checked(&args);
         let mut expected: Vec<String> = (0..failures)
-            .map(|i| format!("crash-WalRefinesKv-{i}.itf.json"))
+            .map(|i| format!("crash-WalRefinesKv-{i}.ktrc"))
             .chain(kept.map(str::to_owned))
             .collect();
         expected.sort();

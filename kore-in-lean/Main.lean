@@ -93,7 +93,19 @@ private def sanitize (s : String) : String :=
   let s := s.replace "\r" " "
   if s.length > 240 then (s.take 240).toString ++ "..." else s
 
-private def runCase (line : String) : IO String := do
+private abbrev Cache :=
+  Std.DHashMap (String × String) (fun key => CLI.Prepared key.1 key.2)
+
+private def cached (cache : IO.Ref Cache) (text root : String) (limit : Option Nat) :
+    IO (CLI.Prepared text root) :=
+  cache.modifyGet fun entries =>
+    match entries.get? (text,root) with
+    | some input => (input, entries)
+    | none =>
+      let input := CLI.prepareDefinition text root limit
+      (input, entries.insert (text,root) input)
+
+private def runCase (cache : IO.Ref Cache) (line : String) : IO String := do
   let fields := line.splitOn "\t"
   let [cid, defPath, root, startPath, mode, readingsStr, budgetStr, expKind, expPayload] := fields
     | return s!"{fields.headD "?"}\tbad_manifest\terror\tinvalid field count {fields.length}\tfalse\t0"
@@ -114,7 +126,8 @@ private def runCase (line : String) : IO String := do
       return s!"{cid}\texpect_parse_error\terror\t{sanitize e}\tfalse\t{dt / 1000}"
   let text ← CLI.readFile defPath
   let initial ← CLI.readFile startPath
-  let (result, request) := CLI.evaluateWithRequest text root initial readings limit true evalMode
+  let input ← cached cache text root limit
+  let (result, request) := CLI.evaluatePrepared input initial readings limit true evalMode
   let dt := (← IO.monoNanosNow) - t0
   match result with
   | .error st msg =>
@@ -148,10 +161,11 @@ private def isPassRow (row : String) : Bool :=
 
 def run (args : List String) : IO UInt32 := CLI.command "kore-lean corpus" args do
   let stdout ← IO.getStdout
+  let cache ← IO.mkRef ({} : Cache)
   let writeRow := fun line : String => do
     let trimmed := (line.dropEndWhile fun c => c == '\n' || c == '\r').copy
     if trimmed.isEmpty then return true
-    let out ← runCase trimmed
+    let out ← runCase cache trimmed
     stdout.putStrLn out
     stdout.flush
     return isPassRow out
@@ -177,29 +191,38 @@ namespace KoreLean.App.Compare
 
 def defaults := Registry.Mode.fixed.expand Registry.parameters []
 
+private def baseSignature (d : Definition) : Signature :=
+  let x : Request := ⟨d, "KORE-NATIVE", .top (ty "GeneratedTopCell"), defaults, [], .auto⟩
+  { x.signature with writtenStart := none }
+
 structure Program where
   d : Definition
   sig : Signature
   facts : Exec.Facts
   cache : Builtin.Equality.Cache
   schedule : Except End (List Exec.Ranked)
+  valid : P1.Valid d
+  signature_eq : sig = baseSignature d
+  facts_eq : facts = Exec.facts sig defaults
+  cache_eq : cache = Builtin.Equality.prepare sig defaults
 
 def load (text : String) : Except String Program := do
   let views ← Parser.Surface.definitionViews text
   if (Parser.Surface.checkDefinition views.written).isSome then throw "invalid KORE-NATIVE surface"
   let d ← views.normalized
-  if let some id := Parser.Surface.beforeStart views.written d "KORE-NATIVE" then throw id
-  let top := ty "GeneratedTopCell"
-  let request : Request := ⟨d, "KORE-NATIVE", .top top, defaults, [], .auto⟩
-  let sig := {request.signature with writtenStart := none}
-  unless sig.profile? ⟨"LblinitGeneratedTopCell",[]⟩ == some ([ty "Map"],top) do
-    throw "expected KORE-NATIVE initializer"
-  let some (cells,_) := sig.profile? ⟨"Lbl'-LT-'kore'-GT-'",[]⟩
-    | throw "expected KORE-NATIVE configuration"
-  unless cells.length == 23 && cells[9]? == some (ty "AnswerCell") do
-    throw "unsupported KORE-NATIVE answer cell layout"
-  return ⟨d,sig,Exec.facts sig defaults,Builtin.Equality.prepare sig defaults,
-    Exec.schedule sig top defaults⟩
+  match header : Parser.Surface.beforeStart views.written d "KORE-NATIVE" with
+  | some id => throw id
+  | none =>
+    let top := ty "GeneratedTopCell"
+    let sig := baseSignature d
+    unless sig.profile? ⟨"LblinitGeneratedTopCell",[]⟩ == some ([ty "Map"],top) do
+      throw "expected KORE-NATIVE initializer"
+    let some (cells,_) := sig.profile? ⟨"Lbl'-LT-'kore'-GT-'",[]⟩
+      | throw "expected KORE-NATIVE configuration"
+    unless cells.length == 23 && cells[9]? == some (ty "AnswerCell") do
+      throw "unsupported KORE-NATIVE answer cell layout"
+    return ⟨d,sig,Exec.facts sig defaults,Builtin.Equality.prepare sig defaults,
+      Exec.schedule sig top defaults, (Parser.Surface.beforeStart_ok header).1, rfl, rfl, rfl⟩
 
 /-- Search may share an index across cases. Every successful outer graph
 is replayed independently with the exact request and the deployed host. -/
@@ -207,16 +230,53 @@ structure Search where
   request : Request
   ctx : Exec.Context
   rules : List Exec.Ranked
+  session : Exec.Session Backend.runtimeCompiler request
+
+private def context (p : Program) (x : Request) : Exec.Context :=
+  let sig := {p.sig with writtenStart := some x.start}
+  let host := (Backend.runtimePlugin x p.cache).host
+  ⟨sig,defaults,host,{p.facts with unsettled := Builtin.MInt.unsettled x}⟩
+
+theorem context_lift (p : Program) (input : Written.Input) :
+    let x := Written.lift p.d defaults input
+    context p x = Exec.Context.make x (Backend.runtimeCompiler x) := by
+  dsimp only
+  let x := Written.lift p.d defaults input
+  have sig : x.signature = {p.sig with writtenStart := some x.start} := by
+    rw [p.signature_eq]
+    rfl
+  have cache : p.cache = Builtin.Equality.prepare x.signature x.readings := by
+    rw [p.cache_eq, sig]
+    rfl
+  have host : (Backend.runtimePlugin x p.cache).host = Backend.runtimeCompiler x := by
+    rw [cache, Backend.runtimePlugin_eq, Backend.runtimeCompiler_eq]
+    rfl
+  change context p x = Exec.Context.make x _
+  unfold context Exec.Context.make
+  dsimp only
+  rw [host, p.facts_eq, sig, Exec.facts_start]
+  rfl
 
 def prepare (p : Program) (input : Written.Input) : Except String Search := do
   let x := Written.lift p.d defaults input
-  let sig := {p.sig with writtenStart := some x.start}
-  if let some id := P1.firstFailure (P1.requestChecks x) then throw ("outer P1 " ++ id)
-  if let some e := Exec.gate x then throw ("gate " ++ CLI.render e)
-  let rules ← p.schedule.mapError fun e => "schedule " ++ CLI.render e
-  let host := (Backend.runtimePlugin x p.cache).host
-  let ctx : Exec.Context := ⟨sig,defaults,host,{p.facts with unsettled := Builtin.MInt.unsettled x}⟩
-  return ⟨x,ctx,rules⟩
+  match checks : P1.firstFailure (P1.requestChecks x) with
+  | some id => throw ("outer P1 " ++ id)
+  | none =>
+    if let some e := Exec.gate x then throw ("gate " ++ CLI.render e)
+    let rules ← p.schedule.mapError fun e => "schedule " ++ CLI.render e
+    have valid := (P1.refusal_none x).mpr ⟨p.valid, (P1.firstFailure_none _).mp checks⟩
+    let ctx := context p x
+    let session := Exec.Session.withContext Backend.runtimeCompiler x valid
+      (.mk fun _ => ctx) (context_lift p input)
+    return ⟨x,ctx,rules,session⟩
+
+def outerReplay (search : Search) (fs : List Pat) (rows : Exec.Certificate) : Bool :=
+  search.session.verifyFinals fs rows
+
+theorem outerReplay_eq (search : Search) (fs : List Pat) (rows : Exec.Certificate) :
+    outerReplay search fs rows =
+      Exec.verify Backend.runtimeCompiler search.request ⟨.finals fs,.graph rows⟩ :=
+  search.session.verifyFinals_eq fs rows
 
 def lifted (search : Search) (budget : Nat) : Except String (End × Nat) := do
   let x := search.request
@@ -224,7 +284,7 @@ def lifted (search : Search) (budget : Nat) : Except String (End × Nat) := do
   let some result := Exec.explore step x.start budget | throw "outer budget"
   let rows ← result.mapError fun e => "step " ++ CLI.render e
   let fs := Exec.outputs rows
-  unless Exec.verify Backend.runtimeCompiler x ⟨.finals fs,.graph rows⟩ do throw "outer replay"
+  unless outerReplay search fs rows do throw "outer replay"
   let some decoded := decode (.finals fs) | throw s!"undecodable ({fs.length} finals)"
   return (decoded,rows.length)
 

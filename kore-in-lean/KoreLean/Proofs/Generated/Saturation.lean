@@ -2,14 +2,6 @@ import KoreLean.Proofs.Generated.Seeds
 
 namespace KoreLean.GeneratedModel
 
-/-- Under this restriction a declaration contributes at most one
-    result sort. Distinct declarations may contribute the same sort. -/
-def monomorphic (sig : Signature) : Bool :=
-  sig.declarations.all fun d => d.params.isEmpty
-
-def productive (sig : Signature) : List KSort :=
-  derive sig sig.declarations.length
-
 variable {sig : Signature} {a b : List KSort} {n : Nat} {s : KSort}
 
 private theorem round_mono (sub : a ⊆ b) : round sig a ⊆ round sig b := by

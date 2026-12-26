@@ -12,102 +12,103 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 def __kayo_canon_DeclOrder (x : DeclOrder) : String :=
   match x with
-  | .mk a0 a1 => "struct(DeclOrder{" ++ String.intercalate ", " [("fields: " ++ (KayoCanon.kCanon a1)), ("variants: " ++ (KayoCanon.kCanon a0))] ++ "})"
+  | .mk a0 a1 => "struct(DeclOrder{fields: " ++ (KayoCanon.kCanon a1) ++ ", variants: " ++ (KayoCanon.kCanon a0) ++ "})"
 instance : KayoCanon DeclOrder := ⟨__kayo_canon_DeclOrder⟩
 instance : Repr DeclOrder where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KWidth (x : KWidth) : String :=
   match x with
-  | .U8 => "ctor(KWidth::U8" ++ String.intercalate ", " [] ++ ")"
-  | .U16 => "ctor(KWidth::U16" ++ String.intercalate ", " [] ++ ")"
-  | .U32 => "ctor(KWidth::U32" ++ String.intercalate ", " [] ++ ")"
-  | .U64 => "ctor(KWidth::U64" ++ String.intercalate ", " [] ++ ")"
-  | .I64 => "ctor(KWidth::I64" ++ String.intercalate ", " [] ++ ")"
-  | .U256 => "ctor(KWidth::U256" ++ String.intercalate ", " [] ++ ")"
-  | .Int => "ctor(KWidth::Int" ++ String.intercalate ", " [] ++ ")"
+  | .U8 => "ctor(KWidth::U8)"
+  | .U16 => "ctor(KWidth::U16)"
+  | .U32 => "ctor(KWidth::U32)"
+  | .U64 => "ctor(KWidth::U64)"
+  | .I64 => "ctor(KWidth::I64)"
+  | .U256 => "ctor(KWidth::U256)"
+  | .Int => "ctor(KWidth::Int)"
 instance : KayoCanon KWidth := ⟨__kayo_canon_KWidth⟩
 instance : Repr KWidth where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 mutual
-def __kayo_canon_KVal (x : KVal) : String :=
+def __kayo_canon_KVal.build (x : KVal) : KayoCanon.Builder :=
   match x with
-  | .Unit => "ctor(KVal::Unit" ++ String.intercalate ", " [] ++ ")"
-  | .Bool a0 => "ctor(KVal::Bool(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Int a0 a1 => "ctor(KVal::Int(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .U256Val a0 => "ctor(KVal::U256Val(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .F32Val a0 => "ctor(KVal::F32Val(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .F64Val a0 => "ctor(KVal::F64Val(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Str a0 => "ctor(KVal::Str(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Bytes a0 => "ctor(KVal::Bytes(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .NoneVal => "ctor(KVal::NoneVal" ++ String.intercalate ", " [] ++ ")"
-  | .SomeVal a0 => "ctor(KVal::SomeVal(" ++ String.intercalate ", " [(__kayo_canon_KVal a0)] ++ "))"
-  | .OkVal a0 => "ctor(KVal::OkVal(" ++ String.intercalate ", " [(__kayo_canon_KVal a0)] ++ "))"
-  | .ErrVal a0 => "ctor(KVal::ErrVal(" ++ String.intercalate ", " [(__kayo_canon_KVal a0)] ++ "))"
-  | .Tuple a0 a1 => "ctor(KVal::Tuple(" ++ String.intercalate ", " [(__kayo_canon_KVal a0), (__kayo_canon_KVal a1)] ++ "))"
-  | .NTuple a0 => "ctor(KVal::NTuple(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_KVal_nested0 a0) ++ "])" )] ++ "))"
-  | .List a0 => "ctor(KVal::List(" ++ String.intercalate ", " [("list([" ++ String.intercalate ", " (__kayo_canon_KVal_nested0 a0) ++ "])" )] ++ "))"
-  | .Map a0 => "ctor(KVal::Map(" ++ String.intercalate ", " [(__kayo_canon_KVal_nested1 a0)] ++ "))"
-  | .Set a0 => "ctor(KVal::Set(" ++ String.intercalate ", " [(__kayo_canon_KVal_nested2 a0)] ++ "))"
-  | .Struct a0 a1 => "ctor(KVal::Struct(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KVal_nested3 a1)] ++ "))"
-  | .Ctor a0 a1 a2 => "ctor(KVal::Ctor(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), ("list([" ++ String.intercalate ", " (__kayo_canon_KVal_nested0 a2) ++ "])" )] ++ "))"
-  | .CtorStruct a0 a1 a2 => "ctor(KVal::CtorStruct(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (__kayo_canon_KVal_nested3 a2)] ++ "))"
-  | .Step a0 a1 a2 a3 => "ctor(KVal::Step(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (__kayo_canon_KVal_nested3 a1), (__kayo_canon_KVal a2), (__kayo_canon_KVal a3)] ++ "))"
-  | .Pool a0 a1 a2 => "ctor(KVal::Pool(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (__kayo_canon_KVal_nested4 a2)] ++ "))"
-  | .Closure a0 a1 a2 => "ctor(KVal::Closure(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (__kayo_canon_KVal_nested3 a2)] ++ "))"
+  | .Unit => kayoChunk "ctor(KVal::Unit)"
+  | .Bool a0 => kayoChunk "ctor(KVal::Bool(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Int a0 a1 => kayoChunk "ctor(KVal::Int(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk "))"
+  | .U256Val a0 => kayoChunk "ctor(KVal::U256Val(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .F32Val a0 => kayoChunk "ctor(KVal::F32Val(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .F64Val a0 => kayoChunk "ctor(KVal::F64Val(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Str a0 => kayoChunk "ctor(KVal::Str(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Bytes a0 => kayoChunk "ctor(KVal::Bytes(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .NoneVal => kayoChunk "ctor(KVal::NoneVal)"
+  | .SomeVal a0 => kayoChunk "ctor(KVal::SomeVal(" ++ (__kayo_canon_KVal.build a0) ++ kayoChunk "))"
+  | .OkVal a0 => kayoChunk "ctor(KVal::OkVal(" ++ (__kayo_canon_KVal.build a0) ++ kayoChunk "))"
+  | .ErrVal a0 => kayoChunk "ctor(KVal::ErrVal(" ++ (__kayo_canon_KVal.build a0) ++ kayoChunk "))"
+  | .Tuple a0 a1 => kayoChunk "ctor(KVal::Tuple(" ++ (__kayo_canon_KVal.build a0) ++ kayoChunk ", " ++ (__kayo_canon_KVal.build a1) ++ kayoChunk "))"
+  | .NTuple a0 => kayoChunk "ctor(KVal::NTuple(" ++ (kayoChunk "list([" ++ __kayo_canon_KVal_nested0.build a0 ++ kayoChunk "])") ++ kayoChunk "))"
+  | .List a0 => kayoChunk "ctor(KVal::List(" ++ (kayoChunk "list([" ++ __kayo_canon_KVal_nested0.build a0 ++ kayoChunk "])") ++ kayoChunk "))"
+  | .Map a0 => kayoChunk "ctor(KVal::Map(" ++ (__kayo_canon_KVal_nested1.build a0) ++ kayoChunk "))"
+  | .Set a0 => kayoChunk "ctor(KVal::Set(" ++ (__kayo_canon_KVal_nested2.build a0) ++ kayoChunk "))"
+  | .Struct a0 a1 => kayoChunk "ctor(KVal::Struct(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ (__kayo_canon_KVal_nested3.build a1) ++ kayoChunk "))"
+  | .Ctor a0 a1 a2 => kayoChunk "ctor(KVal::Ctor(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ (kayoChunk "list([" ++ __kayo_canon_KVal_nested0.build a2 ++ kayoChunk "])") ++ kayoChunk "))"
+  | .CtorStruct a0 a1 a2 => kayoChunk "ctor(KVal::CtorStruct(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ (__kayo_canon_KVal_nested3.build a2) ++ kayoChunk "))"
+  | .Step a0 a1 a2 a3 => kayoChunk "ctor(KVal::Step(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ (__kayo_canon_KVal_nested3.build a1) ++ kayoChunk ", " ++ (__kayo_canon_KVal.build a2) ++ kayoChunk ", " ++ (__kayo_canon_KVal.build a3) ++ kayoChunk "))"
+  | .Pool a0 a1 a2 => kayoChunk "ctor(KVal::Pool(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ (__kayo_canon_KVal_nested4.build a2) ++ kayoChunk "))"
+  | .Closure a0 a1 a2 => kayoChunk "ctor(KVal::Closure(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ (__kayo_canon_KVal_nested3.build a2) ++ kayoChunk "))"
 termination_by structural x
-def __kayo_canon_KVal_nested0 (x : (List KVal)) : List String :=
+def __kayo_canon_KVal_nested0.build (x : (List KVal)) : KayoCanon.Builder :=
   match x with
-  | [] => []
-  | a :: xs => (__kayo_canon_KVal a) :: __kayo_canon_KVal_nested0 xs
+  | [] => kayoChunk ""
+  | a :: xs => KayoCanon.Builder.cons ((__kayo_canon_KVal.build a)) xs.isEmpty (__kayo_canon_KVal_nested0.build xs)
 termination_by structural x
-def __kayo_canon_KVal_nested1 (x : (KayoMap KVal KVal)) : String :=
+def __kayo_canon_KVal_nested1.build (x : (KayoMap KVal KVal)) : KayoCanon.Builder :=
   match x with
-  | ⟨a⟩ => "map({" ++ String.intercalate ", " (__kayo_canon_KVal_nested1_entries a) ++ "})"
+  | ⟨a⟩ => kayoChunk "map({" ++ __kayo_canon_KVal_nested1.build_entries a ++ kayoChunk "})"
 termination_by structural x
-def __kayo_canon_KVal_nested1_entries (x : List (KVal × KVal)) : List String :=
+def __kayo_canon_KVal_nested1.build_entries (x : List (KVal × KVal)) : KayoCanon.Builder :=
   match x with
-  | [] => []
-  | (a,b) :: xs => ((__kayo_canon_KVal a) ++ " => " ++ (__kayo_canon_KVal b)) :: __kayo_canon_KVal_nested1_entries xs
+  | [] => kayoChunk ""
+  | (a,b) :: xs => KayoCanon.Builder.cons ((__kayo_canon_KVal.build a) ++ kayoChunk " => " ++ (__kayo_canon_KVal.build b)) xs.isEmpty (__kayo_canon_KVal_nested1.build_entries xs)
 termination_by structural x
-def __kayo_canon_KVal_nested2 (x : (KayoMap KVal Bool)) : String :=
+def __kayo_canon_KVal_nested2.build (x : (KayoMap KVal Bool)) : KayoCanon.Builder :=
   match x with
-  | ⟨a⟩ => "map({" ++ String.intercalate ", " (__kayo_canon_KVal_nested2_entries a) ++ "})"
+  | ⟨a⟩ => kayoChunk "map({" ++ __kayo_canon_KVal_nested2.build_entries a ++ kayoChunk "})"
 termination_by structural x
-def __kayo_canon_KVal_nested2_entries (x : List (KVal × Bool)) : List String :=
+def __kayo_canon_KVal_nested2.build_entries (x : List (KVal × Bool)) : KayoCanon.Builder :=
   match x with
-  | [] => []
-  | (a,b) :: xs => ((__kayo_canon_KVal a) ++ " => " ++ (KayoCanon.kCanon b)) :: __kayo_canon_KVal_nested2_entries xs
+  | [] => kayoChunk ""
+  | (a,b) :: xs => KayoCanon.Builder.cons ((__kayo_canon_KVal.build a) ++ kayoChunk " => " ++ kayoChunk (KayoCanon.kCanon b)) xs.isEmpty (__kayo_canon_KVal_nested2.build_entries xs)
 termination_by structural x
-def __kayo_canon_KVal_nested3 (x : (KayoMap String KVal)) : String :=
+def __kayo_canon_KVal_nested3.build (x : (KayoMap String KVal)) : KayoCanon.Builder :=
   match x with
-  | ⟨a⟩ => "map({" ++ String.intercalate ", " (__kayo_canon_KVal_nested3_entries a) ++ "})"
+  | ⟨a⟩ => kayoChunk "map({" ++ __kayo_canon_KVal_nested3.build_entries a ++ kayoChunk "})"
 termination_by structural x
-def __kayo_canon_KVal_nested3_entries (x : List (String × KVal)) : List String :=
+def __kayo_canon_KVal_nested3.build_entries (x : List (String × KVal)) : KayoCanon.Builder :=
   match x with
-  | [] => []
-  | (a,b) :: xs => ((KayoCanon.kCanon a) ++ " => " ++ (__kayo_canon_KVal b)) :: __kayo_canon_KVal_nested3_entries xs
+  | [] => kayoChunk ""
+  | (a,b) :: xs => KayoCanon.Builder.cons (kayoChunk (KayoCanon.kCanon a) ++ kayoChunk " => " ++ (__kayo_canon_KVal.build b)) xs.isEmpty (__kayo_canon_KVal_nested3.build_entries xs)
 termination_by structural x
-def __kayo_canon_KVal_nested4 (x : (KayoMap Int KVal)) : String :=
+def __kayo_canon_KVal_nested4.build (x : (KayoMap Int KVal)) : KayoCanon.Builder :=
   match x with
-  | ⟨a⟩ => "map({" ++ String.intercalate ", " (__kayo_canon_KVal_nested4_entries a) ++ "})"
+  | ⟨a⟩ => kayoChunk "map({" ++ __kayo_canon_KVal_nested4.build_entries a ++ kayoChunk "})"
 termination_by structural x
-def __kayo_canon_KVal_nested4_entries (x : List (Int × KVal)) : List String :=
+def __kayo_canon_KVal_nested4.build_entries (x : List (Int × KVal)) : KayoCanon.Builder :=
   match x with
-  | [] => []
-  | (a,b) :: xs => ((KayoCanon.kCanon a) ++ " => " ++ (__kayo_canon_KVal b)) :: __kayo_canon_KVal_nested4_entries xs
+  | [] => kayoChunk ""
+  | (a,b) :: xs => KayoCanon.Builder.cons (kayoChunk (KayoCanon.kCanon a) ++ kayoChunk " => " ++ (__kayo_canon_KVal.build b)) xs.isEmpty (__kayo_canon_KVal_nested4.build_entries xs)
 termination_by structural x
 end
+def __kayo_canon_KVal (x : KVal) : String := (__kayo_canon_KVal.build x).render
 instance : KayoCanon KVal := ⟨__kayo_canon_KVal⟩
 instance : Repr KVal where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_KCrashParts (x : KCrashParts) : String :=
   match x with
-  | .mk a0 a1 a2 a3 => "struct(KCrashParts{" ++ String.intercalate ", " [("barrier: " ++ (KayoCanon.kCanon a2)), ("faults: " ++ (KayoCanon.kCanon a1)), ("persist: " ++ (KayoCanon.kCanon a0)), ("reboot: " ++ (KayoCanon.kCanon a3))] ++ "})"
+  | .mk a0 a1 a2 a3 => "struct(KCrashParts{barrier: " ++ (KayoCanon.kCanon a2) ++ ", faults: " ++ (KayoCanon.kCanon a1) ++ ", persist: " ++ (KayoCanon.kCanon a0) ++ ", reboot: " ++ (KayoCanon.kCanon a3) ++ "})"
 instance : KayoCanon KCrashParts := ⟨__kayo_canon_KCrashParts⟩
 instance : Repr KCrashParts where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_WidthHint (x : WidthHint) : String :=
   match x with
-  | .Unknown => "ctor(WidthHint::Unknown" ++ String.intercalate ", " [] ++ ")"
-  | .Binding => "ctor(WidthHint::Binding" ++ String.intercalate ", " [] ++ ")"
-  | .Fixed a0 => "ctor(WidthHint::Fixed(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Required a0 => "ctor(WidthHint::Required(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Unknown => "ctor(WidthHint::Unknown)"
+  | .Binding => "ctor(WidthHint::Binding)"
+  | .Fixed a0 => "ctor(WidthHint::Fixed(" ++ (KayoCanon.kCanon a0) ++ "))"
+  | .Required a0 => "ctor(WidthHint::Required(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon WidthHint := ⟨__kayo_canon_WidthHint⟩
 instance : Repr WidthHint where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

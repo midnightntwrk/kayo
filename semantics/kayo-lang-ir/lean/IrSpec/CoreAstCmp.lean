@@ -237,7 +237,14 @@ def __kayo_cmp_VarId (x y : VarId) : Ordering :=
   match x with
   | .Id a0 => match y with | .Id b0 => (KayoCmp.kCmp a0 b0)
 instance : KayoCmp VarId := ⟨__kayo_cmp_VarId⟩
-instance : BEq VarId := ⟨fun x y => __kayo_cmp_VarId x y == .eq⟩
+def __kayo_cmp_VarId.beq (x y : VarId) : Bool :=
+  match x, y with
+  | .Id a0, .Id b0 => a0 == b0
+theorem __kayo_cmp_VarId.beq_eq (x y : VarId) : __kayo_cmp_VarId.beq x y = (__kayo_cmp_VarId x y == .eq) := by
+  cases x with | Id a0 =>
+  cases y with | Id b0 =>
+  simp only [__kayo_cmp_VarId.beq, __kayo_cmp_VarId, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+instance : BEq VarId := ⟨__kayo_cmp_VarId.beq⟩
 instance : KayoKeyOrd VarId := ⟨fun x y => __kayo_cmp_VarId x y == .lt⟩
 def __kayo_tag_BitPart : BitPart → Nat
   | .Lit _ _ => 0
@@ -519,7 +526,15 @@ def __kayo_cmp_CoreCrashRuleRef (x y : CoreCrashRuleRef) : Ordering :=
   match x with
   | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp CoreCrashRuleRef := ⟨__kayo_cmp_CoreCrashRuleRef⟩
-instance : BEq CoreCrashRuleRef := ⟨fun x y => __kayo_cmp_CoreCrashRuleRef x y == .eq⟩
+def __kayo_cmp_CoreCrashRuleRef.beq (x y : CoreCrashRuleRef) : Bool :=
+  match x, y with
+  | .mk a0 a1, .mk b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_CoreCrashRuleRef.beq_eq (x y : CoreCrashRuleRef) : __kayo_cmp_CoreCrashRuleRef.beq x y = (__kayo_cmp_CoreCrashRuleRef x y == .eq) := by
+  cases x with | mk a0 a1 =>
+  cases y with | mk b0 b1 =>
+  simp only [__kayo_cmp_CoreCrashRuleRef.beq, __kayo_cmp_CoreCrashRuleRef, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq CoreCrashRuleRef := ⟨__kayo_cmp_CoreCrashRuleRef.beq⟩
 instance : KayoKeyOrd CoreCrashRuleRef := ⟨fun x y => __kayo_cmp_CoreCrashRuleRef x y == .lt⟩
 def __kayo_cmp_CoreCrashClause (x y : CoreCrashClause) : Ordering :=
   match x with
@@ -531,7 +546,16 @@ def __kayo_cmp_CoreDeclMod (x y : CoreDeclMod) : Ordering :=
   match x with
   | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp CoreDeclMod := ⟨__kayo_cmp_CoreDeclMod⟩
-instance : BEq CoreDeclMod := ⟨fun x y => __kayo_cmp_CoreDeclMod x y == .eq⟩
+def __kayo_cmp_CoreDeclMod.beq (x y : CoreDeclMod) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2, .mk b0 b1 b2 => a0 == b0 && a1 == b1 && a2 == b2
+theorem __kayo_cmp_CoreDeclMod.beq_eq (x y : CoreDeclMod) : __kayo_cmp_CoreDeclMod.beq x y = (__kayo_cmp_CoreDeclMod x y == .eq) := by
+  cases x with | mk a0 a1 a2 =>
+  cases y with | mk b0 b1 b2 =>
+  simp only [__kayo_cmp_CoreDeclMod.beq, __kayo_cmp_CoreDeclMod, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> rfl
+instance : BEq CoreDeclMod := ⟨__kayo_cmp_CoreDeclMod.beq⟩
 instance : KayoKeyOrd CoreDeclMod := ⟨fun x y => __kayo_cmp_CoreDeclMod x y == .lt⟩
 def __kayo_tag_CoreVal : CoreVal → Nat
   | .Unit => 0
@@ -651,7 +675,16 @@ def __kayo_cmp_CoreTokenSpec (x y : CoreTokenSpec) : Ordering :=
   match x with
   | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp CoreTokenSpec := ⟨__kayo_cmp_CoreTokenSpec⟩
-instance : BEq CoreTokenSpec := ⟨fun x y => __kayo_cmp_CoreTokenSpec x y == .eq⟩
+def __kayo_cmp_CoreTokenSpec.beq (x y : CoreTokenSpec) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2, .mk b0 b1 b2 => a0 == b0 && a1 == b1 && a2 == b2
+theorem __kayo_cmp_CoreTokenSpec.beq_eq (x y : CoreTokenSpec) : __kayo_cmp_CoreTokenSpec.beq x y = (__kayo_cmp_CoreTokenSpec x y == .eq) := by
+  cases x with | mk a0 a1 a2 =>
+  cases y with | mk b0 b1 b2 =>
+  simp only [__kayo_cmp_CoreTokenSpec.beq, __kayo_cmp_CoreTokenSpec, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> rfl
+instance : BEq CoreTokenSpec := ⟨__kayo_cmp_CoreTokenSpec.beq⟩
 instance : KayoKeyOrd CoreTokenSpec := ⟨fun x y => __kayo_cmp_CoreTokenSpec x y == .lt⟩
 def __kayo_cmp_CoreGrammar (x y : CoreGrammar) : Ordering :=
   match x with
@@ -777,13 +810,31 @@ def __kayo_cmp_CoreModule (x y : CoreModule) : Ordering :=
   match x with
   | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp CoreModule := ⟨__kayo_cmp_CoreModule⟩
-instance : BEq CoreModule := ⟨fun x y => __kayo_cmp_CoreModule x y == .eq⟩
+def __kayo_cmp_CoreModule.beq (x y : CoreModule) : Bool :=
+  match x, y with
+  | .mk a0 a1, .mk b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_CoreModule.beq_eq (x y : CoreModule) : __kayo_cmp_CoreModule.beq x y = (__kayo_cmp_CoreModule x y == .eq) := by
+  cases x with | mk a0 a1 =>
+  cases y with | mk b0 b1 =>
+  simp only [__kayo_cmp_CoreModule.beq, __kayo_cmp_CoreModule, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq CoreModule := ⟨__kayo_cmp_CoreModule.beq⟩
 instance : KayoKeyOrd CoreModule := ⟨fun x y => __kayo_cmp_CoreModule x y == .lt⟩
 def __kayo_cmp_CoreOverlap (x y : CoreOverlap) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
 instance : KayoCmp CoreOverlap := ⟨__kayo_cmp_CoreOverlap⟩
-instance : BEq CoreOverlap := ⟨fun x y => __kayo_cmp_CoreOverlap x y == .eq⟩
+def __kayo_cmp_CoreOverlap.beq (x y : CoreOverlap) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3, .mk b0 b1 b2 b3 => a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3
+theorem __kayo_cmp_CoreOverlap.beq_eq (x y : CoreOverlap) : __kayo_cmp_CoreOverlap.beq x y = (__kayo_cmp_CoreOverlap x y == .eq) := by
+  cases x with | mk a0 a1 a2 a3 =>
+  cases y with | mk b0 b1 b2 b3 =>
+  simp only [__kayo_cmp_CoreOverlap.beq, __kayo_cmp_CoreOverlap, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> try rfl
+  cases compare a2 b2 <;> rfl
+instance : BEq CoreOverlap := ⟨__kayo_cmp_CoreOverlap.beq⟩
 instance : KayoKeyOrd CoreOverlap := ⟨fun x y => __kayo_cmp_CoreOverlap x y == .lt⟩
 def __kayo_cmp_CoreTest (x y : CoreTest) : Ordering :=
   match x with

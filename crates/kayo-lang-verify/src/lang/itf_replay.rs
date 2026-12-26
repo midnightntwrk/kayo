@@ -1056,7 +1056,10 @@ pub fn decode_itf_variant(
     })
 }
 
-fn resolve_machine<'a>(core: &'a CoreProgram, machine: &str) -> Result<&'a CoreMachine, LangError> {
+pub(crate) fn resolve_machine<'a>(
+    core: &'a CoreProgram,
+    machine: &str,
+) -> Result<&'a CoreMachine, LangError> {
     if let Some(exact) = core.machines.iter().find(|m| m.name == machine) {
         return Ok(exact);
     }
@@ -1183,7 +1186,7 @@ fn encode_replay_action(action: &ReplayAction) -> Value {
     }
 }
 
-fn encode_replay_meta(replay: &ReplayItfMeta) -> Value {
+pub(crate) fn encode_replay_meta(replay: &ReplayItfMeta) -> Value {
     let init_tapes: Map<String, Value> = replay
         .init_tapes
         .iter()
@@ -1359,22 +1362,21 @@ fn decode_init_tapes(
     Ok(out)
 }
 
-fn prepare_core_for_init_state<'a>(
+/// Validates `init_state` for `machine` and, when a non-default unit typestate variant is
+/// selected, reseals `core` with that variant swapped into position `0`.
+///
+/// Rejects non-unit typestate variants even when they appear at index `0`.
+///
+/// # Errors
+///
+/// Returns [`ReplayError::InvalidInitState`] if `machine` is stateless, `init_state` is unknown,
+/// or `init_state` is not a unit variant; returns [`ReplayError::Lang`] if resealing fails.
+pub fn prepare_core_for_init_state<'a>(
     core: &'a CoreProgram,
     machine: &CoreMachine,
-    replay: &Map<String, Value>,
+    init_state: Option<&str>,
 ) -> Result<Cow<'a, CoreProgram>, ReplayError> {
-    let state_name = match replay.get("init_state") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => {
-            return Err(ReplayError::Malformed(
-                "`#meta.kayo.replay.init_state` must be a string".to_owned(),
-            ));
-        }
-    };
-    let Some(state_name) = state_name else {
+    let Some(state_name) = init_state.filter(|s| !s.is_empty()) else {
         return Ok(Cow::Borrowed(core));
     };
     if machine.states.is_empty() {
@@ -1391,15 +1393,15 @@ fn prepare_core_for_init_state<'a>(
             detail: "state variant not declared on machine".to_owned(),
         });
     };
-    if idx == 0 {
-        return Ok(Cow::Borrowed(core));
-    }
     if !matches!(machine.states[idx].kind, VariantKind::Unit) {
         return Err(ReplayError::InvalidInitState {
             machine: machine.name.clone(),
             state: state_name.to_owned(),
             detail: "only unit typestate variants can be selected as `init_state`".to_owned(),
         });
+    }
+    if idx == 0 {
+        return Ok(Cow::Borrowed(core));
     }
     let machine_name = machine.name.clone();
     let resealed = core.try_reseal(|d| {
@@ -1535,7 +1537,7 @@ fn decode_hooks_cassette(
     Ok(cassettes)
 }
 
-fn build_replay_hooks(
+pub(crate) fn build_replay_hooks(
     cassettes: BTreeMap<String, HookCassette>,
     wasm_hooks: Option<&WasmHooks>,
 ) -> Result<(WasmHooks, bool), ReplayError> {
@@ -1695,7 +1697,17 @@ pub fn replay_itf_trace_with_snapshot(
     let limits = decode_limits(replay)?;
     let actions = decode_actions(core, machine, replay)?;
     let cassettes = decode_hooks_cassette(replay)?;
-    let effective_core = prepare_core_for_init_state(core, machine, replay)?;
+    let init_state = match replay.get("init_state") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => {
+            return Err(ReplayError::Malformed(
+                "`#meta.kayo.replay.init_state` must be a string".to_owned(),
+            ));
+        }
+    };
+    let effective_core = prepare_core_for_init_state(core, machine, init_state)?;
     let (effective_hooks, verify_cassettes) = build_replay_hooks(cassettes, wasm_hooks)?;
 
     let trace_actions: Vec<TraceAction<'_>> =
@@ -2365,6 +2377,30 @@ mod tests {
         assert!(
             hook_err.source().is_some(),
             "ReplayError::HookReplayMismatch must expose Error::source"
+        );
+    }
+
+    #[test]
+    fn prepare_core_for_init_state_rejects_non_unit_variant_even_at_index_zero() {
+        let src = "
+            machine M {
+                tapes { x: U8, }
+                states { Idle, Busy { n: U8 }, }
+                rule go(): Idle -> Busy { n: 1 } { x: v => v, }
+            }
+        ";
+        let base = elaborate_spec(src).expect("spec");
+        let resealed = base
+            .try_reseal(|d| {
+                d.machines[0].states.swap(0, 1);
+            })
+            .expect("swap Busy to idx 0");
+        assert_eq!(resealed.machines[0].states[0].name, "Busy");
+        let err = prepare_core_for_init_state(&resealed, &resealed.machines[0], Some("Busy"))
+            .expect_err("non-unit variant at index 0 must be rejected");
+        assert!(
+            matches!(err, ReplayError::InvalidInitState { ref state, .. } if state == "Busy"),
+            "{err:?}"
         );
     }
 }

@@ -217,19 +217,19 @@ fn unique_item<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
 /// Supports dynamic typed invocation of any exported WIT function (top-level or inside an
 /// exported interface instance) without host-side proc-macro code generation.
 pub struct WasmComponentDispatcher {
-    primary: ComponentTier,
+    primary: Arc<ComponentTier>,
     primary_is_pooled: bool,
-    on_demand: OnceLock<Result<ComponentTier, HookError>>,
+    on_demand: Arc<OnceLock<Result<ComponentTier, HookError>>>,
     on_demand_engine: Arc<OnceLock<Engine>>,
     profile: WasmProfile,
-    providers: Option<Vec<Arc<Self>>>,
+    providers: Option<Arc<[Arc<Self>]>>,
     config: GuestPoolConfig,
-    exports: Vec<ExportedHookFn>,
-    wasm_bytes: Vec<u8>,
+    exports: Arc<[ExportedHookFn]>,
+    wasm_bytes: Arc<[u8]>,
     module_identity: [u8; 32],
     runtime_digest: [u8; 32],
     memory_pool: Arc<ByteBudget>,
-    active_calls: AtomicU32,
+    active_calls: Arc<AtomicU32>,
     invocations: AtomicU64,
     tape: SharedHookTape,
 }
@@ -597,19 +597,19 @@ impl WasmComponentDispatcher {
         let profile_desc = profile.describe();
         let module_identity = guest_module_identity(COMPONENT_ENGINE_ID, &profile_desc, &[bytes]);
         Ok(Self {
-            primary,
+            primary: Arc::new(primary),
             primary_is_pooled,
-            on_demand: OnceLock::new(),
+            on_demand: Arc::new(OnceLock::new()),
             on_demand_engine: Arc::new(OnceLock::new()),
             profile,
             providers: None,
             config: pool,
-            exports,
-            wasm_bytes: bytes.to_vec(),
+            exports: Arc::from(exports),
+            wasm_bytes: Arc::from(bytes),
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &pool, &[]),
             memory_pool: Arc::new(ByteBudget::new(pool.max_memory_bytes)),
-            active_calls: AtomicU32::new(0),
+            active_calls: Arc::new(AtomicU32::new(0)),
             invocations: AtomicU64::new(0),
             tape: SharedHookTape::default(),
         })
@@ -721,19 +721,19 @@ impl WasmComponentDispatcher {
         let provider_digests: Vec<[u8; 32]> = providers.iter().map(|p| p.runtime_digest).collect();
 
         Ok(Self {
-            primary,
+            primary: Arc::new(primary),
             primary_is_pooled,
-            on_demand: OnceLock::new(),
+            on_demand: Arc::new(OnceLock::new()),
             on_demand_engine: Arc::new(OnceLock::new()),
             profile,
-            providers: Some(providers.to_vec()),
+            providers: Some(Arc::from(providers)),
             config,
-            exports,
-            wasm_bytes: wasm_bytes.to_vec(),
+            exports: Arc::from(exports),
+            wasm_bytes: Arc::from(wasm_bytes),
             module_identity,
             runtime_digest: guest_runtime_digest(module_identity, &config, &provider_digests),
             memory_pool: Arc::new(ByteBudget::new(config.max_memory_bytes)),
-            active_calls: AtomicU32::new(0),
+            active_calls: Arc::new(AtomicU32::new(0)),
             invocations: AtomicU64::new(0),
             tape: SharedHookTape::default(),
         })
@@ -799,6 +799,29 @@ impl WasmComponentDispatcher {
     /// Replaces the hook tape.
     pub fn set_hook_tape(&mut self, tape: SharedHookTape) {
         self.tape = tape;
+    }
+
+    /// Returns a lightweight clone sharing the compiled tiers, exports, providers, module bytes,
+    /// and pool limits with `self`, but bound to `tape`.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        Self {
+            primary: Arc::clone(&self.primary),
+            primary_is_pooled: self.primary_is_pooled,
+            on_demand: Arc::clone(&self.on_demand),
+            on_demand_engine: Arc::clone(&self.on_demand_engine),
+            profile: self.profile,
+            providers: self.providers.as_ref().map(Arc::clone),
+            config: self.config,
+            exports: Arc::clone(&self.exports),
+            wasm_bytes: Arc::clone(&self.wasm_bytes),
+            module_identity: self.module_identity,
+            runtime_digest: self.runtime_digest,
+            memory_pool: Arc::clone(&self.memory_pool),
+            active_calls: Arc::clone(&self.active_calls),
+            invocations: AtomicU64::new(0),
+            tape,
+        }
     }
 
     /// Borrows the hook tape of this dispatcher.
@@ -3334,5 +3357,105 @@ mod tests {
             "expected epoch interrupt error on fallback tier, got: {err:?}"
         );
         assert_eq!(disp.on_demand_tier_compiled(), disp.uses_pooling_allocator());
+    }
+
+    #[test]
+    fn clone_with_hook_tape_shares_compiled_tiers_and_pool_limits_with_independent_tape() {
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "inc") (param i32) (result i32)
+                        (i32.add (local.get 0) (i32.const 1))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $inc (param "x" u32) (result u32) (canon lift (core func $i "inc")))
+                (instance $p (export "inc" (func $inc)))
+                (export "kayo:test/math@0.1.0" (instance $p))
+            )"#,
+        );
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            fallback_to_ondemand: false,
+            ..GuestPoolConfig::default()
+        };
+        let orig = WasmComponentDispatcher::from_wasm_bytes(&comp, config)
+            .expect("compiles")
+            .with_tape_mode(TapeMode::FullCassette);
+
+        assert_eq!(
+            orig.invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(41)])
+                .expect("orig call"),
+            ComponentVal::U32(42)
+        );
+        let cassette = orig.hook_tape().cassette().expect("recorded cassette");
+        assert_eq!(cassette.calls.len(), 1);
+
+        let replayer = orig.clone_with_hook_tape(SharedHookTape::replaying(cassette));
+        assert!(std::sync::Arc::ptr_eq(&orig.primary, &replayer.primary));
+        assert!(std::sync::Arc::ptr_eq(&orig.on_demand, &replayer.on_demand));
+        assert!(std::sync::Arc::ptr_eq(&orig.on_demand_engine, &replayer.on_demand_engine));
+        assert!(std::sync::Arc::ptr_eq(&orig.exports, &replayer.exports));
+        assert!(std::sync::Arc::ptr_eq(&orig.wasm_bytes, &replayer.wasm_bytes));
+        assert!(std::sync::Arc::ptr_eq(&orig.memory_pool, &replayer.memory_pool));
+        assert!(std::sync::Arc::ptr_eq(&orig.active_calls, &replayer.active_calls));
+        assert_eq!(orig.module_identity(), replayer.module_identity());
+        assert_eq!(orig.runtime_digest(), replayer.runtime_digest());
+
+        assert_eq!(
+            replayer
+                .invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(41)])
+                .expect("replayed call"),
+            ComponentVal::U32(42)
+        );
+        assert_eq!(replayer.hook_tape().finish_replay(), Ok(()));
+        assert_eq!(replayer.invocation_count(), 0, "replay bypasses guest execution");
+
+        // Recording on a clone does not affect the original's tape.
+        let recorder = orig.clone_with_hook_tape(SharedHookTape::new(TapeMode::FullCassette));
+        assert_eq!(
+            recorder
+                .invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(9)])
+                .expect("recorder call"),
+            ComponentVal::U32(10)
+        );
+        assert_eq!(recorder.hook_tape().snapshot().map(|s| s.total_calls), Some(1));
+        assert_eq!(orig.hook_tape().snapshot().map(|s| s.total_calls), Some(1));
+
+        // Pool max_instances ceiling is shared across clones.
+        orig.active_calls
+            .store(config.max_instances, std::sync::atomic::Ordering::SeqCst);
+        let err = recorder
+            .invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(1)])
+            .expect_err("shared max_instances ceiling must apply to clones");
+        assert!(matches!(err, HookError::GuestResourceExhausted(_)), "{err:?}");
+        orig.active_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        // WasmHookRuntime::clone_with_hook_tape delegates to Component without recompiling.
+        let rt = WasmHookRuntime::from_wasm_bytes(&comp, config)
+            .expect("loads")
+            .with_tape_mode(TapeMode::FullCassette);
+        let WasmHookRuntime::Component(ref disp) = rt else {
+            panic!("expected component runtime");
+        };
+        assert_eq!(
+            disp.invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(6)])
+                .expect("rt call"),
+            ComponentVal::U32(7)
+        );
+        let rt_cassette = rt.hook_tape().and_then(SharedHookTape::cassette).expect("cassette");
+        let rt_replay = rt.clone_with_hook_tape(SharedHookTape::replaying(rt_cassette));
+        let WasmHookRuntime::Component(ref replay_disp) = rt_replay else {
+            panic!("expected component runtime");
+        };
+        assert!(std::sync::Arc::ptr_eq(&disp.primary, &replay_disp.primary));
+        assert_eq!(
+            replay_disp
+                .invoke_typed(Some("kayo:test/math@0.1.0"), "inc", &[ComponentVal::U32(6)])
+                .expect("rt replay call"),
+            ComponentVal::U32(7)
+        );
+        assert_eq!(rt_replay.finish_replay(), Ok(()));
+        assert_eq!(rt.tape_snapshot().map(|s| s.total_calls), Some(1));
     }
 }

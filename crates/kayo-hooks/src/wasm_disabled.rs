@@ -10,6 +10,7 @@ use crate::WasmProfile;
 use crate::guest::{ComponentVal, GuestPoolConfig};
 #[cfg(not(feature = "wasm-hooks"))]
 use crate::guest::{EntryIndex, GuestCallResponse, GuestHookDispatch};
+use crate::tape::SharedHookTape;
 
 const DISABLED_MSG: &str =
     "WebAssembly guest hooks require building with `--features wasm-hooks`";
@@ -115,6 +116,15 @@ impl WasmGuestDispatcher {
     #[must_use]
     pub const fn pool_config_ref(&self) -> &GuestPoolConfig {
         &self.config
+    }
+
+    /// Clones this disabled stub with a replacement hook tape.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        drop(tape);
+        Self {
+            config: self.config,
+        }
     }
 }
 
@@ -241,6 +251,16 @@ impl WasmComponentDispatcher {
     #[must_use]
     pub const fn pool_config(&self) -> &GuestPoolConfig {
         &self.config
+    }
+
+    /// Clones this disabled stub with a replacement hook tape.
+    #[must_use]
+    pub fn clone_with_hook_tape(&self, tape: SharedHookTape) -> Self {
+        drop(tape);
+        Self {
+            config: self.config,
+            profile: self.profile,
+        }
     }
 
     /// Returns zero invocations.
@@ -436,5 +456,26 @@ mod tests {
         };
         assert!(!stub.uses_pooling_allocator());
         assert!(!stub.on_demand_tier_compiled());
+        let cloned = stub.clone_with_hook_tape(SharedHookTape::default());
+        assert_eq!(cloned.pool_config(), stub.pool_config());
+        assert_eq!(cloned.profile(), stub.profile());
+
+        let rt = WasmHookRuntime::Component(Box::new(stub));
+        let rt_cloned = rt.clone_with_hook_tape(SharedHookTape::default());
+        assert!(rt_cloned.is_component());
+        assert_eq!(rt_cloned.pool_config(), rt.pool_config());
+
+        #[cfg(not(feature = "wasm-hooks"))]
+        {
+            let guest_stub = WasmGuestDispatcher {
+                config: GuestPoolConfig::default(),
+            };
+            let guest_cloned = guest_stub.clone_with_hook_tape(SharedHookTape::default());
+            assert_eq!(guest_cloned.pool_config_ref(), guest_stub.pool_config_ref());
+            let guest_rt = WasmHookRuntime::CoreModule(guest_stub);
+            let guest_rt_cloned = guest_rt.clone_with_hook_tape(SharedHookTape::default());
+            assert!(!guest_rt_cloned.is_component());
+            assert_eq!(guest_rt_cloned.pool_config(), guest_rt.pool_config());
+        }
     }
 }

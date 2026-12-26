@@ -1,8 +1,5 @@
 module
-public import IrSpec.Types
-public import IrSpec.CoreAst
 public import IrSpec.CoreSyntax
-public import IrSpec.EvalCore
 public import IrSpec.EvalFull
 
 public section

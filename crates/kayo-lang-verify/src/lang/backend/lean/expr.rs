@@ -50,6 +50,66 @@ enum Term {
     Action(String),
 }
 
+enum Gather<'a> {
+    Map(&'a Expr),
+    Filter(&'a Expr),
+    FilterMap(&'a Expr),
+}
+
+fn is_var(expr: &Expr, var: &VarId) -> bool {
+    matches!(expr, Expr::Var(v, _) if v.id == var.id)
+}
+
+fn pushed<'a>(expr: &'a Expr, acc: &VarId) -> Option<&'a Expr> {
+    let Expr::QualCall {
+        builtin: Some(B::ListPush),
+        args: Some(args),
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let [base, item] = args.as_slice() else {
+        return None;
+    };
+    is_var(base, acc).then_some(item)
+}
+
+fn gather_step<'a>(step: &'a Expr, acc: &VarId, elem: &VarId) -> Option<Gather<'a>> {
+    match step {
+        Expr::If {
+            cond,
+            then_br,
+            else_br,
+            ..
+        } if is_var(else_br, acc)
+            && is_var(pushed(then_br, acc)?, elem)
+            && !reads_var(acc.id, cond) =>
+        {
+            Some(Gather::Filter(cond))
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let [(Pat::Some(p), yes), (Pat::None, no)] = arms.as_slice() else {
+                return None;
+            };
+            let Pat::Bind(item) = p.as_ref() else {
+                return None;
+            };
+            (item.id != acc.id
+                && is_var(pushed(yes, acc)?, item)
+                && is_var(no, acc)
+                && !reads_var(acc.id, scrutinee))
+            .then_some(Gather::FilterMap(scrutinee))
+        }
+        _ => {
+            let value = pushed(step, acc)?;
+            (!reads_var(acc.id, value)).then_some(Gather::Map(value))
+        }
+    }
+}
+
 /// Generic arguments of one use of a generic declaration: an instance of a data type or a call
 /// to a function.
 #[derive(Default)]
@@ -355,7 +415,9 @@ impl<'a> LeanEmitCtx<'a> {
                 value,
                 body,
                 ..
-            } => self.emit_let(pat, ty.as_deref(), value, body, expected),
+            } => self.emit_let(pat, ty.as_deref(), value, body, |ctx| {
+                ctx.emit_expr(body, expected)
+            }),
             Expr::Match {
                 scrutinee, arms, ..
             } => self.emit_match(scrutinee, arms, expected),
@@ -1019,7 +1081,7 @@ impl<'a> LeanEmitCtx<'a> {
         ann_ty: Option<&TypeExpr>,
         value: &Expr,
         body: &Expr,
-        expected: Option<&TypeExpr>,
+        emit_body: impl FnOnce(&mut Self) -> String,
     ) -> String {
         let vty = ann_ty.cloned().or_else(|| {
             // An untyped seed/default literal is polymorphic. Lean infers its width
@@ -1060,7 +1122,7 @@ impl<'a> LeanEmitCtx<'a> {
         if let Some(ref ty) = vty {
             self.types.bind_pat_types(pat, ty, &mut self.locals);
         }
-        let eb = self.emit_expr(body, expected);
+        let eb = emit_body(self);
         self.locals = saved;
         let mut bound = BTreeSet::new();
         if let (Pat::Bind(v), Term::Value(rhs)) = (pat, &ev) {
@@ -2667,6 +2729,31 @@ impl<'a> LeanEmitCtx<'a> {
         }
     }
 
+    // Proofs.Pattern, Proofs.Definition, Proofs.Told and Equiv.Subst unfold these
+    // folds by definitional equality. LawfulMonad.bind_assoc is only propositional.
+    fn proof_requires_fold(&self) -> bool {
+        use crate::lang::{core_hash::QualKey, core_ir::DeclNamespace};
+        let Some(name) = self.function else {
+            return false;
+        };
+        let modules = &self.core.decl_modules;
+        let Some(owner) = modules.get(DeclNamespace::Value, name) else {
+            return false;
+        };
+        let (package, module) = QualKey::split_module_id(owner);
+        modules
+            .package(package)
+            .is_some_and(|p| p.name == "kore-in-kayo-spec")
+            && matches!(
+                (module, modules.source_name(name).as_ref()),
+                (
+                    "normalize",
+                    "norm_app" | "norm_pat" | "norm_attrs" | "norm_sentences" | "norm_modules"
+                ) | ("theory", "subst_sort_pat")
+                    | ("rulings", "axiom_bodies" | "units_of" | "hook_valued")
+            )
+    }
+
     fn emit_list_fold(
         &mut self,
         list: &Expr,
@@ -2697,6 +2784,57 @@ impl<'a> LeanEmitCtx<'a> {
         let vl = self.fresh("fl");
         let vi = self.fresh("fi");
         let el = self.emit_expr(list, None);
+        if let Expr::List(items, _) = init
+            && items.is_empty()
+            && let Some(TypeExpr::List(output)) = &init_ty
+            && let Expr::Let {
+                pat,
+                ty: None,
+                value,
+                body: step,
+                ..
+            } = body
+            && acc_var.id != elem_var.id
+            && is_var(value, elem_var)
+            && !pattern_mentions(acc_var.id, pat)
+            && let Some(gather) = gather_step(step, acc_var, elem_var)
+            && !self.proof_requires_fold()
+        {
+            let saved = self.locals.clone();
+            if let Some(et) = ety {
+                self.locals.insert(elem_var.name_hint.clone(), et);
+            }
+            let elem = self.var_name(elem_var);
+            let callback = self.emit_let(pat, None, value, step, |ctx| match gather {
+                Gather::FilterMap(f) => ctx.emit_expr(f, Some(&TypeExpr::Option(output.clone()))),
+                Gather::Map(f) => {
+                    let mut lets = Vec::new();
+                    let item = ctx.operand(&mut lets, "item", f, Some(output));
+                    Term::finish(&lets, format!("(Option.some {item})")).action()
+                }
+                Gather::Filter(pred) => {
+                    let mut lets = Vec::new();
+                    let keep = ctx.operand(&mut lets, "keep", pred, Some(&TypeExpr::Bool));
+                    Term::finish(
+                        &lets,
+                        format!("(if {keep} then Option.some {elem} else Option.none)"),
+                    )
+                    .action()
+                }
+            });
+            self.locals = saved;
+            let law = if self.function.is_none() && self.monad == LeanMonad::Opt {
+                "letI : LawfulMonad KayoRule := LawfulMonad.mk' KayoRule \
+                 (id_map := fun x => by cases x <;> rfl) (pure_bind := fun _ _ => rfl) \
+                 (bind_assoc := fun x _ _ => by cases x <;> rfl); "
+            } else {
+                ""
+            };
+            return format!(
+                "(do let {vl} ← {el}; {law}kayoFilterMapGather (β := {}) {vl} (fun {elem} => {callback}))",
+                self.lean_type(output)
+            );
+        }
         let ei = self.emit_expr(init, init_ty.as_ref());
         let saved = self.locals.clone();
         if let Some(ref at) = init_ty {
@@ -4279,6 +4417,172 @@ mod tests {
                 "{test}: {legs:?}"
             );
         }
+    }
+
+    #[test]
+    fn gather_steps_equal_the_original_folds_for_every_lawful_monad() {
+        if !lean_toolchain_available() {
+            return;
+        }
+        let mut src = String::new();
+        super::super::prelude::common(&mut src);
+        src.push_str(r"
+set_option autoImplicit false
+open KayoSpec
+variable {α β : Type} {m : Type → Type} [Monad m] [LawfulMonad m] (xs : List α)
+theorem map_exact (f : α → m β) :
+    xs.foldlM (fun a x => do let y ← f x; pure (a ++ [y])) [] =
+    kayoFilterMapGather xs (fun x => do let y ← f x; pure (some y)) := by
+  unfold kayoFilterMapGather
+  congr 1
+  funext a x
+  simp only [bind_assoc, pure_bind]
+theorem filter_exact (p : α → m Bool) :
+    xs.foldlM (fun a x => do let b ← p x; if b then pure (a ++ [x]) else pure a) [] =
+    kayoFilterMapGather xs (fun x => do let b ← p x; pure (if b then some x else none)) := by
+  unfold kayoFilterMapGather
+  congr 1
+  funext a x
+  simp only [bind_assoc, pure_bind]
+  congr 1
+  funext b
+  cases b <;> rfl
+theorem filter_map_exact (f : α → m (Option β)) :
+    xs.foldlM (fun a x => do match ← f x with
+      | some y => pure (a ++ [y])
+      | none => pure a) [] =
+    kayoFilterMapGather xs f := by
+  unfold kayoFilterMapGather
+  congr 1
+  funext a x
+  congr 1
+  funext y
+  cases y <;> rfl
+");
+        let out = kayo_process::ProcessSpec::new("lean")
+            .env("ELAN_TOOLCHAIN", super::super::TOOLCHAIN)
+            .args(["-DwarningAsError=true", "--stdin"])
+            .stdin_bytes(src)
+            .run()
+            .expect("run Lean");
+        assert!(out.success(), "{}{}", out.stdout_lossy(), out.stderr_lossy());
+    }
+
+    #[test]
+    fn gather_preserves_order_empty_inputs_and_nested_binders() {
+        let core = crate::lang::elaborate_spec(
+            "fn gather(xs: List<Int>) -> (List<Int>, (List<Int>, List<U8>)) {
+                 (List::map(xs, |x| x + 1),
+                  (List::filter(xs, |x| x > 0),
+                   List::filter_map(xs, |x| if x > 0 { Option::Some(7) } else { Option::None })))
+             }
+             fn nested(xs: List<Int>) -> List<List<Int>> {
+                 List::map(xs, |x| List::map([x, x + 1], |x| x * 2))
+             }
+             test empty { gather([]) }
+             test none_kept { gather([0, -1]) }
+             test kept { gather([3, 2, 3]) }
+             test mixed { gather([2, 0, 1, -2]) }
+             test shadow { nested([1, 4]) }",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.matches("kayoFilterMapGather (β :=").count() >= 5);
+        assert!(!spec.contains(".foldlM (fun __fold_acc_"));
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn gather_propagates_first_refusal_none_and_error() {
+        let core = crate::lang::elaborate_spec(
+            "fn checked(xs: List<Int>) -> List<Int> { List::map(xs, |x| 10 / x) }
+             fn opt(xs: List<Option<Int>>) -> Option<List<Int>> {
+                 Option::Some(List::filter_map(xs, |x| Option::Some(10 / x?)))
+             }
+             fn res(xs: List<Result<Int, Int>>) -> Result<List<Result<Int, Int>>, Int> {
+                 Result::Ok(List::map(xs, |x| Result::Ok(10 / x?)))
+             }
+             test refuse { checked([1, 0, 2]) }
+             test stop { opt([Option::Some(2), Option::None, Option::Some(0)]) }
+             test err { res([Result::Ok(2), Result::Err(7), Result::Err(8), Result::Ok(0)]) }",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.matches("kayoFilterMapGather (β :=").count() >= 3);
+        assert!(!spec.contains(".foldlM (fun __fold_acc_"));
+        assert_lean_outcomes(&core, &[("refuse", "div-by-zero")]);
+    }
+
+    #[test]
+    fn gather_rejects_accumulator_reads_and_nonempty_seeds() {
+        let core = crate::lang::elaborate_spec(
+            "fn lengths(xs: List<U64>) -> List<U64> {
+                 List::fold(xs, [], |acc, x| { let y = x; List::push(acc, y + List::len(acc)) })
+             }
+             fn prior(xs: List<Int>) -> List<Int> {
+                 List::fold(xs, [], |acc, x| { let y = x; List::push(acc, List::get_or(acc, 0, y)) })
+             }
+             fn distinct(xs: List<Int>) -> List<Int> {
+                 List::fold(xs, [], |acc, x| { let y = x;
+                     if (exists z in acc. z == y) { List::push(acc, x) } else { acc }
+                 })
+             }
+             fn seeded(xs: List<Int>) -> List<Int> {
+                 List::fold(xs, [5], |acc, x| { let y = x; List::push(acc, y) })
+             }
+             test folds { (lengths([1, 2]), (prior([1, 2]), (distinct([1, 1]), seeded([2])))) }",
+        ).expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(!spec.contains("kayoFilterMapGather (β :="));
+        assert!(spec.matches(".foldlM (fun acc ").count() >= 4);
+        assert_lean_matches_core_eval(&core);
+    }
+
+    #[test]
+    fn gather_compares_binder_ids_even_when_hints_agree() {
+        use super::{Expr, gather_step};
+        let core = crate::lang::elaborate_spec(
+            "fn f(xs: List<Int>) -> List<Int> { List::filter(xs, |x| x > 0) }",
+        )
+        .expect("elaborates");
+        let Expr::ListFold {
+            acc_var,
+            elem_var,
+            body,
+            ..
+        } = &core.fns[0].body
+        else {
+            panic!("expected fold")
+        };
+        let Expr::Let { body: step, .. } = body.as_ref() else {
+            panic!("expected let")
+        };
+        assert!(gather_step(step, acc_var, elem_var).is_some());
+        let mut other = acc_var.clone();
+        other.id += 100;
+        assert!(gather_step(step, &other, elem_var).is_none());
+        other.clone_from(elem_var);
+        other.id += 100;
+        assert!(gather_step(step, acc_var, &other).is_none());
+    }
+
+    #[test]
+    fn gather_in_recursive_callbacks_and_machine_rules() {
+        let core = crate::lang::elaborate_spec(
+            "partial fn recur(n: Int) -> Int {
+                 if n == 0 { 1 } else { List::get_or(List::map([n], |x| recur(x - 1)), 0, 0) }
+             }
+             machine M {
+                 tapes { xs: List<Int>, done: Bool }
+                 rule tick { xs: vs => List::map(vs, |x| x + 1), done: false => true }
+             }
+             test rec_call { recur(3) }
+             test run_m { M::run({ xs: [1, 3], done: false }) }",
+        )
+        .expect("elaborates");
+        let spec = emitted_spec(&core);
+        assert!(spec.matches("kayoFilterMapGather (β :=").count() >= 2);
+        assert_lean_matches_core_eval(&core);
     }
 
     fn temporal_scan(clauses: &str, result: &str, endpoints: bool) {

@@ -21,9 +21,91 @@ import KoreLean.Builtins.Collections
 
 namespace KoreLean.Builtin.Equality
 
+namespace Runtime
+
+open Collections (KeyIndex Indexer)
+
+theorem compare_false_iff (u : Runtime) (p q : Pat) :
+    u.compare p q = some false ↔ p ≠ q ∧ u.agree p q = false ∧ u.apart p q = true := by
+  unfold compare
+  by_cases h : p = q <;> cases a : u.agree p q <;> cases b : u.apart p q <;> simp_all
+
+@[noinline] private def decode (u : Runtime) (s : KSort) :
+    {f : String → Option String // f = u.scalar.scalar? s} :=
+  ⟨match domainName? u.sig s with
+    | some name => Exec.Context.scalarAt? name
+    | none => if Text.distinctTokens u.sig u.rs s then some else fun _ => none, by
+    funext x
+    cases h : domainName? u.sig s <;> cases t : Text.distinctTokens u.sig u.rs s <;>
+      simp [Exec.Context.scalar?,scalar,h,t]⟩
+
+private def scalarKey (read : String → Option String) (s : KSort) : Pat → Option String
+  | .dv t x => if s = t then read x else none
+  | _ => none
+
+private theorem scalarKey_eq {u : Runtime} {s : KSort} {p : Pat} {k : String}
+    (ok : scalarKey (decode u s).val s p = some k) :
+    ∃ x, p = .dv s x ∧ u.scalar.scalar? s x = some k := by
+  unfold scalarKey at ok
+  split at ok
+  next t x =>
+    split at ok
+    next eq => exact ⟨x, by rw [eq], by rw [← (decode u s).property]; exact ok⟩
+    · contradiction
+  · contradiction
+
+private def scalarIndex (u : Runtime) (s : KSort) : KeyIndex u.compare where
+  key := scalarKey (decode u s).val s
+  apart := by
+    intro p q a b hp hq ne
+    obtain ⟨x,rfl,hx⟩ := scalarKey_eq hp
+    obtain ⟨y,rfl,hy⟩ := scalarKey_eq hq
+    have diff : x ≠ y := by rintro rfl; exact ne (Option.some.inj (hx.symm.trans hy))
+    rw [compare_false_iff]
+    simp [diff, agree, hx, hy, Ne.symm ne, apart, tokenApart, ne]
+
+private def childKey (h : Head) (key : Pat → Option String) : Pat → Option String
+  | .app g (p :: _) => if h = g then key p else none
+  | _ => none
+
+private theorem childKey_eq {h : Head} {key : Pat → Option String} {p : Pat} {k : String}
+    (ok : childKey h key p = some k) :
+    ∃ x xs, p = .app h (x :: xs) ∧ key x = some k := by
+  unfold childKey at ok
+  split at ok
+  next g x xs =>
+    split at ok
+    next eq => exact ⟨x,xs,by rw [eq],ok⟩
+    · contradiction
+  · contradiction
+
+private def liftIndex (u : Runtime) (h : Head)
+    (inj : u.cache.injectiveEvidence h = true ∧ u.scalar.unrestricted h = true)
+    (i : KeyIndex u.compare) : KeyIndex u.compare where
+  key := childKey h i.key
+  apart := by
+    intro p q a b hp hq ne
+    obtain ⟨x,xs,rfl,hx⟩ := childKey_eq hp
+    obtain ⟨y,ys,rfl,hy⟩ := childKey_eq hq
+    obtain ⟨diff,disagree,sep⟩ := (u.compare_false_iff x y).mp (i.apart x y a b hx hy ne)
+    simp [compare_false_iff, diff, agree, agreeArgs, disagree, apart, apartArgs, inj.1, inj.2, sep]
+
+/-- A distinguishing argument suffices even when the remaining arguments
+    cannot be compared. The certificate applies to arbitrary patterns. -/
+def index (u : Runtime) : Indexer u.compare
+  | .dv s _ => some (scalarIndex u s)
+  | .app h (p :: _) =>
+    if ok : u.cache.injectiveEvidence h = true ∧ u.scalar.unrestricted h = true then
+      (index u p).map (liftIndex u h ok)
+    else none
+  | _ => none
+
+end Runtime
+
 def reader (cache : Cache) : Collections.Reader where
   accept := fun sig rs => Runtime.accept ⟨sig,rs,cache⟩ Collections.item
   compare := fun sig rs => Runtime.compare ⟨sig,rs,cache⟩
+  index := fun sig rs => Runtime.index ⟨sig,rs,cache⟩
   spec := Laws cache
 
 theorem reader_sound (cache : Cache) : (reader cache).Sound := by

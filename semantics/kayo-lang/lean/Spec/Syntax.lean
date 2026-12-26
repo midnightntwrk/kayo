@@ -963,33 +963,93 @@ def dfaScan (trans : ByteArray) (bn : Nat) : Nat → Nat → Option Nat
     if lo ≤ bn && bn ≤ hi then some (readU16 trans (2 * k + 1))
     else dfaScan trans bn fuel (k + 1)
 
-def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bool :=
+structure TokenMatcher where
+  start : Nat
+  step : Nat → UInt8 → Option Nat
+  accepts : Nat → Bool
+
+def dfaMatcher (start : Nat) (stateOff trans accept : ByteArray) : TokenMatcher where
+  start := start
+  step st b :=
+    let lo := readU24 stateOff st
+    let hi := readU24 stateOff (st + 1)
+    dfaScan trans b.toNat (hi - lo) lo
+  accepts st := accept[st]?.getD 48 == 49
+
+def literalMatcher (pat : ByteArray) : TokenMatcher where
+  start := 0
+  step st b := if pat[st]? == some b then some (st + 1) else none
+  accepts st := st == pat.size
+
+def TokenMatcher.matchesSpec (matcher : TokenMatcher) (tok : String) : Bool :=
   if tok.isEmpty then false
   else
-    let step (st : Nat) (b : UInt8) : Option Nat :=
-      let lo := readU24 stateOff st
-      let hi := readU24 stateOff (st + 1)
-      dfaScan trans b.toNat (hi - lo) lo
-    match tok.toUTF8.toList.foldlM step start with
-    | some st => accept[st]?.getD 48 == 49
+    match tok.toUTF8.toList.foldlM matcher.step matcher.start with
+    | some st => matcher.accepts st
     | none => false
 
-def dfaPrefix (start : Nat) (stateOff trans accept : ByteArray) (bs : ByteArray) (pos : Nat) : Option Nat :=
+def TokenMatcher.matches (matcher : TokenMatcher) (tok : String) : Bool :=
+  !tok.isEmpty &&
+    match tok.toUTF8.foldlM matcher.step matcher.start with
+    | some st => matcher.accepts st
+    | none => false
+
+private theorem byteList (bs : ByteArray) : bs.toList = bs.data.toList := by
+  let rec go (i : Nat) (acc : List UInt8) :
+      ByteArray.toList.loop bs i acc = acc.reverse ++ bs.data.toList.drop i := by
+    rw [ByteArray.toList.loop]
+    split
+    · rename_i h
+      rw [go (i + 1), List.reverse_cons, List.append_assoc, List.singleton_append]
+      have hn : i < bs.data.toList.length := by simpa using h
+      rw [← List.getElem_cons_drop hn]
+      have get : bs.get! i = bs.data[i] := by simp [ByteArray.get!, h]
+      rw [get, Array.getElem_toList]
+    · rename_i h
+      rw [List.drop_of_length_le (by simpa using Nat.le_of_not_gt h), List.append_nil]
+  termination_by bs.size - i
+  unfold ByteArray.toList
+  simpa using go 0 []
+
+private theorem byteFold (bs : ByteArray) (step : Nat → UInt8 → Option Nat) (init : Nat) :
+    bs.foldlM step init = bs.data.foldlM step init := by
+  have loop (n i st : Nat) :
+      ByteArray.foldlM.loop step bs bs.size (Nat.le_refl _) n i st =
+      Array.foldlM.loop step bs.data bs.size (Nat.le_refl _) n i st := by
+    induction n generalizing i st with
+    | zero => simp [ByteArray.foldlM.loop, Array.foldlM.loop]
+    | succ n ih =>
+      rw [ByteArray.foldlM.loop, Array.foldlM.loop]
+      split
+      · simp only [ih] <;> rfl
+      · rfl
+  unfold ByteArray.foldlM Array.foldlM
+  simp only [ByteArray.size_data, dite_eq_left (Nat.le_refl _)]
+  exact loop _ _ _
+
+theorem TokenMatcher.matchesSpec_eq_fast : @TokenMatcher.matchesSpec = @TokenMatcher.matches := by
+  funext matcher tok
+  unfold TokenMatcher.matchesSpec TokenMatcher.matches
+  rw [byteList, Array.foldlM_toList, byteFold]
+  cases tok.isEmpty <;> simp
+
+def runDfa (start : Nat) (stateOff trans accept : ByteArray) (tok : String) : Bool :=
+  (dfaMatcher start stateOff trans accept).matches tok
+
+def TokenMatcher.prefix (matcher : TokenMatcher) (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Nat → Option Nat → Option Nat
     | 0, _, _, best => best
     | fuel + 1, st, i, best =>
-      match bs[i]? with
+      match bs[i]?.bind (matcher.step st) with
       | none => best
-      | some b =>
-        let lo := readU24 stateOff st
-        let hi := readU24 stateOff (st + 1)
-        match dfaScan trans b.toNat (hi - lo) lo with
-        | none => best
-        | some st' =>
-          let nextI := i + 1
-          let best' := if accept[st']?.getD 48 == 49 then some (nextI - pos) else best
-          go fuel st' nextI best'
-  go (bs.size - pos) start pos none
+      | some st' =>
+        let nextI := i + 1
+        let best' := if matcher.accepts st' then some (nextI - pos) else best
+        go fuel st' nextI best'
+  go (bs.size - pos) matcher.start pos none
+
+def dfaPrefix (start : Nat) (stateOff trans accept : ByteArray) (bs : ByteArray) (pos : Nat) : Option Nat :=
+  (dfaMatcher start stateOff trans accept).prefix bs pos
 
 def bytesStartsWith (bs pat : ByteArray) (pos : Nat) : Bool :=
   if pos + pat.size > bs.size then false
@@ -999,6 +1059,76 @@ def bytesStartsWith (bs pat : ByteArray) (pos : Nat) : Bool :=
       | fuel + 1, k =>
         if bs[pos + k]? == pat[k]? then go fuel (k + 1) else false
     go pat.size 0
+
+def isUtf8Boundary (bs : ByteArray) (p : Nat) : Bool :=
+  match bs[p]? with
+  | none => true
+  | some b => b < 128 || b ≥ 192
+
+inductive TokenPrefixDecoder where
+  | text
+  | bool
+  | int (positiveLimit negativeLimit : Option Nat)
+
+inductive IntPrefixState where
+  | start
+  | signed (negative : Bool)
+  | leadingZero (limit : Option Nat)
+  | digits (base : Nat) (limit : Option Nat) (magnitude : Nat) (seen : Bool)
+
+def intPrefixDigit (base : Nat) (limit : Option Nat) (magnitude : Nat) (seen : Bool)
+    (b : UInt8) : Option (IntPrefixState × Bool) := do
+  if b == 95 then return (.digits base limit magnitude seen, seen)
+  let digit ←
+    if 48 ≤ b && b ≤ 57 then some (b.toNat - 48)
+    else if base == 16 && 97 ≤ b && b ≤ 102 then some (b.toNat - 87)
+    else if base == 16 && 65 ≤ b && b ≤ 70 then some (b.toNat - 55)
+    else none
+  let next ← match limit with
+    | none => some 0
+    | some max =>
+      let next := magnitude * base + digit
+      if next ≤ max then some next else none
+  return (.digits base limit next true, true)
+
+def intPrefixFirst (limit : Option Nat) (b : UInt8) : Option (IntPrefixState × Bool) :=
+  if b == 48 then some (.leadingZero limit, true)
+  else intPrefixDigit 10 limit 0 false b
+
+def intPrefixStep (positiveLimit negativeLimit : Option Nat)
+    (state : IntPrefixState) (b : UInt8) : Option (IntPrefixState × Bool) :=
+  match state with
+  | .start =>
+    if b == 45 then some (.signed true, false)
+    else if b == 43 then some (.signed false, false)
+    else intPrefixFirst positiveLimit b
+  | .signed negative => intPrefixFirst (if negative then negativeLimit else positiveLimit) b
+  | .leadingZero limit =>
+    if b == 120 || b == 88 then some (.digits 16 limit 0 false, false)
+    else intPrefixDigit 10 limit 0 true b
+  | .digits base limit magnitude seen => intPrefixDigit base limit magnitude seen b
+
+inductive PrefixDecoderState where
+  | text
+  | bool (len : Nat)
+  | int (positiveLimit negativeLimit : Option Nat) (state : IntPrefixState)
+
+def TokenPrefixDecoder.start (decoder : TokenPrefixDecoder) (bs : ByteArray) :
+    Option PrefixDecoderState :=
+  match decoder with
+  | .text => some .text
+  | .bool =>
+    if bytesStartsWith bs "true".toUTF8 0 then some (.bool 4)
+    else if bytesStartsWith bs "false".toUTF8 0 then some (.bool 5)
+    else none
+  | .int pos neg => some (.int pos neg .start)
+
+def PrefixDecoderState.step (decoder : PrefixDecoderState) (b : UInt8) (len : Nat)
+    (boundary : Bool) : Option (PrefixDecoderState × Bool) :=
+  match decoder with
+  | .text => some (.text, boundary)
+  | .bool size => if len ≤ size then some (decoder, len == size) else none
+  | .int pos neg state => (intPrefixStep pos neg state b).map (fun (next, valid) => (.int pos neg next, valid))
 
 def isWordByte (b : UInt8) : Bool :=
   (48 ≤ b && b ≤ 57) || (65 ≤ b && b ≤ 90) || (97 ≤ b && b ≤ 122) || b == 95
@@ -1022,73 +1152,80 @@ def cell (row col : Nat) : Nat :=
   let hi := readU24 rowOffsets (row + 1)
   bsearch col (hi - lo) lo hi
 
-def tokDfa_0 (tok : String) : Bool :=
-  runDfa 0 "AAAADAAAGAAA".toUTF8 "JoABAAN0ABAAgACBAAJoABAAN0ABAAgACBAA".toUTF8 "01".toUTF8 tok
-def tokPrefix_0 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAADAAAGAAA".toUTF8 "JoABAAN0ABAAgACBAAJoABAAN0ABAAgACBAA".toUTF8 "01".toUTF8 bs pos
-def tokDfa_1 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAACAAAMAAANAAAOAAAPAAAQAAARAAASAAATAAA".toUTF8 "v8CBAAv8CCAAAkACAAL8HCAAC/NDAAgDOEAAhzOFAAt3OGAAu/OFAAwDPHAAxPPIAA0TPJAAA+LCAAg+LDAAA+LDAAA+JDAAQ+LFAAA+LFAAA+IFAA".toUTF8 "0010000000".toUTF8 tok
-def tokPrefix_1 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAACAAAMAAANAAAOAAAPAAAQAAARAAASAAATAAA".toUTF8 "v8CBAAv8CCAAAkACAAL8HCAAC/NDAAgDOEAAhzOFAAt3OGAAu/OFAAwDPHAAxPPIAA0TPJAAA+LCAAg+LDAAA+LDAAA+JDAAQ+LFAAA+LFAAA+IFAA".toUTF8 "0010000000".toUTF8 bs pos
-def tokDfa_2 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAACAAANAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAA".toUTF8 "v8CBAAqoCCAAAkCCAAqoCDAAr8HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkCCAAqoCDAAr4CCAAv8CLAAw8HCAAC/NMAAgDONAAhzOOAAt3OPAAu/OOAAwDPQAAxPPRAA0TPSAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LCAAg+LMAAA+LMAAA+JMAAQ+LOAAA+LOAAA+IOAA".toUTF8 "0000000000010000000".toUTF8 tok
-def tokPrefix_2 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAACAAANAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAA".toUTF8 "v8CBAAqoCCAAAkCCAAqoCDAAr8HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkCCAAqoCDAAr4CCAAv8CLAAw8HCAAC/NMAAgDONAAhzOOAAt3OPAAu/OOAAwDPQAAxPPRAA0TPSAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LCAAg+LMAAA+LMAAA+JMAAQ+LOAAA+LOAAA+IOAA".toUTF8 "0000000000010000000".toUTF8 bs pos
-def tokDfa_3 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAAOAAAOAAAYAAAZAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAA".toUTF8 "iICBAAAECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8 tok
-def tokPrefix_3 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAAOAAAOAAAYAAAZAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAA".toUTF8 "iICBAAAECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8 bs pos
-def tokDfa_4 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAACAAAGAAAKAAA".toUTF8 "wADBAA4hHCAAwkDDAABZEDAAf9FDAAhZGDAAwkDDAABZEDAAf9FDAAhZGDAA".toUTF8 "0001".toUTF8 tok
-def tokPrefix_4 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAACAAAGAAAKAAA".toUTF8 "wADBAA4hHCAAwkDDAABZEDAAf9FDAAhZGDAAwkDDAABZEDAAf9FDAAhZGDAA".toUTF8 "0001".toUTF8 bs pos
-def tokDfa_5 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAAEAAAFAAAKAAAOAAAQAAASAAAVAAAWAAAXAAAXAAA".toUTF8 "wkDBAAu4CCAAwkDBAAf9FBAAwkDDAAwkDDAAFVEEAAf9FDAAlVGEAAmZGFAArsCGAAt0CGAAwkDHAAf9FHAAzMDIAA2YDJAAwkDHAAf9FHAAwkDHAAf9FHAAmZGFAAyIDKAA0QDKAA".toUTF8 "00010001001".toUTF8 tok
-def tokPrefix_5 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAAEAAAFAAAKAAAOAAAQAAASAAAVAAAWAAAXAAAXAAA".toUTF8 "wkDBAAu4CCAAwkDBAAf9FBAAwkDDAAwkDDAAFVEEAAf9FDAAlVGEAAmZGFAArsCGAAt0CGAAwkDHAAf9FHAAzMDIAA2YDJAAwkDHAAf9FHAAwkDHAAf9FHAAmZGFAAyIDKAA0QDKAA".toUTF8 "00010001001".toUTF8 bs pos
-def tokDfa_6 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8 tok
-def tokPrefix_6 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8 bs pos
-def tokDfa_7 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8 tok
-def tokPrefix_7 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8 bs pos
-def tokDfa_8 (tok : String) : Bool :=
-  runDfa 0 "AAAADAAAHAAA".toUTF8 "BpFBAAf9FBAAhpHBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 tok
-def tokPrefix_8 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAADAAAHAAA".toUTF8 "BpFBAAf9FBAAhpHBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 bs pos
-def tokDfa_9 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAACAAANAAANAAAOAAAPAAAQAAARAAASAAATAAAUAAA".toUTF8 "jMCBAAbtFCAAAwFCAAd1FDAAe9HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAA".toUTF8 "00010000000".toUTF8 tok
-def tokPrefix_9 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAACAAANAAANAAAOAAAPAAAQAAARAAASAAATAAAUAAA".toUTF8 "jMCBAAbtFCAAAwFCAAd1FDAAe9HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAA".toUTF8 "00010000000".toUTF8 bs pos
-def tokDfa_10 (tok : String) : Bool :=
-  runDfa 0 "AAAASAAAVAAAWAAAXAAAYAAAdAAAfAAAgAAAhAAAlAAAoAAApAAArAAAuAAAvAAAyAAAzAAA3AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAACBAADBAAEBAAEBAAFBAAGBAAHBAAIBAAJBAALBAAMBAAPBAAQBAARBAASBAATBAAUBAAVBAAZBAAaBAAcBAAeBAAfBAAhBAAiBAAjBAAkBAAlBAAmBAAnBAAoBAApBAAqBAArBAAsBAAtBAAuBAAvBAAwBAAxBAAyBAAzBAA0BAA1BAA2BAA3BAA4BAA5BAA6BAA7BAA9BAA+BAA/BAAACAABCAACCAADCAAECAAFCAAGCAAHCAAICAAJCAAKCAALCAAMCAANCAAOCAAPCAAQCAARCAASCAATCAAUCAAVCAAWCAAXCAAYCAAZCAAaCAAbCAAcCAAdCAAeCAAfCAAgCAAhCAAiCAAjCAAkCAAlCAAmCAAnCAAoCAApCAAqCAArCAAsCAAtCAAuCAAvCAAwCAAxCAAxCAAyCAAzCAA0CAA1CAA2CAA3CAA4CAA5CAA6CAA7CAA8CAA9CAA+CAA/CAAADAABDAACDAADDAAEDAAFDAAGDAAHDAAIDAAJDAAKDAALDAAMDAANDAAODAAPDAAQDAARDAASDAATDAAUDAAVDAAWDAAXDAAYDAAZDAAaDAAbDAAcDAAdDAAeDAAfDAAgDAAhDAAiDAAjDAAkDAAlDAAmDAAnDAAoDAApDAAqDAA".toUTF8 "hFGBAAiJGCAAjNGDAAkRGEAAlVGFAAmZGGAAndGHAAohGIAAplGJAAsxGKAAt1GLAAu5GMAAwBHNAAxFHOAAyJHPAAzNHQAA0RHRAA3dHSAAiJGTAAmZGUAAzNHVAAplGWAAv9GXAAplGYAAmZGZAAsxGaAAt1GbAAu5GcAA4hHdAAu5GeAAv9GfAAyJHgAAhFGhAAmZGeAAt1GiAAu5GeAAzNHeAAhFGjAAlVGkAAplGlAAhFGmAAlVGnAAv9GoAAhFGpAAyJHqAA1VHrAA1VHsAAlVGtAAplGuAA1VHvAA0RHwAAhFGxAAlVGyAAv9GzAAyJH0AAohG1AAplG2AAplGeAAmZG3AAzNH4AA0RH5AAu5G6AAzNH7AAmZG8AAzNH9AAplG+AA1VH/AAplGABAyJHBBAhFGCBAu5GDBAwBHEBA3dHFBAmZGGBA0RHeAAu5GHBAjNGIBAwBHJBA0RHKBA3dHeAAu5GLBAyJHMBAlVGNBAiJGeAAlVGOBAhFGPBAmZGQBAsxGRBAxFHSBAndGTBAsxGUBAu5GeAAhFGVBAyJHWBAwBHXBAyJHYBAzNHZBArtGaBAhFGbBAlVGcBA0RHdBAplGeBAlVGfBAzNHgBAzNHhBAjNGiBAlVGjBAlVGeAA0RHkBAt1GeAAzNHlBAhFGmBAt1GnBAkRGoBAv9GpBAf9FqBA0RHeAAlVGrBAohGsBAwBHtBAjNGuBAf9FvBA0RHwBAjNGxBAt1GyBAyJHzBAkRG0BAplG1BAhFG2BA1VH3BAohG4BAlVGeAA0RH5BA1VH6BAlVG7BAt1G8BA0RHeAAlVG9BAu5G+BAyJH/BAohGeAAu5GACAyJHBCAhECCCA0RHeAAhFGDCAjNGECAzNHeAA0RHFCAsxGGCAt1GHCAsxGICAyJHJCAndGKCAhFGLCAplGMCAplGNCAohGeAAhFGOCAplGPCAlVGQCAplGRCA5lHeAAv9GSCAu5GTCA0RHUCAplGVCA0RHeAAlVGWCAjNGXCAzNHeAAplGYCAu5GZCAzNHaCAlVGeAAlVGeAA0RHeAAyJHbCA0RHeAAzNHeAAsxGeAAhFGcCAlVGeAA0RHeAAyJHdCAyJHeAAu5GeCAu5GfCAzNHgCAhFGhCAkRGiCAzNHjCAu5GkCAlVGlCAplGmCAyJHnCAzNHeAA0RHeAAu5GoCAzNHeAAwBHpCAkRGeAAyJHeAAv9GqCAlVGeAAndGeAAzNHrCAsxGeAAlVGsCAlVGeAAsxGtCAt1GuCAv9GvCAlVGwCAhFGxCAhFGyCA1VHzCAv9G0CAu5G1CA5lHeAAlVG2CAu5GeAAzNHeAAsxGeAAyJH3CAwBHeAAjNGeAAjNG4CAu5G5CAlVG6CAlVGeAA0RHeAAu5G7CA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000000000000000000000000010000000000000000000000000000001000000000000000000000000000001000000000000000000000010000000000000000000000000000000000".toUTF8 tok
-def tokPrefix_10 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAASAAAVAAAWAAAXAAAYAAAdAAAfAAAgAAAhAAAlAAAoAAApAAArAAAuAAAvAAAyAAAzAAA3AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAACBAADBAAEBAAEBAAFBAAGBAAHBAAIBAAJBAALBAAMBAAPBAAQBAARBAASBAATBAAUBAAVBAAZBAAaBAAcBAAeBAAfBAAhBAAiBAAjBAAkBAAlBAAmBAAnBAAoBAApBAAqBAArBAAsBAAtBAAuBAAvBAAwBAAxBAAyBAAzBAA0BAA1BAA2BAA3BAA4BAA5BAA6BAA7BAA9BAA+BAA/BAAACAABCAACCAADCAAECAAFCAAGCAAHCAAICAAJCAAKCAALCAAMCAANCAAOCAAPCAAQCAARCAASCAATCAAUCAAVCAAWCAAXCAAYCAAZCAAaCAAbCAAcCAAdCAAeCAAfCAAgCAAhCAAiCAAjCAAkCAAlCAAmCAAnCAAoCAApCAAqCAArCAAsCAAtCAAuCAAvCAAwCAAxCAAxCAAyCAAzCAA0CAA1CAA2CAA3CAA4CAA5CAA6CAA7CAA8CAA9CAA+CAA/CAAADAABDAACDAADDAAEDAAFDAAGDAAHDAAIDAAJDAAKDAALDAAMDAANDAAODAAPDAAQDAARDAASDAATDAAUDAAVDAAWDAAXDAAYDAAZDAAaDAAbDAAcDAAdDAAeDAAfDAAgDAAhDAAiDAAjDAAkDAAlDAAmDAAnDAAoDAApDAAqDAA".toUTF8 "hFGBAAiJGCAAjNGDAAkRGEAAlVGFAAmZGGAAndGHAAohGIAAplGJAAsxGKAAt1GLAAu5GMAAwBHNAAxFHOAAyJHPAAzNHQAA0RHRAA3dHSAAiJGTAAmZGUAAzNHVAAplGWAAv9GXAAplGYAAmZGZAAsxGaAAt1GbAAu5GcAA4hHdAAu5GeAAv9GfAAyJHgAAhFGhAAmZGeAAt1GiAAu5GeAAzNHeAAhFGjAAlVGkAAplGlAAhFGmAAlVGnAAv9GoAAhFGpAAyJHqAA1VHrAA1VHsAAlVGtAAplGuAA1VHvAA0RHwAAhFGxAAlVGyAAv9GzAAyJH0AAohG1AAplG2AAplGeAAmZG3AAzNH4AA0RH5AAu5G6AAzNH7AAmZG8AAzNH9AAplG+AA1VH/AAplGABAyJHBBAhFGCBAu5GDBAwBHEBA3dHFBAmZGGBA0RHeAAu5GHBAjNGIBAwBHJBA0RHKBA3dHeAAu5GLBAyJHMBAlVGNBAiJGeAAlVGOBAhFGPBAmZGQBAsxGRBAxFHSBAndGTBAsxGUBAu5GeAAhFGVBAyJHWBAwBHXBAyJHYBAzNHZBArtGaBAhFGbBAlVGcBA0RHdBAplGeBAlVGfBAzNHgBAzNHhBAjNGiBAlVGjBAlVGeAA0RHkBAt1GeAAzNHlBAhFGmBAt1GnBAkRGoBAv9GpBAf9FqBA0RHeAAlVGrBAohGsBAwBHtBAjNGuBAf9FvBA0RHwBAjNGxBAt1GyBAyJHzBAkRG0BAplG1BAhFG2BA1VH3BAohG4BAlVGeAA0RH5BA1VH6BAlVG7BAt1G8BA0RHeAAlVG9BAu5G+BAyJH/BAohGeAAu5GACAyJHBCAhECCCA0RHeAAhFGDCAjNGECAzNHeAA0RHFCAsxGGCAt1GHCAsxGICAyJHJCAndGKCAhFGLCAplGMCAplGNCAohGeAAhFGOCAplGPCAlVGQCAplGRCA5lHeAAv9GSCAu5GTCA0RHUCAplGVCA0RHeAAlVGWCAjNGXCAzNHeAAplGYCAu5GZCAzNHaCAlVGeAAlVGeAA0RHeAAyJHbCA0RHeAAzNHeAAsxGeAAhFGcCAlVGeAA0RHeAAyJHdCAyJHeAAu5GeCAu5GfCAzNHgCAhFGhCAkRGiCAzNHjCAu5GkCAlVGlCAplGmCAyJHnCAzNHeAA0RHeAAu5GoCAzNHeAAwBHpCAkRGeAAyJHeAAv9GqCAlVGeAAndGeAAzNHrCAsxGeAAlVGsCAlVGeAAsxGtCAt1GuCAv9GvCAlVGwCAhFGxCAhFGyCA1VHzCAv9G0CAu5G1CA5lHeAAlVG2CAu5GeAAzNHeAAsxGeAAyJH3CAwBHeAAjNGeAAjNG4CAu5G5CAlVG6CAlVGeAA0RHeAAu5G7CA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000000000000000000000000010000000000000000000000000000001000000000000000000000000000001000000000000000000000010000000000000000000000000000000000".toUTF8 bs pos
-def tokDfa_11 (tok : String) : Bool :=
-  runDfa 0 "AAAACAAADAAAEAAAFAAAGAAAHAAAIAAAJAAAJAAA".toUTF8 "mZGBAA0RHCAAhFGDAAyJHEAAsxGFAA1VHGAAzNHHAAlVGIAAlVGIAA".toUTF8 "000000001".toUTF8 tok
-def tokPrefix_11 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAACAAADAAAEAAAFAAAGAAAHAAAIAAAJAAAJAAA".toUTF8 "mZGBAA0RHCAAhFGDAAyJHEAAsxGFAA1VHGAAzNHHAAlVGIAAlVGIAA".toUTF8 "000000001".toUTF8 bs pos
-def tokDfa_12 (tok : String) : Bool :=
-  runDfa 0 "AAAALAAANAAAPAAARAAASAAATAAAUAAAVAAAWAAAYAAAZAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAApAAAqAAArAAAsAAAtAAAuAAAvAAAwAAAxAAAxAAAyAAAzAAA0AAA1AAA2AAA3AAA4AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAA".toUTF8 "CJEBAAGZECAAJlEDAAMxEEAAN1EFAAP9EGAAQBFHAASJFIAATNFJAAURFKAAVVFLAAv9GMAA5lHNAAzMDOAA2YDPAA2YDQAAu5GRAAplGSAAhFGTAAwBHUAAv9GVAAlVGWAAlVGXAA0RHYAAyJHZAAxEDaAAyIDbAAzMDcAA2YDdAA4gDeAAu5GfAAv9GgAA0RHhAAyIDeAA0QDeAA0QDeAA0RHeAAzNHiAAwBHeAA0RHjAAv9GkAAzNHlAA0RHeAAyJHeAAhFGmAA2YDeAA1UDnAAyIDeAA0QDeAAplGoAAsxGeAAlVGpAA0RHeAAplGqAAsxGeAA1VHrAAjNGsAA2YDeAA0RHeAAzNHeAAv9GtAAsxGuAAlVGeAAu5GeAA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000".toUTF8 tok
-def tokPrefix_12 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAALAAANAAAPAAARAAASAAATAAAUAAAVAAAWAAAYAAAZAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAApAAAqAAArAAAsAAAtAAAuAAAvAAAwAAAxAAAxAAAyAAAzAAA0AAA1AAA2AAA3AAA4AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAA".toUTF8 "CJEBAAGZECAAJlEDAAMxEEAAN1EFAAP9EGAAQBFHAASJFIAATNFJAAURFKAAVVFLAAv9GMAA5lHNAAzMDOAA2YDPAA2YDQAAu5GRAAplGSAAhFGTAAwBHUAAv9GVAAlVGWAAlVGXAA0RHYAAyJHZAAxEDaAAyIDbAAzMDcAA2YDdAA4gDeAAu5GfAAv9GgAA0RHhAAyIDeAA0QDeAA0QDeAA0RHeAAzNHiAAwBHeAA0RHjAAv9GkAAzNHlAA0RHeAAyJHeAAhFGmAA2YDeAA1UDnAAyIDeAA0QDeAAplGoAAsxGeAAlVGpAA0RHeAAplGqAAsxGeAA1VHrAAjNGsAA2YDeAA0RHeAAzNHeAAv9GtAAsxGuAAlVGeAAu5GeAA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000".toUTF8 bs pos
-def tokDfa_13 (tok : String) : Bool :=
-  runDfa 0 "AAAABAAAFAAA".toUTF8 "BpFBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 tok
-def tokPrefix_13 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAABAAAFAAA".toUTF8 "BpFBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8 bs pos
-def tokDfa_14 (tok : String) : Bool :=
-  runDfa 0 "AAAAPAAAQAAAQAAARAAASAAATAAAUAAAVAAAXAAAZAAAaAAAcAAAdAAAeAAA".toUTF8 "hECBAAlUCCAAmYCDAAqoCCAArsCEAAt0CFAAu4CGAAv8CCAA6oDHAA8wDIAA90DJAA+4DKAA/AECAAe5FCAA8xHLAA90DCAAmYCCAArsCCAA+4DCAAu4CCAA6oDCAAt0CMAA80DCAA90DNAA+4DCAA90DCAA+4DCAA8xHCAA+4DCAA+4DCAA".toUTF8 "01111100111101".toUTF8 tok
-def tokPrefix_14 (bs : ByteArray) (pos : Nat) : Option Nat :=
-  dfaPrefix 0 "AAAAPAAAQAAAQAAARAAASAAATAAAUAAAVAAAXAAAZAAAaAAAcAAAdAAAeAAA".toUTF8 "hECBAAlUCCAAmYCDAAqoCCAArsCEAAt0CFAAu4CGAAv8CCAA6oDHAA8wDIAA90DJAA+4DKAA/AECAAe5FCAA8xHLAA90DCAAmYCCAArsCCAA+4DCAAu4CCAA6oDCAAt0CMAA80DCAA90DNAA+4DCAA90DCAA+4DCAA8xHCAA+4DCAA+4DCAA".toUTF8 "01111100111101".toUTF8 bs pos
+def tokMatcher_0 : TokenMatcher :=
+  dfaMatcher 0 "AAAADAAAGAAA".toUTF8 "JoABAAN0ABAAgACBAAJoABAAN0ABAAgACBAA".toUTF8 "01".toUTF8
+def tokDfa_0 (tok : String) : Bool := tokMatcher_0.matchesSpec tok
+def tokPrefix_0 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_0.prefix bs pos
+def tokMatcher_1 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAACAAAMAAANAAAOAAAPAAAQAAARAAASAAATAAA".toUTF8 "v8CBAAv8CCAAAkACAAL8HCAAC/NDAAgDOEAAhzOFAAt3OGAAu/OFAAwDPHAAxPPIAA0TPJAAA+LCAAg+LDAAA+LDAAA+JDAAQ+LFAAA+LFAAA+IFAA".toUTF8 "0010000000".toUTF8
+def tokDfa_1 (tok : String) : Bool := tokMatcher_1.matchesSpec tok
+def tokPrefix_1 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_1.prefix bs pos
+def tokMatcher_2 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAACAAANAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAA".toUTF8 "v8CBAAqoCCAAAkCCAAqoCDAAr8HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkCCAAqoCDAAr4CCAAv8CLAAw8HCAAC/NMAAgDONAAhzOOAAt3OPAAu/OOAAwDPQAAxPPRAA0TPSAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LCAAg+LMAAA+LMAAA+JMAAQ+LOAAA+LOAAA+IOAA".toUTF8 "0000000000010000000".toUTF8
+def tokDfa_2 (tok : String) : Bool := tokMatcher_2.matchesSpec tok
+def tokPrefix_2 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_2.prefix bs pos
+def tokMatcher_3 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAAOAAAOAAAYAAAZAAAaAAAbAAAcAAAdAAAeAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAA".toUTF8 "iICBAAAECBAAiICCAAjsFBAAcxFDAAd9HBAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAAkABAAL8HBAAC/NLAAgDOMAAhzONAAt3OOAAu/ONAAwDPPAAxPPQAA0TPRAAA+LBAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAAA+LBAAg+LLAAA+LLAAA+JLAAQ+LNAAA+LNAAA+INAA".toUTF8 "001000000000000000".toUTF8
+def tokDfa_3 (tok : String) : Bool := tokMatcher_3.matchesSpec tok
+def tokPrefix_3 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_3.prefix bs pos
+def tokMatcher_4 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAACAAAGAAAKAAA".toUTF8 "wADBAA4hHCAAwkDDAABZEDAAf9FDAAhZGDAAwkDDAABZEDAAf9FDAAhZGDAA".toUTF8 "0001".toUTF8
+def tokDfa_4 (tok : String) : Bool := tokMatcher_4.matchesSpec tok
+def tokPrefix_4 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_4.prefix bs pos
+def tokMatcher_5 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAAEAAAFAAAKAAAOAAAQAAASAAAVAAAWAAAXAAAXAAA".toUTF8 "wkDBAAu4CCAAwkDBAAf9FBAAwkDDAAwkDDAAFVEEAAf9FDAAlVGEAAmZGFAArsCGAAt0CGAAwkDHAAf9FHAAzMDIAA2YDJAAwkDHAAf9FHAAwkDHAAf9FHAAmZGFAAyIDKAA0QDKAA".toUTF8 "00010001001".toUTF8
+def tokDfa_5 (tok : String) : Bool := tokMatcher_5.matchesSpec tok
+def tokPrefix_5 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_5.prefix bs pos
+def tokMatcher_6 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8
+def tokDfa_6 (tok : String) : Bool := tokMatcher_6.matchesSpec tok
+def tokPrefix_6 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_6.prefix bs pos
+def tokMatcher_7 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAADAAA".toUTF8 "wkDBAAwkDBAAf9FBAA".toUTF8 "01".toUTF8
+def tokDfa_7 (tok : String) : Bool := tokMatcher_7.matchesSpec tok
+def tokPrefix_7 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_7.prefix bs pos
+def tokMatcher_8 : TokenMatcher :=
+  dfaMatcher 0 "AAAADAAAHAAA".toUTF8 "BpFBAAf9FBAAhpHBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8
+def tokDfa_8 (tok : String) : Bool := tokMatcher_8.matchesSpec tok
+def tokPrefix_8 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_8.prefix bs pos
+def tokMatcher_9 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAACAAANAAANAAAOAAAPAAAQAAARAAASAAATAAAUAAA".toUTF8 "jMCBAAbtFCAAAwFCAAd1FDAAe9HCAAC/NEAAgDOFAAhzOGAAt3OHAAu/OGAAwDPIAAxPPJAA0TPKAAA+LCAAg+LEAAA+LEAAA+JEAAQ+LGAAA+LGAAA+IGAA".toUTF8 "00010000000".toUTF8
+def tokDfa_9 (tok : String) : Bool := tokMatcher_9.matchesSpec tok
+def tokPrefix_9 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_9.prefix bs pos
+def tokMatcher_10 : TokenMatcher :=
+  dfaMatcher 0 "AAAASAAAVAAAWAAAXAAAYAAAdAAAfAAAgAAAhAAAlAAAoAAApAAArAAAuAAAvAAAyAAAzAAA3AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAACBAADBAAEBAAEBAAFBAAGBAAHBAAIBAAJBAALBAAMBAAPBAAQBAARBAASBAATBAAUBAAVBAAZBAAaBAAcBAAeBAAfBAAhBAAiBAAjBAAkBAAlBAAmBAAnBAAoBAApBAAqBAArBAAsBAAtBAAuBAAvBAAwBAAxBAAyBAAzBAA0BAA1BAA2BAA3BAA4BAA5BAA6BAA7BAA9BAA+BAA/BAAACAABCAACCAADCAAECAAFCAAGCAAHCAAICAAJCAAKCAALCAAMCAANCAAOCAAPCAAQCAARCAASCAATCAAUCAAVCAAWCAAXCAAYCAAZCAAaCAAbCAAcCAAdCAAeCAAfCAAgCAAhCAAiCAAjCAAkCAAlCAAmCAAnCAAoCAApCAAqCAArCAAsCAAtCAAuCAAvCAAwCAAxCAAxCAAyCAAzCAA0CAA1CAA2CAA3CAA4CAA5CAA6CAA7CAA8CAA9CAA+CAA/CAAADAABDAACDAADDAAEDAAFDAAGDAAHDAAIDAAJDAAKDAALDAAMDAANDAAODAAPDAAQDAARDAASDAATDAAUDAAVDAAWDAAXDAAYDAAZDAAaDAAbDAAcDAAdDAAeDAAfDAAgDAAhDAAiDAAjDAAkDAAlDAAmDAAnDAAoDAApDAAqDAA".toUTF8 "hFGBAAiJGCAAjNGDAAkRGEAAlVGFAAmZGGAAndGHAAohGIAAplGJAAsxGKAAt1GLAAu5GMAAwBHNAAxFHOAAyJHPAAzNHQAA0RHRAA3dHSAAiJGTAAmZGUAAzNHVAAplGWAAv9GXAAplGYAAmZGZAAsxGaAAt1GbAAu5GcAA4hHdAAu5GeAAv9GfAAyJHgAAhFGhAAmZGeAAt1GiAAu5GeAAzNHeAAhFGjAAlVGkAAplGlAAhFGmAAlVGnAAv9GoAAhFGpAAyJHqAA1VHrAA1VHsAAlVGtAAplGuAA1VHvAA0RHwAAhFGxAAlVGyAAv9GzAAyJH0AAohG1AAplG2AAplGeAAmZG3AAzNH4AA0RH5AAu5G6AAzNH7AAmZG8AAzNH9AAplG+AA1VH/AAplGABAyJHBBAhFGCBAu5GDBAwBHEBA3dHFBAmZGGBA0RHeAAu5GHBAjNGIBAwBHJBA0RHKBA3dHeAAu5GLBAyJHMBAlVGNBAiJGeAAlVGOBAhFGPBAmZGQBAsxGRBAxFHSBAndGTBAsxGUBAu5GeAAhFGVBAyJHWBAwBHXBAyJHYBAzNHZBArtGaBAhFGbBAlVGcBA0RHdBAplGeBAlVGfBAzNHgBAzNHhBAjNGiBAlVGjBAlVGeAA0RHkBAt1GeAAzNHlBAhFGmBAt1GnBAkRGoBAv9GpBAf9FqBA0RHeAAlVGrBAohGsBAwBHtBAjNGuBAf9FvBA0RHwBAjNGxBAt1GyBAyJHzBAkRG0BAplG1BAhFG2BA1VH3BAohG4BAlVGeAA0RH5BA1VH6BAlVG7BAt1G8BA0RHeAAlVG9BAu5G+BAyJH/BAohGeAAu5GACAyJHBCAhECCCA0RHeAAhFGDCAjNGECAzNHeAA0RHFCAsxGGCAt1GHCAsxGICAyJHJCAndGKCAhFGLCAplGMCAplGNCAohGeAAhFGOCAplGPCAlVGQCAplGRCA5lHeAAv9GSCAu5GTCA0RHUCAplGVCA0RHeAAlVGWCAjNGXCAzNHeAAplGYCAu5GZCAzNHaCAlVGeAAlVGeAA0RHeAAyJHbCA0RHeAAzNHeAAsxGeAAhFGcCAlVGeAA0RHeAAyJHdCAyJHeAAu5GeCAu5GfCAzNHgCAhFGhCAkRGiCAzNHjCAu5GkCAlVGlCAplGmCAyJHnCAzNHeAA0RHeAAu5GoCAzNHeAAwBHpCAkRGeAAyJHeAAv9GqCAlVGeAAndGeAAzNHrCAsxGeAAlVGsCAlVGeAAsxGtCAt1GuCAv9GvCAlVGwCAhFGxCAhFGyCA1VHzCAv9G0CAu5G1CA5lHeAAlVG2CAu5GeAAzNHeAAsxGeAAyJH3CAwBHeAAjNGeAAjNG4CAu5G5CAlVG6CAlVGeAA0RHeAAu5G7CA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000000000000000000000000010000000000000000000000000000001000000000000000000000000000001000000000000000000000010000000000000000000000000000000000".toUTF8
+def tokDfa_10 (tok : String) : Bool := tokMatcher_10.matchesSpec tok
+def tokPrefix_10 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_10.prefix bs pos
+def tokMatcher_11 : TokenMatcher :=
+  dfaMatcher 0 "AAAACAAADAAAEAAAFAAAGAAAHAAAIAAAJAAAJAAA".toUTF8 "mZGBAA0RHCAAhFGDAAyJHEAAsxGFAA1VHGAAzNHHAAlVGIAAlVGIAA".toUTF8 "000000001".toUTF8
+def tokDfa_11 (tok : String) : Bool := tokMatcher_11.matchesSpec tok
+def tokPrefix_11 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_11.prefix bs pos
+def tokMatcher_12 : TokenMatcher :=
+  dfaMatcher 0 "AAAALAAANAAAPAAARAAASAAATAAAUAAAVAAAWAAAYAAAZAAAfAAAgAAAhAAAiAAAjAAAkAAAlAAAmAAAnAAAoAAApAAAqAAArAAAsAAAtAAAuAAAvAAAwAAAxAAAxAAAyAAAzAAA0AAA1AAA2AAA3AAA4AAA5AAA6AAA7AAA8AAA9AAA+AAA/AAAABAABBAA".toUTF8 "CJEBAAGZECAAJlEDAAMxEEAAN1EFAAP9EGAAQBFHAASJFIAATNFJAAURFKAAVVFLAAv9GMAA5lHNAAzMDOAA2YDPAA2YDQAAu5GRAAplGSAAhFGTAAwBHUAAv9GVAAlVGWAAlVGXAA0RHYAAyJHZAAxEDaAAyIDbAAzMDcAA2YDdAA4gDeAAu5GfAAv9GgAA0RHhAAyIDeAA0QDeAA0QDeAA0RHeAAzNHiAAwBHeAA0RHjAAv9GkAAzNHlAA0RHeAAyJHeAAhFGmAA2YDeAA1UDnAAyIDeAA0QDeAAplGoAAsxGeAAlVGpAA0RHeAAplGqAAsxGeAA1VHrAAjNGsAA2YDeAA0RHeAAzNHeAAv9GtAAsxGuAAlVGeAAu5GeAA0RHeAA".toUTF8 "00000000000000000000000000000010000000000000000".toUTF8
+def tokDfa_12 (tok : String) : Bool := tokMatcher_12.matchesSpec tok
+def tokPrefix_12 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_12.prefix bs pos
+def tokMatcher_13 : TokenMatcher :=
+  dfaMatcher 0 "AAAABAAAFAAA".toUTF8 "BpFBAAwkDBAABpFBAAf9FBAAhpHBAA".toUTF8 "01".toUTF8
+def tokDfa_13 (tok : String) : Bool := tokMatcher_13.matchesSpec tok
+def tokPrefix_13 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_13.prefix bs pos
+def tokMatcher_14 : TokenMatcher :=
+  dfaMatcher 0 "AAAAPAAAQAAAQAAARAAASAAATAAAUAAAVAAAXAAAZAAAaAAAcAAAdAAAeAAA".toUTF8 "hECBAAlUCCAAmYCDAAqoCCAArsCEAAt0CFAAu4CGAAv8CCAA6oDHAA8wDIAA90DJAA+4DKAA/AECAAe5FCAA8xHLAA90DCAAmYCCAArsCCAA+4DCAAu4CCAA6oDCAAt0CMAA80DCAA90DNAA+4DCAA90DCAA+4DCAA8xHCAA+4DCAA+4DCAA".toUTF8 "01111100111101".toUTF8
+def tokDfa_14 (tok : String) : Bool := tokMatcher_14.matchesSpec tok
+def tokPrefix_14 (bs : ByteArray) (pos : Nat) : Option Nat := tokMatcher_14.prefix bs pos
 def symbols := (["bits!", "<->", "==>", "!=", "&&", "++", "->", "..", "::", "<<", "<=", "==", "=>", ">=", ">>", "|>", "||", "!", "#", "%", "&", "(", ")", "*", "+", ",", "-", ".", "/", ":", ";", "<", "=", ">", "?", "@", "[", "]", "^", "{", "|", "}"] : List String).map String.toList
 def literals : List (String × Nat) := [("!", 126), ("!=", 116), ("#", 39), ("%", 125), ("&", 120), ("&&", 113), ("(", 16), (")", 17), ("*", 58), ("+", 56), ("++", 123), (",", 13), ("-", 57), ("->", 18), (".", 87), ("..", 65), ("/", 124), (":", 20), ("::", 4), (";", 3), ("<", 34), ("<->", 32), ("<<", 121), ("<=", 117), ("=", 21), ("==", 115), ("==>", 111), ("=>", 29), (">", 35), (">=", 37), (">>", 122), ("?", 94), ("@", 7), ("Bool", 44), ("Bytes", 55), ("F32", 51), ("F64", 52), ("I64", 49), ("Int", 53), ("Nat", 36), ("Str", 54), ("U16", 46), ("U256", 50), ("U32", 47), ("U64", 48), ("U8", 45), ("Unit", 43), ("[", 40), ("]", 41), ("^", 119), ("_", 74), ("abi", 27), ("affine", 24), ("allow_undef", 81), ("barrier", 85), ("bits!", 105), ("const", 19), ("crash", 82), ("decreases", 42), ("discard", 108), ("effect", 26), ("else", 72), ("emit", 107), ("emits", 66), ("enum", 25), ("except", 78), ("exists", 127), ("false", 104), ("faults", 84), ("fn", 60), ("forall", 88), ("format", 92), ("grammar", 33), ("handle", 128), ("if", 71), ("import", 1), ("in", 89), ("init", 109), ("is", 114), ("law", 75), ("law_group", 6), ("left", 95), ("let", 93), ("linear", 23), ("machine", 67), ("map", 79), ("mapping", 31), ("match", 73), ("new", 129), ("non_assoc", 97), ("observes", 80), ("partial", 61), ("persist", 83), ("precedence", 91), ("premise", 76), ("pub", 9), ("query", 15), ("readonly", 64), ("reboot", 86), ("refinement", 28), ("relation", 30), ("requires", 63), ("right", 96), ("rule", 70), ("run", 110), ("states", 68), ("struct", 22), ("tapes", 12), ("terminal", 59), ("test", 99), ("token", 90), ("tokens", 14), ("transparent", 62), ("true", 103), ("use", 5), ("using", 77), ("where", 69), ("with", 98), ("{", 10), ("|", 100), ("|>", 118), ("||", 112), ("}", 11)]
 def litsSorted : List (String × ByteArray × Bool × Nat) := [("allow_undef", "allow_undef".toUTF8, true, 81), ("transparent", "transparent".toUTF8, true, 62), ("precedence", "precedence".toUTF8, true, 91), ("refinement", "refinement".toUTF8, true, 28), ("decreases", "decreases".toUTF8, true, 42), ("law_group", "law_group".toUTF8, true, 6), ("non_assoc", "non_assoc".toUTF8, true, 97), ("observes", "observes".toUTF8, true, 80), ("readonly", "readonly".toUTF8, true, 64), ("relation", "relation".toUTF8, true, 30), ("requires", "requires".toUTF8, true, 63), ("terminal", "terminal".toUTF8, true, 59), ("barrier", "barrier".toUTF8, true, 85), ("discard", "discard".toUTF8, true, 108), ("grammar", "grammar".toUTF8, true, 33), ("machine", "machine".toUTF8, true, 67), ("mapping", "mapping".toUTF8, true, 31), ("partial", "partial".toUTF8, true, 61), ("persist", "persist".toUTF8, true, 83), ("premise", "premise".toUTF8, true, 76), ("affine", "affine".toUTF8, true, 24), ("effect", "effect".toUTF8, true, 26), ("except", "except".toUTF8, true, 78), ("exists", "exists".toUTF8, true, 127), ("faults", "faults".toUTF8, true, 84), ("forall", "forall".toUTF8, true, 88), ("format", "format".toUTF8, true, 92), ("handle", "handle".toUTF8, true, 128), ("import", "import".toUTF8, true, 1), ("linear", "linear".toUTF8, true, 23), ("reboot", "reboot".toUTF8, true, 86), ("states", "states".toUTF8, true, 68), ("struct", "struct".toUTF8, true, 22), ("tokens", "tokens".toUTF8, true, 14), ("Bytes", "Bytes".toUTF8, true, 55), ("bits!", "bits!".toUTF8, false, 105), ("const", "const".toUTF8, true, 19), ("crash", "crash".toUTF8, true, 82), ("emits", "emits".toUTF8, true, 66), ("false", "false".toUTF8, true, 104), ("match", "match".toUTF8, true, 73), ("query", "query".toUTF8, true, 15), ("right", "right".toUTF8, true, 96), ("tapes", "tapes".toUTF8, true, 12), ("token", "token".toUTF8, true, 90), ("using", "using".toUTF8, true, 77), ("where", "where".toUTF8, true, 69), ("Bool", "Bool".toUTF8, true, 44), ("U256", "U256".toUTF8, true, 50), ("Unit", "Unit".toUTF8, true, 43), ("else", "else".toUTF8, true, 72), ("emit", "emit".toUTF8, true, 107), ("enum", "enum".toUTF8, true, 25), ("init", "init".toUTF8, true, 109), ("left", "left".toUTF8, true, 95), ("rule", "rule".toUTF8, true, 70), ("test", "test".toUTF8, true, 99), ("true", "true".toUTF8, true, 103), ("with", "with".toUTF8, true, 98), ("<->", "<->".toUTF8, false, 32), ("==>", "==>".toUTF8, false, 111), ("F32", "F32".toUTF8, true, 51), ("F64", "F64".toUTF8, true, 52), ("I64", "I64".toUTF8, true, 49), ("Int", "Int".toUTF8, true, 53), ("Nat", "Nat".toUTF8, true, 36), ("Str", "Str".toUTF8, true, 54), ("U16", "U16".toUTF8, true, 46), ("U32", "U32".toUTF8, true, 47), ("U64", "U64".toUTF8, true, 48), ("abi", "abi".toUTF8, true, 27), ("law", "law".toUTF8, true, 75), ("let", "let".toUTF8, true, 93), ("map", "map".toUTF8, true, 79), ("new", "new".toUTF8, true, 129), ("pub", "pub".toUTF8, true, 9), ("run", "run".toUTF8, true, 110), ("use", "use".toUTF8, true, 5), ("!=", "!=".toUTF8, false, 116), ("&&", "&&".toUTF8, false, 113), ("++", "++".toUTF8, false, 123), ("->", "->".toUTF8, false, 18), ("..", "..".toUTF8, false, 65), ("::", "::".toUTF8, false, 4), ("<<", "<<".toUTF8, false, 121), ("<=", "<=".toUTF8, false, 117), ("==", "==".toUTF8, false, 115), ("=>", "=>".toUTF8, false, 29), (">=", ">=".toUTF8, false, 37), (">>", ">>".toUTF8, false, 122), ("U8", "U8".toUTF8, true, 45), ("fn", "fn".toUTF8, true, 60), ("if", "if".toUTF8, true, 71), ("in", "in".toUTF8, true, 89), ("is", "is".toUTF8, true, 114), ("|>", "|>".toUTF8, false, 118), ("||", "||".toUTF8, false, 112), ("!", "!".toUTF8, false, 126), ("#", "#".toUTF8, false, 39), ("%", "%".toUTF8, false, 125), ("&", "&".toUTF8, false, 120), ("(", "(".toUTF8, false, 16), (")", ")".toUTF8, false, 17), ("*", "*".toUTF8, false, 58), ("+", "+".toUTF8, false, 56), (",", ",".toUTF8, false, 13), ("-", "-".toUTF8, false, 57), (".", ".".toUTF8, false, 87), ("/", "/".toUTF8, false, 124), (":", ":".toUTF8, false, 20), (";", ";".toUTF8, false, 3), ("<", "<".toUTF8, false, 34), ("=", "=".toUTF8, false, 21), (">", ">".toUTF8, false, 35), ("?", "?".toUTF8, false, 94), ("@", "@".toUTF8, false, 7), ("[", "[".toUTF8, false, 40), ("]", "]".toUTF8, false, 41), ("^", "^".toUTF8, false, 119), ("_", "_".toUTF8, true, 74), ("{", "{".toUTF8, false, 10), ("|", "|".toUTF8, false, 100), ("}", "}".toUTF8, false, 11)]
 def skipDfas : List (ByteArray → Nat → Option Nat) := [tokPrefix_0, tokPrefix_1, tokPrefix_2]
 def hasBlockSlashStar : Bool := true
-def tokens : List (Nat × (String → Option Value)) := [(8, fun t => if tokDfa_3 t then some (.v113 t) else none), (101, fun t => if tokDfa_4 t then some (.v113 t) else none), (102, fun t => if tokDfa_5 t then some (.v113 t) else none), (38, fun t => if tokDfa_6 t then (kayoParseIntTok t).map (fun n => .v112 n) else none), (106, fun t => if tokDfa_7 t then (kayoParseIntTok t).map (fun n => .v112 n) else none), (2, fun t => if tokDfa_8 t then some (.v113 t) else none)]
-def scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [(8, tokPrefix_3, fun t => some (.v113 t)), (101, tokPrefix_4, fun t => some (.v113 t)), (102, tokPrefix_5, fun t => some (.v113 t)), (38, tokPrefix_6, fun t => (kayoParseIntTok t).map (fun n => .v112 n)), (106, tokPrefix_7, fun t => (kayoParseIntTok t).map (fun n => .v112 n)), (2, tokPrefix_8, fun t => some (.v113 t))]
+def readTok_3 (t : String) : Option Value := some (.v113 t)
+def readTok_4 (t : String) : Option Value := some (.v113 t)
+def readTok_5 (t : String) : Option Value := some (.v113 t)
+def readTok_6 (t : String) : Option Value := (kayoParseIntTok t).map (fun n => .v112 n)
+def readTok_7 (t : String) : Option Value := (kayoParseIntTok t).map (fun n => .v112 n)
+def readTok_8 (t : String) : Option Value := some (.v113 t)
+def tokens : List (Nat × (String → Option Value)) := [(8, fun t => if tokDfa_3 t then readTok_3 t else none), (101, fun t => if tokDfa_4 t then readTok_4 t else none), (102, fun t => if tokDfa_5 t then readTok_5 t else none), (38, fun t => if tokDfa_6 t then readTok_6 t else none), (106, fun t => if tokDfa_7 t then readTok_7 t else none), (2, fun t => if tokDfa_8 t then readTok_8 t else none)]
+def scanTokens : List (Nat × (ByteArray → Nat → Option Nat) × (String → Option Value)) := [(8, tokPrefix_3, readTok_3), (101, tokPrefix_4, readTok_4), (102, tokPrefix_5, readTok_5), (38, tokPrefix_6, readTok_6), (106, tokPrefix_7, readTok_7), (2, tokPrefix_8, readTok_8)]
+def lookaheadTokens : List (Nat × TokenMatcher × TokenPrefixDecoder × (String → Option Value)) := [(8, tokMatcher_3, .text, readTok_3), (101, tokMatcher_4, .text, readTok_4), (102, tokMatcher_5, .text, readTok_5), (38, tokMatcher_6, .int none none, readTok_6), (106, tokMatcher_7, .int none none, readTok_7), (2, tokMatcher_8, .text, readTok_8)]
 
 def choose (s : Nat) (t : String) : Option (Nat × Value) := do
   if let some (_, i) := literals.find? (fun p => p.1 == t) then
@@ -1100,9 +1237,7 @@ def choose (s : Nat) (t : String) : Option (Nat × Value) := do
       if let some v := read t then return (a, v)
   none
 
--- A maximal punctuation token can close several nested types. Prefer the
--- whole token (including shifts), then the longest prefix the LR state accepts.
-def lookahead (s : Nat) (ts : List String) : Option (Nat × Value × List String) := do
+def lookaheadSpec (s : Nat) (ts : List String) : Option (Nat × Value × List String) := do
   match ts with
   | [] => return (cell s 0, .literal "", [])
   | t :: rest =>
@@ -1114,6 +1249,63 @@ def lookahead (s : Nat) (ts : List String) : Option (Nat × Value × List String
         if let some (a, v) := choose s pre then
           return (a, v, pre :: String.ofList (cs.drop n) :: rest)
     none
+
+structure ActiveToken where
+  action : Nat
+  read : String → Option Value
+  matcher : TokenMatcher
+  state : Nat
+  decoder : PrefixDecoderState
+
+def scanLookahead (bs : ByteArray) : Nat → Nat → List ActiveToken →
+    Option (Nat × Nat × (String → Option Value)) → Option (Nat × Nat × (String → Option Value))
+  | 0, _, _, best | _, _, [], best => best
+  | fuel + 1, i, active, best => Id.run do
+    let some b := bs[i]? | return best
+    let len := i + 1
+    let boundary := isUtf8Boundary bs len
+    let mut next := []
+    let mut best := best
+    for t in active do
+      if let some state := t.matcher.step t.state b then
+        if let some (decoder, valid) := t.decoder.step b len boundary then
+          if valid && len > (best.map Prod.fst |>.getD 0) && t.matcher.accepts state then
+            best := some (len, t.action, t.read)
+          next := { t with state, decoder } :: next
+    return scanLookahead bs fuel len next.reverse best
+
+-- A maximal punctuation token can close several nested types. Prefer the
+-- whole token (including shifts), then the longest prefix the LR state accepts.
+def lookahead (s : Nat) (ts : List String) : Option (Nat × Value × List String) := do
+  match ts with
+  | [] => return (cell s 0, .literal "", [])
+  | t :: rest =>
+    if t.isEmpty then
+      let (a, v) ← choose s t
+      return (a, v, ts)
+    let bs := t.toUTF8
+    let literal : Option (Nat × Nat × (String → Option Value)) :=
+      litsSorted.findSome? fun (lit, pat, _, tid) =>
+        let a := cell s tid
+        if a != 0 && bytesStartsWith bs pat 0 then
+          some (pat.size, a, fun _ => some (.literal lit))
+        else none
+    let best := if (literal.map Prod.fst |>.getD 0) == bs.size then literal
+      else
+        let active := lookaheadTokens.filterMap fun (tid, matcher, decoder, read) => do
+          let action := cell s tid
+          if action == 0 then none else
+            let decoder ← decoder.start bs
+            some { action, read, matcher, state := matcher.start, decoder }
+        scanLookahead bs bs.size 0 active literal
+    let (len, a, read) ← best
+    if len == bs.size then
+      let v ← read t
+      return (a, v, ts)
+    let pre ← String.fromUTF8? (bs.extract 0 len)
+    let v ← read pre
+    let suf ← String.fromUTF8? (bs.extract len bs.size)
+    return (a, v, pre :: suf :: rest)
 
 inductive KayoParseStatus (α : Type) where
   | accepted (v : α)
@@ -1176,11 +1368,6 @@ def parseLoop : Nat → List Nat → List Value → List String → KayoParseSta
           match reduceStep a states vs with
           | none => .rejected
           | some (states', vs') => parseLoop n states' vs' ts'
-
-def isUtf8Boundary (bs : ByteArray) (p : Nat) : Bool :=
-  match bs[p]? with
-  | none => true
-  | some b => b < 128 || b ≥ 192
 
 def skipTrivia (bs : ByteArray) (pos : Nat) : Option Nat :=
   let rec go : Nat → Nat → Option Nat

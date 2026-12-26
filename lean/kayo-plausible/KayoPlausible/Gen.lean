@@ -90,10 +90,37 @@ def biased (dict : List α) (boundary uniform : Gen α) : Gen α :=
   | [] => oneOf boundary [uniform]
   | d :: ds => oneOf boundary [oneOf (pure d) (ds.map pure), uniform]
 
-def listOf (g : Gen α) : Gen (List α) := do
-  let n ← size
-  let len ← chooseNat 0 n
-  (List.range len).mapM fun _ => resize (n / max 1 len) g
+def drawN (draw : Rng → α × Rng) : Nat → Rng → List α → List α × Rng
+  | 0, r, acc => (acc.reverse, r)
+  | n + 1, r, acc =>
+    let (a, r) := draw r
+    drawN draw n r (a :: acc)
+
+private theorem drawN_eq (g : Gen α) (cfg : GenConfig) (xs : List Nat) (r : Rng) (acc : List α) :
+    drawN (g.run cfg) xs.length r acc =
+      (List.mapM.loop (fun _ => g) xs acc).run cfg r := by
+  induction xs generalizing r acc with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.length_cons, drawN]
+    exact ih _ _
+
+def listOf (g : Gen α) : Gen (List α) := ⟨fun cfg r =>
+  let (len, r) := (chooseNat 0 cfg.size).run cfg r
+  let draw := (resize (cfg.size / max 1 len) g).run cfg
+  drawN draw len r []⟩
+
+theorem listOf_eq (g : Gen α) : listOf g = (do
+    let n ← size
+    let len ← chooseNat 0 n
+    (List.range len).mapM fun _ => resize (n / max 1 len) g) := by
+  apply congrArg Gen.mk
+  funext cfg r
+  let len := ((chooseNat 0 cfg.size).run cfg r).1
+  have h := drawN_eq (resize (cfg.size / max 1 len) g) cfg (List.range len)
+    ((chooseNat 0 cfg.size).run cfg r).2 []
+  rw [List.length_range] at h
+  exact h
 
 def optionOf (g : Gen α) : Gen (Option α) :=
   frequency (1, pure none) [(3, some <$> g)]
