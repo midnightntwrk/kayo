@@ -639,7 +639,8 @@ theorem structural (h : Checked q x) : Structural.Laws x.signature c (q.model mo
       unfold MInt.agreedWidth? at ok
       split at ok
       · contradiction
-      · unfold MInt.width? MInt.widthWith? at ok
+      · replace ok := (Option.filter_eq_some_iff.mp ok).1
+        unfold MInt.semanticWidth? MInt.widthWith? at ok
         split at ok
         next m n ts =>
           obtain ⟨_,rest⟩ := CheckedCall.guard_some ok

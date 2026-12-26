@@ -71,7 +71,7 @@ def integer (u : Runtime) (c : Call) : Result :=
   | [.dv s t] =>
     if domainName? u.sig s = some integers.hook then
       match intToken? t with
-      | some i => u.withWidth c.op.result fun w => emit u.rs c.op.result (BitVec.ofInt w i)
+      | some i => u.fromInt c.op.result i
       | none => .unknown
     else .unknown
   | _ => .unknown
@@ -91,10 +91,9 @@ theorem integer_correct (b : Basis u choice M c) (key : c.key = "MINT.integer") 
           List.all_eq_true.mp b.checked.operands _ (by rw [types]; simp)
         obtain ⟨ri⟩ := b.laws.ints s good domain
         have val : Value M ρ (.dv s t) (ri.encode i) := (Scalar.Spells.int token).denotes ri ρ
-        apply withWidth_correct b
-        intro w _ g
+        apply fromInt_correct b
+        intro w g
         have law := g.integer _ _ (named_for b.checked types rfl key) domain ri i
-        apply emit_sound b.selected g.rep
         intro z
         rw [args]
         exact (val.unary _ z).trans ((law z).trans (resultBits (BitVec.toNat_ofInt i) z))
