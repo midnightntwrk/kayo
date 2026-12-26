@@ -703,6 +703,14 @@ pub fn thin_slice(
         }
     }
 
+    // Prune any edges whose target was not emitted (e.g. when `max_nodes` truncated traversal).
+    let emitted: BTreeSet<(usize, &str)> =
+        nodes.iter().map(|n| (n.step, n.dim.as_str())).collect();
+    edges.retain(|e| {
+        emitted.contains(&(e.from_step, e.from_dim.as_str()))
+            && emitted.contains(&(e.to_step, e.to_dim.as_str()))
+    });
+
     Ok(ThinSliceResult {
         machine: core_machine.name.clone(),
         seed_step,
@@ -889,16 +897,24 @@ fn wrap_outer_lets(lets: &[OuterLet], inner: Expr) -> Expr {
     acc
 }
 
+#[derive(Clone, Default)]
+struct LocalParamInfo {
+    impl_dims: BTreeSet<String>,
+    spec_dims: BTreeSet<String>,
+    alias: Option<(ParamSide, Vec<String>)>,
+}
+
 fn collect_param_dims_in_expr(
     expr: &Expr,
     impl_param_id: u32,
     spec_param_id: u32,
-    local_dims: &BTreeMap<u32, (BTreeSet<String>, BTreeSet<String>)>,
+    local_dims: &BTreeMap<u32, LocalParamInfo>,
     impl_dims: &mut BTreeSet<String>,
     spec_dims: &mut BTreeSet<String>,
 ) {
-    // Check direct field projection chains like `i.last.tapes.n`, `i.last.state`, `i.n`, `i.__state`.
-    if let Some((side, dim)) = extract_projected_dim(expr, impl_param_id, spec_param_id) {
+    // Check direct or `let`-aliased field projection chains (`i.last.tapes.n`, `it.n`, `i.__state`).
+    if let Some((side, dim)) = extract_projected_dim(expr, impl_param_id, spec_param_id, local_dims)
+    {
         match side {
             ParamSide::Impl => {
                 impl_dims.insert(dim);
@@ -911,9 +927,9 @@ fn collect_param_dims_in_expr(
     }
     match expr {
         Expr::Var(v, _) => {
-            if let Some((idims, sdims)) = local_dims.get(&v.id) {
-                impl_dims.extend(idims.iter().cloned());
-                spec_dims.extend(sdims.iter().cloned());
+            if let Some(info) = local_dims.get(&v.id) {
+                impl_dims.extend(info.impl_dims.iter().cloned());
+                spec_dims.extend(info.spec_dims.iter().cloned());
             }
         }
         Expr::Let {
@@ -929,8 +945,14 @@ fn collect_param_dims_in_expr(
                 &mut vi,
                 &mut vs,
             );
+            let alias = extract_projection_chain(value, impl_param_id, spec_param_id, local_dims);
+            let info = LocalParamInfo {
+                impl_dims: vi,
+                spec_dims: vs,
+                alias,
+            };
             let mut inner_locals = local_dims.clone();
-            bind_pat_dim_map(pat, &(vi, vs), &mut inner_locals);
+            bind_pat_dim_map(pat, &info, &mut inner_locals);
             collect_param_dims_in_expr(
                 body,
                 impl_param_id,
@@ -961,32 +983,48 @@ enum ParamSide {
     Spec,
 }
 
-fn extract_projected_dim(
+fn extract_projection_chain(
     expr: &Expr,
     impl_param_id: u32,
     spec_param_id: u32,
-) -> Option<(ParamSide, String)> {
-    let mut fields: Vec<&str> = Vec::new();
+    local_dims: &BTreeMap<u32, LocalParamInfo>,
+) -> Option<(ParamSide, Vec<String>)> {
+    let mut suffix: Vec<&str> = Vec::new();
     let mut cur = expr;
     while let Expr::Field { base, field, .. } = cur {
-        fields.push(field.as_str());
+        suffix.push(field.as_str());
         cur = base;
-    }
-    if fields.is_empty() {
-        return None;
     }
     let Expr::Var(v, _) = cur else {
         return None;
     };
-    let side = if v.id == impl_param_id {
-        ParamSide::Impl
+    let (side, mut fields) = if v.id == impl_param_id {
+        (ParamSide::Impl, Vec::new())
     } else if v.id == spec_param_id {
-        ParamSide::Spec
+        (ParamSide::Spec, Vec::new())
+    } else if let Some((s, base_fields)) = local_dims.get(&v.id).and_then(|i| i.alias.as_ref()) {
+        (*s, base_fields.clone())
     } else {
         return None;
     };
-    fields.reverse();
-    let dim = match fields.as_slice() {
+    for f in suffix.into_iter().rev() {
+        fields.push(f.to_owned());
+    }
+    Some((side, fields))
+}
+
+fn extract_projected_dim(
+    expr: &Expr,
+    impl_param_id: u32,
+    spec_param_id: u32,
+    local_dims: &BTreeMap<u32, LocalParamInfo>,
+) -> Option<(ParamSide, String)> {
+    let (side, fields) = extract_projection_chain(expr, impl_param_id, spec_param_id, local_dims)?;
+    if fields.is_empty() {
+        return None;
+    }
+    let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let dim = match refs.as_slice() {
         ["last" | "first", "tapes", tape, rest @ ..] => {
             if rest.is_empty() {
                 (*tape).to_owned()
@@ -1010,39 +1048,48 @@ fn extract_projected_dim(
 
 fn bind_pat_dim_map(
     pat: &Pat,
-    dims: &(BTreeSet<String>, BTreeSet<String>),
-    map: &mut BTreeMap<u32, (BTreeSet<String>, BTreeSet<String>)>,
+    info: &LocalParamInfo,
+    map: &mut BTreeMap<u32, LocalParamInfo>,
 ) {
+    let dims_only = || LocalParamInfo {
+        impl_dims: info.impl_dims.clone(),
+        spec_dims: info.spec_dims.clone(),
+        alias: None,
+    };
     match pat {
         Pat::Bind(v) => {
-            map.insert(v.id, dims.clone());
+            map.insert(v.id, info.clone());
         }
         Pat::At(v, inner) => {
-            map.insert(v.id, dims.clone());
-            bind_pat_dim_map(inner, dims, map);
+            map.insert(v.id, info.clone());
+            bind_pat_dim_map(inner, &dims_only(), map);
         }
         Pat::Or(a, b) | Pat::Tuple(a, b) => {
-            bind_pat_dim_map(a, dims, map);
-            bind_pat_dim_map(b, dims, map);
+            let sub = dims_only();
+            bind_pat_dim_map(a, &sub, map);
+            bind_pat_dim_map(b, &sub, map);
         }
         Pat::Some(p) | Pat::Ok(p) | Pat::Err(p) | Pat::ListSingle(p) => {
-            bind_pat_dim_map(p, dims, map);
+            bind_pat_dim_map(p, &dims_only(), map);
         }
         Pat::ListCons { head, tail } => {
-            bind_pat_dim_map(head, dims, map);
-            bind_pat_dim_map(tail, dims, map);
+            let sub = dims_only();
+            bind_pat_dim_map(head, &sub, map);
+            bind_pat_dim_map(tail, &sub, map);
         }
         Pat::Ctor { args, .. } => {
+            let sub = dims_only();
             for a in args {
-                bind_pat_dim_map(a, dims, map);
+                bind_pat_dim_map(a, &sub, map);
             }
         }
         Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            let sub = dims_only();
             for fp in fields {
                 match fp {
-                    FieldPat::Named(_, p) => bind_pat_dim_map(p, dims, map),
+                    FieldPat::Named(_, p) => bind_pat_dim_map(p, &sub, map),
                     FieldPat::Shorthand(v) => {
-                        map.insert(v.id, dims.clone());
+                        map.insert(v.id, sub.clone());
                     }
                     FieldPat::Rest => {}
                 }
@@ -1097,7 +1144,7 @@ pub fn eval_conjuncts_with_fuel(
 
     let (outer_lets, conjuncts) = unwrap_lets_and_conjuncts(&map_fn.body);
 
-    let mut local_dims: BTreeMap<u32, (BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut local_dims: BTreeMap<u32, LocalParamInfo> = BTreeMap::new();
     for l in &outer_lets {
         let mut vi = BTreeSet::new();
         let mut vs = BTreeSet::new();
@@ -1109,7 +1156,13 @@ pub fn eval_conjuncts_with_fuel(
             &mut vi,
             &mut vs,
         );
-        bind_pat_dim_map(&l.pat, &(vi, vs), &mut local_dims);
+        let alias = extract_projection_chain(&l.value, impl_param_id, spec_param_id, &local_dims);
+        let info = LocalParamInfo {
+            impl_dims: vi,
+            spec_dims: vs,
+            alias,
+        };
+        bind_pat_dim_map(&l.pat, &info, &mut local_dims);
     }
 
     let mut probe_names = Vec::with_capacity(conjuncts.len());
@@ -1679,10 +1732,50 @@ enum ClauseProbe {
 struct WhyNotProbePlan {
     need_synthetic_state: bool,
     probe_state_name: String,
-    state_probe_name: String,
-    diff_probe_names: Vec<String>,
+    state_probe_name: Option<String>,
+    diff_probe_names: Vec<Option<String>>,
     probe_rules: Vec<RuleDecl>,
     clause_probes: Vec<ClauseProbe>,
+}
+
+fn state_pat_uses_eq_var(sp: &StatePat, vars: &BTreeSet<u32>) -> bool {
+    if vars.is_empty() {
+        return false;
+    }
+    match sp {
+        StatePat::Unit(_) => false,
+        StatePat::Tuple(_, pats) => pats.iter().any(|p| pat_uses_eq_var(p, vars)),
+        StatePat::Struct(_, fields) => fields.iter().any(|fp| match fp {
+            FieldPat::Named(_, p) => pat_uses_eq_var(p, vars),
+            FieldPat::Shorthand(_) | FieldPat::Rest => false,
+        }),
+    }
+}
+
+fn pat_uses_eq_var(pat: &Pat, vars: &BTreeSet<u32>) -> bool {
+    if vars.is_empty() {
+        return false;
+    }
+    match pat {
+        Pat::EqVar(v) => vars.contains(&v.id),
+        Pat::At(_, inner)
+        | Pat::Some(inner)
+        | Pat::Ok(inner)
+        | Pat::Err(inner)
+        | Pat::ListSingle(inner) => pat_uses_eq_var(inner, vars),
+        Pat::Or(a, b) | Pat::Tuple(a, b) => pat_uses_eq_var(a, vars) || pat_uses_eq_var(b, vars),
+        Pat::ListCons { head, tail } => {
+            pat_uses_eq_var(head, vars) || pat_uses_eq_var(tail, vars)
+        }
+        Pat::Ctor { args, .. } => args.iter().any(|a| pat_uses_eq_var(a, vars)),
+        Pat::CtorStruct { fields, .. } | Pat::Struct { fields, .. } => {
+            fields.iter().any(|fp| match fp {
+                FieldPat::Named(_, p) => pat_uses_eq_var(p, vars),
+                FieldPat::Shorthand(_) | FieldPat::Rest => false,
+            })
+        }
+        _ => false,
+    }
 }
 
 #[expect(
@@ -1739,15 +1832,25 @@ fn build_why_not_probe_plan(
         })
         .collect();
 
+    let (probe_in, probe_extra) = if has_args {
+        (rule.input.clone(), rule.extra_inputs.clone())
+    } else {
+        (None, Vec::new())
+    };
+
     let mut probe_rules: Vec<RuleDecl> = Vec::new();
-    let state_probe_name = "__kayo_why_state".to_owned();
-    if probe_state_trans.is_some() {
+    let state_uses_input = rule
+        .state_trans
+        .as_ref()
+        .is_some_and(|st| state_pat_uses_eq_var(&st.from, &input_param_ids));
+    let state_probe_name = if probe_state_trans.is_some() && (has_args || !state_uses_input) {
+        let pname = "__kayo_why_state".to_owned();
         probe_rules.push(RuleDecl {
-            name: state_probe_name.clone(),
+            name: pname.clone(),
             inputs: rule.inputs.clone(),
             has_input_parens: true,
-            input: None,
-            extra_inputs: Vec::new(),
+            input: probe_in.clone(),
+            extra_inputs: probe_extra.clone(),
             state_trans: probe_state_trans.clone(),
             ret_ty: None,
             diffs: Vec::new(),
@@ -1755,25 +1858,34 @@ fn build_why_not_probe_plan(
             ret_expr: None,
             else_of: None,
         });
-    }
+        Some(pname)
+    } else {
+        None
+    };
 
     let mut diff_probe_names = Vec::with_capacity(read_only_diffs.len());
+    let mut head_uses_input = state_uses_input;
     for idx in 0..read_only_diffs.len() {
-        let pname = format!("__kayo_why_diff_{idx}");
-        probe_rules.push(RuleDecl {
-            name: pname.clone(),
-            inputs: rule.inputs.clone(),
-            has_input_parens: true,
-            input: None,
-            extra_inputs: Vec::new(),
-            state_trans: probe_state_trans.clone(),
-            ret_ty: None,
-            diffs: read_only_diffs[..=idx].to_vec(),
-            where_clauses: Vec::new(),
-            ret_expr: None,
-            else_of: None,
-        });
-        diff_probe_names.push(pname);
+        head_uses_input |= pat_uses_eq_var(&read_only_diffs[idx].pat, &input_param_ids);
+        if has_args || !head_uses_input {
+            let pname = format!("__kayo_why_diff_{idx}");
+            probe_rules.push(RuleDecl {
+                name: pname.clone(),
+                inputs: rule.inputs.clone(),
+                has_input_parens: true,
+                input: probe_in.clone(),
+                extra_inputs: probe_extra.clone(),
+                state_trans: probe_state_trans.clone(),
+                ret_ty: None,
+                diffs: read_only_diffs[..=idx].to_vec(),
+                where_clauses: Vec::new(),
+                ret_expr: None,
+                else_of: None,
+            });
+            diff_probe_names.push(Some(pname));
+        } else {
+            diff_probe_names.push(None);
+        }
     }
 
     let mut clause_probes: Vec<ClauseProbe> = Vec::new();
@@ -1784,7 +1896,9 @@ fn build_why_not_probe_plan(
     for (wi, clause) in rule.where_clauses.iter().enumerate() {
         match clause {
             WhereClause::Let(pat, expr) => {
-                let uses_input = expr_uses_any_var(expr, &tainted_ids);
+                let uses_input = head_uses_input
+                    || expr_uses_any_var(expr, &tainted_ids)
+                    || pat_uses_eq_var(pat, &tainted_ids);
                 if uses_input {
                     collect_pat_var_ids(pat, &mut tainted_ids);
                 }
@@ -1793,17 +1907,12 @@ fn build_why_not_probe_plan(
                     let pname = format!("__kayo_why_let_{wi}");
                     let mut wcs = prior_lets.clone();
                     wcs.push(WhereClause::Let(pat.clone(), expr.clone()));
-                    let (p_in, p_extra) = if has_args {
-                        (rule.input.clone(), rule.extra_inputs.clone())
-                    } else {
-                        (None, Vec::new())
-                    };
                     probe_rules.push(RuleDecl {
                         name: pname.clone(),
                         inputs: rule.inputs.clone(),
                         has_input_parens: true,
-                        input: p_in,
-                        extra_inputs: p_extra,
+                        input: probe_in.clone(),
+                        extra_inputs: probe_extra.clone(),
                         state_trans: probe_state_trans.clone(),
                         ret_ty: None,
                         diffs: read_only_diffs.clone(),
@@ -1831,23 +1940,18 @@ fn build_why_not_probe_plan(
                 for conj in conjs {
                     let cidx = conjunct_counter;
                     conjunct_counter += 1;
-                    let uses_input = expr_uses_any_var(&conj, &tainted_ids);
+                    let uses_input = head_uses_input || expr_uses_any_var(&conj, &tainted_ids);
                     let can_run = has_args || !uses_input;
                     let probe_name = if can_run {
                         let pname = format!("__kayo_why_guard_{cidx}");
                         let mut wcs = prior_lets.clone();
                         wcs.push(WhereClause::Requires(conj.clone()));
-                        let (p_in, p_extra) = if has_args {
-                            (rule.input.clone(), rule.extra_inputs.clone())
-                        } else {
-                            (None, Vec::new())
-                        };
                         probe_rules.push(RuleDecl {
                             name: pname.clone(),
                             inputs: rule.inputs.clone(),
                             has_input_parens: true,
-                            input: p_in,
-                            extra_inputs: p_extra,
+                            input: probe_in.clone(),
+                            extra_inputs: probe_extra.clone(),
                             state_trans: probe_state_trans.clone(),
                             ret_ty: None,
                             diffs: read_only_diffs.clone(),
@@ -1973,7 +2077,7 @@ pub fn why_not_rule_on_state(
         rule,
         tapes,
         state,
-        &plan.state_probe_name,
+        plan.state_probe_name.as_deref(),
         &plan.diff_probe_names,
         plan.clause_probes,
         &param_list,
@@ -1993,36 +2097,52 @@ fn run_why_not_probes(
     rule: &RuleDecl,
     tapes: &BTreeMap<String, Val>,
     state: &Val,
-    state_probe_name: &str,
-    diff_probe_names: &[String],
+    state_probe_name: Option<&str>,
+    diff_probe_names: &[Option<String>],
     clause_probes: Vec<ClauseProbe>,
     param_list: &[(String, TypeExpr)],
     has_args: bool,
     supplied_args: &[Val],
 ) -> WhyNotRuleResult {
     let rule_name = &rule.name;
+    let probe_args = || {
+        if has_args {
+            supplied_args.to_vec()
+        } else {
+            Vec::new()
+        }
+    };
+    let mut skipped_for_inputs = false;
 
     // 1. Check typestate `From` pattern.
     if let Some(st) = &rule.state_trans {
-        let mut s = base_session.fork();
-        if s.fire(state_probe_name, Vec::new()).is_err() {
-            return WhyNotRuleResult {
-                machine: core_machine.name.clone(),
-                step: 0,
-                rule_name: rule_name.clone(),
-                verdict: WhyNotRuleVerdict::StateMismatch {
-                    expected_state: pretty_state_pat(&st.from),
-                    actual_state: itf_value(state),
-                },
-                guard_checks: Vec::new(),
-            };
+        if let Some(pname) = state_probe_name {
+            let mut s = base_session.fork();
+            if s.fire(pname, probe_args()).is_err() {
+                return WhyNotRuleResult {
+                    machine: core_machine.name.clone(),
+                    step: 0,
+                    rule_name: rule_name.clone(),
+                    verdict: WhyNotRuleVerdict::StateMismatch {
+                        expected_state: pretty_state_pat(&st.from),
+                        actual_state: itf_value(state),
+                    },
+                    guard_checks: Vec::new(),
+                };
+            }
+        } else {
+            skipped_for_inputs = true;
         }
     }
 
     // 2. Check each tape `before` pattern in order.
-    for (idx, pname) in diff_probe_names.iter().enumerate() {
+    for (idx, maybe_pname) in diff_probe_names.iter().enumerate() {
+        let Some(pname) = maybe_pname else {
+            skipped_for_inputs = true;
+            continue;
+        };
         let mut s = base_session.fork();
-        if s.fire(pname, Vec::new()).is_err() {
+        if s.fire(pname, probe_args()).is_err() {
             let diff = &rule.diffs[idx];
             let actual_val = tapes.get(&diff.tape).map_or(Value::Null, itf_value);
             return WhyNotRuleResult {
@@ -2045,7 +2165,6 @@ fn run_why_not_probes(
     // 3. Evaluate `let` clauses and flattened `&&` guard conjuncts via `core_eval`.
     let mut guard_checks: Vec<GuardConjunctCheck> = Vec::new();
     let mut first_guard_fail: Option<(usize, String, Option<String>)> = None;
-    let mut skipped_for_inputs = false;
 
     for probe in clause_probes {
         match probe {
@@ -2059,17 +2178,15 @@ fn run_why_not_probes(
                     skipped_for_inputs = true;
                     continue;
                 };
-                let args = if has_args {
-                    supplied_args.to_vec()
-                } else {
-                    Vec::new()
-                };
                 let mut s = base_session.fork();
-                match s.fire(&pname, args) {
+                match s.fire(&pname, probe_args()) {
                     Ok(_) => {}
                     Err(EvalOutcome::Refused(refusal_code))
                         if refusal_code == "input-rule-not-enabled" =>
                     {
+                        if first_guard_fail.is_some() {
+                            break;
+                        }
                         return WhyNotRuleResult {
                             machine: core_machine.name.clone(),
                             step: 0,
@@ -2084,6 +2201,9 @@ fn run_why_not_probes(
                         };
                     }
                     Err(other) => {
+                        if first_guard_fail.is_some() {
+                            break;
+                        }
                         return WhyNotRuleResult {
                             machine: core_machine.name.clone(),
                             step: 0,
@@ -2114,13 +2234,8 @@ fn run_why_not_probes(
                     });
                     continue;
                 };
-                let args = if has_args {
-                    supplied_args.to_vec()
-                } else {
-                    Vec::new()
-                };
                 let mut s = base_session.fork();
-                match s.fire(&pname, args) {
+                match s.fire(&pname, probe_args()) {
                     Ok(_) => {
                         guard_checks.push(GuardConjunctCheck {
                             conjunct_index,
@@ -2950,7 +3065,7 @@ mod tests {
             assert!(full_coords.contains(&(1, "gate".to_owned())));
             assert!(full_coords.contains(&(1, STATE_DIM.to_owned())));
 
-            // Hard bound `max_nodes = 2` truncates deterministically.
+            // Hard bound `max_nodes = 2` truncates deterministically with ZERO dangling edges.
             let capped = thin_slice(
                 engine,
                 &core,
@@ -2966,6 +3081,18 @@ mod tests {
             .expect("capped slice");
             assert!(capped.truncated);
             assert_eq!(capped.nodes.len(), 2);
+            let capped_coords: BTreeSet<(usize, &str)> = capped
+                .nodes
+                .iter()
+                .map(|n| (n.step, n.dim.as_str()))
+                .collect();
+            for e in &capped.edges {
+                assert!(
+                    capped_coords.contains(&(e.from_step, e.from_dim.as_str()))
+                        && capped_coords.contains(&(e.to_step, e.to_dim.as_str())),
+                    "dangling SliceEdge {e:?} not in emitted nodes {capped_coords:?}"
+                );
+            }
 
             // Roundtrip JSON serialization check for WP3 compatibility.
             let json = serde_json::to_string(&thin).expect("serialize");
@@ -3344,5 +3471,180 @@ mod tests {
         let sdims: Vec<(usize, &str)> =
             shallow.nodes.iter().map(|n| (n.step, n.dim.as_str())).collect();
         assert_eq!(sdims, vec![(4, "c"), (3, "b")]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "regression tests for H1 EqVar input params and H2 guard-vs-let verdict order"
+    )]
+    fn why_not_rule_handles_eq_var_input_param_and_preserves_earlier_guard_false() {
+        use crate::lang::core_ir::VarId;
+
+        // [H1] Rule whose `before` tape pattern uses `Pat::EqVar` referencing an input parameter.
+        let src_eq = "
+            machine Matcher {
+                tapes { x: U64 }
+                rule match_input(target: U64) { x: v => v + 1 }
+            }
+        ";
+        let base_eq = elaborate_spec(src_eq).expect("elaborate matcher");
+        let param_id = base_eq.machines[0].rules[0].inputs["target"];
+        let core_eq = base_eq
+            .try_reseal_without_smt_plan(|d| {
+                d.machines[0].rules[0].diffs[0].pat = Pat::EqVar(VarId {
+                    id: param_id,
+                    name_hint: "target".to_owned(),
+                });
+                d.machines[0].rules[0].diffs[0].after = Some(Expr::Int(
+                    1,
+                    CoreTy::Int(IntWidth::U64),
+                ));
+            })
+            .expect("reseal eq_var input rule");
+        let tapes_eq = BTreeMap::from([("x".to_owned(), u64v(7))]);
+
+        // Without input args: MUST return NeedsInputArgs, NOT false TapePatternMismatch!
+        let no_args =
+            why_not_rule_on_state(&core_eq, "Matcher", &tapes_eq, &Val::Unit, "match_input", None)
+                .expect("no args");
+        assert!(
+            matches!(
+                &no_args.verdict,
+                WhyNotRuleVerdict::NeedsInputArgs { required_params }
+                    if required_params == &vec!["target".to_owned()]
+            ),
+            "expected NeedsInputArgs, got {no_args:?}"
+        );
+
+        // With input args: probe declares `rule.input`, fires with supplied args, and matches core_eval.
+        let with_args = why_not_rule_on_state(
+            &core_eq,
+            "Matcher",
+            &tapes_eq,
+            &Val::Unit,
+            "match_input",
+            Some(&[u64v(7)]),
+        )
+        .expect("with args");
+        assert!(
+            matches!(
+                with_args.verdict,
+                WhyNotRuleVerdict::RuleEnabled | WhyNotRuleVerdict::TapePatternMismatch { .. }
+            ),
+            "unexpected verdict with supplied args: {with_args:?}"
+        );
+
+        // Also test `WhereClause::Let` depending on an input param with matching vs mismatching arg.
+        let src_let_eq = "
+            machine LetMatcher {
+                tapes { x: U64 }
+                rule check(target: U64) {
+                    x: v => v,
+                } where {
+                    let Option::Some(y) = if target == v { Option::Some(v) } else { Option::None };
+                }
+            }
+        ";
+        let core_let = elaborate_spec(src_let_eq).expect("elaborate let matcher");
+        let no_arg_let =
+            why_not_rule_on_state(&core_let, "LetMatcher", &tapes_eq, &Val::Unit, "check", None)
+                .expect("let no args");
+        assert!(matches!(
+            no_arg_let.verdict,
+            WhyNotRuleVerdict::NeedsInputArgs { .. }
+        ));
+        let match_let = why_not_rule_on_state(
+            &core_let,
+            "LetMatcher",
+            &tapes_eq,
+            &Val::Unit,
+            "check",
+            Some(&[u64v(7)]),
+        )
+        .expect("let matching arg");
+        assert_eq!(match_let.verdict, WhyNotRuleVerdict::RuleEnabled);
+        let mismatch_let = why_not_rule_on_state(
+            &core_let,
+            "LetMatcher",
+            &tapes_eq,
+            &Val::Unit,
+            "check",
+            Some(&[u64v(99)]),
+        )
+        .expect("let mismatching arg");
+        assert!(matches!(
+            mismatch_let.verdict,
+            WhyNotRuleVerdict::LetPatternMismatch { clause_index: 0, .. }
+        ));
+
+        // [H2] Later failing `WhereClause::Let` must NOT overwrite an earlier `GuardFalse` verdict!
+        let src_h2 = "
+            machine OrderCheck {
+                tapes { ready: Bool, opt: Option<U64>, out: U64 }
+                rule go() {
+                    out: _ => v,
+                } where {
+                    requires ready;
+                    let Option::Some(v) = opt;
+                }
+            }
+        ";
+        let core_h2 = elaborate_spec(src_h2).expect("elaborate order check");
+        let tapes_h2 = BTreeMap::from([
+            ("ready".to_owned(), Val::Bool(false)),
+            ("opt".to_owned(), Val::None),
+            ("out".to_owned(), u64v(0)),
+        ]);
+        let res_h2 = why_not_rule_on_state(&core_h2, "OrderCheck", &tapes_h2, &Val::Unit, "go", None)
+            .expect("h2");
+        assert!(
+            matches!(
+                &res_h2.verdict,
+                WhyNotRuleVerdict::GuardFalse { conjunct_index: 0, .. }
+            ),
+            "earlier failing guard must win over later LetPatternMismatch, got {res_h2:?}"
+        );
+    }
+
+    #[test]
+    fn eval_conjuncts_tracks_let_bound_projection_aliases_for_impl_and_spec_dims() {
+        // [M2] `let il = i.last; let it = il.tapes; it.bal == ...` must extract `bal`!
+        let src = "
+            machine Impl { tapes { bal: U64, ok: Bool } }
+            machine Spec { tapes { bal: U64, ok: Bool } }
+            fn agree(i: Trace<Impl>, s: Trace<Spec>) -> Bool {
+                let il = i.last;
+                let it = il.tapes;
+                let st = s.last.tapes;
+                it.ok == st.ok && it.bal == st.bal
+            }
+            refinement AliasRef : Impl => Spec { map = agree; observes = {}; }
+        ";
+        let core = elaborate_spec(src).expect("elaborate alias ref");
+        let imp_tapes = BTreeMap::from([
+            ("bal".to_owned(), u64v(11)),
+            ("ok".to_owned(), Val::Bool(true)),
+        ]);
+        let spec_tapes = BTreeMap::from([
+            ("bal".to_owned(), u64v(10)),
+            ("ok".to_owned(), Val::Bool(true)),
+        ]);
+        let conjs = eval_refinement_conjuncts(
+            &core,
+            "AliasRef",
+            &imp_tapes,
+            &Val::Unit,
+            &spec_tapes,
+            &Val::Unit,
+        )
+        .expect("eval conjuncts");
+        assert_eq!(conjs.len(), 2);
+        assert!(conjs[0].passed);
+        assert_eq!(conjs[0].impl_dims, vec!["ok".to_owned()]);
+        assert_eq!(conjs[0].spec_dims, vec!["ok".to_owned()]);
+        assert!(!conjs[1].passed);
+        assert_eq!(conjs[1].impl_dims, vec!["bal".to_owned()]);
+        assert_eq!(conjs[1].spec_dims, vec!["bal".to_owned()]);
     }
 }
