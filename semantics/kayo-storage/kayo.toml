@@ -2,4 +2,7 @@
 name = "kayo-storage"
 version = "0.1.0"
 edition = "kayo-2026"
-entry = "spec/kv_disk.kayo"
+entry = "spec/main.kayo"
+
+[tools]
+dap = "tools/dap.kayo"

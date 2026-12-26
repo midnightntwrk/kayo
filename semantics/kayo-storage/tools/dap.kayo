@@ -1,0 +1,197 @@
+import kayo_dap::dap::{DebugView, DapFrame, DapLocal, DapStepInfo};
+
+enum RuleEntry {
+    Name(Str),
+}
+
+enum RuleTable {
+    Rows(List<RuleEntry>),
+}
+
+tokens StorageRuleLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    Ident: Str = "[a-z][a-z0-9_]*",
+}
+
+grammar StorageRuleIndex: StorageRuleLex <-> RuleTable {
+    RuleTable {
+        rows:RuleEntry* <-> RuleTable::Rows(rows);
+    }
+    RuleEntry {
+        Ident(name) <-> RuleEntry::Name(name);
+    }
+}
+
+const STORAGE_RULE_TABLE: Str = "put\ndel\nget\nsync\nsync_all\ncrash_faults\npower_loss\nboot_scan\nboot_apply\nboot_sync\nboot_clear\nsync_wal\nwrite_data\nsync_a\nwrite_b\nsync_b\npin\nsync_blob_and_dir\nwrite_blob\nsync_blob_dir\nregister_root\nsync_root\nrelease_lease\nsync_release_lease\nboot_scan_lease\nboot_clear_lease\nboot_sync_lease\ngc_sweep\ngc_sweep_blob\ngc_sync_sweep\nread_pinned\n";
+
+fn find_rule_span(rows: List<RuleEntry>, target: Str) -> Option<Span> {
+    List::fold(rows, Option::None, |acc, entry| {
+        match acc {
+            Option::Some(_) => acc,
+            Option::None => match entry {
+                RuleEntry::Name(name) => if name == target {
+                    Option::Some(span_of(entry))
+                } else {
+                    Option::None
+                },
+            },
+        }
+    })
+}
+
+fn storage_rule_span(rule_name: Str) -> Option<Span> {
+    match StorageRuleIndex_parse_cst(STORAGE_RULE_TABLE) {
+        Option::Some(cst) => match cst.ast {
+            RuleTable::Rows(rows) => find_rule_span(rows, rule_name),
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn rule_layer(rule_name: Str) -> Str {
+    if rule_name == "put" || rule_name == "del" || rule_name == "get"
+        || rule_name == "sync" || rule_name == "sync_all"
+        || rule_name == "crash_faults" || rule_name == "power_loss"
+    {
+        "kv_disk"
+    } else if rule_name == "boot_scan" || rule_name == "boot_apply"
+        || rule_name == "boot_sync" || rule_name == "boot_clear"
+        || rule_name == "sync_wal" || rule_name == "write_data"
+        || rule_name == "sync_a" || rule_name == "write_b" || rule_name == "sync_b"
+    {
+        "wal"
+    } else if rule_name == "pin" || rule_name == "sync_blob_and_dir"
+        || rule_name == "write_blob" || rule_name == "sync_blob_dir"
+        || rule_name == "register_root" || rule_name == "sync_root"
+        || rule_name == "release_lease" || rule_name == "sync_release_lease"
+        || rule_name == "boot_scan_lease" || rule_name == "boot_clear_lease"
+        || rule_name == "boot_sync_lease" || rule_name == "gc_sweep"
+        || rule_name == "gc_sweep_blob" || rule_name == "gc_sync_sweep"
+        || rule_name == "read_pinned"
+    {
+        "cas_store"
+    } else {
+        "storage"
+    }
+}
+
+fn layer_uri(layer: Str) -> Option<Str> {
+    if layer == "kv_disk" {
+        Option::Some("semantics/kayo-storage/spec/kv_disk.kayo")
+    } else if layer == "wal" {
+        Option::Some("semantics/kayo-storage/spec/wal_examples.kayo")
+    } else if layer == "cas_store" {
+        Option::Some("semantics/kayo-storage/spec/cas_store.kayo")
+    } else {
+        Option::Some("semantics/kayo-storage/spec/main.kayo")
+    }
+}
+
+fn safe_rule_label(rule_name: Str) -> Str {
+    if Str::len(rule_name) == 0 {
+        "<unnamed>"
+    } else {
+        rule_name
+    }
+}
+
+fn incarnation_label(inc: Option<U64>) -> Str {
+    match inc {
+        Option::Some(n) => U64::to_str(n),
+        Option::None => "0",
+    }
+}
+
+fn universe_label(u: Option<Str>) -> Str {
+    match u {
+        Option::Some(id) => if Str::len(id) == 0 { "default" } else { id },
+        Option::None => "default",
+    }
+}
+
+fn storage_frames(step: DapStepInfo) -> List<DapFrame> {
+    let label = safe_rule_label(step.rule);
+    let layer = rule_layer(step.rule);
+    let uri = layer_uri(layer);
+    let inc = incarnation_label(step.incarnation);
+    let univ = universe_label(step.universe_id);
+
+    let base_locals = [
+        new DapLocal {
+            name: "rule",
+            value: label,
+            ty: Option::Some("Str"),
+            presentation: Option::Some("label"),
+        },
+        new DapLocal {
+            name: "step",
+            value: U64::to_str(step.index),
+            ty: Option::Some("U64"),
+            presentation: Option::Some("data"),
+        },
+        new DapLocal {
+            name: "layer",
+            value: layer,
+            ty: Option::Some("Str"),
+            presentation: Option::Some("label"),
+        },
+        new DapLocal {
+            name: "inputs",
+            value: step.inputs_json,
+            ty: Option::Some("Json"),
+            presentation: Option::Some("data"),
+        },
+    ];
+    let inner_locals = match step.events_json {
+        Option::Some(ev) => List::push(base_locals, new DapLocal {
+            name: "events",
+            value: ev,
+            ty: Option::Some("Json"),
+            presentation: Option::Some("data"),
+        }),
+        Option::None => base_locals,
+    };
+
+    let inner = new DapFrame {
+        name: layer ++ "::" ++ label,
+        uri: uri,
+        source_digest: Option::None,
+        span: storage_rule_span(step.rule),
+        locals: inner_locals,
+        presentation: Option::Some("normal"),
+    };
+
+    let outer = new DapFrame {
+        name: "kayo-storage::" ++ layer ++ " [incarnation " ++ inc ++ "]",
+        uri: uri,
+        source_digest: Option::None,
+        span: Option::None,
+        locals: [
+            new DapLocal {
+                name: "incarnation",
+                value: inc,
+                ty: Option::Some("U64"),
+                presentation: Option::Some("data"),
+            },
+            new DapLocal {
+                name: "universe",
+                value: univ,
+                ty: Option::Some("Str"),
+                presentation: Option::Some("label"),
+            },
+            new DapLocal {
+                name: "state",
+                value: step.state_json,
+                ty: Option::Some("Json"),
+                presentation: Option::Some("data"),
+            },
+        ],
+        presentation: Option::Some("subtle"),
+    };
+
+    [inner, outer]
+}
+
+pub machine StorageDebugView : DebugView {
+    rule frames = storage_frames;
+}
