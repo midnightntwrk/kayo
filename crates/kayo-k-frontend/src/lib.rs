@@ -4,6 +4,7 @@
 //! and incremental patching workspaces.
 
 pub mod builtin;
+pub mod bundle;
 mod digest_index;
 pub mod earley;
 pub mod grammar;
@@ -147,7 +148,7 @@ pub enum FrontendError {
     Lowering(String),
     /// Underlying bundle serialization error.
     #[error("bundle error: {0}")]
-    Bundle(#[from] kayo_bundle::BundleError),
+    Bundle(#[from] bundle::BundleError),
 }
 
 #[cfg(test)]

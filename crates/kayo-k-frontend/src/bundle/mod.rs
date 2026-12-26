@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Unified compiled bundle format, hot/cold provenance metadata, build fingerprint, and telemetry.
 
 pub mod bundle;
@@ -87,7 +86,7 @@ mod tests {
     use kayo_kore::{Definition, Span, digest_bytes, digest_definition, parse_definition};
     use tempfile::TempDir;
 
-    use crate::{
+    use super::{
         BUNDLE_SCHEMA_VERSION, BuildFingerprint, BundleError, BundleManifest, BundleWriteOptions,
         ColdProvenanceTable, CollectingTelemetrySink, CompiledBundle, JsonLinesTelemetrySink,
         MANIFEST_FILE_NAME, MacroTraceEntry, NodeOrigin, NullTelemetrySink, PAYLOAD_FILE_NAME,

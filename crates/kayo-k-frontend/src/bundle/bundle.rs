@@ -9,14 +9,14 @@ use kayo_hooks::HookId;
 use kayo_kore::{ContentDigest, Definition, digest_bytes, digest_definition};
 use serde::{Deserialize, Serialize};
 
-use crate::codec::{self, DEFAULT_COMPRESSION_LEVEL};
-use crate::manifest::{
+use super::codec::{self, DEFAULT_COMPRESSION_LEVEL};
+use super::manifest::{
     BUNDLE_SCHEMA_VERSION, BuildFingerprint, BundleManifest, PAYLOAD_FILE_NAME,
     PROVENANCE_FILE_NAME, STANDARD_KORE_FILE_NAME,
 };
-use crate::provenance::{ColdProvenanceTable, SentenceProvenance};
-use crate::telemetry::{StageTimer, TelemetrySink};
-use crate::BundleError;
+use super::provenance::{ColdProvenanceTable, SentenceProvenance};
+use super::telemetry::{StageTimer, TelemetrySink};
+use super::BundleError;
 
 /// Compressed hot-path IR payload persisted in `bundle.ir.zst`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,7 +531,7 @@ mod single_encode_tests {
     use super::{
         BundleWriteOptions, CompiledBundle, DEFINITION_DIGEST_CALLS, PAYLOAD_ENCODE_CALLS,
     };
-    use crate::manifest::PAYLOAD_FILE_NAME;
+    use super::super::manifest::PAYLOAD_FILE_NAME;
     use kayo_kore::{Definition, digest_bytes, digest_definition, parse_definition};
     use tempfile::TempDir;
 

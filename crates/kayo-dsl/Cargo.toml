@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Unified facade re-exporting kayo-lang-{core,eval,verify,flow} plus browser playground facade"
+description = "Unified facade re-exporting kayo-lang-{core,eval,verify,flow}"
 
 [features]
 default = []
@@ -18,7 +18,6 @@ wasm-hooks = [
 ]
 
 [dependencies]
-kayo-browser = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }
 kayo-lang-eval = { workspace = true }

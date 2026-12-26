@@ -236,7 +236,6 @@ fn crate_discovery_covers_every_workspace_crate() {
         "kayo-process",
         "kayo-kore",
         "kayo-hooks",
-        "kayo-bundle",
         "kayo-k-prelude",
         "kayo-k-frontend",
         "kayo-symbolic",

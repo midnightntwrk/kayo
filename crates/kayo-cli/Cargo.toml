@@ -30,7 +30,6 @@ wasm-hooks = [
 [dependencies]
 blake3 = { workspace = true }
 clap = { workspace = true }
-kayo-bundle = { workspace = true }
 kayo-cas-core = { workspace = true, features = ["store"] }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
@@ -42,6 +41,7 @@ kayo-lang-verify = { workspace = true }
 kayo-par = { workspace = true }
 kayo-process = { workspace = true }
 kayo-symbolic = { workspace = true }
+kayo-telemetry = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }

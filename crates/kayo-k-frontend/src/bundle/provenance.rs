@@ -6,8 +6,8 @@ use std::path::Path;
 use kayo_kore::{ContentDigest, Span};
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{BundleManifest, PROVENANCE_FILE_NAME};
-use crate::{BundleError, codec};
+use super::manifest::{BundleManifest, PROVENANCE_FILE_NAME};
+use super::{BundleError, codec};
 
 /// Compact hot-path provenance entry kept in memory for rule attribution and pruning.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

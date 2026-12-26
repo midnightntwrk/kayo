@@ -44,9 +44,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kayo_bundle::{
-    BundleError, CollectingTelemetrySink, CompiledBundle, NullTelemetrySink, StageTimer,
-};
+use kayo_k_frontend::FrontendError;
+use kayo_k_frontend::bundle::{BundleError, CompiledBundle};
+use kayo_telemetry::{CollectingTelemetrySink, NullTelemetrySink, StageTimer};
 use kayo_check::{
     CasStore, CheckError, CompiledFlowSpec, DEFAULT_PER_WORKER_MIB,
     DEFAULT_RESERVE_RAM_GIB, FlowConfig, FlowGateOptions, FlowGateReport, HintsFile, Lockfile,
@@ -74,7 +74,6 @@ use kayo_dsl::lang::{
     elaborate_project_or_path_for_check, emit_editor_bundles_for_path, emit_spec_path_to_dir,
     emit_wit_for_path, render_lang_error,
 };
-use kayo_k_frontend::FrontendError;
 use kayo_hooks::EntryIndex;
 #[cfg(feature = "wasm-hooks")]
 use kayo_hooks::{GuestHookDispatch, GuestPoolConfig, WasmGuestDispatcher};
@@ -1352,21 +1351,38 @@ fn resolve_kore_main_module(
         })
 }
 
-fn load_bundle_from_kore_file(
+struct LoadedKoreTarget {
+    main_module: String,
+    definition: kayo_kore::Definition,
+    definition_digest: kayo_kore::ContentDigest,
+    sentence_count: u32,
+}
+
+fn load_kore_target_from_file(
     path: &Path,
     explicit_module: Option<&str>,
     telemetry: &CollectingTelemetrySink,
-) -> Result<CompiledBundle, CliError> {
+) -> Result<LoadedKoreTarget, CliError> {
     let parse_timer = StageTimer::start(telemetry, "kore.parse");
     let source = fs::read_to_string(path)?;
     let definition = parse_definition(&source)?;
     let _ = parse_timer.finish();
 
     let main_module = resolve_kore_main_module(&definition, explicit_module)?;
-    let build_timer = StageTimer::start(telemetry, "bundle.build");
-    let bundle = CompiledBundle::build(main_module, definition, Vec::new(), Vec::new(), Vec::new())?;
-    let _ = build_timer.finish();
-    Ok(bundle)
+    let definition_digest = digest_definition(&definition);
+    let sentence_count: u32 = definition
+        .modules
+        .iter()
+        .map(|module| module.sentences.len())
+        .sum::<usize>()
+        .try_into()
+        .unwrap_or(u32::MAX);
+    Ok(LoadedKoreTarget {
+        main_module,
+        definition,
+        definition_digest,
+        sentence_count,
+    })
 }
 
 fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError> {
@@ -2689,7 +2705,7 @@ struct NativeRunResult {
 }
 
 fn execute_native_pattern(
-    bundle: &CompiledBundle,
+    target: &LoadedKoreTarget,
     pattern_arg: &str,
     search: SearchModeArg,
     budget: ExecutionBudget,
@@ -2735,12 +2751,12 @@ fn execute_native_pattern(
     let runtime_config = RuntimeConfig::new().with_budget(budget);
 
     let request_cache_key =
-        RequestCacheKey::compute(bundle.manifest.definition_digest, &runtime_config, &request)
+        RequestCacheKey::compute(target.definition_digest, &runtime_config, &request)
             .to_string();
 
     let engine = NativeSymbolicEngine::from_kore_definition(
-        &bundle.payload.definition,
-        &bundle.manifest.main_module,
+        &target.definition,
+        &target.main_module,
         Arc::new(runtime_config),
     )?;
     #[cfg(feature = "wasm-hooks")]
@@ -2901,10 +2917,16 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), Cli
     }
 
     let telemetry = CollectingTelemetrySink::new();
-    let bundle = if args.bundle.is_file() && has_kore_extension(&args.bundle) {
-        load_bundle_from_kore_file(&args.bundle, args.module.as_deref(), &telemetry)?
+    let target = if args.bundle.is_file() && has_kore_extension(&args.bundle) {
+        load_kore_target_from_file(&args.bundle, args.module.as_deref(), &telemetry)?
     } else {
-        CompiledBundle::load_with_telemetry(&args.bundle, &telemetry)?
+        let bundle = CompiledBundle::load_with_telemetry(&args.bundle, &telemetry)?;
+        LoadedKoreTarget {
+            main_module: bundle.manifest.main_module,
+            definition: bundle.payload.definition,
+            definition_digest: bundle.manifest.definition_digest,
+            sentence_count: bundle.manifest.sentence_count,
+        }
     };
 
     let mut budget = ExecutionBudget::unbounded();
@@ -2921,7 +2943,7 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), Cli
     let search = args.search.unwrap_or_default();
     let execution = match &args.pattern {
         Some(pattern_arg) => Some(execute_native_pattern(
-            &bundle,
+            &target,
             pattern_arg,
             search,
             budget,
@@ -2948,9 +2970,9 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), Cli
 
     let report = RunSummaryReport {
         bundle_dir: args.bundle.clone(),
-        main_module: bundle.manifest.main_module,
-        definition_digest: bundle.manifest.definition_digest.to_string(),
-        sentence_count: bundle.manifest.sentence_count,
+        main_module: target.main_module,
+        definition_digest: target.definition_digest.to_string(),
+        sentence_count: target.sentence_count,
         search_mode: search,
         max_steps: args.max_steps,
         max_polls: args.max_polls,
@@ -3818,7 +3840,7 @@ mod tests {
     use std::time::Duration;
 
     use clap::Parser;
-    use kayo_bundle::{BundleWriteOptions, CompiledBundle};
+    use kayo_k_frontend::bundle::{BundleWriteOptions, CompiledBundle};
     use kayo_check::{CasStore, Lockfile, MutationCatalog, ReachableAssumptions};
     use kayo_hooks::EntryIndex;
     use kayo_kore::{parse_definition, parse_pattern};
@@ -5376,7 +5398,7 @@ misunderstanding = "alpha again"
             serde_json::from_str::<serde_json::Value>("{").unwrap_err().into();
         let frontend_err: CliError = kayo_k_frontend::FrontendError::Parse("bad".to_owned()).into();
         let bundle_err: CliError =
-            kayo_bundle::BundleError::Io(std::io::Error::other("bundle")).into();
+            kayo_k_frontend::bundle::BundleError::Io(std::io::Error::other("bundle")).into();
         let kore_err: CliError = parse_definition("not kore").unwrap_err().into();
         let kast_err: CliError =
             kayo_kore::KastBridgeError::InvalidKast("bad".to_owned()).into();
