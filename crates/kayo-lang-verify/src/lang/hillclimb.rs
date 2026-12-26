@@ -2142,13 +2142,51 @@ fn collect_pat_bound_var_ids(pat: &super::core_ir::Pat, out: &mut BTreeSet<u32>)
     }
 }
 
+fn pat_uses_any_var(pat: &super::core_ir::Pat, vars: &BTreeSet<u32>) -> bool {
+    use super::core_ir::{FieldPat, Pat as P};
+    match pat {
+        P::EqVar(v) => vars.contains(&v.id),
+        P::At(_, q) | P::Some(q) | P::Ok(q) | P::Err(q) | P::ListSingle(q) => {
+            pat_uses_any_var(q, vars)
+        }
+        P::Or(x, y) | P::Tuple(x, y) | P::ListCons { head: x, tail: y } => {
+            pat_uses_any_var(x, vars) || pat_uses_any_var(y, vars)
+        }
+        P::Ctor { args, .. } => args.iter().any(|q| pat_uses_any_var(q, vars)),
+        P::CtorStruct { fields, .. } | P::Struct { fields, .. } => fields.iter().any(|f| {
+            matches!(f, FieldPat::Named(_, q) if pat_uses_any_var(q, vars))
+        }),
+        P::Wild
+        | P::Int(_)
+        | P::BigZ(_)
+        | P::U256(_)
+        | P::Float(..)
+        | P::Bool(_)
+        | P::Str(_)
+        | P::Bind(_)
+        | P::None
+        | P::Bits(_)
+        | P::ListEmpty => false,
+    }
+}
+
 fn expr_uses_any_var(expr: &super::core_ir::Expr, vars: &BTreeSet<u32>) -> bool {
+    use super::core_ir::{Expr as E, QueryClause};
     if vars.is_empty() {
         return false;
     }
-    if let super::core_ir::Expr::Var(v, _) = expr
-        && vars.contains(&v.id)
-    {
+    let direct = match expr {
+        E::Var(v, _) | E::Quantifier { list_id: v, .. } => vars.contains(&v.id),
+        E::Let { pat, .. } | E::IsPat { pat, .. } => pat_uses_any_var(pat, vars),
+        E::Match { arms, .. } => arms.iter().any(|(p, _)| pat_uses_any_var(p, vars)),
+        E::TemporalMatch { clauses, .. } => clauses.iter().any(|c| match c {
+            QueryClause::RequiresForall { list_id, .. } => vars.contains(&list_id.id),
+            QueryClause::Let(p, _) => pat_uses_any_var(p, vars),
+            QueryClause::Requires(_) => false,
+        }),
+        _ => false,
+    };
+    if direct {
         return true;
     }
     let mut found = false;
@@ -2196,6 +2234,36 @@ fn core_expr_children(x: &mut super::core_ir::Expr) -> Vec<&mut super::core_ir::
         } => vec![list.as_mut(), init.as_mut(), body.as_mut()],
         E::Quantifier { pred, .. } => vec![pred.as_mut()],
         _ => vec![],
+    }
+}
+
+fn collect_match_arm_mutations(
+    e: &super::core_ir::Expr,
+    arms: &[(super::core_ir::Pat, super::core_ir::Expr)],
+    out: &mut Vec<(String, super::core_ir::Expr)>,
+    limit: usize,
+) {
+    let portable: Vec<bool> = arms
+        .iter()
+        .map(|(pat, body)| {
+            let mut bound = BTreeSet::new();
+            collect_pat_bound_var_ids(pat, &mut bound);
+            !expr_uses_any_var(body, &bound)
+        })
+        .collect();
+    for i in 0..arms.len() {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(j) =
+            (0..arms.len()).find(|&j| j != i && portable[j] && arms[j].1 != arms[i].1)
+        {
+            let mut x = e.clone();
+            if let super::core_ir::Expr::Match { arms: xarms, .. } = &mut x {
+                xarms[i].1 = arms[j].1.clone();
+            }
+            out.push((format!("match-arm-{i}-to-{j}"), x));
+        }
     }
 }
 
@@ -2267,28 +2335,7 @@ fn collect_core_mutations(
             }
         }
         E::Match { arms, .. } if arms.len() >= 2 => {
-            let portable: Vec<bool> = arms
-                .iter()
-                .map(|(pat, body)| {
-                    let mut bound = BTreeSet::new();
-                    collect_pat_bound_var_ids(pat, &mut bound);
-                    !expr_uses_any_var(body, &bound)
-                })
-                .collect();
-            for i in 0..arms.len() {
-                if out.len() >= limit {
-                    break;
-                }
-                if let Some(j) = (0..arms.len())
-                    .find(|&j| j != i && portable[j] && arms[j].1 != arms[i].1)
-                {
-                    let mut x = e.clone();
-                    if let E::Match { arms: xarms, .. } = &mut x {
-                        xarms[i].1 = arms[j].1.clone();
-                    }
-                    out.push((format!("match-arm-{i}-to-{j}"), x));
-                }
-            }
+            collect_match_arm_mutations(e, arms, out, limit);
         }
         _ => {}
     }
@@ -3526,5 +3573,98 @@ test t_pinned {
         let spec = &reports[&MutantOrigin::Spec];
         assert!(spec.total >= 4, "{spec:?}");
         assert_eq!(spec.killed, spec.total, "all CasSpec mutants must be killed: {spec:?}");
+    }
+
+    #[test]
+    fn match_arm_using_binder_via_eq_var_or_quantifier_is_not_portable() {
+        use crate::lang::core_ir::{
+            CoreTy, CovSite, Expr as CoreExpr, IntWidth, Pat as CorePat, QueryClause, VarId,
+        };
+
+        let src = "fn quant_arm(x: Option<List<U8>>) -> Bool { match x { Option::Some(xs) => (forall elem in xs. elem > 0), Option::None => true } }\ntest t { quant_arm(Option::Some([1])) }";
+        let core = crate::lang::elaborate_spec(src).expect("elaborate quantifier arm");
+        let f = core.fns.iter().find(|f| f.name == "quant_arm").expect("quant_arm");
+        let mut edits = Vec::new();
+        collect_core_mutations(&core, &f.body, &mut edits, usize::MAX);
+        let tags: Vec<&str> = edits.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(!tags.contains(&"match-arm-1-to-0"), "quant_arm arm 0 uses xs: {tags:?}");
+        assert!(tags.contains(&"match-arm-0-to-1"), "quant_arm arm 1 is portable: {tags:?}");
+
+        let var = |id, name: &str| VarId { id, name_hint: name.to_owned() };
+        let (v, other) = (var(7, "v"), var(1, "other"));
+        let u8_ty = CoreTy::Int(IntWidth::U8);
+        let opt_ty = CoreTy::Option(Box::new(u8_ty.clone()));
+        let other_e = || Box::new(CoreExpr::Var(other.clone(), u8_ty.clone()));
+        let b_true = || CoreExpr::Bool(true, CoreTy::Bool);
+        let b_false = || CoreExpr::Bool(false, CoreTy::Bool);
+        let eq_cases = [
+            (
+                "is_pat",
+                CoreExpr::IsPat { expr: other_e(), pat: CorePat::EqVar(v.clone()), result_ty: CoreTy::Bool },
+            ),
+            (
+                "let_pat",
+                CoreExpr::Let {
+                    pat: CorePat::Tuple(Box::new(CorePat::Wild), Box::new(CorePat::EqVar(v.clone()))),
+                    ty: None,
+                    value: Box::new(CoreExpr::Tuple(
+                        Box::new(CoreExpr::Int(0, u8_ty.clone())),
+                        other_e(),
+                        CoreTy::Pair(Box::new(u8_ty.clone()), Box::new(u8_ty.clone())),
+                    )),
+                    body: Box::new(b_true()),
+                    result_ty: CoreTy::Bool,
+                },
+            ),
+            (
+                "match_pat",
+                CoreExpr::Match {
+                    scrutinee: other_e(),
+                    arms: vec![(CorePat::EqVar(v.clone()), b_true()), (CorePat::Wild, b_false())],
+                    result_ty: CoreTy::Bool,
+                    site: CovSite::UNASSIGNED,
+                },
+            ),
+            (
+                "temporal_requires_forall",
+                CoreExpr::TemporalMatch {
+                    trace: other_e(),
+                    s1: var(10, "s1"),
+                    mid: var(11, "mid"),
+                    s2: var(12, "s2"),
+                    clauses: vec![QueryClause::RequiresForall {
+                        var: var(13, "m"),
+                        list_id: v.clone(),
+                        pred: b_true(),
+                    }],
+                    then_br: Box::new(b_true()),
+                    else_br: Box::new(b_false()),
+                    result_ty: CoreTy::Bool,
+                },
+            ),
+        ];
+        let vars = BTreeSet::from([v.id]);
+        for (label, arm0_body) in eq_cases {
+            assert!(expr_uses_any_var(&arm0_body, &vars), "{label}: must detect binder");
+            let arm0_ref = arm0_body.clone();
+            let outer = CoreExpr::Match {
+                scrutinee: Box::new(CoreExpr::Var(other.clone(), opt_ty.clone())),
+                arms: vec![
+                    (CorePat::Some(Box::new(CorePat::Bind(v.clone()))), arm0_body),
+                    (CorePat::None, b_false()),
+                ],
+                result_ty: CoreTy::Bool,
+                site: CovSite::UNASSIGNED,
+            };
+            let mut outer_edits = Vec::new();
+            collect_core_mutations(&core, &outer, &mut outer_edits, usize::MAX);
+            assert!(
+                !outer_edits.iter().any(|(t, m)| {
+                    t == "match-arm-1-to-0"
+                        && matches!(m, CoreExpr::Match { arms, .. } if arms[1].1 == arm0_ref)
+                }),
+                "{label}: outer arm 0 must NOT be copied into arm 1"
+            );
+        }
     }
 }
