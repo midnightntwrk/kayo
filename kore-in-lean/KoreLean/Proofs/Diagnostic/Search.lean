@@ -303,6 +303,8 @@ theorem covered (scope : inScope ctx.sig s a = true)
     · contradiction
     cases stopped
     exact .ticket Registry.Issuable.priority
+  split at stopped
+  · contradiction
   unfold Context.expandOrdinary at stopped
   split at stopped
   next top =>

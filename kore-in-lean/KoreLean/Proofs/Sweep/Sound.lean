@@ -20,6 +20,8 @@ structure Laws (ctx : Context) (w : Frame) (s : KSort) (η : Valuation w.M) : Pr
     ctx.trapped s rules p = true → SoundRow w s η ⟨p, ⟨[], []⟩⟩
   common : ∀ rules p q, Schedule.Indexed w s rules → Checked w.sig [] s p →
     ctx.commonFinal s rules p = some q → SoundRow w s η ⟨p, ⟨[q], []⟩⟩
+  peers : ∀ rules p, Schedule.Correct w s rules → Checked w.sig [] s p →
+    ctx.peerCover rules p = true → SoundRow w s η ⟨p, ⟨[], rules.map (·.row.rhs)⟩⟩
   splits : Splits ctx w s η
 
 def ValidFor (std : Standard) (x : Request) (host : Builtin.Host) : Prop :=
@@ -60,6 +62,10 @@ theorem scoped_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
         next =>
           split at run
           next comparable =>
+            split at run
+            next hit =>
+              cases run
+              exact laws.peers rules p (plan comparable) checked hit
             exact .inl (covered hw.2.2.2 hη ty laws.pieces laws.normalize laws.prune laws.splits enum
               (plan comparable) checked run)
           next =>
