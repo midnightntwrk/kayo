@@ -1,0 +1,13 @@
+package kayo:step-driver@0.1.0;
+
+interface driver {
+  exec-digest: func() -> string;
+  describe: func() -> string;
+  init: func(consts-json: string) -> result<string, string>;
+  step: func(state-json: string, action-json: string) -> result<string, string>;
+  resume: func(state-json: string, max-steps: u64) -> result<string, string>;
+}
+
+world step-driver {
+  export driver;
+}
