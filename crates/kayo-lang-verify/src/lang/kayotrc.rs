@@ -1127,6 +1127,9 @@ pub struct CheckpointEntry {
     pub step: u64,
     /// Action index corresponding to this checkpoint.
     pub action_index: u64,
+    /// Number of steps already consumed within `action_index` (non-zero for mid-`Resume` /
+    /// mid-`ResumeSteps` checkpoints).
+    pub action_steps_consumed: u64,
     /// Cumulative call fuel consumed up to this checkpoint.
     pub fuel_consumed: u64,
     /// Byte offset of the compressed checkpoint payload from the start of the `.ktrc` file.
@@ -1804,7 +1807,7 @@ impl KayotrcWriteInput {
             (
                 machine.into(),
                 crash_meta.spec_world1_digest.clone(),
-                REPLAY_SCHEMA_V1.to_owned(),
+                String::new(),
                 None,
                 BTreeMap::new(),
                 None,
@@ -2120,6 +2123,10 @@ impl KayotrcWriter {
     /// checkpoint whenever the configured `checkpoint_interval` (default
     /// [`CHECKPOINT_STEP_INTERVAL`] = 512) triggers.
     ///
+    /// `action_steps_consumed` records how many automatic steps have already been taken inside
+    /// `action_index` (`0` after `Invoke` or at step 0; `1..=max_steps` inside `Resume` /
+    /// `ResumeSteps`).
+    ///
     /// # Errors
     ///
     /// Returns [`KayotrcError`] if step or checkpoint encoding fails.
@@ -2128,6 +2135,7 @@ impl KayotrcWriter {
         step: &StepTraceEntry,
         incarnation: u64,
         action_index: u64,
+        action_steps_consumed: u64,
         session: &MachineSession<'_>,
         hooks: &WasmHooks,
     ) -> Result<(), KayotrcError> {
@@ -2144,7 +2152,13 @@ impl KayotrcWriter {
                     .call_fuel
                     .saturating_sub(session.remaining_call_fuel());
                 let saved = save_session_with_hooks(session, hooks);
-                self.push_checkpoint(step_idx, action_index, fuel_consumed, &saved)?;
+                self.push_checkpoint(
+                    step_idx,
+                    action_index,
+                    action_steps_consumed,
+                    fuel_consumed,
+                    &saved,
+                )?;
                 self.last_auto_checkpoint_step = Some(step_idx);
             }
         }
@@ -2177,6 +2191,7 @@ impl KayotrcWriter {
         &mut self,
         step: u64,
         action_index: u64,
+        action_steps_consumed: u64,
         fuel_consumed: u64,
         saved: &SavedSession,
     ) -> Result<(), KayotrcError> {
@@ -2206,6 +2221,7 @@ impl KayotrcWriter {
         self.checkpoint_entries.push(CheckpointEntry {
             step,
             action_index,
+            action_steps_consumed,
             fuel_consumed,
             offset: rel_offset,
             compressed_len,
@@ -2328,7 +2344,7 @@ impl KayotrcWriter {
                 .ok_or_else(|| KayotrcError::LimitExceeded("chunk offset overflow".to_owned()))?;
         }
         self.checkpoint_entries
-            .sort_by_key(|cp| (cp.step, cp.action_index));
+            .sort_by_key(|cp| (cp.step, cp.action_index, cp.action_steps_consumed));
         for cp in &mut self.checkpoint_entries {
             cp.offset = cp.offset.checked_add(body_start).ok_or_else(|| {
                 KayotrcError::LimitExceeded("checkpoint offset overflow".to_owned())
@@ -2445,7 +2461,7 @@ pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, Kayotrc
         writer.push_step(step, incarnation)?;
     }
     for (step, action_index, fuel_consumed, saved) in &input.checkpoints {
-        writer.push_checkpoint(*step, *action_index, *fuel_consumed, saved)?;
+        writer.push_checkpoint(*step, *action_index, saved.run_steps(), *fuel_consumed, saved)?;
     }
     writer.finish_bytes()
 }
@@ -3039,6 +3055,12 @@ impl CheckpointCache {
         self.entries.is_empty()
     }
 
+    /// Returns `true` if a checkpoint for `step` is already present in the cache.
+    #[must_use]
+    pub fn contains_step(&self, step: u64) -> bool {
+        self.entries.contains_key(&step)
+    }
+
     /// Inserts a checkpoint at `step` (associated with `action_index = 0` and
     /// `action_steps_consumed = step`), evicting the least-recently-used entry if at capacity.
     pub fn insert(&mut self, step: u64, session: SavedSession) {
@@ -3624,6 +3646,23 @@ fn wire_val_matches_val(wire: &WireVal, val: &Val) -> bool {
     }
 }
 
+fn wire_slice_matches_val(wire: &[WireVal], vals: &[Val]) -> bool {
+    wire.len() == vals.len()
+        && wire
+            .iter()
+            .zip(vals.iter())
+            .all(|(w, v)| wire_val_matches_val(w, v))
+}
+
+fn step_val_events(step_val: &Val) -> &[Val] {
+    if let Val::Step(sv) = step_val
+        && let Val::Some(ev) = &sv.event
+    {
+        return std::slice::from_ref(ev.as_ref());
+    }
+    &[]
+}
+
 fn wire_tapes_match_val(wire_tapes: &BTreeMap<String, WireVal>, tapes: &BTreeMap<String, Val>) -> bool {
     wire_tapes.len() == tapes.len()
         && wire_tapes
@@ -3686,14 +3725,22 @@ struct StreamVerifyCtx<'a> {
     effective_hooks: &'a WasmHooks,
 }
 
+#[derive(Clone, Copy)]
+struct ReplayedStepRef<'a> {
+    step_idx: u64,
+    rule_name: &'a str,
+    inputs: &'a [Val],
+    events: &'a [Val],
+    tapes: &'a BTreeMap<String, Val>,
+    state: &'a Val,
+}
+
 fn compare_streamed_step(
     reader: &mut KayotrcReader,
     ctx: &StreamVerifyCtx<'_>,
-    step_idx: u64,
-    rule_name: &str,
-    tapes: &BTreeMap<String, Val>,
-    state: &Val,
+    replayed: ReplayedStepRef<'_>,
 ) -> Result<(), ReplayError> {
+    let step_idx = replayed.step_idx;
     if step_idx >= ctx.expected_total_steps {
         check_replay_cassettes(ctx.verify_cassettes, ctx.effective_hooks)?;
         return Err(ReplayError::StateCountMismatch {
@@ -3704,9 +3751,11 @@ fn compare_streamed_step(
     let rec = reader
         .read_step_ref(step_idx)
         .map_err(|e| ReplayError::Malformed(format!("failed reading .ktrc step {step_idx}: {e}")))?;
-    if rec.rule_name == rule_name
-        && wire_tapes_match_val(&rec.tapes, tapes)
-        && wire_val_matches_val(&rec.state, state)
+    if rec.rule_name == replayed.rule_name
+        && wire_slice_matches_val(&rec.inputs, replayed.inputs)
+        && wire_slice_matches_val(&rec.events, replayed.events)
+        && wire_tapes_match_val(&rec.tapes, replayed.tapes)
+        && wire_val_matches_val(&rec.state, replayed.state)
     {
         return Ok(());
     }
@@ -3734,15 +3783,50 @@ fn compare_streamed_step(
         recorded_obj.insert("kayo::state".to_owned(), itf_value(&recorded_state));
     }
     recorded_obj.insert("kayo::rule".to_owned(), Value::String(rec.rule_name.clone()));
+    let mut rec_inputs = Vec::with_capacity(rec.inputs.len());
+    for wv in &rec.inputs {
+        let v = wv
+            .clone()
+            .into_val()
+            .map_err(|e| ReplayError::DecodeValue {
+                context: format!("step[{step_idx}].inputs"),
+                detail: e.to_string(),
+            })?;
+        rec_inputs.push(itf_value(&v));
+    }
+    recorded_obj.insert("kayo::inputs".to_owned(), Value::Array(rec_inputs));
+    let mut rec_events = Vec::with_capacity(rec.events.len());
+    for wv in &rec.events {
+        let v = wv
+            .clone()
+            .into_val()
+            .map_err(|e| ReplayError::DecodeValue {
+                context: format!("step[{step_idx}].events"),
+                detail: e.to_string(),
+            })?;
+        rec_events.push(itf_value(&v));
+    }
+    recorded_obj.insert("kayo::events".to_owned(), Value::Array(rec_events));
 
     let mut replayed_obj = Map::new();
-    for (k, v) in tapes {
+    for (k, v) in replayed.tapes {
         replayed_obj.insert(k.clone(), itf_value(v));
     }
-    if *state != Val::Unit {
-        replayed_obj.insert("kayo::state".to_owned(), itf_value(state));
+    if *replayed.state != Val::Unit {
+        replayed_obj.insert("kayo::state".to_owned(), itf_value(replayed.state));
     }
-    replayed_obj.insert("kayo::rule".to_owned(), Value::String(rule_name.to_owned()));
+    replayed_obj.insert(
+        "kayo::rule".to_owned(),
+        Value::String(replayed.rule_name.to_owned()),
+    );
+    replayed_obj.insert(
+        "kayo::inputs".to_owned(),
+        Value::Array(replayed.inputs.iter().map(itf_value).collect()),
+    );
+    replayed_obj.insert(
+        "kayo::events".to_owned(),
+        Value::Array(replayed.events.iter().map(itf_value).collect()),
+    );
 
     Err(ReplayError::StateMismatch {
         step: usize::try_from(step_idx).unwrap_or(usize::MAX),
@@ -3778,10 +3862,14 @@ fn stream_verify_actions(
     compare_streamed_step(
         reader,
         ctx,
-        0,
-        "kayo::init",
-        session.tapes(),
-        session.state(),
+        ReplayedStepRef {
+            step_idx: 0,
+            rule_name: "kayo::init",
+            inputs: &[],
+            events: &[],
+            tapes: session.tapes(),
+            state: session.state(),
+        },
     )?;
     let mut replayed_steps = 1_u64;
     let mut replayed_end = WireTraceEnd::Ok;
@@ -3791,7 +3879,7 @@ fn stream_verify_actions(
         match action {
             ReplayAction::Invoke { rule, args } => {
                 need_reset_run = false;
-                match session.fire(&rule, args) {
+                match session.fire(&rule, args.clone()) {
                     Ok(fired) => {
                         let rname = fired
                             .fired_rule_name
@@ -3800,10 +3888,14 @@ fn stream_verify_actions(
                         compare_streamed_step(
                             reader,
                             ctx,
-                            replayed_steps,
-                            rname,
-                            session.tapes(),
-                            session.state(),
+                            ReplayedStepRef {
+                                step_idx: replayed_steps,
+                                rule_name: rname,
+                                inputs: &args,
+                                events: &fired.events,
+                                tapes: session.tapes(),
+                                state: session.state(),
+                            },
                         )?;
                         replayed_steps += 1;
                     }
@@ -3826,15 +3918,19 @@ fn stream_verify_actions(
                 need_reset_run = true;
                 loop {
                     match session.step() {
-                        SessionStep::Stepped(_) => {
+                        SessionStep::Stepped(step_val) => {
                             let rname = session.last_fired_rule_name().unwrap_or("");
                             compare_streamed_step(
                                 reader,
                                 ctx,
-                                replayed_steps,
-                                rname,
-                                session.tapes(),
-                                session.state(),
+                                ReplayedStepRef {
+                                    step_idx: replayed_steps,
+                                    rule_name: rname,
+                                    inputs: &[],
+                                    events: step_val_events(&step_val),
+                                    tapes: session.tapes(),
+                                    state: session.state(),
+                                },
                             )?;
                             replayed_steps += 1;
                         }
@@ -3860,16 +3956,20 @@ fn stream_verify_actions(
                 let mut taken = 0_u64;
                 while taken < max_steps {
                     match session.step() {
-                        SessionStep::Stepped(_) => {
+                        SessionStep::Stepped(step_val) => {
                             taken += 1;
                             let rname = session.last_fired_rule_name().unwrap_or("");
                             compare_streamed_step(
                                 reader,
                                 ctx,
-                                replayed_steps,
-                                rname,
-                                session.tapes(),
-                                session.state(),
+                                ReplayedStepRef {
+                                    step_idx: replayed_steps,
+                                    rule_name: rname,
+                                    inputs: &[],
+                                    events: step_val_events(&step_val),
+                                    tapes: session.tapes(),
+                                    state: session.state(),
+                                },
                             )?;
                             replayed_steps += 1;
                         }
@@ -4004,10 +4104,6 @@ pub fn verify_ktrc_replay(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "reconstructs #meta.kayo.{end, replay, crash, refinement} objects"
-)]
 fn build_export_kayo_meta(
     header: &KayotrcHeader,
     reader: &mut KayotrcReader,
@@ -4015,14 +4111,7 @@ fn build_export_kayo_meta(
     let mut kayo_meta = Map::new();
     kayo_meta.insert("end".to_owned(), wire_end_to_json(&header.end));
 
-    let include_replay = !header.machine.is_empty()
-        && (!header.init_tapes.is_empty()
-            || header.total_actions > 0
-            || header.init_state.is_some()
-            || !header.inline_hook_cassettes.is_empty()
-            || header.spec_snapshot_digest.is_some()
-            || header.source_digest.is_some()
-            || !header.def_digests.is_empty());
+    let include_replay = !header.schema.is_empty() && !header.machine.is_empty();
     if include_replay {
         let mut init_tapes = BTreeMap::new();
         for (k, wv) in &header.init_tapes {
@@ -4480,6 +4569,7 @@ mod tests {
                 CheckpointEntry {
                     step: 5,
                     action_index: 0,
+                    action_steps_consumed: 0,
                     fuel_consumed: 0,
                     offset: body_offset,
                     compressed_len: 0,
@@ -4489,6 +4579,7 @@ mod tests {
                 CheckpointEntry {
                     step: 2,
                     action_index: 0,
+                    action_steps_consumed: 0,
                     fuel_consumed: 0,
                     offset: body_offset,
                     compressed_len: 0,
@@ -4947,7 +5038,7 @@ mod tests {
             emitted_events: Vec::new(),
         };
         writer
-            .push_step_with_session(&step0, 0, 0, &sess, &hooks)
+            .push_step_with_session(&step0, 0, 0, 0, &sess, &hooks)
             .expect("push step 0");
 
         for s in 1..=1_100_u64 {
@@ -4955,7 +5046,7 @@ mod tests {
                 panic!("expected step {s}");
             };
             let rule_name = sess.last_fired_rule_name().unwrap_or("tick").to_owned();
-            let action_idx = u64::from(s > 600);
+            let (action_idx, action_steps_consumed) = if s <= 600 { (0, s) } else { (1, s - 600) };
             let entry = StepTraceEntry {
                 step_index: usize::try_from(s).expect("usize"),
                 rule_name,
@@ -4964,7 +5055,7 @@ mod tests {
                 emitted_events: Vec::new(),
             };
             writer
-                .push_step_with_session(&entry, 0, action_idx, &sess, &hooks)
+                .push_step_with_session(&entry, 0, action_idx, action_steps_consumed, &sess, &hooks)
                 .expect("push step");
         }
         let ktrc_bytes = writer.finish_bytes().expect("finish ktrc v2");
@@ -5154,5 +5245,322 @@ mod tests {
             write_kayotrc_bytes(&oversized),
             Err(KayotrcError::LimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn verify_ktrc_replay_rejects_tampered_events_and_inputs() {
+        let spec = "
+            machine Emitter emits U8 {
+                tapes { x: U8, }
+                states { Idle, Busy, }
+                rule add(k: U8): Idle -> Busy { x: v => v + k, } where { emit k; }
+                rule settle: Busy -> Idle { x: v => v, } where { emit v; }
+            }
+        ";
+        let core = elaborate_spec(spec).expect("spec");
+        let init_tapes = BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, 1))]);
+        let actions = vec![
+            ReplayAction::invoke("add", vec![Val::Int(IntWidth::U8, 4)]),
+            ReplayAction::Resume,
+        ];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let recorder = MachineTraceRecorder::record(
+            &core,
+            "Emitter",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Emitter",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+
+        let base_in = KayotrcWriteInput::from_recorder_and_meta(&recorder, &meta);
+        let mut clean_reader =
+            KayotrcReader::from_bytes(write_kayotrc_bytes(&base_in).expect("clean ktrc"))
+                .expect("open clean");
+        verify_ktrc_replay(&mut clean_reader, &core, &WasmHooks::new(), None)
+            .expect("clean trace verifies");
+
+        // 1. Tamper emitted_events on Invoke step (step 1).
+        let mut tampered_event_in = base_in.clone();
+        tampered_event_in.steps[1].emitted_events = vec![Val::Int(IntWidth::U8, 99)];
+        let mut ev_reader = KayotrcReader::from_bytes(
+            write_kayotrc_bytes(&tampered_event_in).expect("tampered event ktrc"),
+        )
+        .expect("open tampered event");
+        let ev_err = verify_ktrc_replay(&mut ev_reader, &core, &WasmHooks::new(), None)
+            .expect_err("tampered invoke event must fail");
+        match ev_err {
+            ReplayError::StateMismatch {
+                step: 1,
+                recorded,
+                replayed,
+            } => {
+                assert_eq!(recorded["kayo::events"], json!([{ "#bigint": "99" }]));
+                assert_eq!(replayed["kayo::events"], json!([{ "#bigint": "4" }]));
+            }
+            other => panic!("expected StateMismatch at step 1 for tampered event, got {other:?}"),
+        }
+
+        // 2. Tamper inputs on Invoke step (step 1).
+        let mut tampered_input_in = base_in.clone();
+        tampered_input_in.steps[1].inputs = vec![Val::Int(IntWidth::U8, 77)];
+        let mut in_reader = KayotrcReader::from_bytes(
+            write_kayotrc_bytes(&tampered_input_in).expect("tampered input ktrc"),
+        )
+        .expect("open tampered input");
+        let in_err = verify_ktrc_replay(&mut in_reader, &core, &WasmHooks::new(), None)
+            .expect_err("tampered invoke inputs must fail");
+        match in_err {
+            ReplayError::StateMismatch {
+                step: 1,
+                recorded,
+                replayed,
+            } => {
+                assert_eq!(recorded["kayo::inputs"], json!([{ "#bigint": "77" }]));
+                assert_eq!(replayed["kayo::inputs"], json!([{ "#bigint": "4" }]));
+            }
+            other => panic!("expected StateMismatch at step 1 for tampered inputs, got {other:?}"),
+        }
+
+        // 3. Tamper emitted_events on automatic Resume step (step 2).
+        let mut tampered_auto_ev = base_in;
+        tampered_auto_ev.steps[2].emitted_events = Vec::new();
+        let mut auto_reader = KayotrcReader::from_bytes(
+            write_kayotrc_bytes(&tampered_auto_ev).expect("tampered auto event ktrc"),
+        )
+        .expect("open tampered auto event");
+        let auto_err = verify_ktrc_replay(&mut auto_reader, &core, &WasmHooks::new(), None)
+            .expect_err("tampered automatic event must fail");
+        assert!(
+            matches!(auto_err, ReplayError::StateMismatch { step: 2, .. }),
+            "{auto_err:?}"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end mid-ResumeSteps checkpoint seek test"
+    )]
+    fn embedded_mid_resume_steps_checkpoint_preserves_action_steps_consumed_and_stops_at_boundary() {
+        let spec = "
+            machine TickPoke {
+                tapes { n: U64, k: U64, }
+                rule tick { n: v => v + 1, } where { requires v < 10; }
+                rule poke() { k: _ => if n == 5 { 99 } else { 1 }, }
+            }
+        ";
+        let core = elaborate_spec(spec).expect("spec");
+        let prepared = PreparedProgram::new(&core);
+        let init_tapes = BTreeMap::from([
+            ("n".to_owned(), Val::Int(IntWidth::U64, 0)),
+            ("k".to_owned(), Val::Int(IntWidth::U64, 0)),
+        ]);
+        let actions = vec![
+            ReplayAction::ResumeSteps { max_steps: 5 },
+            ReplayAction::invoke("poke", vec![]),
+        ];
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "TickPoke",
+            init_tapes.clone(),
+            None,
+            NormativeLimits::DEFAULT,
+            actions.clone(),
+            BTreeMap::new(),
+        )
+        .expect("meta");
+
+        let mut cfg = KayotrcWriterConfig::from_replay_meta(&meta);
+        cfg.checkpoint_interval = 2;
+        let mut writer = KayotrcWriter::new(cfg).expect("writer");
+        for action in &actions {
+            writer.push_action(action).expect("push action");
+        }
+        let hooks = WasmHooks::new();
+        let mut sess = MachineSession::init_with_hooks(
+            &prepared,
+            "TickPoke",
+            init_tapes.clone(),
+            hooks.clone(),
+            NormativeLimits::DEFAULT,
+        )
+        .expect("init");
+        let step0 = StepTraceEntry {
+            step_index: 0,
+            rule_name: "kayo::init".to_owned(),
+            inputs: Vec::new(),
+            state_after: Val::Step(Arc::new(StepVal {
+                machine: "TickPoke".to_owned(),
+                tapes: sess.tapes().clone(),
+                state: sess.state().clone(),
+                event: Val::None,
+            })),
+            emitted_events: Vec::new(),
+        };
+        writer
+            .push_step_with_session(&step0, 0, 0, 0, &sess, &hooks)
+            .expect("push step 0");
+        for s in 1..=5_u64 {
+            let SessionStep::Stepped(sv) = sess.step() else {
+                panic!("expected tick at step {s}");
+            };
+            let entry = StepTraceEntry {
+                step_index: usize::try_from(s).expect("usize"),
+                rule_name: "tick".to_owned(),
+                inputs: Vec::new(),
+                state_after: sv,
+                emitted_events: Vec::new(),
+            };
+            writer
+                .push_step_with_session(&entry, 0, 0, s, &sess, &hooks)
+                .expect("push tick");
+        }
+        let fired = sess.fire("poke", vec![]).expect("fire poke");
+        let step6 = StepTraceEntry {
+            step_index: 6,
+            rule_name: "poke".to_owned(),
+            inputs: Vec::new(),
+            state_after: fired.state_after,
+            emitted_events: fired.events,
+        };
+        writer
+            .push_step_with_session(&step6, 0, 1, 0, &sess, &hooks)
+            .expect("push poke");
+        let bytes = writer.finish_bytes().expect("finish");
+
+        let mut reader = KayotrcReader::from_bytes(bytes).expect("open");
+        // Embedded checkpoints should exist at steps 0, 2 (mid-ResumeSteps!), 4 (mid-ResumeSteps!), 6.
+        let cp_idx = reader.nearest_checkpoint_index(3).expect("cp <= 3");
+        let (cp_entry, cp_saved) = reader
+            .read_checkpoint(cp_idx, Some(core.consts.len()))
+            .expect("read cp at step 2");
+        assert_eq!(cp_entry.step, 2);
+        assert_eq!(cp_entry.action_index, 0);
+        assert_eq!(cp_entry.action_steps_consumed, 2);
+
+        // Seed cache ONLY with the mid-ResumeSteps checkpoint at step 2 and seek to step 6 (`poke`).
+        // If `action_steps_consumed` were lost as 0, ResumeSteps(5) would run to n=7 instead of n=5!
+        let mut cache = CheckpointCache::new(4);
+        cache.insert_with_action(
+            cp_entry.step,
+            usize::try_from(cp_entry.action_index).expect("usize"),
+            cp_entry.action_steps_consumed,
+            cp_saved,
+        );
+        let sought = seek_session_at(
+            &prepared,
+            "TickPoke",
+            &init_tapes,
+            &actions,
+            &hooks,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+            &mut cache,
+            6,
+        )
+        .expect("seek to step 6 from mid-ResumeSteps checkpoint");
+        assert_eq!(sought.step_count(), 6);
+        assert_eq!(sought.tapes()["n"], Val::Int(IntWidth::U64, 5));
+        assert_eq!(sought.tapes()["k"], Val::Int(IntWidth::U64, 99));
+    }
+
+    #[test]
+    fn export_ktrc_to_itf_json_gates_replay_meta_on_non_empty_schema() {
+        use crate::lang::itf_replay::replay_itf_trace;
+        use crate::lang::trace_engine::TraceEngine;
+
+        // (a) Non-replay crash trace (replay_meta: None) leaves schema empty, opens cleanly in
+        //     TraceEngine, omits `#meta.kayo.replay` on export, and fails closed in verify_ktrc_replay.
+        let crash_spec = "machine D { tapes { x: U8, } rule w(v: U8) { x: _ => v, } }";
+        let crash_core = elaborate_spec(crash_spec).expect("crash spec");
+        let inc0 = MachineTraceRecorder::record(
+            &crash_core,
+            "D",
+            BTreeMap::from([("x".to_owned(), Val::Int(IntWidth::U8, 0))]),
+            &[],
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let crash_in = KayotrcWriteInput::from_crash_incarnations(
+            "D",
+            &[CrashIncarnationInput {
+                incarnation: 0,
+                crash_faults: &[],
+                trace: &inc0,
+            }],
+            WireCrashMeta {
+                entry: "d.kayo".to_owned(),
+                spec_world1_digest: crash_core.semantic_digest.clone(),
+                refinement: "R".to_owned(),
+                depth: 0,
+                diagnosis: "diag".to_owned(),
+                observed_mismatch: "mm".to_owned(),
+            },
+            None,
+        )
+        .expect("crash write in");
+        assert!(crash_in.schema.is_empty());
+        let crash_bytes = write_kayotrc_bytes(&crash_in).expect("write crash ktrc");
+        let crash_engine = TraceEngine::from_ktrc_bytes(crash_bytes.clone()).expect("open in TraceEngine");
+        assert_eq!(crash_engine.total_steps(), 1);
+
+        let mut crash_reader = KayotrcReader::from_bytes(crash_bytes).expect("open crash reader");
+        let crash_itf = export_ktrc_to_itf_json(&mut crash_reader).expect("export crash itf");
+        assert!(
+            crash_itf["#meta"]["kayo"].get("replay").is_none(),
+            "non-replay crash trace must not emit bogus #meta.kayo.replay"
+        );
+        assert!(crash_itf["#meta"]["kayo"].get("crash").is_some());
+        let verify_err = verify_ktrc_replay(&mut crash_reader, &crash_core, &WasmHooks::new(), None)
+            .expect_err("crash-only trace without schema must fail closed in verify_ktrc_replay");
+        assert!(
+            matches!(verify_err, ReplayError::UnsupportedSchema { ref found } if found.is_empty()),
+            "{verify_err:?}"
+        );
+
+        // (b) Genuine stateless, 0-tape, 0-action replay trace preserves `#meta.kayo.replay`.
+        let empty_spec = "machine Empty { tapes {} }";
+        let empty_core = elaborate_spec(empty_spec).expect("empty spec");
+        let empty_rec = MachineTraceRecorder::record(
+            &empty_core,
+            "Empty",
+            BTreeMap::new(),
+            &[],
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let empty_meta = ReplayItfMeta::from_run(
+            &empty_core,
+            "Empty",
+            BTreeMap::new(),
+            None,
+            NormativeLimits::DEFAULT,
+            Vec::new(),
+            BTreeMap::new(),
+        )
+        .expect("empty meta");
+        let empty_in = KayotrcWriteInput::from_recorder_and_meta(&empty_rec, &empty_meta);
+        assert_eq!(empty_in.schema, REPLAY_SCHEMA_V1);
+        let empty_bytes = write_kayotrc_bytes(&empty_in).expect("write empty ktrc");
+        let mut empty_reader = KayotrcReader::from_bytes(empty_bytes).expect("open empty ktrc");
+        verify_ktrc_replay(&mut empty_reader, &empty_core, &WasmHooks::new(), None)
+            .expect("0-tape 0-action trace verifies");
+        let empty_itf = export_ktrc_to_itf_json(&mut empty_reader).expect("export empty itf");
+        assert_eq!(empty_itf["#meta"]["kayo"]["replay"]["machine"], "Empty");
+        assert_eq!(empty_itf["#meta"]["kayo"]["replay"]["schema"], REPLAY_SCHEMA_V1);
+        replay_itf_trace(&empty_core, &empty_itf, None)
+            .expect("0-tape 0-action exported ITF replays cleanly");
     }
 }

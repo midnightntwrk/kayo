@@ -2357,7 +2357,7 @@ impl TraceEngine {
                         return Ok(saved.hook_cursors().clone());
                     }
                     let action_idx = usize::try_from(entry.action_index).unwrap_or(0);
-                    embedded_cp = Some((entry.step, action_idx, saved));
+                    embedded_cp = Some((entry.step, action_idx, entry.action_steps_consumed, saved));
                 }
                 let mut init_tapes = BTreeMap::new();
                 for (k, wv) in reader.header().init_tapes.clone() {
@@ -2396,9 +2396,15 @@ impl TraceEngine {
             self.checkpoint_cache.clear();
             self.checkpoint_cache_key = Some(cache_key);
         }
-        if let Some((cp_step, action_idx, saved)) = embedded_cp {
-            self.checkpoint_cache
-                .insert_with_action(cp_step, action_idx, 0, saved);
+        if let Some((cp_step, action_idx, action_steps_consumed, saved)) = embedded_cp
+            && !self.checkpoint_cache.contains_step(cp_step)
+        {
+            self.checkpoint_cache.insert_with_action(
+                cp_step,
+                action_idx,
+                action_steps_consumed,
+                saved,
+            );
         }
 
         seek_hook_cursors_for_core(
