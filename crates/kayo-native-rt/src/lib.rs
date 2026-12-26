@@ -1,4 +1,5 @@
 //! Exact integers and deterministic IEEE-754 floats shared by the evaluator and emitted native programs.
+#![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
 

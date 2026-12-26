@@ -1675,4 +1675,24 @@ mod tests {
         );
         assert!(DifferentialCase::from_trace("m", &record(255)).is_err());
     }
+
+    #[test]
+    fn deeply_nested_json_returns_recursion_limit_error() {
+        let depth = 500;
+        let mut payload = String::with_capacity(depth * 2);
+        for _ in 0..depth {
+            payload.push('[');
+        }
+        for _ in 0..depth {
+            payload.push(']');
+        }
+        let err = serde_json::from_str::<Value>(&payload)
+            .expect_err("deeply nested JSON must hit serde_json recursion limit");
+        assert!(
+            err.to_string().contains("recursion limit"),
+            "unexpected error: {err}"
+        );
+        let finding = replay_adapter_log(&format!("{payload}\n"), &DifferentialCase::default());
+        assert_eq!(finding.blame(), Some(Blame::Adapter), "{finding:?}");
+    }
 }

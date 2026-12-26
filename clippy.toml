@@ -10,4 +10,5 @@ disallowed-types = [
 disallowed-methods = [
     { path = "std::env::var", reason = "Read environment variables through kayo_process::env_config (or an explicit leaf config helper) so CAS-relevant inputs stay audited" },
     { path = "std::env::var_os", reason = "Read environment variables through kayo_process::env_config (or an explicit leaf config helper) so CAS-relevant inputs stay audited" },
+    { path = "std::env::home_dir", reason = "Use kayo_process::env_config::home_dir so HOME resolution stays audited and avoids passwd-database fallbacks" },
 ]

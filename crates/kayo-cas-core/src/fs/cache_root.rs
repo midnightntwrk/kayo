@@ -117,6 +117,12 @@ impl CacheRoot {
         self.base.join("lean-compare")
     }
 
+    /// IDE Wasm component and toolchain cache (`<base>/ide-wasm`).
+    #[must_use]
+    pub fn ide_wasm(&self) -> PathBuf {
+        self.base.join("ide-wasm")
+    }
+
     /// Creates an exclusive `0700` scratch directory under [`Self::build`].
     ///
     /// # Errors
@@ -150,6 +156,7 @@ mod tests {
         assert_eq!(root.fmt_clean(), Path::new("/c/kayo/fmt-clean"));
         assert_eq!(root.obligations(), Path::new("/c/kayo/obligations"));
         assert_eq!(root.lean_compare(), Path::new("/c/kayo/lean-compare"));
+        assert_eq!(root.ide_wasm(), Path::new("/c/kayo/ide-wasm"));
     }
 
     #[cfg(unix)]

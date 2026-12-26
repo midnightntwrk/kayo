@@ -1046,18 +1046,24 @@ fn dispatcher_cache_insert(
 }
 
 #[cfg(feature = "wasm-hooks")]
-fn ide_wasm_cache_root() -> PathBuf {
-    let absolute = |path: PathBuf| path.is_absolute().then_some(path);
-    kayo_process::env_config::xdg_cache_home()
-        .map(PathBuf::from)
-        .and_then(absolute)
-        .map(|cache| cache.join("kayo").join("ide-wasm"))
-        .or_else(|| {
-            std::env::home_dir()
-                .and_then(absolute)
-                .map(|home| home.join(".cache").join("kayo").join("ide-wasm"))
-        })
-        .unwrap_or_else(|| std::env::temp_dir().join("kayo-ide-wasm"))
+fn ide_wasm_cache_root() -> Result<PathBuf, String> {
+    if let Some(root) = kayo_cas_core::fs::CacheRoot::from_env_values(
+        kayo_process::env_config::xdg_cache_home(),
+        kayo_process::env_config::home_dir(),
+    ) {
+        return Ok(root.ide_wasm());
+    }
+    static FALLBACK: std::sync::OnceLock<Result<tempfile::TempDir, String>> =
+        std::sync::OnceLock::new();
+    let dir = FALLBACK.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("kayo-ide-wasm-")
+            .tempdir()
+            .map_err(|e| format!("create private ide-wasm temp dir: {e}"))
+    });
+    dir.as_ref()
+        .map(|d| d.path().to_path_buf())
+        .map_err(Clone::clone)
 }
 
 #[cfg(feature = "wasm-hooks")]
@@ -1268,7 +1274,7 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
     }
 
     let rustc = kayo_process::tools::resolved_rustc().ok_or("rustc not found")?;
-    let tc_root = ide_wasm_cache_root().join("toolchain");
+    let tc_root = ide_wasm_cache_root()?.join("toolchain");
     fs::create_dir_all(&tc_root).map_err(|e| format!("create toolchain cache dir: {e}"))?;
     let tc_key = toolchain_cache_key(&rustc.version_verbose);
     let tc_dir = tc_root.join(&tc_key);
@@ -1315,15 +1321,11 @@ fn ensure_wasm_toolchain_cache() -> Result<WasmToolchainCache, String> {
                 target_deps_dir.display()
             ));
         }
-        let ready_tmp = tc_dir.join(format!(".READY.tmp.{}", std::process::id()));
-        if let Err(e) = fs::write(&ready_tmp, b"ok\n") {
-            let _ = fs::remove_file(&ready_tmp);
-            return Err(format!("write READY temp marker: {e}"));
-        }
-        if let Err(e) = fs::rename(&ready_tmp, &ready_marker) {
-            let _ = fs::remove_file(&ready_tmp);
-            return Err(format!("publish READY marker: {e}"));
-        }
+        kayo_cas_core::fs::atomic_replace(
+            kayo_cas_core::fs::ReplaceSpec::new(&ready_marker),
+            b"ok\n",
+        )
+        .map_err(|e| format!("publish READY marker: {e}"))?;
     }
 
     let kayo_native_rt_rlib = find_prefixed_rlib(&target_deps_dir, "kayo_native_rt")
@@ -1482,7 +1484,7 @@ pub(crate) fn build_or_load_component_bytes_with_sources(
 ) -> Result<Vec<u8>, String> {
     let hex_key = blake3::Hash::from_bytes(cache_key).to_hex().to_string();
 
-    let comp_dir = ide_wasm_cache_root().join("components");
+    let comp_dir = ide_wasm_cache_root()?.join("components");
     let cached_wasm = comp_dir.join(format!("{hex_key}.wasm"));
     if cached_wasm.is_file()
         && let Ok(bytes) = fs::read(&cached_wasm)

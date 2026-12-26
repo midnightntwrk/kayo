@@ -27,8 +27,10 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(test)]
 static NEG_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Result of a single metamorphic property check across the corpus.
@@ -442,20 +444,18 @@ fn verify_negative_typestate_compile(
         .iter()
         .find(|f| f.path == "src/lib.rs")
         .ok_or_else(|| "missing src/lib.rs".to_owned())?;
-    let seq = NEG_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("kayo-neg-ts-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let res = run_negative_rustc(
-        &dir,
+    let dir = tempfile::Builder::new()
+        .prefix("kayo-neg-ts-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    run_negative_rustc(
+        dir.path(),
         &lib_rs.contents,
         machine,
         first_state,
         wrong_rule,
         valid_rule,
-    );
-    let _ = fs::remove_dir_all(&dir);
-    res
+    )
 }
 
 fn compile_typestate_probe(

@@ -157,6 +157,7 @@ impl GuestLimits {
     }
 
     /// The call account this store charges.
+    #[cfg(feature = "wasm-components")]
     pub const fn account(&self) -> &Arc<CallAccount> {
         &self.account
     }

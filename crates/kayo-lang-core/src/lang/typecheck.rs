@@ -896,6 +896,7 @@ struct Solved<'a> {
     matches: Vec<(Span, &'a Expr, Vec<&'a Pat>)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Solved<'_> {
     fn merge(&mut self, part: Self) {
         self.table.merge(part.table);

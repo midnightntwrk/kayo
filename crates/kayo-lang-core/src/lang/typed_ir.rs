@@ -699,6 +699,7 @@ pub(crate) const fn pat_id(node: &Pat) -> NodeId {
 
 impl TypeTable {
     /// Adds the entries of `part`, whose nodes are disjoint from those of `self`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn merge(&mut self, part: Self) {
         let Self {
             callbacks,
