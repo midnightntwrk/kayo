@@ -106,18 +106,44 @@ impl InstantiationSpec {
             return Vec::new();
         }
         let mut out: Vec<Self> = Vec::new();
-        for (t, params) in declared_types_mut(&mut program.clone()) {
-            let params = CoreGenericParam::names(params);
+        let mut discover = |t: &TypeExpr, params: &[String]| {
             visit_named(t, &mut |n, args| {
                 let spec = Self::machine(n, args.to_vec());
                 if generic.contains(n)
                     && !args.is_empty()
-                    && args.iter().all(|a| is_closed(a, &params))
+                    && args.iter().all(|a| is_closed(a, params))
                     && !out.contains(&spec)
                 {
                     out.push(spec);
                 }
             });
+        };
+        for (t, params) in declared_types_mut(&mut program.clone()) {
+            discover(t, &CoreGenericParam::names(params));
+        }
+        for r in program
+            .refinements
+            .iter()
+            .filter(|r| !r.generic_params.is_empty())
+        {
+            let scope = CoreGenericParam::names(&r.generic_params);
+            discover(&r.impl_ty, &scope);
+            discover(&r.spec_ty, &scope);
+            for g in &r.generic_params {
+                match g {
+                    CoreGenericParam::RefBound {
+                        impl_ty, spec_ty, ..
+                    } => {
+                        discover(impl_ty, &scope);
+                        discover(spec_ty, &scope);
+                    }
+                    CoreGenericParam::Type {
+                        abi_bound: Some(abi),
+                        ..
+                    } => discover(abi, &scope),
+                    _ => {}
+                }
+            }
         }
         for spec in Self::held(program, &generic) {
             if !out.contains(&spec) {

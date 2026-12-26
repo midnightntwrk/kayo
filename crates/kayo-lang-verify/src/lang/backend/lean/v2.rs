@@ -273,6 +273,9 @@ pub struct V2Refinement {
     pub impl_machine: String,
     /// `Sem` key of the specification.
     pub spec_machine: String,
+    /// Explicit selection, including an empty selection. Absence observes the whole interface.
+    #[serde(default)]
+    pub observations: Option<Vec<String>>,
     /// Permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
     /// Activated law groups.
@@ -402,6 +405,9 @@ pub struct V2Manifest {
     pub proof_only: Vec<String>,
     /// Sidecar discharge theorem → premise.
     pub sidecar_theorems: BTreeMap<String, String>,
+    /// Explicit selections by theorem. Absent entries use the default projection.
+    #[serde(default)]
+    pub observations: BTreeMap<String, Vec<String>>,
     /// Interned `undef` labels of each refinement theorem.
     pub undef_labels: BTreeMap<String, BTreeMap<String, u16>>,
 }
@@ -672,6 +678,11 @@ impl V2Package {
                 .sidecars
                 .iter()
                 .map(|s| (full(&sidecar_theorem(&s.premise)), s.premise.clone()))
+                .collect(),
+            observations: self
+                .refinements
+                .iter()
+                .filter_map(|r| Some((full(&lean_ident(&r.name)), r.observations.clone()?)))
                 .collect(),
             undef_labels: self
                 .refinements
@@ -1865,6 +1876,87 @@ fn laws_over_subjects(core: &CoreProgram) -> BTreeSet<&str> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SourceObligation {
+    Refinement(String),
+    Law {
+        group: Option<String>,
+        name: String,
+        premise: bool,
+    },
+}
+
+impl SourceObligation {
+    fn inventory(core: &CoreProgram) -> Vec<Self> {
+        let mut expected: Vec<_> = core
+            .refinements
+            .iter()
+            .map(|r| Self::Refinement(r.name.clone()))
+            .collect();
+        let law = |group: Option<&String>, l: &LawDecl| Self::Law {
+            group: group.cloned(),
+            name: l.name.clone(),
+            premise: l.is_premise,
+        };
+        expected.extend(core.laws.iter().map(|l| law(None, l)));
+        for group in &core.law_groups {
+            expected.extend(group.laws.iter().map(|l| law(Some(&group.name), l)));
+        }
+        expected
+    }
+
+    fn verify(mut expected: Vec<Self>, pkg: &V2Package) -> Result<(), LangError> {
+        let mut actual: Vec<_> = pkg
+            .refinements
+            .iter()
+            .map(|r| Self::Refinement(r.name.clone()))
+            .collect();
+        let law = |group: Option<&String>, l: &V2Law| Self::Law {
+            group: group.cloned(),
+            name: l.name.clone(),
+            premise: l.is_premise,
+        };
+        actual.extend(pkg.laws.iter().map(|l| law(None, l)));
+        for group in &pkg.law_groups {
+            actual.extend(group.laws.iter().map(|l| law(Some(&group.name), l)));
+        }
+        expected.sort();
+        actual.sort();
+        if actual != expected || actual.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(error(format!(
+                "V2 obligation mismatch: expected {expected:?}, lowered {actual:?}"
+            )));
+        }
+        let mut targets = BTreeSet::new();
+        for obligation in expected {
+            let target = match obligation {
+                Self::Refinement(name) => lean_ident(&name),
+                Self::Law { premise: true, .. } => continue,
+                Self::Law {
+                    group: Some(g),
+                    name,
+                    ..
+                } => format!("law_{}_{}", lean_ident(&g), lean_ident(&name)),
+                Self::Law {
+                    group: None, name, ..
+                } => format!("law_{}", lean_ident(&name)),
+            };
+            if !targets.insert(target.clone()) {
+                return Err(error(format!("duplicate V2 source target `{target}`")));
+            }
+        }
+        for (target, _) in pkg.challenge_theorems()? {
+            if !targets.remove(&target) {
+                return Err(error(format!("unexpected V2 challenge `{target}`")));
+            }
+        }
+        if !targets.is_empty() {
+            return Err(error(format!("missing V2 challenges {targets:?}")));
+        }
+        Ok(())
+    }
+}
+
 impl V2Package {
     /// Lower `core` into package `name`.
     ///
@@ -1884,6 +1976,7 @@ impl V2Package {
         reason = "v2 Lean package assembly walks Spec/Impl/Refinement layers in one pass"
     )]
     pub fn from_core(core: &CoreProgram, name: &str) -> Result<Self, LangError> {
+        let expected = SourceObligation::inventory(core);
         let core = &*LeanClosingPolicy::ClosedUses.close(core)?;
         let LeanSupport { planned, .. } = *check_lean_support(core, LeanProfile::Refine)
             .map_err(LeanUnsupported::into_error)?;
@@ -1990,6 +2083,7 @@ impl V2Package {
         pkg.impl_subject.extend(lowered.subject);
         pkg.sems = lowered.sems;
         pkg.refinements = lowered.refinements;
+        SourceObligation::verify(expected, &pkg)?;
         pkg.guard_dict = GuardDict::from_core(core);
         pkg.plausible = plausible_types(core);
         Ok(pkg)
@@ -3210,6 +3304,108 @@ refinement PlainRefinesDoor : Plain => Door {
             .replace("        y: n => n - 1\n", "        y: n => if (authorized(n)) { n - 1 } else { 0 }\n");
         let err = spec_of(&src).expect_err("hook reached through `authorized`").to_string();
         assert!(err.contains("machine `Neg`") && err.contains("authorized"), "{err}");
+    }
+
+    #[test]
+    fn generic_only_obligation_survives_without_a_machine() {
+        let src = "pub abi A { rule tick(); }
+            refinement Generic<S: A, T: A> : S => T { observes = { tick }; }";
+        let core = crate::lang::elaborate_spec(src).expect("generic");
+        let mut pkg = V2Package::from_core(&core, "P").expect("lower");
+        assert!(pkg.sems.is_empty());
+        assert!(statements(&pkg)["Generic"].ends_with(": KayoPrelude.Refines S T"));
+        assert_eq!(
+            pkg.manifest().expect("manifest").theorems,
+            ["P.Challenge.Generic"]
+        );
+        assert!(refinement_challenge(&core, "P", "Generic").is_ok());
+        pkg.refinements.clear();
+        SourceObligation::verify(SourceObligation::inventory(&core), &pkg)
+            .expect_err("lost target");
+    }
+
+    #[test]
+    fn closed_machine_under_a_generic_refinement_is_discovered() {
+        let corpus = corpus15();
+        let defs = corpus
+            .split("relation same_ops")
+            .next()
+            .expect("definitions");
+        let src = format!(
+            "{defs}refinement R<S: CounterAbi<U64>> : S => BatchedVm<4> {{ observes = {{ total }}; }}"
+        );
+        let lowered = spec_of(&src).expect("closed subject");
+        assert!(lowered.contains("def R.BatchedVm__4.sem"));
+        let bound = format!(
+            "{defs}refinement R<S: CounterAbi<U64>, H: S => BatchedVm<4>> : S => BaseVm {{}}"
+        );
+        assert!(
+            spec_of(&bound)
+                .expect("closed bound")
+                .contains("def R.BatchedVm__4.sem")
+        );
+    }
+
+    #[test]
+    fn heterogeneous_bound_is_rejected_even_with_identical_rows() {
+        let src = format!(
+            "{COUNTER_KAYO}
+            pub abi Other {{ fn total() -> Int; rule bump(); }}
+            refinement R<S: CounterAbi, T: Other, H: S => T> : S => Base {{}}"
+        );
+        let err = spec_of(&src).expect_err("different ABI");
+        assert!(err.to_string().contains("different abis"), "{err}");
+    }
+
+    const MULTI: &str = r"
+pub abi A { rule pay(); }
+pub abi B { rule flush(); }
+pub enum Event { Paid(U64), Idle }
+pub machine M : A, B emits Event {
+    tapes { n: U64 }
+    rule pay() { n: v, } where { emit Event::Paid(v); }
+    rule flush() { n: v, }
+    rule next { n: v, } where { emit Event::Idle; }
+}
+pub machine N : B, A emits Event {
+    tapes { n: U64 }
+    rule pay() { n: v, } where { emit Event::Paid(v); }
+    rule flush() { n: v, }
+}
+";
+
+    #[test]
+    fn multi_abi_is_canonical_and_events_are_projected_on_both_paths() {
+        let src = format!("{MULTI}refinement R : M => N {{ observes = {{ flush, Paid }}; }}");
+        let spec = spec_of(&src).expect("multi");
+        assert!(spec.contains("inductive R.Row where\n  | pay\n  | flush\n"));
+        assert!(spec.contains("def R.F : KayoPrelude.Iface := ⟨Unit, fun _ => Unit⟩"));
+        assert!(spec.contains(".pay, _ => .done (.pay)"));
+        assert!(spec.contains(".flush, v => .answer (.flush) v"));
+        assert!(spec.contains("event@(.Paid _)"));
+        assert!(!spec.contains("event@(.Idle)"));
+        assert!(spec.contains("es = R.project ev ++ [R.obs row v]"));
+        assert!(spec.contains("es = R.project ev)"));
+        assert!(spec_of(&src.replace("M : A, B", "M : A")).is_err());
+    }
+
+    #[test]
+    fn empty_observations_are_distinct_from_omission() {
+        let src = format!(
+            "{MULTI}refinement R : M => N {{}}\nrefinement E : M => N {{ observes = {{}}; }}"
+        );
+        let core = crate::lang::elaborate_spec(&src).expect("selection");
+        let pkg = V2Package::from_core(&core, "P").expect("lower");
+        let manifest = pkg.manifest().expect("manifest");
+        assert_eq!(
+            manifest.observations,
+            BTreeMap::from([("P.Challenge.E".to_owned(), vec![])])
+        );
+        let spec = spec_of(&src).expect("projection");
+        assert_eq!(spec.matches("event@(.Paid _)").count(), 1);
+        assert_eq!(spec.matches("event@(.Idle)").count(), 1);
+        assert!(spec.contains("R.Ev := .answer row v"));
+        assert!(spec.contains(".flush, _ => .done (.flush)"));
     }
 
     #[test]

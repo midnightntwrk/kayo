@@ -36,7 +36,7 @@ use super::{
 use crate::lang::backend::lean::LeanUnsupported;
 use crate::lang::backend::lean::functions::TypeCtx;
 use crate::lang::backend::lean::machine::{emit_machine_types, emit_v2_rule};
-use crate::lang::backend::lean::wf::{Wf, abi_type, admits_only, signature};
+use crate::lang::backend::lean::wf::{Wf, abi_types, admits_only, signature};
 use crate::lang::backend::lean::{expr::lean_str_lit, lean_ident, lean_type};
 use crate::lang::core_ir::{
     AdmittedStates, CoreGenericParam, CoreMachine, CoreProgram, CoreRefinement, RuleDecl, TypeExpr, VariantKind,
@@ -79,14 +79,15 @@ enum Side<'a> {
 }
 
 impl Side<'_> {
-    fn abi(&self, core: &CoreProgram) -> Result<Option<TypeExpr>, LeanUnsupported> {
+    fn abis(&self, core: &CoreProgram) -> Result<Vec<TypeExpr>, LeanUnsupported> {
         match self {
-            Side::Machine(m, sets) => abi_type(core, m, sets),
-            Side::Param { abi, .. } => Ok(Some(core.value_type(abi))),
+            Side::Machine(m, sets) => abi_types(core, m, sets),
+            Side::Param { abi, .. } => Ok(vec![core.value_type(abi)]),
         }
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Row {
     name: String,
     params: Vec<TypeExpr>,
@@ -276,41 +277,99 @@ fn row_guard(core: &CoreProgram, rows: &[Row]) -> Result<Option<String>, LeanUns
     Ok(Some(arms.join("\n")))
 }
 
-/// Every callable row of refinement `r`, and the names of the rows whose answers it observes.
-fn interface_rows(
-    core: &CoreProgram,
-    r: &CoreRefinement,
-    imp: &Side<'_>,
-    spec: &Side<'_>,
-) -> Result<(Vec<Row>, BTreeSet<String>), LangError> {
-    let abi = |side: &Side<'_>| side.abi(core).map_err(LeanUnsupported::into_error);
-    let rows = match (abi(imp)?, abi(spec)?) {
-        (Some(a), Some(b)) if a == b => abi_rows(core, &a)?,
-        (None, None) => match spec {
-            Side::Machine(m, sets) => rule_rows(core, m, sets)?,
-            Side::Param { .. } => unreachable!("a parameter side always has an abi"),
-        },
-        (a, b) => {
-            return Err(error(format!(
-                "refinement `{}` relates machines of different abis ({a:?} vs {b:?})",
-                r.name
-            )));
+fn interface_rows(core: &CoreProgram, plan: &Plan<'_>) -> Result<Vec<Row>, LangError> {
+    let abis = |side: &Side<'_>| side.abis(core).map_err(LeanUnsupported::into_error);
+    let mut expected = abis(&plan.imp)?;
+    let validate = |actual: &[TypeExpr]| {
+        if expected.iter().all(|a| actual.contains(a))
+            && actual.iter().all(|a| expected.contains(a))
+        {
+            Ok(())
+        } else {
+            Err(error(format!(
+                "refinement `{}` relates machines of different abis ({expected:?} vs {actual:?})",
+                plan.r.name
+            )))
         }
     };
-    if r.observes.is_empty() {
-        let observed = rows.iter().map(|row| row.name.clone()).collect();
-        return Ok((rows, observed));
+    for (side, _) in plan.sides().into_iter().skip(1) {
+        validate(&abis(side)?)?;
     }
-    for o in &r.observes {
-        if !rows.iter().any(|row| &row.name == o) {
-            return Err(error(format!(
-                "refinement `{}` observes `{o}`, which is not a row of its interface",
-                r.name
-            )));
+    for g in &plan.r.generic_params {
+        if let CoreGenericParam::Type { name, abi_bound } = g {
+            let abi = abi_bound.as_ref().ok_or_else(|| {
+                error(format!(
+                    "refinement `{}` parameter `{name}` needs an abi bound",
+                    plan.r.name
+                ))
+            })?;
+            validate(&[core.value_type(abi)])?;
         }
     }
-    let observed = r.observes.iter().cloned().collect();
-    Ok((rows, observed))
+    if expected.is_empty()
+        && let Side::Machine(m, sets) = &plan.spec
+    {
+        return rule_rows(core, m, sets);
+    }
+    expected.sort_by_key(|t| format!("{t:?}"));
+    expected.dedup();
+    let mut rows: Vec<Row> = Vec::new();
+    for abi in expected {
+        for row in abi_rows(core, &abi)? {
+            if let Some(prev) = rows.iter().find(|prev| prev.name == row.name) {
+                if prev != &row {
+                    return Err(error(format!(
+                        "refinement `{}` has conflicting ABI signatures for `{}`",
+                        plan.r.name, row.name
+                    )));
+                }
+            } else {
+                rows.push(row);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+#[derive(Default)]
+struct Observations {
+    answers: BTreeSet<String>,
+    events: BTreeMap<String, usize>,
+}
+
+fn observations(
+    core: &CoreProgram,
+    r: &CoreRefinement,
+    rows: &[Row],
+    event: Option<&TypeExpr>,
+) -> Result<Observations, LangError> {
+    let mut all = Observations::default();
+    all.answers.extend(rows.iter().map(|row| row.name.clone()));
+    if let Some(TypeExpr::Named(name, _)) = event
+        && let Some(e) = core.enums.iter().find(|e| e.name == *name)
+    {
+        for v in &e.variants {
+            let arity = match &v.kind {
+                VariantKind::Unit => 0,
+                VariantKind::Tuple(ts) => ts.len(),
+                VariantKind::Struct(fs) => fs.len(),
+            };
+            all.events.insert(v.name.clone(), arity);
+        }
+    }
+    if let crate::lang::core_ir::ObservationSelection::Explicit(names) = &r.observes {
+        for name in names {
+            if all.answers.contains(name) == all.events.contains_key(name) {
+                return Err(error(format!(
+                    "refinement `{}` has unknown or ambiguous observation `{name}`",
+                    r.name
+                )));
+            }
+        }
+        all.answers.retain(|n| names.contains(n));
+        all.events.retain(|n, _| names.contains(n));
+    }
+    Ok(all)
 }
 
 fn check_rows(
@@ -501,7 +560,7 @@ fn row_pattern(row: &Row) -> String {
 struct Shape<'a> {
     ns: &'a str,
     rows: &'a [Row],
-    observed: &'a BTreeSet<String>,
+    observed: &'a Observations,
     emits: Option<&'a TypeExpr>,
     auto: bool,
     /// The [`row_guard`] of `rows`.
@@ -625,7 +684,22 @@ fn interface_source(core: &CoreProgram, shape: &Shape<'_>, codes: &Codes) -> Str
         out,
         "\ndef {ns}.F : KayoPrelude.Iface := ⟨Unit, fun _ => Unit⟩\n"
     );
-    obs_source(&mut out, ns, rows, observed);
+    if let Some(e) = emits {
+        let _ = writeln!(
+            out,
+            "def {ns}.project : Option ({}) → List {ns}.Ev",
+            lean_type(core, e)
+        );
+        for (name, arity) in &observed.events {
+            let _ = writeln!(
+                out,
+                "  | some (event@(.{name}{})) => [.emit event]",
+                " _".repeat(*arity)
+            );
+        }
+        let _ = writeln!(out, "  | _ => []\n");
+    }
+    obs_source(&mut out, ns, rows, &observed.answers);
     outcome_source(&mut out, ns, codes);
     out
 }
@@ -736,12 +810,12 @@ fn sem_source(
         );
     }
     let evs = if emits.is_some() {
-        format!("ev.toList.map {ns}.Ev.emit ++ ")
+        format!("{ns}.project ev ++ ")
     } else {
         String::new()
     };
     let evs_only = if emits.is_some() {
-        format!("ev.toList.map {ns}.Ev.emit")
+        format!("{ns}.project ev")
     } else {
         "[]".to_owned()
     };
@@ -894,6 +968,10 @@ impl<'a> Plan<'a> {
             name: self.r.name.clone(),
             impl_machine: side_key(ns, &self.imp),
             spec_machine: side_key(ns, &self.spec),
+            observations: match &self.r.observes {
+                crate::lang::core_ir::ObservationSelection::Default => None,
+                crate::lang::core_ir::ObservationSelection::Explicit(names) => Some(names.clone()),
+            },
             allow_undef: self.r.allow_undef.clone(),
             using: self
                 .r
@@ -1009,15 +1087,15 @@ pub(super) fn check_support(core: &CoreProgram) -> Result<(), LeanUnsupported> {
             }
         }
         if let Ok(plan) = Plan::new(core, r) {
-            for side in [&plan.imp, &plan.spec] {
-                side.abi(core)?;
+            for (side, _) in plan.sides() {
+                side.abis(core)?;
             }
             for (m, sets) in plan.machines() {
                 for idx in 0..m.rules.len() {
                     signature(core, m, sets, idx)?;
                 }
             }
-            if let Ok((rows, _)) = interface_rows(core, r, &plan.imp, &plan.spec) {
+            if let Ok(rows) = interface_rows(core, &plan) {
                 row_guard(core, &rows)?;
             }
         }
@@ -1058,20 +1136,26 @@ pub(super) fn lower(
         }
     }
     let mut out = Lowered::default();
-    if used.is_empty() {
+    if plans.is_empty() {
         return Ok(out);
     }
-    let (prelude, reached) = machine_prelude(core, &used, &exposed)?;
-    out.spec.push(prelude);
+    let reached = if used.is_empty() {
+        BTreeMap::new()
+    } else {
+        let (prelude, reached) = machine_prelude(core, &used, &exposed)?;
+        out.spec.push(prelude);
+        reached
+    };
     let mut interfaces = String::new();
     for p in &plans {
         let ns = lean_ident(&p.r.name);
-        let (rows, observed) = interface_rows(core, p.r, &p.imp, &p.spec)?;
+        let rows = interface_rows(core, p)?;
         for machine in p.machines() {
             check_rows(core, machine, &rows, &p.r.name)?;
         }
         let guard = row_guard(core, &rows).map_err(LeanUnsupported::into_error)?;
         let event = p.event()?;
+        let observed = observations(core, p.r, &rows, event)?;
         let mut labels: BTreeSet<&str> = p.r.allow_undef.iter().map(String::as_str).collect();
         let mut fails: BTreeSet<&str> = [INPUT_NOT_ENABLED, UNKNOWN_INPUT].into();
         for (m, _) in p.machines() {
@@ -1246,7 +1330,7 @@ refinement ImplRefinesSpec : Impl => Spec {
 #[cfg(test)]
 mod parity_tests {
     use super::super::{V2Package, tests::opts, write_v2_package};
-    use super::{Side, interface_rows, resolve_side, row_pattern, side_key};
+    use super::{Plan, Side, interface_rows, row_pattern, side_key};
     use crate::lang::backend::lean::audit::lake_command;
     use crate::lang::backend::lean::support::check_lean_support;
     use crate::lang::backend::lean::{
@@ -1514,10 +1598,13 @@ pub machine Drain {
     /// and each refusal a proof that the `Sem` returns it.
     fn driver(core: &CoreProgram, base: &str, machine: &str, auto: bool) -> String {
         let r = core.refinements.iter().find(|r| r.name == format!("{base}R")).expect("refinement");
-        let side = |ty| resolve_side(core, &r.generic_params, ty, &r.name).expect("side");
-        let (imp, spec) = (side(&r.impl_ty), side(&r.spec_ty));
-        let (rows, _) = interface_rows(core, r, &imp, &spec).expect("rows");
-        let own = if machine == base { &spec } else { &imp };
+        let plan = Plan::new(core, r).expect("plan");
+        let rows = interface_rows(core, &plan).expect("rows");
+        let own = if machine == base {
+            &plan.spec
+        } else {
+            &plan.imp
+        };
         assert!(matches!(own, Side::Machine(m, _) if m.name == machine));
         let (ns, key) = (lean_ident(&r.name), side_key(&lean_ident(&r.name), own));
         let mut row_names = String::new();

@@ -1397,6 +1397,65 @@ pub struct CrashClause {
     pub span: Span,
 }
 
+/// Interface observation policy of a refinement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ObservationSelection {
+    /// Observe every row answer and emitted variant.
+    #[default]
+    Default,
+    /// Observe exactly these members.
+    Explicit(Vec<String>),
+}
+
+impl ObservationSelection {
+    /// The lowerer retains the selection while the CLI report takes a list of explicit names.
+    #[must_use]
+    pub fn clone<T: From<Self>>(&self) -> T {
+        Clone::clone(self).into()
+    }
+}
+
+impl From<ObservationSelection> for Vec<String> {
+    fn from(selection: ObservationSelection) -> Self {
+        match selection {
+            ObservationSelection::Default => Vec::new(),
+            ObservationSelection::Explicit(names) => names,
+        }
+    }
+}
+
+impl std::ops::Deref for ObservationSelection {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        match self {
+            Self::Default => &[],
+            Self::Explicit(names) => names,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a ObservationSelection {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<const N: usize> PartialEq<[&str; N]> for ObservationSelection {
+    fn eq(&self, names: &[&str; N]) -> bool {
+        matches!(self, Self::Explicit(selected) if selected == names)
+    }
+}
+
+impl PartialEq<Vec<&str>> for ObservationSelection {
+    fn eq(&self, names: &Vec<&str>) -> bool {
+        matches!(self, Self::Explicit(selected) if selected == names)
+    }
+}
+
 /// `refinement Name<Generics> : Impl => Spec { map = ...; observes = { ... }; allow_undef = { ... }; crash = { ... }; } [using ...];`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefinementDecl {
@@ -1411,7 +1470,7 @@ pub struct RefinementDecl {
     /// Optional `map = expr;` state abstraction.
     pub map_expr: Option<Expr>,
     /// `observes = { ... };` observed interface members.
-    pub observes: Vec<String>,
+    pub observes: ObservationSelection,
     /// `allow_undef = { ... };` permitted undefined-behavior labels.
     pub allow_undef: Vec<String>,
     /// `crash = { ... };` crash-recovery specification.
