@@ -99,6 +99,18 @@ impl WasmGuestDispatcher {
         0
     }
 
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        false
+    }
+
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn on_demand_tier_compiled(&self) -> bool {
+        false
+    }
+
     /// Borrows the pool configuration.
     #[must_use]
     pub const fn pool_config_ref(&self) -> &GuestPoolConfig {
@@ -211,6 +223,18 @@ impl WasmComponentDispatcher {
     #[must_use]
     pub const fn runtime_digest(&self) -> [u8; 32] {
         [0; 32]
+    }
+
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        false
+    }
+
+    /// Returns `false` on the disabled stub.
+    #[must_use]
+    pub const fn on_demand_tier_compiled(&self) -> bool {
+        false
     }
 
     /// Borrows the pool configuration.
@@ -521,5 +545,11 @@ mod tests {
             WasmComponentDispatcher::from_wasm_bytes(&[], GuestPoolConfig::default()),
             Err(HookError::Host(_))
         ));
+        let stub = WasmComponentDispatcher {
+            config: GuestPoolConfig::default(),
+            profile: WasmProfile::COMPONENT,
+        };
+        assert!(!stub.uses_pooling_allocator());
+        assert!(!stub.on_demand_tier_compiled());
     }
 }

@@ -80,7 +80,7 @@ pub fn update_opt_len_prefixed(hasher: &mut blake3::Hasher, value: Option<&str>)
 
 /// Unified, append-only artifact kind domain tags stored inside the content-addressed store.
 ///
-/// Existing tags (`1..=16`) are never renumbered; v2 tags occupy `17..=24`.
+/// Existing tags (`1..=16`) are never renumbered; v2 tags occupy `17..=25`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ArtifactKind {
     /// Reference to a compiled bundle manifest and digest (tag `1`).
@@ -131,11 +131,13 @@ pub enum ArtifactKind {
     RevocationRecord,
     /// C2SP transparency-log checkpoint (tag `24`).
     TransparencyCheckpoint,
+    /// Deterministic time-travel execution trace (tag `25`).
+    KayoTrace,
 }
 
 impl ArtifactKind {
     /// Every [`ArtifactKind`] variant in canonical tag order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::CompiledBundleRef,
         Self::RunArtifact,
         Self::CoverageSnapshot,
@@ -160,6 +162,7 @@ impl ArtifactKind {
         Self::SignOffRecord,
         Self::RevocationRecord,
         Self::TransparencyCheckpoint,
+        Self::KayoTrace,
     ];
 
     /// Returns the stable, append-only domain separation byte for this artifact kind.
@@ -191,6 +194,7 @@ impl ArtifactKind {
             Self::SignOffRecord => 22,
             Self::RevocationRecord => 23,
             Self::TransparencyCheckpoint => 24,
+            Self::KayoTrace => 25,
         }
     }
 
@@ -224,6 +228,7 @@ impl ArtifactKind {
             Self::SignOffRecord => "SignOffRecord",
             Self::RevocationRecord => "RevocationRecord",
             Self::TransparencyCheckpoint => "TransparencyCheckpoint",
+            Self::KayoTrace => "KayoTrace",
         }
     }
 
@@ -255,6 +260,7 @@ impl ArtifactKind {
             22 => Some(Self::SignOffRecord),
             23 => Some(Self::RevocationRecord),
             24 => Some(Self::TransparencyCheckpoint),
+            25 => Some(Self::KayoTrace),
             _ => None,
         }
     }
@@ -872,9 +878,9 @@ mod tests {
             assert_eq!(ArtifactKind::from_domain_tag(kind.domain_tag()), Some(kind));
         }
         assert_eq!(ArtifactKind::from_domain_tag(0), None);
-        assert_eq!(ArtifactKind::from_domain_tag(25), None);
+        assert_eq!(ArtifactKind::from_domain_tag(26), None);
         assert_eq!(ArtifactKind::from_domain_tag(255), None);
-        for tag in 1..=24_u8 {
+        for tag in 1..=25_u8 {
             let kind = ArtifactKind::from_domain_tag(tag).expect("dense tag");
             assert_eq!(kind.domain_tag(), tag);
             assert_eq!(ArtifactKind::ALL[usize::from(tag) - 1], kind);
@@ -890,6 +896,8 @@ mod tests {
         assert_eq!(ArtifactKind::SignOffRecord.domain_tag(), 22);
         assert_eq!(ArtifactKind::RevocationRecord.domain_tag(), 23);
         assert_eq!(ArtifactKind::TransparencyCheckpoint.domain_tag(), 24);
+        assert_eq!(ArtifactKind::KayoTrace.domain_tag(), 25);
+        assert_eq!(ArtifactKind::KayoTrace.name(), "KayoTrace");
         let d1 = compute_blob_digest(ArtifactKind::OutcomeRecord, b"payload");
         let d2 = compute_blob_digest(ArtifactKind::DepSet, b"payload");
         assert_ne!(d1, d2);

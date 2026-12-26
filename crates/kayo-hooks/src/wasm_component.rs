@@ -17,8 +17,8 @@
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{Component, ComponentExportIndex, InstancePre, Linker, Type, Val};
@@ -27,14 +27,14 @@ use wasmtime::{Engine, Store};
 use crate::HookError;
 use crate::guest::{
     COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, ComponentVal, GUEST_ENGINE_ID,
-    GuestPoolConfig, WasmBinaryKind, canonicalize_nan32, canonicalize_nan64,
-    guest_module_identity, guest_runtime_digest, to_wit_kebab,
+    GuestAllocationStrategy, GuestPoolConfig, WasmBinaryKind, canonicalize_nan32,
+    canonicalize_nan64, guest_module_identity, guest_runtime_digest, to_wit_kebab,
 };
 #[cfg(feature = "wasm-hooks")]
 use crate::wasm_guest::WasmGuestDispatcher;
 use crate::tape::{CallOutcome, HookOp, SharedHookTape, TapeCall, TapeMode};
 use crate::wasm_limits::{ByteBudget, CallAccount, GuestLimits, classify_wasmtime_error};
-use crate::wasm_profile::{WasmProfile, engine_from_config};
+use crate::wasm_profile::WasmProfile;
 
 /// Error message emitted inside [`HookError::GuestResourceExhausted`] when a guest store is
 /// interrupted by a Wasmtime epoch deadline.
@@ -53,23 +53,30 @@ pub fn is_epoch_interrupted(err: &HookError) -> bool {
 /// Cloneable, thread-safe handle to a [`WasmComponentDispatcher`]'s Wasmtime epoch counter.
 ///
 /// Calling [`Self::increment_epoch`] interrupts any in-flight guest store created under a
-/// [`WasmProfile`] with `epoch_interruption == true`.
+/// [`WasmProfile`] with `epoch_interruption == true` on either the primary pooled engine or
+/// the lazily initialized on-demand fallback engine.
 #[derive(Clone)]
 pub struct WasmEpochHandle {
-    engine: Engine,
+    primary: Engine,
+    fallback: Arc<OnceLock<Engine>>,
 }
 
 impl fmt::Debug for WasmEpochHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WasmEpochHandle").finish_non_exhaustive()
+        f.debug_struct("WasmEpochHandle")
+            .field("fallback_initialized", &self.fallback.get().is_some())
+            .finish_non_exhaustive()
     }
 }
 
 impl WasmEpochHandle {
-    /// Advances the backing Wasmtime engine's epoch counter by one, interrupting any active
+    /// Advances the backing Wasmtime engine epoch counters by one, interrupting any active
     /// guest store whose epoch deadline has been reached.
     pub fn increment_epoch(&self) {
-        self.engine.increment_epoch();
+        self.primary.increment_epoch();
+        if let Some(fallback) = self.fallback.get() {
+            fallback.increment_epoch();
+        }
     }
 }
 
@@ -85,8 +92,59 @@ fn classify_component_error(err: &wasmtime::Error) -> HookError {
     classify_wasmtime_error(err)
 }
 
+struct ComponentLimits {
+    inner: GuestLimits,
+    pooled_table_cap: Option<usize>,
+}
+
+impl wasmtime::ResourceLimiter for ComponentLimits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.inner.memory_growing(current, desired, maximum)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let effective_max = if self.pooled_table_cap.is_some() && maximum == self.pooled_table_cap {
+            None
+        } else {
+            maximum
+        };
+        self.inner.table_growing(current, desired, effective_max)
+    }
+
+    fn memory_grow_failed(&mut self, err: wasmtime::Error) -> wasmtime::Result<()> {
+        self.inner.memory_grow_failed(err)
+    }
+
+    fn table_grow_failed(&mut self, err: wasmtime::Error) -> wasmtime::Result<()> {
+        self.inner.table_grow_failed(err)
+    }
+
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
+}
+
 struct ComponentStoreState {
-    limits: GuestLimits,
+    limits: ComponentLimits,
+    requested_max_memory: usize,
 }
 
 struct ActiveCallGuard<'a> {
@@ -99,21 +157,28 @@ impl Drop for ActiveCallGuard<'_> {
     }
 }
 
+/// One compiled allocation tier: an engine, the component pre-instantiated against it, and
+/// export indices bound to that tier's compiled [`Component`].
+struct ComponentTier {
+    engine: Engine,
+    instance_pre: InstancePre<ComponentStoreState>,
+    export_indices: Vec<ComponentExportIndex>,
+    pooled_table_cap: Option<usize>,
+}
+
 #[derive(Clone)]
 struct ExportedHookFn {
     interface: Option<String>,
     name: String,
-    index: ComponentExportIndex,
     params: Vec<Type>,
     results: Vec<Type>,
 }
 
 impl ExportedHookFn {
-    fn new(interface: Option<String>, name: &str, index: ComponentExportIndex, ty: &ComponentFunc) -> Self {
+    fn new(interface: Option<String>, name: &str, ty: &ComponentFunc) -> Self {
         Self {
             interface,
             name: name.to_owned(),
-            index,
             params: ty.params().map(|(_, param)| param).collect(),
             results: ty.results().collect(),
         }
@@ -142,9 +207,7 @@ fn encode_params(target: &ExportedHookFn, args: &[ComponentVal]) -> Result<Vec<V
         .collect()
 }
 
-fn unique_export<'a>(
-    mut matches: impl Iterator<Item = &'a ExportedHookFn>,
-) -> Option<&'a ExportedHookFn> {
+fn unique_item<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
@@ -154,9 +217,12 @@ fn unique_export<'a>(
 /// Supports dynamic typed invocation of any exported WIT function (top-level or inside an
 /// exported interface instance) without host-side proc-macro code generation.
 pub struct WasmComponentDispatcher {
-    engine: Engine,
+    primary: ComponentTier,
+    primary_is_pooled: bool,
+    on_demand: OnceLock<Result<ComponentTier, HookError>>,
+    on_demand_engine: Arc<OnceLock<Engine>>,
     profile: WasmProfile,
-    instance_pre: InstancePre<ComponentStoreState>,
+    providers: Option<Vec<Arc<Self>>>,
     config: GuestPoolConfig,
     exports: Vec<ExportedHookFn>,
     wasm_bytes: Vec<u8>,
@@ -177,10 +243,7 @@ fn pre_instantiate(
         .map_err(|err| HookError::Host(format!("failed to pre-instantiate component: {err}")))
 }
 
-fn compile_component_with_profile(
-    wasm_bytes: &[u8],
-    profile: WasmProfile,
-) -> Result<(Engine, Component), HookError> {
+fn validate_component_bytes(wasm_bytes: &[u8], profile: WasmProfile) -> Result<(), HookError> {
     if !profile.component_model() {
         return Err(HookError::Host(
             "WasmComponentDispatcher requires a WasmProfile with component_model enabled"
@@ -195,15 +258,158 @@ fn compile_component_with_profile(
     wasmparser::Validator::new_with_features(profile.wasm_features())
         .validate_all(wasm_bytes)
         .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
-    let cfg = profile.wasmtime_config()?;
-    let engine = engine_from_config(&cfg)?;
-    let component = Component::from_binary(&engine, wasm_bytes)
-        .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
-    Ok((engine, component))
+    Ok(())
 }
 
-fn compile_component(wasm_bytes: &[u8]) -> Result<(Engine, Component), HookError> {
-    compile_component_with_profile(wasm_bytes, WasmProfile::COMPONENT)
+#[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
+const POOLED_TABLE_ELEMENTS: usize = crate::guest::DEFAULT_MAX_TABLE_ELEMENTS + 1;
+
+/// Pooling-allocator engine whose slots mirror component [`GuestLimits`], using copy-on-write
+/// memory initialization and Linux `pagemap_scan` with resident warm memory/table floors.
+#[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
+fn build_pooling_component_engine(
+    profile: WasmProfile,
+    config: &GuestPoolConfig,
+) -> Result<Engine, HookError> {
+    use crate::guest::{
+        DEFAULT_MAX_COMPONENT_INSTANCES, DEFAULT_MAX_MEMORIES, DEFAULT_MAX_TABLES, WASM_PAGE_BYTES,
+    };
+
+    let memory_bytes = config.per_instance_memory_bytes();
+    let instances = config.max_instances;
+    let core_instances_per_component =
+        u32::try_from(DEFAULT_MAX_COMPONENT_INSTANCES).unwrap_or(u32::MAX);
+    let memories_per_component = u32::try_from(DEFAULT_MAX_MEMORIES).unwrap_or(u32::MAX);
+    let tables_per_component = u32::try_from(DEFAULT_MAX_TABLES).unwrap_or(u32::MAX);
+    let keep_resident = memory_bytes.min(WASM_PAGE_BYTES);
+
+    let mut pool = wasmtime::PoolingAllocationConfig::default();
+    pool.total_component_instances(instances)
+        .total_core_instances(instances.saturating_mul(core_instances_per_component))
+        .max_core_instances_per_component(core_instances_per_component)
+        .total_memories(instances.saturating_mul(memories_per_component))
+        .max_memories_per_component(memories_per_component)
+        .max_memories_per_module(memories_per_component)
+        .total_tables(instances.saturating_mul(tables_per_component))
+        .max_tables_per_component(tables_per_component)
+        .max_tables_per_module(tables_per_component)
+        .table_elements(POOLED_TABLE_ELEMENTS)
+        .max_memory_size(memory_bytes)
+        .pagemap_scan(wasmtime::Enabled::Auto)
+        .linear_memory_keep_resident(keep_resident)
+        .table_keep_resident(WASM_PAGE_BYTES);
+
+    let mut cfg = profile.wasmtime_config()?;
+    cfg.memory_init_cow(true);
+    cfg.memory_reservation(u64::try_from(memory_bytes).unwrap_or(u64::MAX));
+    cfg.allocation_strategy(pool);
+    crate::wasm_profile::engine_from_config(&cfg)
+}
+
+fn build_primary_engine(
+    profile: WasmProfile,
+    config: &GuestPoolConfig,
+) -> Result<(Engine, Option<usize>), HookError> {
+    #[cfg(all(feature = "pooling-allocator", not(target_family = "wasm")))]
+    if config.max_instances > 0 {
+        return Ok((
+            build_pooling_component_engine(profile, config)?,
+            Some(POOLED_TABLE_ELEMENTS),
+        ));
+    }
+    let _ = config;
+    Ok((profile.engine()?, None))
+}
+
+fn compile_component_tier(
+    engine: Engine,
+    wasm_bytes: &[u8],
+    providers: Option<&[Arc<WasmComponentDispatcher>]>,
+    pooled_table_cap: Option<usize>,
+) -> Result<(ComponentTier, Vec<ExportedHookFn>), HookError> {
+    let component = Component::from_binary(&engine, wasm_bytes)
+        .map_err(|err| HookError::Host(format!("invalid wasm component: {err}")))?;
+    let mut linker = Linker::<ComponentStoreState>::new(&engine);
+    let comp_ty = component.component_type();
+    match providers {
+        None => {
+            if let Some((import_name, _)) = comp_ty.imports(&engine).next() {
+                return Err(HookError::Host(format!(
+                    "pure kayo hook component must not declare host imports (found `{import_name}`)"
+                )));
+            }
+        }
+        Some(providers) => {
+            for (import_name, item) in comp_ty.imports(&engine) {
+                let ComponentItem::ComponentInstance(inst_ty) = item.ty else {
+                    return Err(HookError::Host(format!(
+                        "unsupported top-level component import `{import_name}` (expected pure hook interface)"
+                    )));
+                };
+                let provider = find_provider_for_interface(providers, import_name)?;
+                let mut inst_linker = linker.instance(import_name).map_err(|err| {
+                    HookError::Host(format!(
+                        "failed to define linked interface `{import_name}`: {err}"
+                    ))
+                })?;
+                for (fn_name, fn_item) in inst_ty.exports(&engine) {
+                    let import_ty = match fn_item.ty {
+                        ComponentItem::ComponentFunc(import_ty) => import_ty,
+                        ComponentItem::Type(_) => continue,
+                        _ => {
+                            return Err(HookError::Host(format!(
+                                "unsupported non-function import `{import_name}#{fn_name}`"
+                            )));
+                        }
+                    };
+                    check_provider_signature(provider, import_name, fn_name, &import_ty)?;
+                    let prov = Arc::clone(provider);
+                    let iface_owned = import_name.to_owned();
+                    let fn_owned = fn_name.to_owned();
+                    inst_linker
+                        .func_new(fn_name, move |mut store, _ty, params, results| {
+                            let account = Arc::clone(store.data().limits.inner.account());
+                            let requested_max_memory = store.data().requested_max_memory;
+                            let caller_fuel = store
+                                .get_fuel()
+                                .map_err(|e| wasmtime::format_err!("{e}"))?;
+                            let remaining = prov
+                                .invoke_raw_with_fuel(
+                                    Some(&iface_owned),
+                                    &fn_owned,
+                                    params,
+                                    results,
+                                    caller_fuel,
+                                    account,
+                                    requested_max_memory,
+                                )
+                                .map_err(wasmtime::Error::new)?;
+                            store
+                                .set_fuel(remaining)
+                                .map_err(|e| wasmtime::format_err!("{e}"))?;
+                            Ok(())
+                        })
+                        .map_err(|err| {
+                            HookError::Host(format!(
+                                "failed to link `{import_name}#{fn_name}`: {err}"
+                            ))
+                        })?;
+                }
+            }
+        }
+    }
+
+    let (exports, export_indices) = index_component_exports(&engine, &component)?;
+    let instance_pre = pre_instantiate(&linker, &component)?;
+    Ok((
+        ComponentTier {
+            engine,
+            instance_pre,
+            export_indices,
+            pooled_table_cap,
+        },
+        exports,
+    ))
 }
 
 /// Returns the first type inside `ty` that [`ComponentVal`] cannot represent.
@@ -320,7 +526,7 @@ fn check_provider_signature(
     import_ty: &ComponentFunc,
 ) -> Result<(), HookError> {
     let label = format!("{import_name}#{fn_name}");
-    let export = unique_export(
+    let export = unique_item(
         provider
             .exports
             .iter()
@@ -344,6 +550,8 @@ impl fmt::Debug for WasmComponentDispatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WasmComponentDispatcher")
             .field("config", &self.config)
+            .field("primary_is_pooled", &self.primary_is_pooled)
+            .field("on_demand_compiled", &self.on_demand.get().is_some())
             .field("export_count", &self.exports.len())
             .field("active_calls", &self.active_calls.load(Ordering::Relaxed))
             .field("invocations", &self.invocations.load(Ordering::Relaxed))
@@ -382,23 +590,19 @@ impl WasmComponentDispatcher {
         pool: GuestPoolConfig,
     ) -> Result<Self, HookError> {
         pool.validate()?;
-        let (engine, component) = compile_component_with_profile(bytes, profile)?;
-
-        let comp_ty = component.component_type();
-        if let Some((import_name, _)) = comp_ty.imports(&engine).next() {
-            return Err(HookError::Host(format!(
-                "pure kayo hook component must not declare host imports (found `{import_name}`)"
-            )));
-        }
-
-        let exports = index_component_exports(&engine, &component)?;
-        let instance_pre = pre_instantiate(&Linker::new(&engine), &component)?;
+        validate_component_bytes(bytes, profile)?;
+        let (engine, pooled_table_cap) = build_primary_engine(profile, &pool)?;
+        let primary_is_pooled = pooled_table_cap.is_some();
+        let (primary, exports) = compile_component_tier(engine, bytes, None, pooled_table_cap)?;
         let profile_desc = profile.describe();
         let module_identity = guest_module_identity(COMPONENT_ENGINE_ID, &profile_desc, &[bytes]);
         Ok(Self {
-            engine,
+            primary,
+            primary_is_pooled,
+            on_demand: OnceLock::new(),
+            on_demand_engine: Arc::new(OnceLock::new()),
             profile,
-            instance_pre,
+            providers: None,
             config: pool,
             exports,
             wasm_bytes: bytes.to_vec(),
@@ -417,10 +621,58 @@ impl WasmComponentDispatcher {
         self.profile
     }
 
-    /// Advances the backing engine's epoch counter by one, interrupting any active store created
+    /// Returns whether the pooled tier runs on a Wasmtime pooling allocator.
+    #[must_use]
+    pub const fn uses_pooling_allocator(&self) -> bool {
+        self.primary_is_pooled
+    }
+
+    /// Returns whether the lazily compiled on-demand fallback tier has been built.
+    #[must_use]
+    pub fn on_demand_tier_compiled(&self) -> bool {
+        self.on_demand.get().is_some()
+    }
+
+    fn tier(
+        &self,
+        strategy: GuestAllocationStrategy,
+        requested_max_memory: usize,
+    ) -> Result<&ComponentTier, HookError> {
+        let per_instance = self.config.per_instance_memory_bytes();
+        let exceeds_pooled_memory = requested_max_memory > per_instance;
+        if self.primary_is_pooled && exceeds_pooled_memory && !self.config.fallback_to_ondemand {
+            return Err(HookError::GuestResourceExhausted(format!(
+                "requested call memory ({requested_max_memory} bytes) exceeds pooled per-instance limit ({per_instance} bytes) with on-demand fallback disabled"
+            )));
+        }
+        let needs_on_demand =
+            strategy == GuestAllocationStrategy::OnDemandFallback || exceeds_pooled_memory;
+        if !self.primary_is_pooled || !needs_on_demand {
+            return Ok(&self.primary);
+        }
+        self.on_demand
+            .get_or_init(|| {
+                let engine = self.profile.engine()?;
+                let (tier, _exports) = compile_component_tier(
+                    engine.clone(),
+                    &self.wasm_bytes,
+                    self.providers.as_deref(),
+                    None,
+                )?;
+                let _ = self.on_demand_engine.set(engine);
+                Ok(tier)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Advances the backing engine epoch counters by one, interrupting any active store created
     /// under a profile with `epoch_interruption == true`.
     pub fn increment_epoch(&self) {
-        self.engine.increment_epoch();
+        self.primary.engine.increment_epoch();
+        if let Some(fallback) = self.on_demand_engine.get() {
+            fallback.increment_epoch();
+        }
     }
 
     /// Returns a cloneable, thread-safe [`WasmEpochHandle`] that another thread may use to
@@ -428,7 +680,8 @@ impl WasmComponentDispatcher {
     #[must_use]
     pub fn epoch_handle(&self) -> WasmEpochHandle {
         WasmEpochHandle {
-            engine: self.engine.clone(),
+            primary: self.primary.engine.clone(),
+            fallback: Arc::clone(&self.on_demand_engine),
         }
     }
 
@@ -451,64 +704,12 @@ impl WasmComponentDispatcher {
         config: GuestPoolConfig,
     ) -> Result<Self, HookError> {
         config.validate()?;
-        let (engine, component) = compile_component(wasm_bytes)?;
-
-        let mut linker = Linker::<ComponentStoreState>::new(&engine);
-        let comp_ty = component.component_type();
-        for (import_name, item) in comp_ty.imports(&engine) {
-            let ComponentItem::ComponentInstance(inst_ty) = item.ty else {
-                return Err(HookError::Host(format!(
-                    "unsupported top-level component import `{import_name}` (expected pure hook interface)"
-                )));
-            };
-            let provider = find_provider_for_interface(providers, import_name)?;
-            let mut inst_linker = linker.instance(import_name).map_err(|err| {
-                HookError::Host(format!(
-                    "failed to define linked interface `{import_name}`: {err}"
-                ))
-            })?;
-            for (fn_name, fn_item) in inst_ty.exports(&engine) {
-                let import_ty = match fn_item.ty {
-                    ComponentItem::ComponentFunc(import_ty) => import_ty,
-                    ComponentItem::Type(_) => continue,
-                    _ => {
-                        return Err(HookError::Host(format!(
-                            "unsupported non-function import `{import_name}#{fn_name}`"
-                        )));
-                    }
-                };
-                check_provider_signature(provider, import_name, fn_name, &import_ty)?;
-                let prov = Arc::clone(provider);
-                let iface_owned = import_name.to_owned();
-                let fn_owned = fn_name.to_owned();
-                inst_linker
-                    .func_new(fn_name, move |mut store, _ty, params, results| {
-                        let account = Arc::clone(store.data().limits.account());
-                        let caller_fuel = store
-                            .get_fuel()
-                            .map_err(|e| wasmtime::format_err!("{e}"))?;
-                        let remaining = prov
-                            .invoke_raw_with_fuel(
-                                Some(&iface_owned),
-                                &fn_owned,
-                                params,
-                                results,
-                                caller_fuel,
-                                account,
-                            )
-                            .map_err(wasmtime::Error::new)?;
-                        store
-                            .set_fuel(remaining)
-                            .map_err(|e| wasmtime::format_err!("{e}"))?;
-                        Ok(())
-                    })
-                    .map_err(|err| {
-                        HookError::Host(format!("failed to link `{import_name}#{fn_name}`: {err}"))
-                    })?;
-            }
-        }
-
-        let exports = index_component_exports(&engine, &component)?;
+        let profile = WasmProfile::COMPONENT;
+        validate_component_bytes(wasm_bytes, profile)?;
+        let (engine, pooled_table_cap) = build_primary_engine(profile, &config)?;
+        let primary_is_pooled = pooled_table_cap.is_some();
+        let (primary, exports) =
+            compile_component_tier(engine, wasm_bytes, Some(providers), pooled_table_cap)?;
 
         let mut provider_ids: Vec<[u8; 32]> = providers.iter().map(|p| p.module_identity).collect();
         provider_ids.sort_unstable();
@@ -518,12 +719,14 @@ impl WasmComponentDispatcher {
         let module_identity =
             guest_module_identity(COMPONENT_ENGINE_ID, COMPONENT_ENGINE_PROFILE, &identity_parts);
         let provider_digests: Vec<[u8; 32]> = providers.iter().map(|p| p.runtime_digest).collect();
-        let instance_pre = pre_instantiate(&linker, &component)?;
 
         Ok(Self {
-            engine,
-            profile: WasmProfile::COMPONENT,
-            instance_pre,
+            primary,
+            primary_is_pooled,
+            on_demand: OnceLock::new(),
+            on_demand_engine: Arc::new(OnceLock::new()),
+            profile,
+            providers: Some(providers.to_vec()),
             config,
             exports,
             wasm_bytes: wasm_bytes.to_vec(),
@@ -653,12 +856,12 @@ impl WasmComponentDispatcher {
         func_name: &str,
         args: &[ComponentVal],
     ) -> Result<ComponentVal, HookError> {
-        let target = self.resolve_or_unknown(interface, func_name)?;
+        let (export_pos, target) = self.resolve_or_unknown(interface, func_name)?;
         let params = encode_params(target, args)?;
         if !self.tape.is_recording() && !self.tape.is_replaying() {
-            return self.run_typed(target, &params).0;
+            return self.run_typed(export_pos, target, &params).0;
         }
-        let op = self.hook_op(target);
+        let op = self.hook_op(export_pos, target);
         let received = params
             .iter()
             .zip(&target.params)
@@ -667,7 +870,7 @@ impl WasmComponentDispatcher {
         if let Some(recorded) = self.tape.replay_next(self.module_identity, &op, &received) {
             return recorded?.into_result();
         }
-        let (result, fuel_used) = self.run_typed(target, &params);
+        let (result, fuel_used) = self.run_typed(export_pos, target, &params);
         self.tape.record_call(TapeCall {
             module_digest: self.module_identity,
             op,
@@ -728,17 +931,19 @@ impl WasmComponentDispatcher {
         max_memory_bytes: usize,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<ComponentVal, HookError> {
-        let target = self.resolve_or_unknown(Some(iface), func)?;
+        let (export_pos, target) = self.resolve_or_unknown(Some(iface), func)?;
         let params = encode_params(target, args)?;
         let mut results = vec![Val::Bool(false); target.results.len()];
         let mut remaining_fuel = fuel;
         let account = CallAccount::new(max_memory_bytes, Arc::clone(&self.memory_pool));
         self.invoke_resolved(
+            export_pos,
             target,
             &params,
             &mut results,
             &mut remaining_fuel,
             account,
+            max_memory_bytes,
             cancel_flag,
         )?;
         let values = results
@@ -753,14 +958,10 @@ impl WasmComponentDispatcher {
         })
     }
 
-    fn hook_op(&self, target: &ExportedHookFn) -> HookOp {
+    fn hook_op(&self, export_pos: usize, target: &ExportedHookFn) -> HookOp {
+        let _ = self;
         HookOp::Export {
-            fn_id: self
-                .exports
-                .iter()
-                .position(|export| std::ptr::eq(export, target))
-                .and_then(|position| u32::try_from(position).ok())
-                .unwrap_or(u32::MAX),
+            fn_id: u32::try_from(export_pos).unwrap_or(u32::MAX),
             interface: target.interface.clone(),
             name: target.name.clone(),
         }
@@ -769,17 +970,21 @@ impl WasmComponentDispatcher {
     /// Runs `target` without the hook tape and returns its result and the fuel it used.
     fn run_typed(
         &self,
+        export_pos: usize,
         target: &ExportedHookFn,
         params: &[Val],
     ) -> (Result<ComponentVal, HookError>, u64) {
         let mut results = vec![Val::Bool(false); target.results.len()];
         let mut fuel = self.config.fuel_per_call;
+        let requested_max_memory = self.config.per_instance_memory_bytes();
         let called = self.invoke_resolved(
+            export_pos,
             target,
             params,
             &mut results,
             &mut fuel,
             self.new_call_account(),
+            requested_max_memory,
             None,
         );
         let result = called.and_then(|()| {
@@ -800,12 +1005,14 @@ impl WasmComponentDispatcher {
     /// Runs a recorded call in a fresh store without the hook tape.
     pub(crate) fn rerun(&self, call: &TapeCall) -> CallOutcome {
         let run = || {
-            let target = self
+            let (export_pos, target) = self
                 .exports
                 .iter()
-                .find(|export| self.hook_op(export) == call.op)
+                .enumerate()
+                .find(|&(pos, export)| self.hook_op(pos, export) == call.op)
                 .ok_or_else(|| HookError::UnknownHook(call.op.to_string()))?;
-            self.run_typed(target, &encode_params(target, &call.args)?).0
+            self.run_typed(export_pos, target, &encode_params(target, &call.args)?)
+                .0
         };
         run().into()
     }
@@ -814,7 +1021,7 @@ impl WasmComponentDispatcher {
         &self,
         interface: Option<&str>,
         func_name: &str,
-    ) -> Result<&ExportedHookFn, HookError> {
+    ) -> Result<(usize, &ExportedHookFn), HookError> {
         self.resolve_export(interface, func_name).ok_or_else(|| {
             HookError::UnknownHook(interface.map_or_else(
                 || func_name.to_owned(),
@@ -829,6 +1036,10 @@ impl WasmComponentDispatcher {
     /// Used by linked-component trampolines so cross-component calls share the caller's single
     /// fuel budget, charge the caller's memory `account`, and avoid lossy `ComponentVal`
     /// round-trips.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal trampoline forwards caller fuel, account, and memory ceiling directly"
+    )]
     fn invoke_raw_with_fuel(
         &self,
         interface: Option<&str>,
@@ -837,8 +1048,9 @@ impl WasmComponentDispatcher {
         results: &mut [Val],
         fuel_budget: u64,
         account: Arc<CallAccount>,
+        requested_max_memory: usize,
     ) -> Result<u64, HookError> {
-        let target = self.resolve_or_unknown(interface, func_name)?;
+        let (export_pos, target) = self.resolve_or_unknown(interface, func_name)?;
         let params: Vec<Val> = params
             .iter()
             .cloned()
@@ -848,7 +1060,16 @@ impl WasmComponentDispatcher {
             })
             .collect();
         let mut fuel = fuel_budget;
-        self.invoke_resolved(target, &params, results, &mut fuel, account, None)?;
+        self.invoke_resolved(
+            export_pos,
+            target,
+            &params,
+            results,
+            &mut fuel,
+            account,
+            requested_max_memory,
+            None,
+        )?;
         results.iter_mut().for_each(canonicalize_val_nans);
         Ok(fuel)
     }
@@ -869,25 +1090,41 @@ impl WasmComponentDispatcher {
 
     /// Runs `target` in a fresh store with a budget of `fuel`, which is left at the unspent
     /// amount whether or not the call succeeds.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal dispatch helper carries export position, target metadata, fuel, memory budget, and cancellation"
+    )]
     fn invoke_resolved(
         &self,
+        export_pos: usize,
         target: &ExportedHookFn,
         params: &[Val],
         results: &mut [Val],
         fuel: &mut u64,
         account: Arc<CallAccount>,
+        requested_max_memory: usize,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<(), HookError> {
         let prev_active = self.active_calls.fetch_add(1, Ordering::AcqRel);
         let _guard = ActiveCallGuard {
             counter: &self.active_calls,
         };
-        let _strategy = self.config.select_strategy(prev_active)?;
+        let strategy = self.config.select_strategy(prev_active)?;
+        let tier = self.tier(strategy, requested_max_memory)?;
         self.invocations.fetch_add(1, Ordering::Relaxed);
 
-        let limits = GuestLimits::new(account);
-        let mut store = Store::try_new(&self.engine, ComponentStoreState { limits })
-            .map_err(|e| classify_component_error(&e))?;
+        let limits = ComponentLimits {
+            inner: GuestLimits::new(account),
+            pooled_table_cap: tier.pooled_table_cap,
+        };
+        let mut store = Store::try_new(
+            &tier.engine,
+            ComponentStoreState {
+                limits,
+                requested_max_memory,
+            },
+        )
+        .map_err(|e| classify_component_error(&e))?;
         store.limiter(|state| &mut state.limits);
         if self.profile.epoch_interruption {
             store.set_epoch_deadline(1);
@@ -905,32 +1142,11 @@ impl WasmComponentDispatcher {
             .set_fuel(*fuel)
             .map_err(|err| HookError::Host(format!("failed to set component fuel: {err}")))?;
 
-        let called = self.call_in_store(&mut store, target, params, results);
+        let called = call_in_store(&mut store, tier, export_pos, &target.name, params, results);
         *fuel = store
             .get_fuel()
             .map_err(|err| HookError::Host(format!("failed to read remaining fuel: {err}")))?;
         called
-    }
-
-    fn call_in_store(
-        &self,
-        store: &mut Store<ComponentStoreState>,
-        target: &ExportedHookFn,
-        params: &[Val],
-        results: &mut [Val],
-    ) -> Result<(), HookError> {
-        let instance = self
-            .instance_pre
-            .instantiate(&mut *store)
-            .map_err(|e| classify_component_error(&e))?;
-        let func = instance.get_func(&mut *store, target.index).ok_or_else(|| {
-            HookError::Host(format!(
-                "resolved export `{}` missing from instantiated component",
-                target.name
-            ))
-        })?;
-        func.call(&mut *store, params, results)
-            .map_err(|e| classify_component_error(&e))
     }
 
     /// Resolves `func_name`, inside `interface` when one is given.
@@ -939,32 +1155,64 @@ impl WasmComponentDispatcher {
     /// interface (exact equality for a fully-qualified `ns:pkg/iface@version`, a unique short-name
     /// match otherwise). Without an interface, a top-level export wins, and otherwise the function
     /// must be exported by exactly one interface.
-    fn resolve_export(&self, interface: Option<&str>, func_name: &str) -> Option<&ExportedHookFn> {
+    fn resolve_export(
+        &self,
+        interface: Option<&str>,
+        func_name: &str,
+    ) -> Option<(usize, &ExportedHookFn)> {
         let kebab_fn = to_wit_kebab(func_name);
-        let named = |e: &&ExportedHookFn| e.name == kebab_fn || e.name == func_name;
+        let named = |&(_, e): &(usize, &ExportedHookFn)| e.name == kebab_fn || e.name == func_name;
         let Some(iface) = interface else {
             return self
                 .exports
                 .iter()
+                .enumerate()
                 .filter(named)
-                .find(|e| e.interface.is_none())
-                .or_else(|| unique_export(self.exports.iter().filter(named)));
+                .find(|&(_, e)| e.interface.is_none())
+                .or_else(|| unique_item(self.exports.iter().enumerate().filter(named)));
         };
         if iface.contains([':', '/', '@']) {
-            return unique_export(
+            return unique_item(
                 self.exports
                     .iter()
+                    .enumerate()
                     .filter(named)
-                    .filter(|e| e.interface.as_deref() == Some(iface)),
+                    .filter(|&(_, e)| e.interface.as_deref() == Some(iface)),
             );
         }
         let kebab_iface = to_wit_kebab(iface);
-        unique_export(self.exports.iter().filter(named).filter(|e| {
+        unique_item(self.exports.iter().enumerate().filter(named).filter(|&(_, e)| {
             e.interface
                 .as_deref()
                 .is_some_and(|exported| interface_matches(exported, iface, &kebab_iface))
         }))
     }
+}
+
+fn call_in_store(
+    store: &mut Store<ComponentStoreState>,
+    tier: &ComponentTier,
+    export_pos: usize,
+    target_name: &str,
+    params: &[Val],
+    results: &mut [Val],
+) -> Result<(), HookError> {
+    let instance = tier
+        .instance_pre
+        .instantiate(&mut *store)
+        .map_err(|e| classify_component_error(&e))?;
+    let export_index = *tier.export_indices.get(export_pos).ok_or_else(|| {
+        HookError::Host(format!(
+            "resolved export `{target_name}` missing from component tier index"
+        ))
+    })?;
+    let func = instance.get_func(&mut *store, export_index).ok_or_else(|| {
+        HookError::Host(format!(
+            "resolved export `{target_name}` missing from instantiated component"
+        ))
+    })?;
+    func.call(&mut *store, params, results)
+        .map_err(|e| classify_component_error(&e))
 }
 
 /// Unified WebAssembly hook runtime supporting both Wasm Components (primary, `wasmtime`) and
@@ -1092,8 +1340,8 @@ impl WasmHookRuntime {
 fn index_component_exports(
     engine: &Engine,
     component: &Component,
-) -> Result<Vec<ExportedHookFn>, HookError> {
-    let out = collect_component_exports(engine, component);
+) -> Result<(Vec<ExportedHookFn>, Vec<ComponentExportIndex>), HookError> {
+    let (out, indices) = collect_component_exports(engine, component);
     if out.is_empty() {
         return Err(HookError::Host(
             "wasm component exports no callable WIT functions".to_owned(),
@@ -1102,17 +1350,22 @@ fn index_component_exports(
     for export in &out {
         check_supported_signature(&export.label(), &export.params, &export.results)?;
     }
-    Ok(out)
+    Ok((out, indices))
 }
 
-fn collect_component_exports(engine: &Engine, component: &Component) -> Vec<ExportedHookFn> {
+fn collect_component_exports(
+    engine: &Engine,
+    component: &Component,
+) -> (Vec<ExportedHookFn>, Vec<ComponentExportIndex>) {
     let mut out = Vec::new();
+    let mut indices = Vec::new();
     let comp_ty = component.component_type();
     for (name, item) in comp_ty.exports(engine) {
         match item.ty {
             ComponentItem::ComponentFunc(func_ty) => {
                 if let Some(index) = component.get_export_index(None, name) {
-                    out.push(ExportedHookFn::new(None, name, index, &func_ty));
+                    out.push(ExportedHookFn::new(None, name, &func_ty));
+                    indices.push(index);
                 }
             }
             ComponentItem::ComponentInstance(inst_ty) => {
@@ -1124,9 +1377,9 @@ fn collect_component_exports(engine: &Engine, component: &Component) -> Vec<Expo
                             out.push(ExportedHookFn::new(
                                 Some(name.to_owned()),
                                 fn_name,
-                                fn_idx,
                                 &func_ty,
                             ));
+                            indices.push(fn_idx);
                         }
                     }
                 }
@@ -1134,7 +1387,7 @@ fn collect_component_exports(engine: &Engine, component: &Component) -> Vec<Expo
             _ => {}
         }
     }
-    out
+    (out, indices)
 }
 
 fn find_provider_for_interface<'a>(
@@ -1538,9 +1791,18 @@ pub fn run_core_wasm_sequence(
     let engine = WasmProfile::CORE.engine()?;
     let module = wasmtime::Module::from_binary(&engine, wasm_bytes)
         .map_err(|e| HookError::Host(format!("core wasm compile: {e:#}")))?;
-    let limits = GuestLimits::default();
-    let mut store = Store::try_new(&engine, ComponentStoreState { limits })
-        .map_err(|e| classify_wasmtime_error(&e))?;
+    let limits = ComponentLimits {
+        inner: GuestLimits::default(),
+        pooled_table_cap: None,
+    };
+    let mut store = Store::try_new(
+        &engine,
+        ComponentStoreState {
+            limits,
+            requested_max_memory: crate::guest::DEFAULT_MAX_MEMORY_BYTES,
+        },
+    )
+    .map_err(|e| classify_wasmtime_error(&e))?;
     store.limiter(|state| &mut state.limits);
     store
         .set_fuel(fuel)
@@ -2566,6 +2828,7 @@ mod tests {
                 &mut [],
                 1_000,
                 dispatcher.new_call_account(),
+                dispatcher.pool_config().per_instance_memory_bytes(),
             ),
             Err(HookError::UnknownHook(_))
         ));
@@ -2940,5 +3203,259 @@ mod tests {
             res_b.expect("uncancelled sibling call B must succeed"),
             ComponentVal::U32(5_000_000)
         );
+    }
+
+    #[test]
+    fn component_pooling_allocator_status_and_memory_fallback_routing() {
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (memory 1)
+                    (func (export "small") (result i32) (i32.const 7))
+                    (func (export "grow3") (result i32)
+                        (memory.grow (i32.const 2))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $small (result u32) (canon lift (core func $i "small")))
+                (func $grow3 (result s32) (canon lift (core func $i "grow3")))
+                (instance $p
+                    (export "small" (func $small))
+                    (export "grow3" (func $grow3))
+                )
+                (export "kayo:test/pool@0.1.0" (instance $p))
+            )"#,
+        );
+        let page = crate::guest::WASM_PAGE_BYTES;
+        let config = GuestPoolConfig {
+            max_instances: 2,
+            max_memory_bytes: 4 * page,
+            fallback_to_ondemand: true,
+            ..GuestPoolConfig::default()
+        };
+        assert_eq!(config.per_instance_memory_bytes(), 2 * page);
+
+        let disp = WasmComponentDispatcher::from_wasm_bytes(&comp, config).expect("compiles");
+        assert_eq!(disp.uses_pooling_allocator(), crate::POOLING_ALLOCATOR_ENABLED);
+        assert!(!disp.on_demand_tier_compiled(), "fallback tier must be lazy");
+
+        assert_eq!(
+            disp.call_interface_func("kayo:test/pool@0.1.0", "small", &[], 100_000, 2 * page)
+                .expect("small pooled call succeeds"),
+            ComponentVal::U32(7)
+        );
+        assert!(!disp.on_demand_tier_compiled());
+
+        // Requesting more than per_instance_memory_bytes (3 pages > 2 pages, still <= 4-page pool)
+        // routes to the lazy on-demand fallback engine and succeeds.
+        assert_eq!(
+            disp.call_interface_func("kayo:test/pool@0.1.0", "grow3", &[], 100_000, 3 * page)
+                .expect("fallback tier accommodates 3-page request"),
+            ComponentVal::S64(1)
+        );
+        assert_eq!(disp.on_demand_tier_compiled(), disp.uses_pooling_allocator());
+        assert_eq!(disp.pool_memory_in_use(), 0);
+
+        // On-demand-only config never builds a pooling allocator.
+        let on_demand_only = WasmComponentDispatcher::from_wasm_bytes(
+            &comp,
+            GuestPoolConfig {
+                max_instances: 0,
+                max_memory_bytes: 4 * page,
+                fallback_to_ondemand: true,
+                ..GuestPoolConfig::default()
+            },
+        )
+        .expect("on-demand only compiles");
+        assert!(!on_demand_only.uses_pooling_allocator());
+        assert!(!on_demand_only.on_demand_tier_compiled());
+        assert_eq!(
+            on_demand_only
+                .call_interface_func("kayo:test/pool@0.1.0", "grow3", &[], 100_000, 3 * page)
+                .expect("on-demand primary handles 3-page request"),
+            ComponentVal::S64(1)
+        );
+        assert!(!on_demand_only.on_demand_tier_compiled());
+    }
+
+    #[test]
+    fn pooled_memory_overflow_fails_closed_when_fallback_disabled() {
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (memory 1)
+                    (func (export "small") (result i32) (i32.const 9))
+                    (func (export "grow3") (result i32)
+                        (memory.grow (i32.const 2))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $small (result u32) (canon lift (core func $i "small")))
+                (func $grow3 (result s32) (canon lift (core func $i "grow3")))
+                (instance $p
+                    (export "small" (func $small))
+                    (export "grow3" (func $grow3))
+                )
+                (export "kayo:test/pool@0.1.0" (instance $p))
+            )"#,
+        );
+        let page = crate::guest::WASM_PAGE_BYTES;
+        let config = GuestPoolConfig {
+            max_instances: 2,
+            max_memory_bytes: 4 * page,
+            fallback_to_ondemand: false,
+            ..GuestPoolConfig::default()
+        };
+        assert_eq!(config.per_instance_memory_bytes(), 2 * page);
+
+        let disp = WasmComponentDispatcher::from_wasm_bytes(&comp, config).expect("compiles");
+        assert_eq!(disp.uses_pooling_allocator(), crate::POOLING_ALLOCATOR_ENABLED);
+        assert_eq!(
+            disp.call_interface_func("kayo:test/pool@0.1.0", "small", &[], 100_000, 2 * page)
+                .expect("within per-instance limit succeeds"),
+            ComponentVal::U32(9)
+        );
+        assert!(!disp.on_demand_tier_compiled());
+
+        let result =
+            disp.call_interface_func("kayo:test/pool@0.1.0", "grow3", &[], 100_000, 3 * page);
+        if disp.uses_pooling_allocator() {
+            assert!(
+                matches!(result, Err(HookError::GuestResourceExhausted(_))),
+                "pooled dispatcher with fallback_to_ondemand=false must fail closed, got: {result:?}"
+            );
+        } else {
+            assert_eq!(result.expect("non-pooled primary runs on-demand"), ComponentVal::S64(1));
+        }
+        assert!(
+            !disp.on_demand_tier_compiled(),
+            "fallback engine must never compile when fallback_to_ondemand=false"
+        );
+        assert_eq!(disp.pool_memory_in_use(), 0);
+    }
+
+    #[test]
+    fn linked_component_fallback_tier_preserves_providers() {
+        let provider = std::sync::Arc::new(
+            WasmComponentDispatcher::from_wasm_bytes(
+                &encode_wat(
+                    r#"(component
+                        (core module $m
+                            (func (export "add1") (param i32) (result i32)
+                                (i32.add (local.get 0) (i32.const 1))
+                            )
+                        )
+                        (core instance $i (instantiate $m))
+                        (func $add1 (param "x" u32) (result u32) (canon lift (core func $i "add1")))
+                        (instance $p (export "add1" (func $add1)))
+                        (export "kayo:test/p@0.1.0" (instance $p))
+                    )"#,
+                ),
+                GuestPoolConfig::default(),
+            )
+            .expect("provider compiles"),
+        );
+        let consumer = encode_wat(
+            r#"(component
+                (import "kayo:test/p@0.1.0" (instance $p
+                    (export "add1" (func (param "x" u32) (result u32)))
+                ))
+                (core func $add1 (canon lower (func $p "add1")))
+                (core module $m
+                    (import "env" "add1" (func $f (param i32) (result i32)))
+                    (func (export "run") (param i32) (result i32) (call $f (local.get 0)))
+                )
+                (core instance $env (export "add1" (func $add1)))
+                (core instance $i (instantiate $m (with "env" (instance $env))))
+                (func (export "run") (param "x" u32) (result u32)
+                    (canon lift (core func $i "run"))
+                )
+            )"#,
+        );
+        let config = GuestPoolConfig {
+            max_instances: 1,
+            fallback_to_ondemand: true,
+            ..GuestPoolConfig::default()
+        };
+        let linked = WasmComponentDispatcher::from_linked_components(&consumer, &[provider], config)
+            .expect("linked compiles");
+        assert_eq!(linked.uses_pooling_allocator(), crate::POOLING_ALLOCATOR_ENABLED);
+        assert!(!linked.on_demand_tier_compiled());
+
+        // Saturate pooled slots to force fallback tier compilation with stored providers.
+        linked
+            .active_calls
+            .store(config.max_instances, std::sync::atomic::Ordering::SeqCst);
+        let out = linked
+            .invoke_typed(None, "run", &[ComponentVal::U32(41)])
+            .expect("linked fallback tier runs");
+        linked.active_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(out, ComponentVal::U32(42));
+        assert_eq!(linked.on_demand_tier_compiled(), linked.uses_pooling_allocator());
+    }
+
+    #[test]
+    fn epoch_handle_interrupts_lazily_initialized_fallback_engine() {
+        let spinner = encode_wat(
+            r#"(component
+                (core module $m
+                    (func (export "spin") (result i32)
+                        (loop $l (br $l))
+                        (i32.const 0)
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $spin (result u32) (canon lift (core func $i "spin")))
+                (instance $p (export "spin" (func $spin)))
+                (export "kayo:ide-provider/test@0.1.0" (instance $p))
+            )"#,
+        );
+        let page = crate::guest::WASM_PAGE_BYTES;
+        let config = GuestPoolConfig {
+            max_instances: 2,
+            max_memory_bytes: 4 * page,
+            fallback_to_ondemand: true,
+            fuel_per_call: u64::MAX / 2,
+        };
+        let disp = WasmComponentDispatcher::from_wasm_bytes_with_profile(
+            &spinner,
+            crate::WasmProfile::IDE_COMPONENT,
+            config,
+        )
+        .expect("IDE_COMPONENT compiles");
+
+        // Obtain the epoch handle BEFORE the lazy fallback tier has been initialized.
+        let epoch_handle = disp.epoch_handle();
+        assert!(!disp.on_demand_tier_compiled());
+
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_bg = std::sync::Arc::clone(&done);
+        let ticker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            while !done_bg.load(std::sync::atomic::Ordering::Acquire) {
+                epoch_handle.increment_epoch();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+
+        // Request > per_instance_memory_bytes (3 pages > 2 pages) to force fallback engine.
+        let err = disp
+            .call_interface_func(
+                "kayo:ide-provider/test@0.1.0",
+                "spin",
+                &[],
+                u64::MAX / 2,
+                3 * page,
+            )
+            .expect_err("fallback spin must be interrupted by epoch handle");
+        done.store(true, std::sync::atomic::Ordering::Release);
+        ticker.join().expect("ticker thread");
+
+        assert!(
+            super::is_epoch_interrupted(&err),
+            "expected epoch interrupt error on fallback tier, got: {err:?}"
+        );
+        assert_eq!(disp.on_demand_tier_compiled(), disp.uses_pooling_allocator());
     }
 }
