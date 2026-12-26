@@ -211,10 +211,12 @@ impl AuditPolicy {
     /// modules.
     pub fn validate_for(&self, dir: &Path) -> io::Result<()> {
         validate_kore_lean_roots(&self.allow_kore_lean_roots).map_err(Error::other)?;
-        let (spec_root, _) = detect_spec_root(dir);
+        let roots = spec_roots(dir)?;
         for root in &self.allow_kore_lean_roots {
             let first = root.split('.').next().unwrap_or(root);
-            if first == spec_root || dir.join(first).join(GENERATED).is_file() {
+            if roots.iter().any(|spec| first == spec.module())
+                || dir.join(first).join(GENERATED).is_file()
+            {
                 return Err(Error::other(format!(
                     "`{root}` holds generated modules and cannot be an allowed KoreLean root"
                 )));
@@ -2586,8 +2588,17 @@ fn comparator_lakefile(prelude: &str, target: &str) -> io::Result<String> {
 ///
 /// It imports the trusted prelude before the generated spec. A target module that declares a
 /// prelude name again then fails to import, instead of defining that name for both sides.
-fn challenge_source(spec_mod: &str, spec_ns: &str, obligations: &[(String, String)]) -> String {
-    let mut src = format!("import {PRELUDE_MODULE}\nimport {spec_mod}\nopen {spec_ns}\n");
+fn challenge_source(roots: &[SpecRoot], obligations: &[(String, String)]) -> String {
+    let mut src = format!("import {PRELUDE_MODULE}\n");
+    for root in roots {
+        let _ = writeln!(src, "import {}", root.module());
+    }
+    // In multi-root packages obligations are relative to KayoSpec (e.g. Sm83Spec.law_x).
+    let spec_ns = match roots {
+        [root] => root.namespace(),
+        _ => "KayoSpec".to_owned(),
+    };
+    let _ = writeln!(src, "open {spec_ns}");
     for (thm_name, spec_law_ident) in obligations {
         if let Some((ns, leaf)) = thm_name.rsplit_once('.') {
             let _ = writeln!(
@@ -2709,11 +2720,11 @@ fn write_comparator_workspace<'s>(
     )?;
     let ws = stage.enclosing_workspace((PRELUDE_PACKAGE, prelude), "kayo-target", &lakefile)?;
 
-    let (spec_mod, spec_ns) = detect_spec_root(&stage.original);
+    let roots = spec_roots(&stage.original)?;
     let theorem_names: Vec<&String> = obligations.iter().map(|(name, _)| name).collect();
     fs::write(
         ws.join("KayoLawChallenge.lean"),
-        challenge_source(&spec_mod, &spec_ns, obligations),
+        challenge_source(&roots, obligations),
     )?;
 
     let mut sol_src = String::new();
@@ -2736,15 +2747,14 @@ fn write_comparator_workspace<'s>(
 /// Modules that can discharge a law of the package in `dir`: neither generated nor under
 /// `policy.allow_kore_lean_roots`.
 fn law_solution_imports<'m>(
-    dir: &Path,
+    roots: &[SpecRoot],
     modules: &'m [String],
     policy: &AuditPolicy,
 ) -> Vec<&'m str> {
-    let (spec_root, _) = detect_spec_root(dir);
     modules
         .iter()
         .map(String::as_str)
-        .filter(|m| !module_in_root(m, &spec_root) && !policy.in_kore_lean_root(m))
+        .filter(|m| !roots.iter().any(|root| module_in_root(m, root.module())) && !policy.in_kore_lean_root(m))
         .collect()
 }
 
@@ -2794,11 +2804,14 @@ fn compare_laws(
     let prelude = trusted_prelude()?;
     scan_implemented_by(&stage.lean_files()?)?;
     stage.build()?;
-    stage.require_sealed(&detect_spec_root(&stage.original).0)?;
+    let roots = spec_roots(&stage.original)?;
+    for root in &roots {
+        stage.require_sealed(root.module())?;
+    }
 
     let mut modules = stage.module_names();
     modules.retain(|m| !policy.in_kore_lean_root(m));
-    let solution_imports = law_solution_imports(&stage.original, &modules, policy);
+    let solution_imports = law_solution_imports(&roots, &modules, policy);
     if solution_imports.is_empty() {
         return Err(Error::other(
             "no handwritten proof modules found in Lean package to discharge laws",
@@ -2893,12 +2906,12 @@ pub fn discover_package_theorems(dir: &Path) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
-/// Root module and namespace of the generated library in the proof package `dir`, or of the
-/// default library when it has none.
-#[must_use]
-pub fn detect_spec_root(dir: &Path) -> (String, String) {
-    let root = SpecRoot::detect(dir).unwrap_or_default();
-    (root.module().to_owned(), root.namespace())
+fn spec_roots(dir: &Path) -> io::Result<Vec<SpecRoot>> {
+    let mut roots = SpecRoot::detect_all(dir)?;
+    if roots.is_empty() {
+        roots.push(SpecRoot::default());
+    }
+    Ok(roots)
 }
 
 /// Name of the module that the source `path` holds, relative to the innermost of `roots`.
@@ -2930,17 +2943,16 @@ fn visit_theorems(
         roots = inputs::extra_source_roots(dir)?;
         roots.insert(dir.canonicalize()?);
     }
-    let (spec_mod, _) = detect_spec_root(dir);
-    let spec_root_file = format!("{spec_mod}.lean");
+    let specs = spec_roots(dir)?;
     let mut files = Vec::new();
     collect_lean_files(dir, &mut files)?;
     files.sort();
     for path in files {
         let rel = path.strip_prefix(dir).unwrap_or(&path);
         if law_policy.is_some()
-            && (rel.starts_with(&spec_mod)
-                || rel == Path::new(&spec_root_file)
-                || rel.starts_with("Spec")
+            && (specs.iter().any(|spec| {
+                rel.starts_with(spec.module()) || rel == Path::new(&format!("{}.lean", spec.module()))
+            }) || rel.starts_with("Spec")
                 || rel == Path::new("Spec.lean"))
         {
             continue;
@@ -3874,6 +3886,27 @@ def s : String := "implemented_by"
     }
 
     #[test]
+    fn second_generated_root_cannot_run_code() {
+        let dir = generated_package(HARD_SPEC, "import Spec\n");
+        write_files(
+            dir.path(),
+            &[
+                (
+                    "lakefile.toml",
+                    "name = \"proof\"\ndefaultTargets = [\"AaSpec\", \"Spec\", \"Proofs\"]\n\
+                     [[lean_lib]]\nname = \"AaSpec\"\n[[lean_lib]]\nname = \"Spec\"\n\
+                     [[lean_lib]]\nname = \"Proofs\"\n",
+                ),
+                ("AaSpec/.kayo-generated", "AaSpec.lean\n"),
+                ("AaSpec.lean", "def marker := 1\n"),
+                ("Spec/Check.lean", "#eval (1 : Nat)\n"),
+            ],
+        );
+        let err = rejection(dir.path());
+        assert!(err.contains("Spec.Check") && err.contains("contains `#eval`"), "{err}");
+    }
+
+    #[test]
     fn a_generated_module_cannot_run_code() {
         let honest = "import Spec\ntheorem Proofs.fine : True := trivial\n";
         for (spec, reason) in [
@@ -4794,8 +4827,7 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
         assert_eq!(lakefile.matches("require ").count(), 2, "{lakefile}");
 
         let challenge = challenge_source(
-            "IrSpec",
-            "KayoSpec.IrSpec",
+            &[SpecRoot::new("IrSpec").unwrap()],
             &[
                 ("Proofs.law_x".to_owned(), "law_x".to_owned()),
                 ("law_y".to_owned(), "law_y".to_owned()),
@@ -4949,12 +4981,27 @@ theorem bad : False := Eq.rec (motive := fun x _ => P x) p2' two_zero
 
     #[test]
     fn law_solutions_exclude_the_detected_specification_root() {
-        let modules = ["Equiv.A", "IrSpec", "IrSpec.Ast", "IrSpecial", "Proofs.Laws"]
+        let modules = ["Equiv.A", "IrSpec", "IrSpec.Ast", "IrSpecial", "Proofs.Laws", "Sm83Spec", "Sm83Spec.Main"]
             .map(str::to_owned);
         let temp = tempfile::tempdir().unwrap();
-        write_files(temp.path(), &[("IrSpec/.kayo-generated", "")]);
+        write_files(temp.path(), &[
+            ("Sm83Spec/.kayo-generated", "Sm83Spec/Main.lean"),
+            ("Sm83Spec/Main.lean", "theorem law_x : True := trivial"),
+            ("IrSpec/.kayo-generated", ""),
+        ]);
+        let roots = spec_roots(temp.path()).unwrap();
+        assert_eq!(roots.iter().map(SpecRoot::module).collect::<Vec<_>>(), ["IrSpec", "Sm83Spec"]);
+        let targets = BTreeSet::from(["law_x".into()]);
+        assert!(
+            discover_law_theorems(temp.path(), &targets, &AuditPolicy::default())
+                .unwrap()
+                .is_empty()
+        );
+        let challenge = challenge_source(&roots, &[("Proofs.x".into(), "Sm83Spec.law_x".into())]);
+        assert!(challenge.contains("import IrSpec\nimport Sm83Spec\nopen KayoSpec\n"));
+        assert!(challenge.contains("theorem x : KayoSpec.Sm83Spec.law_x"));
         assert_eq!(
-            law_solution_imports(temp.path(), &modules, &equiv_policy()),
+            law_solution_imports(&roots, &modules, &equiv_policy()),
             ["IrSpecial", "Proofs.Laws"]
         );
     }

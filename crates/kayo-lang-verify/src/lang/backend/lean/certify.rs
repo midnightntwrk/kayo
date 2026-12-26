@@ -24,13 +24,10 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 mod effects;
-
-static CERTIFY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn error(e: impl Into<String>) -> LangError {
     LangError::Backend {
@@ -178,57 +175,48 @@ fn execute_symbolic(def: &Definition) -> Result<Pattern, LangError> {
 }
 
 fn execute_kore_lean(kore_lean: &Path, trace_kore: &str, start_kore: &str) -> Result<Pattern, LangError> {
-    let tmp = std::env::temp_dir().join(format!(
-        "kayo-certify-kore-lean-{}-{}",
-        std::process::id(),
-        CERTIFY_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&tmp).map_err(|e| error(format!("temp dir: {e}")))?;
-    let def_path = tmp.join("trace.kore");
-    let start_path = tmp.join("start.kore");
-    let res = (|| {
-        fs::write(&def_path, trace_kore).map_err(|e| error(format!("write trace.kore: {e}")))?;
-        fs::write(&start_path, start_kore).map_err(|e| error(format!("write start.kore: {e}")))?;
-        let out = kayo_process::run(
-            &ProcessSpec::new(kore_lean)
-                .arg(&def_path)
-                .arg("KAYO-SPEC")
-                .arg(&start_path)
-                .arg("--eval-mode=cbv")
-                .arg("--verify")
-                .arg("--json")
-                .arg(format!("--budget={KORE_LEAN_BUDGET}"))
-                .args(KORE_LEAN_READINGS)
-                .timeout(Duration::from_secs(120)),
-        )
-        .map_err(|e| error(format!("kore-lean invocation failed: {e}")))?;
-        if !out.success() {
-            return Err(error(format!(
-                "kore-lean --verify failed (exit {:?}): {}{}",
-                out.status.code(),
-                out.stdout_lossy(),
-                out.stderr_lossy()
-            )));
-        }
-        let json: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .map_err(|e| error(format!("kore-lean JSON parse failed: {e}")))?;
-        let finals = json
-            .get("finals")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| error(format!("kore-lean did not return finals: {json}")))?;
-        if finals.len() != 1 {
-            return Err(error(format!(
-                "expected 1 kore-lean final, got {}",
-                finals.len()
-            )));
-        }
-        let raw = finals[0]
-            .as_str()
-            .ok_or_else(|| error("kore-lean final entry is not a string"))?;
-        parse_pattern(raw).map_err(|e| error(format!("kore-lean final parse failed: {e}")))
-    })();
-    let _ = fs::remove_dir_all(&tmp);
-    res
+    let tmp = tempfile::tempdir().map_err(|e| error(format!("temp dir: {e}")))?;
+    let def_path = tmp.path().join("trace.kore");
+    let start_path = tmp.path().join("start.kore");
+    fs::write(&def_path, trace_kore).map_err(|e| error(format!("write trace.kore: {e}")))?;
+    fs::write(&start_path, start_kore).map_err(|e| error(format!("write start.kore: {e}")))?;
+    let out = kayo_process::run(
+        &ProcessSpec::new(kore_lean)
+            .arg(&def_path)
+            .arg("KAYO-SPEC")
+            .arg(&start_path)
+            .arg("--eval-mode=cbv")
+            .arg("--verify")
+            .arg("--json")
+            .arg(format!("--budget={KORE_LEAN_BUDGET}"))
+            .args(KORE_LEAN_READINGS)
+            .timeout(Duration::from_secs(120)),
+    )
+    .map_err(|e| error(format!("kore-lean invocation failed: {e}")))?;
+    if !out.success() {
+        return Err(error(format!(
+            "kore-lean --verify failed (exit {:?}): {}{}",
+            out.status.code(),
+            out.stdout_lossy(),
+            out.stderr_lossy()
+        )));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| error(format!("kore-lean JSON parse failed: {e}")))?;
+    let finals = json
+        .get("finals")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| error(format!("kore-lean did not return finals: {json}")))?;
+    if finals.len() != 1 {
+        return Err(error(format!(
+            "expected 1 kore-lean final, got {}",
+            finals.len()
+        )));
+    }
+    let raw = finals[0]
+        .as_str()
+        .ok_or_else(|| error("kore-lean final entry is not a string"))?;
+    parse_pattern(raw).map_err(|e| error(format!("kore-lean final parse failed: {e}")))
 }
 
 fn app<'a>(p: &'a Pattern, head: &str) -> Result<&'a [Pattern], LangError> {

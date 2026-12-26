@@ -589,23 +589,6 @@ def {n}_check (cfg : Config) : Diagnostic :=
     ))
 }
 
-fn obligations_cache_root() -> std::path::PathBuf {
-    if let Some(xdg) = kayo_process::env_config::xdg_cache_home()
-        && !xdg.is_empty()
-    {
-        return std::path::PathBuf::from(xdg).join("kayo").join("obligations");
-    }
-    if let Some(home) = kayo_process::env_config::home_dir()
-        && !home.is_empty()
-    {
-        return std::path::PathBuf::from(home)
-            .join(".cache")
-            .join("kayo")
-            .join("obligations");
-    }
-    std::env::temp_dir().join("kayo-obligations-cache")
-}
-
 fn obligations_cache_key(
     core: &CoreProgram,
     expected: &[&str],
@@ -878,7 +861,13 @@ fn run_package(
     key: &str,
     expected: &[&str],
 ) -> Result<BTreeMap<String, Check>, LangError> {
-    let cache_root = obligations_cache_root();
+    let scratch;
+    let cache_root = if let Some(root) = kayo_cas_core::fs::CacheRoot::user_default() {
+        root.obligations()
+    } else {
+        scratch = tempfile::tempdir().map_err(|e| backend_error(&e))?;
+        scratch.path().to_owned()
+    };
     let cache_dir = cache_root.join(&key[..32]);
     let cached_bin = cache_dir
         .join(".lake")

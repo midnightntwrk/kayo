@@ -120,6 +120,15 @@ structure StepNonInterferent {ω : Type v}
 namespace StepNonInterferent
 variable {ω : Type v} {Obs : σ → ω} {EqPub : σ → σ → Prop}
 
+theorem of_forward
+    (step : ∀ {a b x}, Obs a = Obs b → R a x → ∃ y, R b y ∧ Obs x = Obs y) :
+    StepNonInterferent R Obs (fun a b => Obs a = Obs b) where
+  obs_eq h := h
+  forward := step
+  backward h p := by
+    obtain ⟨x, q, eq⟩ := step h.symm p
+    exact ⟨x, q, eq.symm⟩
+
 theorem terminal_iff (sim : StepNonInterferent R Obs EqPub) (ab : EqPub a b) :
     Terminal R a ↔ Terminal R b := by
   constructor

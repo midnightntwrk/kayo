@@ -46,17 +46,28 @@ impl SpecRoot {
         Ok(root)
     }
 
-    /// Root of the generated library in the Lake package `dir`.
+    /// All generated libraries in deterministic order.
+    ///
+    /// # Errors
+    /// Returns directory errors or a malformed root bearing a generation manifest.
+    pub fn detect_all(dir: &Path) -> std::io::Result<Vec<Self>> {
+        let mut roots = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && entry.path().join(GENERATED).try_exists()? {
+                roots.push(Self::new(&entry.file_name().to_string_lossy())
+                    .map_err(std::io::Error::other)?);
+            }
+        }
+        roots.sort();
+        Ok(roots)
+    }
+
+    /// Single-library callers cannot infer a unique root from a multi-library package.
     #[must_use]
     pub fn detect(dir: &Path) -> Option<Self> {
-        let mut roots: Vec<_> = fs::read_dir(dir)
-            .ok()?
-            .flatten()
-            .filter(|entry| entry.path().join(GENERATED).is_file())
-            .filter_map(|entry| Self::new(entry.file_name().to_str()?).ok())
-            .collect();
-        roots.sort();
-        roots.into_iter().next()
+        let mut roots = Self::detect_all(dir).ok()?;
+        (roots.len() == 1).then(|| roots.remove(0))
     }
 
     /// Name of the root module.
@@ -169,15 +180,21 @@ impl LeanLayout {
             return Ok(layout);
         }
         for lean in audit::required_packages(dir).map_err(|e| backend_error(&e))? {
-            let Some(root) = SpecRoot::detect(&lean) else {
+            let roots = SpecRoot::detect_all(&lean).map_err(|e| backend_error(&e))?;
+            if roots.is_empty() {
                 continue;
-            };
+            }
             let manifest = enclosing_manifest(&lean)?;
             let id = import_ident(&manifest.name);
             if !used.contains(id.as_str()) {
                 continue;
             }
-            let external = External::load(root, lean, &manifest)?;
+            let [root] = roots.as_slice() else {
+                return Err(backend_error(&format!(
+                    "ambiguous generated libraries for dependency `{id}` in {}", lean.display()
+                )));
+            };
+            let external = External::load(root.clone(), lean, &manifest)?;
             if core.decl_modules.package(&id) != Some(&external.package) {
                 return Err(backend_error(&format!(
                     "the Lean package {} is not of the version of `{id}` that the program imports",

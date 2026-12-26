@@ -1800,6 +1800,53 @@ def kayoNameRoots (n : Name) : List String :=
     }
 
     #[test]
+    fn comparator_rejects_native_decide_in_sidecar() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        write(
+            dir,
+            "Toy/Sidecar/Proofs/Fast.lean",
+            &SIDECAR.replace(
+                "PROOF",
+                "by\n  have : (2 : Nat) ^ 10 = 1024 := by native_decide\n  exact True.intro",
+            ),
+        );
+        let policy = verify_refine_challenge(dir, true, None)
+            .expect_err("native_decide must be rejected by policy")
+            .to_string();
+        assert!(policy.contains("native_decide"), "{policy}");
+        let raw = timed("native_decide, raw paranoid comparator", || {
+            raw_refine_comparator(dir, true)
+        })
+        .expect_err("the comparator itself must reject native_decide")
+        .to_string();
+        assert!(
+            raw.contains("Illegal axiom detected") && raw.contains("native_decide"),
+            "native_decide rejected for another reason: {raw}"
+        );
+    }
+
+    #[test]
+    fn comparator_rejects_reflexive_simulation_in_place_of_refinement() {
+        let _lock = lake_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        live_package(dir);
+        edit(
+            dir,
+            "Toy/Proofs.lean",
+            &format!("KayoPrelude.Refines Toy.A.sem (KayoPrelude.Sem.absorbUB (fun l : UInt16 => l ∈ ([64] : List UInt16)) Toy.B.sem) := {REFINES_PROOF}"),
+            "Nonempty (KayoPrelude.SimUp Toy.A.sem Toy.A.sem) := ⟨KayoPrelude.SimUp.refl _⟩",
+        );
+        let err = raw_refine_comparator(dir, true)
+            .expect_err("a reflexive simulation cannot discharge the challenge")
+            .to_string();
+        assert!(err.contains("statement do not match: 'Toy.Challenge.refines'"), "{err}");
+    }
+
+    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "one end-to-end scenario: live package, six-kernel judgement, and frozen-statement drift checks"
@@ -1885,33 +1932,6 @@ def kayoNameRoots (n : Name) : List String :=
             "statement drift rejected for another reason: {stmt}"
         );
         fs::write(dir.join("Toy/Proofs.lean"), proofs_src).expect("restore Proofs");
-
-        write(
-            dir,
-            "Toy/Sidecar/Proofs/Fast.lean",
-            &SIDECAR.replace(
-                "PROOF",
-                "by\n  have : 2 + 2 = 4 := by native_decide\n  exact True.intro",
-            ),
-        );
-        let policy = verify_refine_challenge(dir, true, None)
-            .expect_err("native_decide must be rejected by policy")
-            .to_string();
-        assert!(policy.contains("native_decide"), "{policy}");
-        let raw = timed("native_decide, raw paranoid comparator", || {
-            raw_refine_comparator(dir, true)
-        })
-        .expect_err("the comparator itself must reject native_decide")
-        .to_string();
-        assert!(
-            raw.contains("Illegal axiom detected") && raw.contains("native_decide"),
-            "native_decide rejected for another reason: {raw}"
-        );
-        write(
-            dir,
-            "Toy/Sidecar/Proofs/Fast.lean",
-            &SIDECAR.replace("PROOF", "True.intro"),
-        );
 
         timed("Toy.Gen build", || {
             build_v2_modules(dir, &["Toy.Gen".to_owned()])

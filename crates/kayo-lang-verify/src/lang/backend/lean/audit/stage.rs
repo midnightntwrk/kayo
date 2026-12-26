@@ -1372,8 +1372,7 @@ impl Stage {
 
     /// The generated modules of the audited packages.
     ///
-    /// The root is that of [`super::detect_spec_root`]. Without a list of the generated modules,
-    /// they are the root and all that it imports.
+    /// Without manifests, use the default root and its imports.
     ///
     /// # Errors
     /// Fails when a generated module runs code while Lean builds it, or imports a module that is
@@ -1383,22 +1382,24 @@ impl Stage {
         let mut generated = BTreeMap::new();
         for (dir, modules) in self.audited_packages() {
             let staged = self.mirror(dir);
-            let Some(root) = SpecRoot::detect(dir) else {
-                let (root, _) = super::detect_spec_root(dir);
+            let roots = SpecRoot::detect_all(dir)?;
+            if roots.is_empty() {
+                let root = SpecRoot::default().module().to_owned();
                 if modules.contains_key(&root) {
                     generated.extend(self.import_closure(&root)?);
                 }
-                continue;
-            };
-            let listed = fs::read_to_string(staged.join(root.module()).join(GENERATED))?;
-            let listed = listed
-                .lines()
-                .filter_map(|path| path.strip_suffix(".lean"))
-                .map(|path| path.replace('/', "."))
-                .filter(|module| super::module_in_root(module, root.module()));
-            for module in listed.chain([root.module().to_owned()]) {
-                if let Some(file) = modules.get(&module) {
-                    generated.insert(module, self.mirror(file));
+            }
+            for root in roots {
+                let listed = fs::read_to_string(staged.join(root.module()).join(GENERATED))?;
+                let listed = listed
+                    .lines()
+                    .filter_map(|path| path.strip_suffix(".lean"))
+                    .map(|path| path.replace('/', "."))
+                    .filter(|module| super::module_in_root(module, root.module()));
+                for module in listed.chain([root.module().to_owned()]) {
+                    if let Some(file) = modules.get(&module) {
+                        generated.insert(module, self.mirror(file));
+                    }
                 }
             }
         }
