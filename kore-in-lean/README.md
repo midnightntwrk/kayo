@@ -203,6 +203,7 @@ The default search budget is 10000.
 A zero budget checks the source, elaborates aliases and prepares the index, then returns exit 3 without attempting structural deductions or refutation.
 Early reader refusals and tickets remain classified.
 Run `python3 tools/check.py` after building, then `lake build tools && lake env lean --run tools/Run.lean` for the regression probes.
+The Lean runner includes `tools/CLIFixtures.lean`, which exercises the built CLI with KORE inputs and checks exact results. Run `python3 tools/cli_test.py` for option handling and report validation.
 
 ## Written self-host comparison
 

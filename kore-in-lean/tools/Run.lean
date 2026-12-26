@@ -1,3 +1,4 @@
+import tools.CLIFixtures
 import tools.Deployment
 import tools.Explicit
 import tools.Resources
@@ -7,6 +8,7 @@ import tools.Exclusion
 open KoreLean KoreLean.Rulings
 
 def main : IO Unit := do
+  CLIFixtures.run
   resourceChecks
   explicitChecks
   deploymentChecks
