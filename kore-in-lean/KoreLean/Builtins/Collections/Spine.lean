@@ -20,6 +20,97 @@ def unpack (k : Kind) (r : Roles) (accept : Pat → Bool) : Nat → Pat → Opti
       else none
     | _ => none
 
+def spineChildren (concat : Head) : Pat → Option (Pat × Pat)
+  | .app h [a,b] => if h = concat then some (a,b) else none
+  | _ => none
+
+private def fuelWeight (work : List (Nat × Pat)) : Nat :=
+  work.foldr (fun job total => 3 ^ job.1 + total) 0
+
+private def spineWork {α : Type} (concat : Head) (leaf : Pat → Option (List α))
+    (work : List (Nat × Pat)) (acc : List α) : Option (List α) :=
+  match work with
+  | [] => some acc.reverse
+  | (0, _) :: _ => none
+  | (n + 1, p) :: rest =>
+    match spineChildren concat p with
+    | some (a,b) => spineWork concat leaf ((n,a) :: (n,b) :: rest) acc
+    | none =>
+      match leaf p with
+      | none => none
+      | some rows => spineWork concat leaf rest (rows.reverseAux acc)
+termination_by fuelWeight work
+decreasing_by
+  all_goals
+    simp only [fuelWeight, List.foldr_cons, Nat.pow_succ]
+    have positive : 0 < 3 ^ n := Nat.pow_pos (by decide)
+    omega
+
+def unpackSpine {α : Type} (concat : Head) (leaf : Pat → Option (List α))
+    (n : Nat) (p : Pat) : Option (List α) :=
+  spineWork concat leaf [(n,p)] []
+
+private def spineResult {α : Type} (decode : Nat → Pat → Option (List α)) :
+    List (Nat × Pat) → Option (List α)
+  | [] => some []
+  | (n,p) :: rest => do
+    let rows ← decode n p
+    let tail ← spineResult decode rest
+    return rows ++ tail
+
+theorem unpackSpine_eq {α : Type} (concat : Head) (leaf : Pat → Option (List α))
+    (decode : Nat → Pat → Option (List α)) (zero : ∀ p, decode 0 p = none)
+    (succ : ∀ n p, decode (n + 1) p =
+      match spineChildren concat p with
+      | some (a,b) => do
+        let left ← decode n a
+        let right ← decode n b
+        return left ++ right
+      | none => leaf p)
+    (n : Nat) (p : Pat) : unpackSpine concat leaf n p = decode n p := by
+  have correct (work : List (Nat × Pat)) (acc : List α) :
+      spineWork concat leaf work acc =
+        (spineResult decode work).map (acc.reverse ++ ·) := by
+    fun_induction spineWork concat leaf work acc with
+    | case1 => simp [spineResult]
+    | case2 => simp [spineResult, zero]
+    | case3 acc fuel p rest a b children ih =>
+      rw [ih]
+      simp only [spineResult, succ, children]
+      cases decode fuel a <;> cases decode fuel b <;> cases spineResult decode rest <;> simp
+    | case4 acc fuel p rest children noLeaf =>
+      simp [spineResult, succ, children, noLeaf]
+    | case5 acc fuel p rest children rows parsed ih =>
+      rw [ih]
+      simp only [spineResult, succ, children, parsed]
+      cases spineResult decode rest <;> simp
+  rw [unpackSpine, correct, spineResult]
+  cases decode n p <;> simp [spineResult]
+
+def collectionLeaf (k : Kind) (r : Roles) (key value : Pat → Bool) : Pat → Option (Rows Pat)
+  | .app h [] => if h = r.unit then some [] else none
+  | .app h [a] => if h = r.elem ∧ k ≠ .map ∧ key a = true then some [(a,a)] else none
+  | .app h [a,b] =>
+    if h = r.elem ∧ k = .map ∧ key a = true ∧ value b = true then some [(a,b)] else none
+  | _ => none
+
+def unpackFast (k : Kind) (r : Roles) (accept : Pat → Bool) : Nat → Pat → Option (Rows Pat) :=
+  unpackSpine r.concat (collectionLeaf k r accept accept)
+
+@[csimp] theorem unpack_eq_fast : unpack = unpackFast := by
+  funext k r accept n p
+  symm
+  apply unpackSpine_eq _ _ _ (fun _ => rfl) _ n p
+  intro fuel p
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨c, ps⟩⟩⟩
+    · rfl
+    · rfl
+    · by_cases eq : h = r.concat <;> simp [unpack, spineChildren, collectionLeaf, eq]
+    · rfl
+  | _ => rfl
+
 def read (k : Kind) (r : Roles) (accept : Pat → Bool) (p : Pat) : Option (Rows Pat) :=
   unpack k r accept (p.fold (fun _ ns => ns.foldl max 0 + 1)) p
 

@@ -114,6 +114,23 @@ def unpack (u : Env) (f : Shape) : Nat → Pat → Option (Rows Pat)
       else none
     | _ => none
 
+def unpackFast (u : Env) (f : Shape) : Nat → Pat → Option (Rows Pat) :=
+  unpackSpine f.roles.concat (collectionLeaf f.kind f.roles (u.accept f.key) (payload u f.val))
+
+@[csimp] theorem unpack_eq_fast : unpack = unpackFast := by
+  funext u f n p
+  symm
+  apply unpackSpine_eq _ _ _ (fun _ => rfl) _ n p
+  intro fuel p
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨c, ps⟩⟩⟩
+    · rfl
+    · rfl
+    · by_cases eq : h = f.roles.concat <;> simp [unpack, spineChildren, collectionLeaf, eq]
+    · rfl
+  | _ => rfl
+
 def read (u : Env) (f : Shape) (p : Pat) : Option (Rows Pat) :=
   unpack u f (p.fold (fun _ ns => ns.foldl max 0 + 1)) p
 
