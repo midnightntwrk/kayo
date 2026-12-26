@@ -11,12 +11,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-@[expose] def __kayo_fn_rf_asserted (body : KorePattern) (attrs : (List KoreApp)) : Outcome Bool :=
-  ((match body with | (KorePattern.Rewrites _ _ _) => (pure false) | _ => (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_0))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_rf_is_rule (p : KorePattern) : Bool :=
-  (match p with | (KorePattern.Rewrites _ _ _) => true | _ => false)
-@[expose] def __kayo_fn_is_literal (p : KorePattern) : Bool :=
-  (match p with | (KorePattern.Dv _ _) => true | _ => false)
 def __kayo_fn_rf_schema (f : String) : String :=
   Id.run ((pure (KayoConcat.kConcat f "{*}")) : Id String)
 def __kayo_fn_rf_spelled (f : String) (sorts : (List KoreSort)) : Outcome String :=
@@ -29,6 +23,8 @@ def __kayo_fn_rf_rigid_mono (kb : RfKb) (h : String) : Bool :=
   Id.run ((do let __k_sc_1 ← (do let __k_sc_0 ← (if ((kb).ctor_mode == (Option.some "no-confusion")) then pure true else (pure ((kb).ctor_mode == (Option.some "constructors-for-sort")))); if __k_sc_0 then (pure (KayoSet.contains (kb).stable h)) else pure false); if __k_sc_1 then (pure (!(KayoSet.contains (kb).family h))) else pure false) : Id Bool)
 @[expose] def __kayo_fn_rf_total (kb : RfKb) (h : String) (hs : (List KoreSort)) : Outcome Bool :=
   ((do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_rf_functional kb h hs)); if __k_sc_0 then pure true else (pure (KayoSet.contains (kb).term h))); if __k_sc_1 then pure true else (pure (__kayo_fn_rf_rigid_mono kb h))); if __k_sc_2 then pure true else (if (kb).at_least_one then (pure (KayoSet.contains (kb).tattr h)) else pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_rf_asserted (body : KorePattern) (attrs : (List KoreApp)) : Outcome Bool :=
+  ((match body with | (KorePattern.Rewrites _ _ _) => (pure false) | _ => (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_0))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_rf_law_form (attrs : (List KoreApp)) : Bool :=
   Id.run ((do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (if (__kayo_fn_bare attrs "assoc") then pure true else (pure (__kayo_fn_bare attrs "comm"))); if __k_sc_0 then pure true else (pure (__kayo_fn_bare attrs "idem"))); if __k_sc_1 then pure true else (pure (__kayo_fn_has_attr attrs "unit"))); if __k_sc_2 then pure true else (pure (__kayo_fn_has_attr attrs "overload"))) : Id Bool)
 def __kayo_fn_rf_add_key (keys : (KayoSet String)) (k : (Option String)) : (KayoSet String) :=
@@ -186,6 +182,10 @@ end
   ((do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_rf_known_apart (kb).apart h hs g gs)); if __k_sc_0 then pure true else (if (h != g) then (do let __k_sc_1 ← (if (__kayo_fn_rf_rigid_mono kb h) then (pure (__kayo_fn_rf_rigid_mono kb g)) else pure false); if __k_sc_1 then pure true else (if (__kayo_fn_rf_free_ctor kb h) then (pure (__kayo_fn_rf_free_ctor kb g)) else pure false)) else pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_rf_all_equalities (ss : (List KoreSentence)) : Outcome Bool :=
   ((do let __k_fl_0 ← (pure ss); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc s => (if acc then (match s with | (KoreSentence.Axiom _ body attrs) => (do let __k_sc_3 ← (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_rf_asserted body attrs)); pure (!__k_nb_2)); if __k_sc_3 then pure true else (match body with | (KorePattern.Equals _ _ _ _) => (pure true) | _ => (pure false))) | _ => (pure true)) else pure false)) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_rf_is_rule (p : KorePattern) : Bool :=
+  (match p with | (KorePattern.Rewrites _ _ _) => true | _ => false)
+@[expose] def __kayo_fn_is_literal (p : KorePattern) : Bool :=
+  (match p with | (KorePattern.Dv _ _) => true | _ => false)
 def __kayo_fn_rf_class (kb : RfKb) (a : KorePattern) : (List KorePattern) :=
   Id.run ((do let __k_fl_0 ← (pure (kb).same); let __k_fi_1 ← (pure [a]); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_4 := (__k_lv_3).1; let __k_p2_5 := (__k_lv_3).2; (let t := __k_p1_4; (let ms := __k_p2_5; (if (t == a) then (pure ms) else (pure acc)))))))) __k_fi_1) : Id (List KorePattern))
 @[expose] section

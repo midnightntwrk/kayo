@@ -194,19 +194,7 @@ fn word_width_under(mode: Str, rs: Map<Str, Str>, lits: Suffixes, n: Str, attrs:
 }
 
 fn word_width(rs: Map<Str, Str>, lits: Suffixes, n: Str, attrs: List<KoreApp>) -> Option<Int> {
-    let modes = ["by-name", "by-nat", "rest"];
-    let mode = Map::get_or(rs, "mint-kore-width", "");
-    let known = List::fold(modes, false, |acc, m| acc || m == mode);
-    let first = word_width_under(if known {
-        mode
-    } else {
-        "by-name"
-    }, rs, lits, n, attrs);
-    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {
-        first
-    } else {
-        Option::None
-    }
+    word_width_under(Map::get_or(rs, "mint-kore-width", "by-name"), rs, lits, n, attrs)
 }
 
 fn word_suffixes(blocked: Bool, c: Map<Str, List<Int>>, key: Str) -> Suffixes {

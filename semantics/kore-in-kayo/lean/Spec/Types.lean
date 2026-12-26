@@ -297,7 +297,7 @@ def T411 : String :=
   | .ok v => v
   | .refused _ => default
 
-def FREE_SET : String :=
+def FREE_SET_m6theory : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "rewrite-free-set-variable") : KayoRes String) with
   | .ok v => v
@@ -429,66 +429,6 @@ def MAX_CODE : Int :=
   | .ok v => v
   | .refused _ => default
 
-def FLOAT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "FLOAT.Float") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def ROOT_LIMIT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (131072 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def LITERAL_CHARS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "0123456789.+-eEfFdDpPxXNaIinty") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_BOTH : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (0 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_PRODUCTIONS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (1 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def FORM_PROSE : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (2 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def EXPONENT_LIMIT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (100000 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def RESULT_BITS : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (16777216 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def WRITTEN_OUT : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "#written") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def PINNED_FLOATS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "#pinned-floats") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def BYTES_CAP : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (65536 : Int)) : KayoRes Int) with
@@ -540,6 +480,66 @@ def BOOL : String :=
 def SORT_K : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "SortK") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def FLOAT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "FLOAT.Float") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def ROOT_LIMIT : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (131072 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def EXPONENT_LIMIT : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (100000 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def RESULT_BITS : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (16777216 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def LITERAL_CHARS : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "0123456789.+-eEfFdDpPxXNaIinty") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_BOTH : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (0 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_PRODUCTIONS : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (1 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def FORM_PROSE : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (2 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def WRITTEN_OUT : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#written") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def PINNED_FLOATS : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "#pinned-floats") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -747,12 +747,6 @@ def MAX_STATES : Int :=
   | .ok v => v
   | .refused _ => default
 
-def PROBING : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "#probing") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def UNORDERED : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "equations-unordered") : KayoRes String) with
@@ -780,30 +774,6 @@ def T397_ID : String :=
 def T396 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t396-ctor-attribute-alone") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def POINT_LEFT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (0 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def POINT_CITED : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (1 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def POINT_SILENT : Int :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure (2 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def T423 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t423-unstated-fact-conditional-end (7)") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -1131,24 +1101,6 @@ def T493 : String :=
   | .ok v => v
   | .refused _ => default
 
-def ONE_WAY_FUNCTION : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "injective-function-symbol-meaning") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def APARTNESS : (List String) :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["constructor-attribute-meaning", "constructor-cycle-through-injection", "constructor-terms-finite", "functional-attribute-meaning", "injective-attribute-meaning", "injective-function-symbol-meaning"]) : KayoRes (List String)) with
-  | .ok v => v
-  | .refused _ => default
-
-def IO_RESULTS : (List String) :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["SortIOInt", "SortIOString", "SortIOFile"]) : KayoRes (List String)) with
-  | .ok v => v
-  | .refused _ => default
-
 def START_SPLITS : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (6 : Int)) : KayoRes Int) with
@@ -1173,132 +1125,6 @@ def T842 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T176 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t176-count-empty-needle") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T207_m6points : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T214 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t214-eq-nonexec-owise") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T260 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t260-cell-collection-subsort") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T440 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t440-hookless-token-dv") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T104 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t104-kseq-attributes") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T710 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t710-ctor-terms-finite") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T464 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t464-total-attribute-alone") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T469 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t469-rangemap-element-choice-writings") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T495_m6points : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t495-bytes-foreign-enum-value") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T712 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t712-chrchar-surrogate") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T766 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t766-token-sort-only-tokens") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T770_m6points : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t770-io-result-error-sorts") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T787 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t787-io-world-results") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T790 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t790-hook-constant-recognition") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T801_m6points : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t801-injective-function-symbol") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T802 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t802-string-surrogate-characters") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T197 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t197-overload-ctor") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T407_m6points : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t407-overload-uncovered") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def COUNT_CTOR : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t400-ctor-functional") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def COUNT_INJECTIVE : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t493-injective-attribute-alone") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def BLOCKS : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "rule-blocks-with-undefined-result") : KayoRes String) with
@@ -1317,15 +1143,9 @@ def NUMERAL : String :=
   | .ok v => v
   | .refused _ => default
 
-def T770_m5probe : String :=
+def DECLARED : String :=
   let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t770-io-result-error-sorts") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T801_m5probe : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t801-injective-function-symbol") : KayoRes String) with
+  match ((pure "hook-at-declared-sort") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -1335,51 +1155,117 @@ def ZERO : String :=
   | .ok v => v
   | .refused _ => default
 
+def FREE_SET_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "rewrite-free-set-variable") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T104 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t104-kseq-attributes") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T144 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t144-float-comparisons") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T207 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T214 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t214-eq-nonexec-owise") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T260 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t260-cell-collection-subsort") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def T290 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t290-float-literal-neg-zero") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
-def FLOAT_MATCH : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "float-match") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def DECLARED : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "hook-at-declared-sort") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T207_m5probe : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t207-hook-result-sort") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def T407_m5probe : String :=
+def T407 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t407-overload-uncovered") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
-def T495_m5probe : String :=
+def T440 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t440-hookless-token-dv") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T464 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t464-total-attribute-alone") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T469 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t469-rangemap-element-choice-writings") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T495 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t495-bytes-foreign-enum-value") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T710 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t710-ctor-terms-finite") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T711 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t711-ctor-cycle-through-inj") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T712 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t712-chrchar-surrogate") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T770 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t770-io-result-error-sorts") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T787 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t787-io-world-results") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T802 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t802-string-surrogate-characters") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
 def NAMELESS : (List String) :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure ["STRING.floatFormat", "FLOAT.max", "FLOAT.min", "FLOAT.maxValue"]) : KayoRes (List String)) with
-  | .ok v => v
-  | .refused _ => default
-
-def SWEPT : (List String) :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-match", "total-bottom", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent", "unwritten-step"]) : KayoRes (List String)) with
   | .ok v => v
   | .refused _ => default
 

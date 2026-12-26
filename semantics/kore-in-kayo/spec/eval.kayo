@@ -919,6 +919,17 @@ partial fn withdrawn(th: Theory, app: KorePattern, p: Prio, lhs: KorePattern) ->
     })
 }
 
+fn total_bottom_halt(th: Theory, app: KorePattern) -> KoreEnd {
+    if (match app {
+        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
+        _ => false,
+    }) {
+        KoreEnd::NoModel(["kk:t836-written-facts-no-denotation"])
+    } else {
+        unsupported("total-bottom")
+    }
+}
+
 partial fn span_fire(th: Theory, app: KorePattern, p: Prio, lhs: KorePattern, rhs: KorePattern) -> Fire {
     match match_in(th, empty_env(), lhs, app) {
         Matches::Envs([]) => Fire::Skip,
@@ -930,14 +941,7 @@ partial fn span_fire(th: Theory, app: KorePattern, p: Prio, lhs: KorePattern, rh
                 Option::Some(true) => Fire::Dead(p),
                 Option::Some(false) => if is_bottom(rhs) {
                     if total_head(th, app) {
-                        Fire::Halt(if (match app {
-                            KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
-                            _ => false,
-                        }) {
-                            KoreEnd::NoModel(["kk:t836-written-facts-no-denotation"])
-                        } else {
-                            unsupported("total-bottom")
-                        })
+                        Fire::Halt(total_bottom_halt(th, app))
                     } else {
                         Fire::Hit(p, Option::Some(rhs))
                     }
@@ -1229,28 +1233,14 @@ partial fn eqn_at(
             (Truth::Holds, rest) => if is_top(rhs) {
                 (Fire::Halt(unsupported("eq-rhs")), rest)
             } else if is_bottom(rhs) && total_head(th, app) {
-                (Fire::Halt(if (match app {
-                    KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
-                    _ => false,
-                }) {
-                    KoreEnd::NoModel(["kk:t836-written-facts-no-denotation"])
-                } else {
-                    unsupported("total-bottom")
-                }), rest)
+                (Fire::Halt(total_bottom_halt(th, app)), rest)
             } else if binds_many(th, env, lhs, rhs) {
                 (Fire::Halt(unsupported("undecided-condition")), rest)
             } else {
                 (Fire::Hit(p, Option::Some(instantiate(env, rhs))), rest)
             },
             (Truth::Fails, rest) => if total_head(th, app) {
-                (Fire::Halt(if (match app {
-                    KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
-                    _ => false,
-                }) {
-                    KoreEnd::NoModel(["kk:t836-written-facts-no-denotation"])
-                } else {
-                    unsupported("total-bottom")
-                }), rest)
+                (Fire::Halt(total_bottom_halt(th, app)), rest)
             } else {
                 match result_in(th.syms, app) {
                     Option::Some(s) => (Fire::Hit(p, Option::Some(KorePattern::Bottom(s))), rest),
@@ -2975,7 +2965,6 @@ partial fn rhs_functional_nonempty(th: Theory, p: KorePattern) -> Bool {
 
 fn rule_cover(th: Theory, rhs: KorePattern) -> Cover {
     let blocks = reading(th, "rule-blocks-with-undefined-result") == Option::Some("applied-blocks");
-    let blocks_open = th.explicit && !Map::contains(th.readings, "rule-blocks-with-undefined-result");
     if rhs_nonempty(th, false, rhs) || blocks {
         Cover::Sure
     } else if rhs_nonempty(th, true, rhs) {
@@ -2985,12 +2974,8 @@ fn rule_cover(th: Theory, rhs: KorePattern) -> Cover {
             } else {
                 Cover::None
             }
-        } else if blocks_open && !Map::contains(th.readings, "functional-attribute-meaning") {
-            Cover::Needs([T03, T397_ID])
-        } else if !blocks_open {
-            Cover::Sure
         } else {
-            Cover::None
+            Cover::Sure
         }
     } else if Map::contains(th.readings, "#brief") && reading(th, "functional-attribute-meaning") == Option::Some("stated-laws-only") && rhs_functional_nonempty(th, rhs) {
         Cover::Needs([T03, T397_ID])

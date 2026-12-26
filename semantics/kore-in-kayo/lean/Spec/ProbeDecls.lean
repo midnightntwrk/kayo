@@ -1,5 +1,5 @@
 module
-public import Spec.PointsDecls
+public import Spec.ConditionalDecls
 public import Spec.RefuteGroundDecls
 
 @[expose] public section
@@ -10,47 +10,75 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-structure Ask where
-  nmods : (List KoreModule)
-  root : String
-  rs : (List KoreReading)
+inductive Diff where
+  | Same : Diff
+  | NamingOnly : Diff
+  | Parts : Diff
+  | Unsure : String → Diff
+structure Ready where
+  th : Theory
+  ss : (List KoreSentence)
   start : KorePattern
-  base : KoreEnd
-structure Loose where
-  calls : (List String)
-  marked : (List String)
-  plain : (List String)
-structure Named where
-  keys : (List String)
-  ids : (List String)
-  valued : (List String)
-  none : (List String)
-  blocks : Bool
-  unsure : Bool
-  free : Bool
-  «open» : Bool
-inductive Point where
-  | Point : String → String → (List String) → Bool → Point
+structure Prepared where
+  base : BaseTheory
+  rs : (List KoreReading)
+  «given» : (KayoMap String String)
+  def_resolved : (KayoMap String String)
+  def_ready : (Option Ready)
+  def_end : KoreEnd
+  rule_lhs_fn : Bool
 inductive Probe where
   | Settled : KoreEnd → Probe
   | Refused : Probe
-  | Unknown : Probe
-structure Seen where
+  | Unknown : String → Probe
+structure SweepState where
   parts : (List String)
-  «open» : (List String)
+  naming : (List String)
+  unsure : (List String)
+  witnesses : (List (String × (String × KoreEnd)))
+  hook_wits : (List (String × (String × KoreEnd)))
 structure Traits where
-  ctors : Bool
-  unvalued : (List String)
-  lone_functional : Bool
-  bare_total : (List String)
-  covers : (List String)
-  injective : Bool
-  two : Bool
-  odd : Bool
   steps : Int
+  ctors : Bool
+  ctor_with_args : Bool
+  unvalued_fn : Bool
+  uncounted_ctor : Bool
+  bare_total : Bool
+  injective : Bool
+  unwritten_inj : Bool
+  non_fn_inj : Bool
+  fn_injective : Bool
+  fn_with_args : Bool
+  inj : Bool
+  anywhere : Bool
+  ovl : Bool
+  ovl_fn_member : Bool
+  free_set : Bool
+  two_marks : Bool
+  odd_prio : Bool
+  has_bool : Bool
+  has_requires : Bool
+  unhooked_fn : Bool
+  eqless_fn : Bool
   dvs : Bool
-  zeros : Bool
-  loose_hook : (List String)
+  has_zero : Bool
+  token_sort : Bool
+  array_on : Bool
+  io_sort : Bool
+  nonexec_owise : Bool
+  kseq : Bool
+  off_enum : Bool
+  off_ite : Bool
+  off_ffi : Bool
+  other_coll_dom : Bool
+  json_j2s : Bool
+  cell_coll : Bool
+  ctor_ovl_fn : Bool
+  only_fn_unvalued : Bool
+  zeros_select : Bool
   valued : (KayoSet String)
+  written_inj : (KayoSet String)
+  unhooked_fns : (KayoSet String)
+  loose_hook : (List String)
 
 end KayoSpec

@@ -51,6 +51,8 @@ end
   Id.run ((do let __k_sc_0 ← (if (__kayo_fn_json_key key) then pure true else (pure (__kayo_fn_subst_key key))); if __k_sc_0 then pure true else (pure (__kayo_fn_world_key key))) : Id Bool)
 @[expose] def __kayo_fn_has_unit (attrs : (List KoreApp)) : Bool :=
   Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] [(KorePattern.App (KoreApp.App _ [] []))]) => (pure (n == "unit")) | _ => (pure false)))) __k_fi_1) : Id Bool)
+def __kayo_fn_at_json (r : KoreSort) : Bool :=
+  Id.run ((do let __k_sc_0 ← (if (r == (__kayo_fn_named_sort JSON_SORT)) then pure true else (pure (r == (__kayo_fn_named_sort JSONS_SORT)))); if __k_sc_0 then pure true else (pure (r == (__kayo_fn_named_sort JKEY_SORT)))) : Id Bool)
 def __kayo_fn_decls (ss : (List KoreSentence)) : (List Decl_m10hook_views) :=
   Id.run ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := Decl_m10hook_views) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.SymbolDecl (KoreHead.Head n ps) args r attrs) => (pure (Option.some (Decl_m10hook_views.Decl n ps args r attrs false))) | (KoreSentence.HookedSymbolDecl (KoreHead.Head n ps) args r attrs) => (pure (Option.some (Decl_m10hook_views.Decl n ps args r attrs true))) | _ => (pure Option.none))))) : Id (List Decl_m10hook_views))
 @[expose] def __kayo_fn_empty_view : JwView :=
@@ -59,8 +61,6 @@ def __kayo_fn_hooks_in (ds : (List Decl_m10hook_views)) : KayoRes (List String) 
   (do let __k_fl_0 ← (pure ds); kayoFilterMapGather (β := String) __k_fl_0 (fun __fold_el_1 => (let d := __fold_el_1; (match d with | (Decl_m10hook_views.Decl _ _ _ _ attrs _) => (KayoLift.kLift (__kayo_fn_hook_name attrs))))))
 def __kayo_fn_injects_decl (ds : (List Decl_m10hook_views)) : Bool :=
   Id.run ((do let __k_fl_0 ← (pure ds); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc d => (if acc then pure true else (match d with | (Decl_m10hook_views.Decl n (x :: [y]) [(KoreSort.Var u)] (KoreSort.Var v) attrs _) => (do let __k_sc_4 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (if (n == "inj") then (pure (__kayo_fn_bare attrs "sortInjection")) else pure false); if __k_sc_2 then (pure (x == u)) else pure false); if __k_sc_3 then (pure (y == v)) else pure false); if __k_sc_4 then (pure (x != y)) else pure false) | _ => (pure false)))) __k_fi_1) : Id Bool)
-def __kayo_fn_at_json (r : KoreSort) : Bool :=
-  Id.run ((do let __k_sc_0 ← (if (r == (__kayo_fn_named_sort JSON_SORT)) then pure true else (pure (r == (__kayo_fn_named_sort JSONS_SORT)))); if __k_sc_0 then pure true else (pure (r == (__kayo_fn_named_sort JKEY_SORT)))) : Id Bool)
 @[expose] def __kayo_fn_marked (attrs : (List KoreApp)) : Bool :=
   Id.run ((do let __k_sc_4 ← (do let __k_sc_3 ← (do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (if (__kayo_fn_bare attrs "function") then pure true else (pure (__kayo_fn_bare attrs "sortInjection"))); if __k_sc_0 then pure true else (pure (__kayo_fn_bare attrs "anywhere"))); if __k_sc_1 then pure true else (pure (__kayo_fn_bare attrs "macro"))); if __k_sc_2 then pure true else (pure (__kayo_fn_bare attrs "macro-rec"))); if __k_sc_3 then pure true else (pure (__kayo_fn_bare attrs "alias'Kywd'"))); if __k_sc_4 then pure true else (pure (__kayo_fn_bare attrs "alias-rec"))) : Id Bool)
 def __kayo_fn_kw_marks (attrs : (List KoreApp)) : Outcome (List (List Int)) :=

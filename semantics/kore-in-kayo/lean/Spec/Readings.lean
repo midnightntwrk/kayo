@@ -30,6 +30,8 @@ namespace KayoSpec
   (match r with | (KoreReading.Reading _ v) => v)
 @[expose] def __kayo_fn_accepts_readings (rs : (List KoreReading)) : Bool :=
   Id.run ((if (__kayo_fn_keys_unique rs) then (do let __k_fl_0 ← (pure rs); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc r => (if acc then (pure (__kayo_fn_allows (__kayo_fn_reading_key r) (__kayo_fn_reading_value r))) else pure false)) __k_fi_1) else pure false) : Id Bool)
+@[expose] def __kayo_fn_params_for_hooks (hooks : (List String)) : (List String) :=
+  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_hook_param_table )); let __k_fi_1 ← (pure ([] : List String)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_9 := (__k_lv_3).1; let __k_p2_10 := (__k_lv_3).2; (let pat := __k_p1_9; (let ps := __k_p2_10; (do let __k_if_6 ← (if (__kayo_fn_has hooks pat) then pure true else (if (kayoStrEndsWith pat ".") then (do let __k_fl_4 ← (pure hooks); let __k_fi_5 ← (pure false); __k_fl_4.foldlM (fun hit h => (if hit then pure true else (pure (kayoStrStartsWith h pat)))) __k_fi_5) else pure false)); if __k_if_6 then (do let __k_fl_7 ← (pure ps); let __k_fi_8 ← (pure acc); __k_fl_7.foldlM (fun a k => (if (__kayo_fn_has a k) then (pure a) else (pure (a ++ [k])))) __k_fi_8) else (pure acc)))))))) __k_fi_1) : Id (List String))
 @[expose] def __kayo_fn_explicit_reading (rs : (List KoreReading)) (key : String) : (Option String) :=
   Id.run ((do let __k_fl_0 ← (pure rs); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc r => (match acc with | (Option.some _) => (pure acc) | Option.none => (if ((__kayo_fn_reading_key r) == key) then (pure (Option.some (__kayo_fn_reading_value r))) else (pure Option.none)))) __k_fi_1) : Id (Option String))
 @[expose] def __kayo_fn_is_default_mode (mode : KoreMode) : Bool :=
@@ -44,10 +46,14 @@ namespace KayoSpec
   (do let __k_fl_0 ← (pure (__kayo_fn_registry )); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String String)); __k_fl_0.foldlM (fun m p => (do let __k_scrut_2 ← (KayoLift.kLift (__kayo_fn_param_default p)); (match __k_scrut_2 with | (Option.some v) => (pure (KayoMap.insert m (__kayo_fn_param_key p) v)) | Option.none => (pure m)))) __k_fi_1)
 @[expose] def __kayo_fn_resolve_readings (mode : KoreMode) (rs : (List KoreReading)) : KayoRes (Except String (KayoMap String String)) :=
   (if (!(__kayo_fn_accepts_readings rs)) then (pure (Except.error READINGS_INADMISSIBLE)) else (do let __k_lv_0 ← (if (__kayo_fn_is_default_mode mode) then (KayoLift.kLift (__kayo_fn_execution_defaults )) else (pure (KayoMap.empty : KayoMap String String))); (let base := __k_lv_0; (do let __k_arg_3 ← (do let __k_fl_1 ← (pure rs); let __k_fi_2 ← (pure base); __k_fl_1.foldlM (fun m r => (pure (KayoMap.insert m (__kayo_fn_reading_key r) (__kayo_fn_reading_value r)))) __k_fi_2); pure (Except.ok __k_arg_3)))))
+@[expose] def __kayo_fn_is_naming_alt (key : String) (v : String) : Bool :=
+  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_naming_alt_table )); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_4 := (__k_lv_3).1; let __k_p2_5 := (__k_lv_3).2; (let k := __k_p1_4; (let vs := __k_p2_5; (if acc then pure true else (if (k == key) then (pure (__kayo_fn_has vs v)) else pure false)))))))) __k_fi_1) : Id Bool)
+@[expose] def __kayo_fn_is_spelling_sensitive (key : String) : Bool :=
+  (__kayo_fn_has (__kayo_fn_spelling_sensitive_params ) key)
 @[expose] def __kayo_fn_param_entry (p : KoreParam) : String :=
   (match p with | (KoreParam.Param _ e _ _ _) => e)
-@[expose] def __kayo_fn_find_entry (id : String) : (Option KoreParam) :=
-  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_registry )); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc p => (let __k_scrut_2 := (acc, p); (match __k_scrut_2 with | (Option.none, (KoreParam.Param _ e _ _ _)) => (if (e == id) then (pure (Option.some p)) else (pure Option.none)) | _ => (pure acc)))) __k_fi_1) : Id (Option KoreParam))
+@[expose] def __kayo_fn_weak_reading (key : String) : (Option String) :=
+  Id.run ((do let __k_fl_0 ← (pure (__kayo_fn_weak_reading_table )); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_4 := (__k_lv_3).1; let __k_p2_5 := (__k_lv_3).2; (let k := __k_p1_4; (let v := __k_p2_5; (match acc with | (Option.some _) => (pure acc) | Option.none => (if (k == key) then (pure (Option.some v)) else (pure Option.none))))))))) __k_fi_1) : Id (Option String))
 @[expose] def __kayo_fn_reading_of (rs : (KayoMap String String)) (key : String) : (Option String) :=
   Id.run ((pure (KayoMap.get rs key)) : Id (Option String))
 def __kayo_law_value_allowed_is_exact (__kayo_hooks : __KayoHooks) (a : Bool) (p : Bool) (n : Bool) : Outcome Bool :=

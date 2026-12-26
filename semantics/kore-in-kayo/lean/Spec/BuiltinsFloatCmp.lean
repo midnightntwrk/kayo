@@ -1,6 +1,6 @@
 module
 public import Spec.BuiltinsFloatDecls
-public import Spec.TheoryCmp
+public import Spec.BuiltinsScalarCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -12,21 +12,21 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 def __kayo_cmp_Q (x y : Q) : Ordering :=
   match x with
-  | .Q a0 a1 => match y with | .Q b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp Q := ⟨__kayo_cmp_Q⟩
 def __kayo_cmp_Q.beq (x y : Q) : Bool :=
   match x, y with
-  | .Q a0 a1, .Q b0 b1 => a0 == b0 && a1 == b1
+  | .mk a0 a1, .mk b0 b1 => a0 == b0 && a1 == b1
 theorem __kayo_cmp_Q.beq_eq (x y : Q) : __kayo_cmp_Q.beq x y = (__kayo_cmp_Q x y == .eq) := by
-  cases x with | Q a0 a1 =>
-  cases y with | Q b0 b1 =>
+  cases x with | mk a0 a1 =>
+  cases y with | mk b0 b1 =>
   simp only [__kayo_cmp_Q.beq, __kayo_cmp_Q, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
   cases compare a0 b0 <;> rfl
 instance : BEq Q := ⟨__kayo_cmp_Q.beq⟩
 instance : KayoKeyOrd Q := ⟨fun x y => __kayo_cmp_Q x y == .lt⟩
 def __kayo_cmp_Encl (x y : Encl) : Ordering :=
   match x with
-  | .Encl a0 a1 a2 => match y with | .Encl b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp Encl := ⟨__kayo_cmp_Encl⟩
 instance : BEq Encl := ⟨fun x y => __kayo_cmp_Encl x y == .eq⟩
 instance : KayoKeyOrd Encl := ⟨fun x y => __kayo_cmp_Encl x y == .lt⟩
@@ -44,7 +44,7 @@ instance : BEq FV := ⟨fun x y => __kayo_cmp_FV x y == .eq⟩
 instance : KayoKeyOrd FV := ⟨fun x y => __kayo_cmp_FV x y == .lt⟩
 def __kayo_cmp_FP (x y : FP) : Ordering :=
   match x with
-  | .FP a0 a1 a2 => match y with | .FP b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
+  | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp FP := ⟨__kayo_cmp_FP⟩
 instance : BEq FP := ⟨fun x y => __kayo_cmp_FP x y == .eq⟩
 instance : KayoKeyOrd FP := ⟨fun x y => __kayo_cmp_FP x y == .lt⟩
@@ -98,14 +98,14 @@ instance : BEq FloatOut := ⟨fun x y => __kayo_cmp_FloatOut x y == .eq⟩
 instance : KayoKeyOrd FloatOut := ⟨fun x y => __kayo_cmp_FloatOut x y == .lt⟩
 def __kayo_cmp_Iv (x y : Iv) : Ordering :=
   match x with
-  | .Iv a0 a1 => match y with | .Iv b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
+  | .mk a0 a1 => match y with | .mk b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp Iv := ⟨__kayo_cmp_Iv⟩
 def __kayo_cmp_Iv.beq (x y : Iv) : Bool :=
   match x, y with
-  | .Iv a0 a1, .Iv b0 b1 => a0 == b0 && a1 == b1
+  | .mk a0 a1, .mk b0 b1 => a0 == b0 && a1 == b1
 theorem __kayo_cmp_Iv.beq_eq (x y : Iv) : __kayo_cmp_Iv.beq x y = (__kayo_cmp_Iv x y == .eq) := by
-  cases x with | Iv a0 a1 =>
-  cases y with | Iv b0 b1 =>
+  cases x with | mk a0 a1 =>
+  cases y with | mk b0 b1 =>
   simp only [__kayo_cmp_Iv.beq, __kayo_cmp_Iv, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
   cases compare a0 b0 <;> rfl
 instance : BEq Iv := ⟨__kayo_cmp_Iv.beq⟩
@@ -126,20 +126,6 @@ def __kayo_cmp_LitClass (x y : LitClass) : Ordering :=
 instance : KayoCmp LitClass := ⟨__kayo_cmp_LitClass⟩
 instance : BEq LitClass := ⟨fun x y => __kayo_cmp_LitClass x y == .eq⟩
 instance : KayoKeyOrd LitClass := ⟨fun x y => __kayo_cmp_LitClass x y == .lt⟩
-def __kayo_tag_Num : Num → Nat
-  | .NNan => 0
-  | .NNegInf => 1
-  | .NPosInf => 2
-  | .NFin _ => 3
-def __kayo_cmp_Num (x y : Num) : Ordering :=
-  match x with
-  | .NNan => match y with | .NNan => Ordering.eq | _ => compare 0 (__kayo_tag_Num y)
-  | .NNegInf => match y with | .NNegInf => Ordering.eq | _ => compare 1 (__kayo_tag_Num y)
-  | .NPosInf => match y with | .NPosInf => Ordering.eq | _ => compare 2 (__kayo_tag_Num y)
-  | .NFin a0 => match y with | .NFin b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_Num y)
-instance : KayoCmp Num := ⟨__kayo_cmp_Num⟩
-instance : BEq Num := ⟨fun x y => __kayo_cmp_Num x y == .eq⟩
-instance : KayoKeyOrd Num := ⟨fun x y => __kayo_cmp_Num x y == .lt⟩
 def __kayo_tag_Raw : Raw → Nat
   | .Dec _ _ _ => 0
   | .Scaled _ _ _ _ => 1

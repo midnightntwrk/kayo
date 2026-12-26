@@ -32,9 +32,5 @@ inductive CnWalk where
 structure Fired where
   masks : (List Int)
   unsure : (List String)
-inductive Varied where
-  | Same : Varied
-  | Parts : (List String) → Varied
-  | Unsettled : Varied
 
 end KayoSpec

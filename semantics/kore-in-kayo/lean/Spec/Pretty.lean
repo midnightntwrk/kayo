@@ -88,6 +88,12 @@ def __kayo_fn_print_sort_fuel (fuel : Nat) (s : KoreSort) : Outcome String := do
 abbrev __kayo_worker_print_sort := @__kayo_fn_print_sort_fuel
 def __kayo_fn_print_sort (s : KoreSort) : Outcome String := __kayo_fn_print_sort_fuel defaultFuel s
 end
+def __kayo_fn_print_sorts (ss : (List KoreSort)) : Outcome String :=
+  ((do let __k_a_6 ← (do let __k_b_5 ← (do let __k_arg_4 ← (do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := String) __k_fl_0 (fun __fold_el_1 => (let x := __fold_el_1; (do let __k_item_3 ← (KayoBody.lift (__kayo_fn_print_sort x)); pure (Option.some __k_item_3))))); KayoLift.kLift (__kayo_fn_join __k_arg_4 ",")); pure (KayoConcat.kConcat "{" __k_b_5)); pure (KayoConcat.kConcat __k_a_6 "}")) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
+def __kayo_fn_applied (head : String) (ss : (List KoreSort)) (args : (List String)) : Outcome String :=
+  ((do let __k_a_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_print_sorts ss)); pure (KayoConcat.kConcat head __k_b_0)); pure (KayoConcat.kConcat __k_a_1 "(")); let __k_b_3 ← (KayoLift.kLift (__kayo_fn_join args ",")); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoConcat.kConcat __k_a_4 ")")) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
+def __kayo_fn_print_elem_var (x : KoreElemVar) : Outcome String :=
+  ((match x with | (KoreElemVar.ElemVar n s) => (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_print_sort s)); pure (KayoConcat.kConcat (KayoConcat.kConcat n ":") __k_b_0))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 def __kayo_fn_plain_byte (b : Int) : Bool :=
   Id.run ((do let __k_sc_1 ← (do let __k_sc_0 ← (if (decide (b >= (32 : Int))) then (pure (decide (b <= (126 : Int)))) else pure false); if __k_sc_0 then (pure (b != (34 : Int))) else pure false); if __k_sc_1 then (pure (b != (92 : Int))) else pure false) : Id Bool)
 @[expose] section
@@ -138,12 +144,6 @@ def __kayo_fn_canonical_body (s : String) (i : UInt64) (stop : UInt64) (acc : St
 end
 @[expose] def __kayo_fn_print_lit (raw : String) : Outcome String :=
   ((let n := (UInt64.ofNat (raw).utf8ByteSize); (if (decide (n < (2 : UInt64))) then (pure raw) else (do let __k_a_3 ← (do let __k_b_2 ← (do let __k_arg_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); KayoBody.lift (__kayo_fn_canonical_body raw (1 : UInt64) __k_arg_1 "")); pure (KayoConcat.kConcat "\"" __k_b_2)); pure (KayoConcat.kConcat __k_a_3 "\"")))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
-def __kayo_fn_print_sorts (ss : (List KoreSort)) : Outcome String :=
-  ((do let __k_a_6 ← (do let __k_b_5 ← (do let __k_arg_4 ← (do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := String) __k_fl_0 (fun __fold_el_1 => (let x := __fold_el_1; (do let __k_item_3 ← (KayoBody.lift (__kayo_fn_print_sort x)); pure (Option.some __k_item_3))))); KayoLift.kLift (__kayo_fn_join __k_arg_4 ",")); pure (KayoConcat.kConcat "{" __k_b_5)); pure (KayoConcat.kConcat __k_a_6 "}")) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
-def __kayo_fn_applied (head : String) (ss : (List KoreSort)) (args : (List String)) : Outcome String :=
-  ((do let __k_a_4 ← (do let __k_a_2 ← (do let __k_a_1 ← (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_print_sorts ss)); pure (KayoConcat.kConcat head __k_b_0)); pure (KayoConcat.kConcat __k_a_1 "(")); let __k_b_3 ← (KayoLift.kLift (__kayo_fn_join args ",")); pure (KayoConcat.kConcat __k_a_2 __k_b_3)); pure (KayoConcat.kConcat __k_a_4 ")")) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
-def __kayo_fn_print_elem_var (x : KoreElemVar) : Outcome String :=
-  ((match x with | (KoreElemVar.ElemVar n s) => (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_print_sort s)); pure (KayoConcat.kConcat (KayoConcat.kConcat n ":") __k_b_0))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 def __kayo_fn_print_set_var (x : KoreSetVar) : Outcome String :=
   ((match x with | (KoreSetVar.SetVar n s) => (do let __k_b_0 ← (KayoBody.lift (__kayo_fn_print_sort s)); pure (KayoConcat.kConcat (KayoConcat.kConcat n ":") __k_b_0))) : KayoBody Unit Unit Empty String).run (fun _ => .timeout)
 @[expose] section

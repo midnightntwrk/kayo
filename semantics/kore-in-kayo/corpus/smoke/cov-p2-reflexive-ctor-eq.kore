@@ -1,0 +1,10 @@
+#run M #default () {
+Lbla{}()
+}
+[]
+module M
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  symbol Lbla{}() : SortN{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R}(Val:SortN{}, \equals{SortN{}, R}(Val:SortN{}, Lbla{}())) [functional{}()]
+  axiom{R} \equals{SortN{}, R}(Lbla{}(), Lbla{}()) []
+endmodule []

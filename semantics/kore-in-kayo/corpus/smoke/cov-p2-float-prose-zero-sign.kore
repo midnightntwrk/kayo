@@ -1,0 +1,18 @@
+#run M #default ("float-literal-forms" = "prose-form", "float-zero-result-sign" = "signed-limits", "string-surrogate-code-points" = "surrogates-are-characters") {
+Lblgo{}()
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc1{}(SortF{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc2{}(SortF{}, SortT{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbls2f{}(SortT{}) : SortF{} [function{}(), hook{}("STRING.string2float")]
+  hooked-symbol Lblsub{}(SortF{}, SortF{}) : SortF{} [function{}(), hook{}("FLOAT.sub")]
+  hooked-symbol Lblchr{}(SortN{}) : SortT{} [function{}(), hook{}("STRING.chr")]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc1{}(Lbls2f{}(\dv{SortT{}}("1e3")))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc2{}(Lblsub{}(\dv{SortF{}}("1.0"), \dv{SortF{}}("1.0")), Lblchr{}(\dv{SortN{}}("55296")))) []
+endmodule []

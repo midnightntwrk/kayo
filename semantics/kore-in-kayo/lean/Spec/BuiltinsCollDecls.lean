@@ -1,6 +1,5 @@
 module
 public import Spec.BuiltinsFloatDecls
-public import Spec.BuiltinsScalarDecls
 
 @[expose] public section
 set_option autoImplicit false

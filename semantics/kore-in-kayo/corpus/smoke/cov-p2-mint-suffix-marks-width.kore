@@ -1,0 +1,13 @@
+#run M #default ("mint-literal-suffix-against-marks" = "marks-width", "rule-blocks-with-undefined-result" = "undefined-rhs-does-not-block") {
+Lblgo{}()
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortM{W} [hook{}("MINT.MInt")]
+  sort Sort8{} [nat{}("8")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}(SortM{Sort8{}}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lbladd{}(SortM{Sort8{}}, SortM{Sort8{}}) : SortM{Sort8{}} [function{}(), hook{}("MINT.add")]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lbladd{}(\dv{SortM{Sort8{}}}("1p16"), \dv{SortM{Sort8{}}}("2p8")))) []
+endmodule []

@@ -142,9 +142,15 @@ misunderstanding = "any reading value is admissible for a known parameter"
 id = "explicit-mode-takes-defaults"
 misunderstanding = "explicit mode fills every unstated reading with the registry default, as default mode does"
   [[mutation.edit]]
-  file = "readings.kayo"
-  find = "        let base = if is_default_mode(mode) {\n            execution_defaults()\n        } else {\n            Map::empty()\n        };"
-  replace = "        let base = execution_defaults();"
+  file = "main.kayo"
+  find = """
+    } else {
+        explicit_end(nmods, root, rs, start)
+    }"""
+  replace = """
+    } else {
+        default_end(nmods, root, rs, start)
+    }"""
 
 [[mutation]]
 id = "priority-larger-wins"
@@ -983,16 +989,20 @@ id = "functional-mark-not-total"
 misunderstanding = "`functional{}()` on a symbol does not state that it is total"
   [[mutation.edit]]
   file = "theory.kayo"
-  find = "    bare(attrs, \"functional\") || bare(attrs, \"total\")"
-  replace = "    bare(attrs, \"total\")"
+  find = "    (has_attr(attrs, \"functional\") && Map::get(resolved, \"functional-attribute-meaning\") != Option::Some(\"stated-laws-only\")) || (has_attr(attrs, \"total\") && (has_attr(attrs, \"function\") || Map::get(resolved, \"total-attribute-meaning\") != Option::Some(\"states-nothing\")))"
+  replace = "    (has_attr(attrs, \"total\") && (has_attr(attrs, \"function\") || Map::get(resolved, \"total-attribute-meaning\") != Option::Some(\"states-nothing\")))"
 
 [[mutation]]
 id = "two-marks-cite-the-owise-point"
 misunderstanding = "two priority attributes are cited by the owise point, not by `t410`"
   [[mutation.edit]]
-  file = "theory.kayo"
-  find = "} else if List::len(ps) >= 2 {\n        T410"
-  replace = "} else if List::len(ps) > 2 {\n        T410"
+  file = "readings_data.kayo"
+  find = """
+            "rule-with-two-priorities",
+            "kk:t410-two-priority-attributes","""
+  replace = """
+            "rule-with-two-priorities",
+            "kk:t424-rule-owise-beside-priority","""
 
 [[mutation]]
 id = "ensures-failure-keeps-written-rule"
@@ -1879,20 +1889,16 @@ id = "joint-points-tried-alone"
 misunderstanding = "two readings that part the ends only together do not bear"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "                let s3b = if no_model(prep.def_end) && has(core_keys, \"functional-attribute-meaning\") && has(core_keys, \"constructor-term-value-count\") && !has(s3a.parts, T397) && !has(s3a.parts, T400) {"
-  replace = "                let s3b = if false {"
+  find = "                let s3 = if prep.def_end == KoreEnd::Finals([]) && has(core_keys, BLOCKS) && has(core_keys, \"functional-attribute-meaning\") && s3b.parts == [] {"
+  replace = "                let s3 = if false {"
 
 [[mutation]]
 id = "unclean-family-refuted-at-every-reading"
 misunderstanding = "an overload family that one reading leaves undecided has no model at any reading"
   [[mutation.edit]]
-  file = "probe.kayo"
-  find = """
-            let unparted = List::filter(core_keys, |ck| ck != "overload-covered-arguments" && !(ck == "constructor-attribute-meaning" && !rests_on(prep.def_end, T396)) && !has(acc.parts, entry_of(ck)));
-            let swept = sweep_anchor(prep, t, alpha2, e_alt, unparted, false, acc);"""
-  replace = """
-            let unparted = List::filter(core_keys, |ck| ck != "overload-covered-arguments" && !(ck == "constructor-attribute-meaning" && !rests_on(prep.def_end, T396)) && !has(acc.parts, entry_of(ck)));
-            let swept = acc;"""
+  file = "families.kayo"
+  find = "        Option::Some(KoreEnd::Unsupported(\"overload-unclean\"))"
+  replace = "        Option::Some(KoreEnd::NoModel([\"kk:t197-overload-ctor\"]))"
 
 [[mutation]]
 id = "dropped-partial-item-holds-size"
@@ -2042,9 +2048,19 @@ misunderstanding = "an equation between constructor terms ends each request on i
 id = "void-injective-reading-kept"
 misunderstanding = "explicit mode answers although the injective reading leaves the theory no model"
   [[mutation.edit]]
-  file = "rulings.kayo"
-  find = "    } else if reading(th, \"injective-attribute-meaning\") == Option::Some(\"injectivity-axiom\") && th.inj_marks != [] && th.equated_on && void_facts(th) {"
-  replace = "    } else if false && void_facts(th) {"
+  file = "probe.kayo"
+  find = """
+        if t.non_fn_inj {
+            ["attribute-only", "injectivity-axiom", "unique-output"]
+        } else {
+            ["attribute-only", "injectivity-axiom"]
+        }"""
+  replace = """
+        if t.non_fn_inj {
+            ["attribute-only", "unique-output"]
+        } else {
+            ["attribute-only"]
+        }"""
 
 [[mutation]]
 id = "injective-point-not-counted-beside"
@@ -2075,16 +2091,29 @@ id = "mint-width-by-name-in-explicit-mode"
 misunderstanding = "a width that two attribute readings leave open is the one of the sort name"
   [[mutation.edit]]
   file = "mint_width.kayo"
-  find = "    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {"
-  replace = "    if true {"
+  find = """
+    if mode == "by-name" {
+        named
+    } else if mode == "by-nat" {
+        counted
+    } else if named == counted {
+        named
+    } else {
+        Option::None
+    }"""
+  replace = "    named"
 
 [[mutation]]
 id = "mint-width-undecided-in-explicit-mode"
 misunderstanding = "explicit mode never settles a width, although each reading gives one width"
   [[mutation.edit]]
   file = "mint_width.kayo"
-  find = "    if known || List::fold(modes, true, |acc, m| acc && word_width_under(m, rs, lits, n, attrs) == first) {"
-  replace = "    if known {"
+  find = """
+    } else if named == counted {
+        named"""
+  replace = """
+    } else if false {
+        named"""
 
 [[mutation]]
 id = "mint-suffix-outside-accepted"
@@ -2106,13 +2135,15 @@ misunderstanding = "a machine-integer literal in the half range is out of range 
 id = "unread-hook-value-ticketed"
 misunderstanding = "explicit mode keeps the ticket of a hook call that no reading changes"
   [[mutation.edit]]
-  file = "probe.kayo"
+  file = "eval.kayo"
   find = """
-        } else if (naming_eligible(key) || key == "function-application-without-equation") && key != "hook-constant-recognition" && Str::starts_with(ticket, "hook:") && has_end(e_base) {
-            (Diff::Same, cached)"""
+fn stands_unread(th: Theory) -> Bool {
+    !Map::contains(th.readings, UNNAMED)
+}"""
   replace = """
-        } else if false {
-            (Diff::Same, cached)"""
+fn stands_unread(th: Theory) -> Bool {
+    false
+}"""
 
 [[mutation]]
 id = "unread-hook-partial-value-unmentioned"
@@ -2163,8 +2194,8 @@ id = "reflexive-equation-equates"
 misunderstanding = "an equation of a constructor term with itself equates constructors"
   [[mutation.edit]]
   file = "theory.kayo"
-  find = "!simplification_attr(attrs) && !says_nothing(body) && (ctor_pair"
-  replace = "!simplification_attr(attrs) && (ctor_pair"
+  find = "        KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) || says_nothing(body) {"
+  replace = "        KoreSentence::Axiom(_, body, attrs) => if simplification_attr(attrs) {"
 
 [[mutation]]
 id = "unreached-equation-weighed"
@@ -2316,17 +2347,11 @@ misunderstanding = "a constant marked `total` that covers its sort leaves its ow
   [[mutation.edit]]
   file = "probe.kayo"
   find = """
-                bare_total: t.bare_total || (has_attr(attrs, "total") && !has_attr(attrs, "functional") && !has(covers, f) && !Set::contains(valued, f)),
-                injective: t.injective || has_attr(attrs, "injective"),
-                unwritten_inj: t.unwritten_inj || (has_attr(attrs, "injective") && !(has_attr(attrs, "function") && !has_attr(attrs, "anywhere")) && args != [] && !Set::contains(written_inj, f)),
-                fn_injective: t.fn_injective || (has_attr(attrs, "function") && has_attr(attrs, "injective")),
-                off_enum:"""
+                uncounted_ctor: t.uncounted_ctor || (!is_fn && !has_attr(attrs, "sortInjection") && !bare(attrs, "idem") && (is_ctor || has_attr(attrs, "anywhere") || ps == []) && !Set::contains(valued, f)),
+                bare_total: t.bare_total || (has_attr(attrs, "total") && !has_attr(attrs, "functional") && !has(covers, f) && !Set::contains(valued, f)),"""
   replace = """
-                bare_total: t.bare_total || (has_attr(attrs, "total") && !has_attr(attrs, "functional") && !Set::contains(valued, f)),
-                injective: t.injective || has_attr(attrs, "injective"),
-                unwritten_inj: t.unwritten_inj || (has_attr(attrs, "injective") && !(has_attr(attrs, "function") && !has_attr(attrs, "anywhere")) && args != [] && !Set::contains(written_inj, f)),
-                fn_injective: t.fn_injective || (has_attr(attrs, "function") && has_attr(attrs, "injective")),
-                off_enum:"""
+                uncounted_ctor: t.uncounted_ctor || (!is_fn && !has_attr(attrs, "sortInjection") && !bare(attrs, "idem") && (is_ctor || has_attr(attrs, "anywhere") || ps == []) && !Set::contains(valued, f)),
+                bare_total: t.bare_total || (has_attr(attrs, "total") && !has_attr(attrs, "functional") && !Set::contains(valued, f)),"""
 
 [[mutation]]
 id = "zero-step-start-open"
@@ -2364,13 +2389,9 @@ misunderstanding = "a rule whose right side may have no value opens `t03` beside
 id = "nan-datum-named"
 misunderstanding = "a reading under which a value is a NaN names its datum"
   [[mutation.edit]]
-  file = "probe.kayo"
-  find = """
-        } else if is_nan_prop_param(key) && (val == "number-operand" || (val == "unit-power-one" && !(t.steps >= 2 && e_alt == KoreEnd::Finals([]) && !end_has_hook(prep.base, e_base)))) {
-            (Diff::Parts, cached)"""
-  replace = """
-        } else if false {
-            (Diff::Parts, cached)"""
+  file = "builtins_float.kayo"
+  find = "            rd_pick(rs, \"float-arith-nan-operand\", [(\"nan-propagates\", FD::S(Spread::Nan(p, e))), (\"unit-power-one\", FD::S(Spread::Nan(p, e))), (\"nan-no-value\", FD::S(Spread::NoVal))])"
+  replace = "            rd_pick(rs, \"float-arith-nan-operand\", [(\"nan-propagates\", FD::F(fp(p, e, FV::Nan))), (\"unit-power-one\", FD::F(fp(p, e, FV::Nan))), (\"nan-no-value\", FD::S(Spread::NoVal))])"
 
 [[mutation]]
 id = "injectivity-axiom-no-model-unweighed"
@@ -2394,24 +2415,27 @@ misunderstanding = "an equation between constructor terms hides the open points 
   [[mutation.edit]]
   file = "probe.kayo"
   find = """
-        } else if ticket == EQUATED_CTOR && t.steps == 0 && e_base == KoreEnd::Finals([norm_pat(prep.base.start)]) {
-            (Diff::Same, cached)"""
+    let cur = Map::get(alpha, key);
+    let eq_ctor = (!t.ovl && has_law_ctor(prep.base.written)) || match prep.def_ready {
+        Option::Some(rd) => rd.th.ctor_equated || rd.th.unit_ctors != [],
+        Option::None => false,
+    };"""
   replace = """
-        } else if false {
-            (Diff::Same, cached)"""
-
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "(key == \"constructor-attribute-meaning\" && (ticket == UNDECIDED_MATCH || ticket == EQUATED_CTOR || ticket == \"list-unwritten\" || ticket == \"coll-key\"))"
-  replace = "(key == \"constructor-attribute-meaning\" && (ticket == UNDECIDED_MATCH || ticket == \"list-unwritten\" || ticket == \"coll-key\"))"
+    let cur = Map::get(alpha, key);
+    let eq_ctor = false;"""
 
 [[mutation]]
 id = "ite-value-claim-unread"
 misunderstanding = "a declaration of `KEQUAL.ite` that claims a value leaves `t207` without effect"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "hk_claims_value(attrs, hk_valued_head(ss, f))"
-  replace = "[]"
+  find = """
+                hk_union_ids(acc, if decided {
+                    hk_choice_ids(th, attrs, hk_valued_head(ss, f))
+                } else {
+                    hk_claims_value(attrs, hk_valued_head(ss, f))
+                })"""
+  replace = "                hk_union_ids(acc, [])"
 
 [[mutation]]
 id = "declared-conversion-sorts-unread"
@@ -2428,10 +2452,23 @@ misunderstanding = "a conversion that is held blocks no rule"
   file = "probe.kayo"
   find = "                    KoreEnd::Finals(ps) => if rest != prep.def_end && t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(ps, false, |acc, p| acc || may_lack_value(prep.base, t, p)) {"
   replace = "                    KoreEnd::Finals(ps) => if false {"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "                        KoreEnd::Finals(ps) => if t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(ps, false, |acc, p| acc || may_lack_value(prep.base, t, p)) {"
+  replace = "                        KoreEnd::Finals(ps) => if false {"
 
 [[mutation]]
 id = "claimed-value-point-silent"
 misunderstanding = "a hook point bears on no end where an axiom claims the value of the call"
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = """
+            Option::Some(f) => if hook_of(th, f) != Option::None {
+                Set::insert(acc, f)
+            } else {
+                acc
+            },"""
+  replace = "            Option::Some(_) => acc,"
   [[mutation.edit]]
   file = "hooks.kayo"
   find = """
@@ -2501,9 +2538,13 @@ misunderstanding = "the reading `unit-power-one` names no value"
 id = "rounded-zero-unsigned"
 misunderstanding = "a literal that rounds to zero has one sign of zero under every reading"
   [[mutation.edit]]
-  file = "probe.kayo"
-  find = "    let checked = signed_zeros(prep, e0);"
-  replace = "    let checked = e0;"
+  file = "builtins_float.kayo"
+  find = """
+                    if 1 < p && 1 < e && qle(a, qp2(fbase(p, e) - 1)) {
+                        Option::Some(fzero(p, e, neg))"""
+  replace = """
+                    if 1 < p && 1 < e && qle(a, qp2(fbase(p, e) - 1)) {
+                        Option::Some(fzero(p, e, false))"""
 
 [[mutation]]
 id = "whole-carrier-application-unread"
@@ -2561,9 +2602,9 @@ misunderstanding = "the one-way reading of an overloaded member moves no strict 
 id = "one-way-point-without-attribute"
 misunderstanding = "a symbol without `injective` parts the readings of `t493`"
   [[mutation.edit]]
-  file = "theory.kayo"
-  find = "|n| carries_injective(ss, n)"
-  replace = "|n| true"
+  file = "probe.kayo"
+  find = "                    KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => Set::contains(mems, g) && has_attr(attrs, \"injective\") && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g))),"
+  replace = "                    KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, _) => Set::contains(mems, g) && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g))),"
 
 [[mutation]]
 id = "unmoved-start-counted"
@@ -2578,8 +2619,8 @@ id = "no-model-base-blocks"
 misunderstanding = "a request without a model by default is open on `t03` alone"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "    if t.steps == 0 || is_given(prep.given, BLOCKS) || always_valued_naming(key) || no_model(e_base) {"
-  replace = "    if t.steps == 0 || is_given(prep.given, BLOCKS) || always_valued_naming(key) {"
+  find = "        (KoreEnd::NoModel(_), KoreEnd::NoModel(_)) => false,"
+  replace = "        (KoreEnd::NoModel(_), KoreEnd::NoModel(_)) => true,"
 
 [[mutation]]
 id = "t407-uncovered-meets-injection"
@@ -2913,6 +2954,17 @@ misunderstanding = "a cycle through `kseq` is open on `t710` alone"
 id = "io-result-choice-unread"
 misunderstanding = "a cast to an `IO` result sort meets no open point"
   [[mutation.edit]]
+  file = "probe.kayo"
+  find = """
+    let m_io_lhs = if t.io_sort && !is_given(prep.given, "io-result-sort-membership") && List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Rewrites(_, l, _), _) => casts_to_io(l),
+        _ => false,
+    }) {
+        [T770]"""
+  replace = """
+    let m_io_lhs = if false {
+        [T770]"""
+  [[mutation.edit]]
   file = "rulings.kayo"
   find = """
     } else if reading(th, "io-result-sort-membership") == Option::Some("exhaustive") && io_exhaustive_clash(ss) {
@@ -3014,13 +3066,29 @@ misunderstanding = "`KEQUAL.eq` never decides NaN literals by format without `fl
 id = "claimed-total-drops-t465"
 misunderstanding = "a total hooked function with a written one-value axiom cites only `t836` and drops `t465`"
   [[mutation.edit]]
-  file = "rulings.kayo"
+  file = "refute_hooks.kayo"
   find = """
-                Option::Some(if is_tf {
-                    ["kk:t465-total-with-function", T836]"""
+        if Set::contains(mk.one_value, f) {
+            [HK_T465, HK_T836]"""
   replace = """
-                Option::Some(if false {
-                    ["kk:t465-total-with-function", T836]"""
+        if Set::contains(mk.one_value, f) {
+            [HK_T836]"""
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = """
+                } else if Set::contains(mk.total_fn, f) {
+                    [HK_T465, HK_T836]"""
+  replace = """
+                } else if Set::contains(mk.total_fn, f) {
+                    [HK_T836]"""
+  [[mutation.edit]]
+  file = "refute_hooks.kayo"
+  find = """
+                        hk_union_ids(acc, if Set::contains(mk.total_fn, f) {
+                            [HK_T465, HK_T836]"""
+  replace = """
+                        hk_union_ids(acc, if Set::contains(mk.total_fn, f) {
+                            [HK_T836]"""
 
 [[mutation]]
 id = "list-concat-unit-beside-make-stuck"
@@ -3171,8 +3239,8 @@ id = "top-family-used-unchecked"
 misunderstanding = "a `\\top`-only overload family whose member appears in a rewrite rule does not ask for `t407` in explicit mode"
   [[mutation.edit]]
   file = "families.kayo"
-  find = "if th.stop != Option::None || (o.links == Set::empty() && !top_family_used(th.sentences, o.members)) {"
-  replace = "if th.stop != Option::None || o.links == Set::empty() {"
+  find = "    new Theory { ..th, ovl: new Overloads { ..o, marked: marked }, stop: family_stop(th, o) }"
+  replace = "    new Theory { ..th, ovl: if o.links == Set::empty() { no_overloads() } else { new Overloads { ..o, marked: marked } }, stop: family_stop(th, o) }"
 
 [[mutation]]
 id = "clean-owise-off-cone-unread"
@@ -3244,17 +3312,11 @@ misunderstanding = "a `functional` symbol equated to `\\bottom` on a one-value a
   [[mutation.edit]]
   file = "eval.kayo"
   find = """
-            } else if is_bottom(rhs) && total_head(th, app) {
-                (Fire::Halt(if (match app {
-                    KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
-                    _ => false,
-                }) {"""
+fn total_bottom_halt(th: Theory, app: KorePattern) -> KoreEnd {
+    if (match app {"""
   replace = """
-            } else if is_bottom(rhs) && total_head(th, app) {
-                (Fire::Halt(if false && (match app {
-                    KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, true, |acc, x| acc && denotes_one(th, x)),
-                    _ => false,
-                }) {"""
+fn total_bottom_halt(th: Theory, app: KorePattern) -> KoreEnd {
+    if false && (match app {"""
 
 [[mutation]]
 id = "dropped-ctor-requires-one-value-reading"
@@ -3349,8 +3411,12 @@ id = "bytes2hex-blocked-in-explicit"
 misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`t477`)"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "                    } else if key == \"BYTES.bytes2hex\" && dv_domain(th, s) == Option::Some(BYTES) {\n                        answer_result(r, hex_answer(lit_codes(raw)))"
-  replace = "                    } else if key == \"BYTES.bytes2hex\" && dv_domain(th, s) == Option::Some(BYTES) {\n                        if th.explicit {\n                            HookResult::Unimplemented\n                        } else {\n                            answer_result(r, hex_answer(lit_codes(raw)))\n                        }"
+  find = """
+                    } else if key == "BYTES.bytes2hex" && dv_domain(th, s) == Option::Some(BYTES) {
+                        answer_result(r, hex_answer(lit_codes(raw)))"""
+  replace = """
+                    } else if key == "BYTES.bytes2hex" && dv_domain(th, s) == Option::Some(BYTES) {
+                        HookResult::Unimplemented"""
 
 [[mutation]]
 id = "bytes-concat-past-cap-unknown"
