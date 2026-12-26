@@ -93,12 +93,12 @@ theorem Sound.finals_of_same_set {gs : List Pat} (h : b.Sound) (laws : b.Support
     of the full set equality in every realizing frame. -/
 theorem Sound.source (h : b.Sound) (laws : b.Supports std)
     {text root start : String} {rs : Readings} {budget : Nat} {report : Report}
-    (ran : b.runSource text root start rs budget = .ok (some report))
+    (ran : Exec.runSourceWith b.host text root start rs budget = .ok (some report))
     (answer : report.answer = .finals fs) :
     ∃ y cert, Parser.SourceRequest text root start rs y ∧ Parser.Surface.Checked text start y ∧
-      report = ⟨.finals fs, .graph cert⟩ ∧ b.verifySource text root start rs report = true ∧
+      report = ⟨.finals fs, .graph cert⟩ ∧ Exec.verifySourceWith b.host text root start rs report = true ∧
       P1.Spec.Admissible y ∧ Writable y fs ∧ P2 std y fs := by
-  unfold Backend.runSource runSourceWith at ran
+  unfold runSourceWith at ran
   cases parsed : Parser.surfaceRequest text root start rs with
   | error msg => simp [parsed] at ran
   | ok res =>
@@ -116,7 +116,7 @@ theorem Sound.source (h : b.Sound) (laws : b.Supports std)
         exact ran
       obtain ⟨cert, eq, _, verified⟩ := graph_of_finals hit answer
       refine ⟨y, cert, grammar, written, eq, ?_, ?_⟩
-      · rw [Backend.verifySource, verifySourceWith, parsed]
+      · rw [verifySourceWith, parsed]
         exact verified
       · rw [eq] at verified
         exact h.graph laws verified

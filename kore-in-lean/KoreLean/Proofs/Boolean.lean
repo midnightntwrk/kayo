@@ -179,11 +179,11 @@ theorem runtimeModel?_source (priority : Choice → Formula → Option Nat)
     {text root initial : String} {rs : Readings} {budget : Nat} {report : Report} {fs : List Pat}
     (parsed : Parser.surfaceRequest text root initial rs = .ok (.accepted x))
     (observed : runtimeModel? ps x = some true)
-    (ran : runtime.runSource text root initial rs budget = .ok (some report))
+    (ran : Exec.runSourceWith runtime.host text root initial rs budget = .ok (some report))
     (answer : report.answer = .finals fs) :
     let std := runtime.registryStandard ps priority
     Parser.SourceRequest text root initial rs x ∧ Parser.Surface.Checked text initial x ∧
-    runtime.verifySource text root initial rs report = true ∧
+    Exec.verifySourceWith runtime.host text root initial rs report = true ∧
     P1.Spec.Admissible x ∧ Writable x fs ∧ P2 std x fs ∧
     ∃ w : Frame, w.Realizes std x ∧ (runtime.compile x).spec x.signature w.choice w.M := by
   have laws : runtime.Supports (runtime.registryStandard ps priority) :=

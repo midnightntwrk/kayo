@@ -40,31 +40,6 @@ theorem replay_sound (std : Standard) {host : Exec.HostCompiler} {rows : Certifi
     P2 std x fs :=
   verified_finals (prepared_sound std (host x) ok) checked
 
-theorem text_sound (std : Standard) {text root initial : String} {rs : Readings}
-    {budget : Nat} {report : Report}
-    (parsed : Parser.request text root initial rs = .ok x)
-    (ok : supports x s = true)
-    (ran : runText text root initial rs budget = .ok (some report))
-    (answer : report.answer = .finals fs) :
-    P1.Answerable x ∧ Writable x fs ∧ P2 std x fs := by
-  unfold runText at ran
-  rw [parsed] at ran
-  have runEq : run defaultCompiler x budget = some report := Except.ok.inj ran
-  have observed : Answers evaluate x (.finals fs) :=
-    ⟨budget, Option.map_eq_some_iff.mpr ⟨report, runEq, answer⟩⟩
-  have valid : P1.refusal x = none := by
-    cases hv : P1.refusal x with
-    | none => rfl
-    | some reason =>
-      simp only [run, hv, Option.some.injEq] at runEq
-      subst report
-      cases answer
-  exact ⟨(P1.refusal_none _).mp valid, answer_sound std (host := defaultCompiler) ok observed⟩
-
-end KoreLean.Exec.Ground
-
-namespace KoreLean.Exec.Ground
-
 variable {x : Request} {s : KSort} {rows : Certificate}
 
 /-- Unopposed signatures contain only plain rewrite axioms. The same
@@ -180,21 +155,6 @@ theorem run_complete (std : Standard) (host : Exec.HostCompiler)
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hn
   exact run_stable host x (budget x) k _ ran
 
-/-- Once the request parses and both input checks pass, the computed
-    budget suffices. In particular no successful-run premise is needed. -/
-theorem text_complete (std : Standard) {text root initial : String} {rs : Readings}
-    (parsed : Parser.request text root initial rs = .ok x)
-    (valid : P1.Answerable x) (ok : supports x s = true) :
-    budget? x = some (budget x) ∧ ∃ rows,
-      runText text root initial rs (budget x) = .ok (some (report rows)) ∧
-      Certified std defaultCompiler x rows := by
-  obtain ⟨rows, runs, cert⟩ := run_complete std defaultCompiler valid ok
-  refine ⟨budget_eq ok, rows, ?_, cert⟩
-  unfold runText
-  rw [parsed]
-  change (Except.ok (run defaultCompiler x (budget x)) : Except String (Option Report)) = _
-  rw [runs _ (Nat.le_refl _)]
-
 end KoreLean.Exec.Ground
 
 /-! The result set can be compared directly with independent finite
@@ -303,7 +263,7 @@ theorem realizes_derivation (host : Exec.HostCompiler) {fs : List Pat}
 theorem derivation_sound (std : Standard) {fs : List Pat}
     (valid : P1.Answerable x) (ok : supports x s = true)
     (derived : GroundRules.Derives x fs) : Writable x fs ∧ P2 std x fs := by
-  obtain ⟨rows, _, cert⟩ := run_complete std defaultCompiler valid ok
+  obtain ⟨rows, _, cert⟩ := run_complete std (fun _ => Builtin.defaultHost) valid ok
   have same := derived.unique (cert.derives ok)
   exact ⟨fun t ht => cert.writes t ((same t).mp ht), cert.finals.of_same_set same⟩
 

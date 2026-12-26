@@ -12,8 +12,6 @@ namespace KoreLean.Exec
 
 abbrev HostCompiler := Request → Builtin.Host
 
-def defaultCompiler : HostCompiler := fun _ => Builtin.defaultHost
-
 def contextFor (compile : HostCompiler) (x : Request) : Context :=
   Context.make x (compile x)
 

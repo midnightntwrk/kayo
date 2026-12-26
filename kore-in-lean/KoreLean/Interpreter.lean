@@ -7,7 +7,6 @@ import KoreLean.Interpreter.Consistency
 import KoreLean.Interpreter.Refute
 import KoreLean.Interpreter.Ground
 import KoreLean.Interpreter.Stationary
-import KoreLean.Parser
 
 namespace KoreLean.Exec
 
@@ -146,8 +145,6 @@ def run (compile : HostCompiler) (x : Request) (budget : Nat) : Option Report :=
 def evaluator (compile : HostCompiler) : Evaluator :=
   fun x budget => (run compile x budget).map Report.answer
 
-def evaluate : Evaluator := evaluator defaultCompiler
-
 def silent (ctx : Exec.Context) (x : Request) : Bool :=
   ctx.sig.axioms.any fun f =>
     match f.body with
@@ -250,10 +247,5 @@ def confirm (detect : Detector) (compile : HostCompiler) (x : Request) (r : Repo
   | e, .graph rows =>
     verify compile x ⟨.finals (outputs rows), .graph rows⟩ && detect x (outputs rows) == some e
   | _, _ => verify compile x r
-
-def runText (text root start : String) (r : Readings) (budget : Nat) :
-    Except String (Option Report) := do
-  let x ← Parser.request text root start r
-  return run defaultCompiler x budget
 
 end KoreLean.Exec

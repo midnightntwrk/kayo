@@ -48,14 +48,15 @@ def render := Printer.answer
 def replayRefusal (text root start : String) (r : Readings) (id : String) : Bool :=
   match Parser.surfaceRequest text root start r with
   | .error reason => reason.startsWith "kk:" && reason == id
-  | _ => Exec.verifySource text root start r ⟨.refused id,.diagnostic⟩
+  | _ => Exec.verifySourceWith Backend.runtimeCompiler text root start r ⟨.refused id,.diagnostic⟩
 
 inductive Result where
   | error (kind message : String)
   | exhausted
   | answer (endKind : End) (replayed : Bool)
 
-/-- Shared by the interactive and batch front ends. Settlement and
+/-- Authoritative deployed evaluation, shared by the interactive, corpus
+    and direct comparison paths. Settlement and
     replay use the same prepared host and detector. -/
 def evaluate (text root initial : String) (readings : Readings) (limit : Option Nat)
     (replay : Bool) (mode : EvalMode := .auto) : Result := Id.run do
@@ -65,7 +66,7 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
     return .error "parse_error" e
   | .ok (.unsupported why) => return .error "unsupported_surface" why
   | .ok (.refused id) =>
-    let checked := replay && Exec.verifySource text root initial readings ⟨.refused id,.diagnostic⟩
+    let checked := replay && Exec.verifySourceWith Backend.runtimeCompiler text root initial readings ⟨.refused id,.diagnostic⟩
     return .answer (.refused id) checked
   | .ok (.halted _ e) =>
     return .answer e (replay && Parser.RuleAliases.replay text root initial readings e)
@@ -73,7 +74,7 @@ def evaluate (text root initial : String) (readings : Readings) (limit : Option 
     let x := { request with evalMode := mode }
     if !Registry.accepts Registry.parameters x.readings then
       let r : Exec.Report := ⟨.unsupported "unsupported:readings-inadmissible", .inadmissible⟩
-      return .answer r.answer (replay && Exec.verify Exec.defaultCompiler x r)
+      return .answer r.answer (replay && Exec.verify Backend.runtimeCompiler x r)
     let some budget := limit <|> Exec.Ground.budget? x
       | return .error "option_error" "no ground bound for this request and readings, use a numeric budget"
     let cache := Builtin.Equality.prepare x.signature x.readings
