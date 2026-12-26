@@ -13,6 +13,7 @@ public import Spec.EvalCanon
 public import Spec.FactsCanon
 public import Spec.HookViewsCanon
 public import Spec.HooksCanon
+public import Spec.LooseCanon
 public import Spec.MatchingCanon
 public import Spec.MintWidthCanon
 public import Spec.OverloadCanon

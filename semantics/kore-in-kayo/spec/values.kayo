@@ -1,7 +1,7 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
 import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key, open_sort, reading};
 import builtins_int::{bool_literal, bool_text, int_literal};
-import signature::{SymInfo, bare, has, has_attr, lit_body};
+import signature::{SymInfo, bare, has, has_attr, lit_body, result_in};
 import pretty::{lit_codes};
 import helpers::{str_lt};
 import overload::{apart_key, common_parent, linked, plain_result, raised, sorts_of, touches};
@@ -157,11 +157,18 @@ fn commuting_hook(h: Str) -> Bool {
     has(["INT.add", "INT.mul", "INT.and", "INT.or", "INT.xor", "INT.min", "INT.max", "INT.eq", "INT.ne"], h)
 }
 
+fn inner_law(th: Theory, f: Str, p: KorePattern) -> Bool {
+    match (result_in(th.syms, p), sorts_of(th.syms, f)) {
+        (Option::Some(s), [a, ..]) => s == a,
+        _ => false,
+    }
+}
+
 partial fn commuted(th: Theory, p: KorePattern) -> KorePattern {
     match p {
         KorePattern::App(KoreApp::App(f, ss, ps)) => {
             let xs = List::map(ps, |x| commuted(th, x));
-            KorePattern::App(KoreApp::App(f, ss, if commuting_hook(Map::get_or(th.hooks, f, "")) && List::fold(sorts_of(th.syms, f), true, |acc, s| acc && dv_domain(th, s) == Option::Some("INT.Int")) {
+            KorePattern::App(KoreApp::App(f, ss, if (Set::contains(th.comm_heads, f) && one_value(th, p) && inner_law(th, f, p)) || (commuting_hook(Map::get_or(th.hooks, f, "")) && List::fold(sorts_of(th.syms, f), true, |acc, s| acc && dv_domain(th, s) == Option::Some("INT.Int"))) {
                 sort_pats(xs)
             } else {
                 xs

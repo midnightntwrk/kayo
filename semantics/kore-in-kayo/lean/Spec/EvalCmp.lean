@@ -10,6 +10,7 @@ public import Spec.BuiltinsScalarCmp
 public import Spec.BuiltinsWorldCmp
 public import Spec.HookViewsCmp
 public import Spec.HooksCmp
+public import Spec.LooseCmp
 public import Spec.MatchingCmp
 public import Spec.MintWidthCmp
 public import Spec.OverloadCmp

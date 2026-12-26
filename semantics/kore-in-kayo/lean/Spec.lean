@@ -24,6 +24,8 @@ public import Spec.BuiltinsToken
 public import Spec.BuiltinsTokenEqns
 public import Spec.BuiltinsWorld
 public import Spec.BuiltinsWorldEqns
+public import Spec.Carriers
+public import Spec.CarriersEqns
 public import Spec.Conditional
 public import Spec.ConditionalEqns
 public import Spec.Domain
@@ -44,6 +46,8 @@ public import Spec.HookViews
 public import Spec.HookViewsEqns
 public import Spec.Hooks
 public import Spec.HooksEqns
+public import Spec.Loose
+public import Spec.LooseEqns
 public import Spec.Main
 public import Spec.Matching
 public import Spec.MatchingEqns
@@ -55,6 +59,8 @@ public import Spec.Overload
 public import Spec.OverloadEqns
 public import Spec.Points
 public import Spec.PointsEqns
+public import Spec.Premises
+public import Spec.PremisesEqns
 public import Spec.Pretty
 public import Spec.PrettyEqns
 public import Spec.Priority
@@ -72,6 +78,8 @@ public import Spec.Rulings
 public import Spec.RulingsEqns
 public import Spec.Signature
 public import Spec.SignatureEqns
+public import Spec.Splits
+public import Spec.SplitsEqns
 public import Spec.Symbolic
 public import Spec.SymbolicEqns
 public import Spec.Syntax

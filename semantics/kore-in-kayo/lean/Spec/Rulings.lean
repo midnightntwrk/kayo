@@ -209,6 +209,6 @@ end
 def __kayo_fn_priority_marked (attrs : (List KoreApp)) : Outcome Bool :=
   ((do let __k_sc_1 ← (do let __k_nb_0 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_0)); if __k_sc_1 then (if (__kayo_fn_bare attrs "owise") then pure true else (pure (__kayo_fn_has_attr attrs "priority"))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_priority_off_form (mods : (List KoreModule)) (root : String) : Outcome Bool :=
-  ((do let __k_fl_0 ← (pure (__kayo_fn_scope_sentences mods root)); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.Axiom _ body attrs) => (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_priority_marked attrs)); if __k_sc_2 then (KayoBody.lift (__kayo_fn_off_form body)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+  ((do let __k_fl_0 ← (KayoLift.kLift (__kayo_fn_scope_sentences mods root)); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.Axiom _ body attrs) => (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_priority_marked attrs)); if __k_sc_2 then (KayoBody.lift (__kayo_fn_off_form body)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 
 end KayoSpec

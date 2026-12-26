@@ -10,7 +10,7 @@ import symbolic::{mark_start, unmark_end};
 import theory::{Built, T03, T13, T411, alias_closed, build_theory, covering, has_vars, never_one};
 import refute_ground::{BRIEF};
 import rulings::{after_search, before_search, told};
-import conditional::{T332, T397, T400, T493, T818, leaves_ticket};
+import conditional::{T332, T397, T400, T493, T818, leaves_ticket, split_list};
 import hooks::{AS_WRITTEN, HELD, leaves_unnamed, marked_unnamed};
 import mint_width::{respell};
 import domain::{hook_name};
@@ -19,6 +19,7 @@ import builtins_scalar::{off_enum_sorts};
 import unwritten::{on_sole_values};
 import values::{is_coll_ctor};
 import points::{no_model, overload_ids, uncounted_ids, with_points};
+import carriers::{valued_rules};
 import eval::{PROBING, T396, UNDECIDED_MATCH, cite, evaluate, settled_rules};
 import readings::{find_param, param_alternatives, param_default, param_entry, param_key, resolve_readings};
 import readings_data::{registry};
@@ -59,7 +60,7 @@ fn end_under(nmods: List<KoreModule>, root: Str, mode: KoreMode, resolved: Map<S
         Built::Ready(built, ss) => match alias_closed(nmods, root, start) {
             Option::None => KoreEnd::Unsupported("alias-rec"),
             Option::Some(s0) => {
-                let settled = settled_rules(with_families(built, ss));
+                let settled = valued_rules(settled_rules(with_families(built, ss)));
                 let (th, s1) = on_sole_values(settled, respell(settled.words, settled.readings, s0));
                 match before_search(th, ss, s1) {
                     Option::Some(e) => e,
@@ -168,11 +169,7 @@ fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
         KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), _, _, attrs) => {
             let more = symbol_traits(t, f, attrs);
             if has_attr(attrs, "total") {
-                if has_attr(attrs, "function") {
-                    new Traits { ..more, bare_total: t.bare_total }
-                } else {
-                    more
-                }
+                more
             } else {
                 new Traits { ..more, loose_hook: List::push(more.loose_hook, f) }
             }
@@ -641,10 +638,14 @@ fn sweep_each(a: Ask, t: Traits, points: List<Point>) -> Seen {
     })
 }
 
+const T770: Str = "kk:t770-io-result-error-sorts";
+
+const T801: Str = "kk:t801-injective-function-symbol";
+
 fn idle(points: List<Point>, seen: Seen, id: Str) -> Bool {
     List::fold(points, false, |acc, p| acc || match p {
         Point::Point(_, q, vs, _) => q == id && vs != [],
-    }) && !has(seen.parts, id) && !has(seen.open, id) && !has([T03, T13, T396, T397, T400, T411, T493, T332, T818], id)
+    }) && !has(seen.parts, id) && !has(seen.open, id) && !has([T03, T13, T396, T397, T400, T411, T493, T332, T818, T801, T770], id)
 }
 
 fn refuting(e: KoreEnd) -> List<Str> {
@@ -802,7 +803,11 @@ fn core_point(key: Str) -> Bool {
         "rule-with-two-priorities",
         "rule-owise-beside-priority",
         "equation-owise-beside-priority",
+        "constructor-cycle-through-injection",
         "constructor-terms-finite",
+        "injective-function-symbol-meaning",
+        "io-result-sort-membership",
+        "k-sequence-freeness",
         "total-attribute-meaning",
         NUMERAL,
         DOMAIN,
@@ -1560,7 +1565,7 @@ fn unswept_scope(ss: List<KoreSentence>) -> Bool {
         _ => Option::None,
     });
     List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::SymbolDecl(_, _, _, attrs) => has_attr(attrs, "constructor") && (has_attr(attrs, "comm") || has_attr(attrs, "assoc") || has_attr(attrs, "idem") || has_attr(attrs, "unit")),
+        KoreSentence::SymbolDecl(_, _, _, attrs) => (has_attr(attrs, "constructor") && (has_attr(attrs, "comm") || has_attr(attrs, "assoc") || has_attr(attrs, "idem") || has_attr(attrs, "unit"))) || (has_attr(attrs, "function") && has_attr(attrs, "injective") && has_attr(attrs, "comm")),
         KoreSentence::Axiom(_, body, attrs) => has_attr(attrs, "symbol-overload") || has_attr(attrs, "overload") || match body {
             KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), _) => has(ctors, f),
             KorePattern::Implies(_, _, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), _)) => has(ctors, f),
@@ -1607,7 +1612,9 @@ fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
         } else {
             KoreEnd::Open(void)
         },
-        KoreEnd::Finals(_) => {
+        KoreEnd::Finals(ps) => if split_list(ps) && t.dvs && !is_given(a.rs, DOMAIN) {
+            old
+        } else {
             let seen = if t.dvs && !is_given(a.rs, DOMAIN) {
                 List::fold(others(DOMAIN), new Seen { parts: [], open: [] }, |s, v| unnamed_point(a, s, "kk:t815-dv-outside-domain", DOMAIN, v))
             } else {

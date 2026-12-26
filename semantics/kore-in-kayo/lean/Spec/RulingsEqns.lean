@@ -11,6 +11,7 @@ public import Spec.BuiltinsScalarEqns
 public import Spec.BuiltinsTextEqns
 public import Spec.BuiltinsTokenEqns
 public import Spec.BuiltinsWorldEqns
+public import Spec.CarriersEqns
 public import Spec.ConditionalEqns
 public import Spec.DomainEqns
 public import Spec.EndformEqns
@@ -21,15 +22,18 @@ public import Spec.FaultsEqns
 public import Spec.HelpersEqns
 public import Spec.HookViewsEqns
 public import Spec.HooksEqns
+public import Spec.LooseEqns
 public import Spec.MatchingEqns
 public import Spec.MintWidthEqns
 public import Spec.NormalizeEqns
 public import Spec.OverloadEqns
+public import Spec.PremisesEqns
 public import Spec.PrettyEqns
 public import Spec.RefuteEqns
 public import Spec.RefuteGroundEqns
 public import Spec.RefuteHooksEqns
 public import Spec.SignatureEqns
+public import Spec.SplitsEqns
 public import Spec.SymbolicEqns
 public import Spec.TheoryEqns
 public import Spec.UnwrittenEqns

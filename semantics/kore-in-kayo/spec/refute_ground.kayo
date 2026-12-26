@@ -1453,6 +1453,20 @@ fn gk_valued(kb: RfKb, c: Str) -> Bool {
     rf_total(kb, c, []) && (rf_known(kb.wfun, c, []) || Set::contains(kb.ctor_mark, c) || Set::contains(kb.fattr, c) || Set::contains(kb.paired, c) || Set::contains(kb.tattr, c))
 }
 
+fn gk_twin_side(kb: RfKb, c: Str, l: KorePattern, r: KorePattern) -> Bool {
+    match (l, r) {
+        (KorePattern::App(KoreApp::App(f, [], [x, y])), KorePattern::App(KoreApp::App(g, gs, []))) => f == c && x == y && rf_total(kb, g, gs),
+        _ => false,
+    }
+}
+
+fn gk_twin_valued(kb: RfKb, ss: List<KoreSentence>, c: Str) -> Bool {
+    List::fold(ss, false, |acc, x| acc || match x {
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => !simplification_attr(attrs) && (gk_twin_side(kb, c, l, r) || gk_twin_side(kb, c, r, l)),
+        _ => false,
+    })
+}
+
 fn gk_attr_laws(cx: GkCx, ss: List<KoreSentence>) -> List<GkLaw> {
     List::fold(ss, [], |acc, x| match x {
         KoreSentence::SymbolDecl(KoreHead::Head(c, []), [a, b], r, attrs) => if a != r || b != r || !ground(r) || has_attr(attrs, "hook") {
@@ -1462,17 +1476,17 @@ fn gk_attr_laws(cx: GkCx, ss: List<KoreSentence>) -> List<GkLaw> {
             let k1 = KorePattern::ElemVar(KoreElemVar::ElemVar("Gk1", r));
             let k2 = KorePattern::ElemVar(KoreElemVar::ElemVar("Gk2", r));
             let k3 = KorePattern::ElemVar(KoreElemVar::ElemVar("Gk3", r));
-            let comm = if valued && bare(attrs, "comm") {
+            let comm = if bare(attrs, "comm") {
                 [gk_law(cx, KorePattern::Equals(r, r, gk_pair(c, k1, k2), gk_pair(c, k2, k1)), true, GK_T406)]
             } else {
                 []
             };
-            let assoc = if valued && bare(attrs, "assoc") {
+            let assoc = if bare(attrs, "assoc") {
                 [gk_law(cx, KorePattern::Equals(r, r, gk_pair(c, gk_pair(c, k1, k2), k3), gk_pair(c, k1, gk_pair(c, k2, k3))), true, GK_T406)]
             } else {
                 []
             };
-            let idem = if valued && bare(attrs, "idem") {
+            let idem = if (valued || gk_twin_valued(cx.kb, ss, c)) && bare(attrs, "idem") {
                 [gk_law(cx, KorePattern::Equals(r, r, gk_pair(c, k1, k1), k1), true, GK_T406)]
             } else {
                 []

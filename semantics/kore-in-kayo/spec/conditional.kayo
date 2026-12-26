@@ -12,12 +12,16 @@ import theory::{
     Theory,
     direct_children,
     has_vars,
+    injective_table,
     occurs,
+    one_value_names,
     prio_value,
     reading,
     rule_prio,
+    unique_pats,
+    written_injective
 };
-import signature::{SymInfo, bare, lit_body, result_in, simplification_attr};
+import signature::{SymInfo, bare, has, has_attr, lit_body, result_in, simplification_attr};
 import matching::{Env, Matches, empty_env, match_all, match_in};
 import eval::{
     Ev,
@@ -25,6 +29,7 @@ import eval::{
     MAX_STATES,
     StepOut,
     UNDECIDED_MATCH,
+    as_written,
     cite,
     definedness,
     evaluate,
@@ -36,11 +41,15 @@ import eval::{
     may_miss,
     norm,
     open_start,
+    premise_of,
     step,
     strictly_inside,
     stuck_function,
+    tied_values,
     valued_by_equation
 };
+import premises::{BRANCH_VOID, assuming};
+import splits::{holding_tests, parted, stuck_premise, test_side};
 import readings::{find_param, param_default, param_entry, param_key};
 import readings_data::{registry};
 import helpers::{insert_sorted_uniq};
@@ -77,6 +86,7 @@ enum CnVerdict {
 enum CnOpen {
     Side(KorePattern),
     Req(KorePattern),
+    Told(KorePattern),
 }
 
 enum CnVisit {
@@ -330,6 +340,44 @@ fn holds_partial(th: Theory, start: KorePattern) -> Bool {
     calls_partial(th, start) || List::fold(th.rules, false, |acc, r| acc || calls_partial(th, cn_rule_rhs(r)))
 }
 
+partial fn bool_test(th: Theory, c: KorePattern) -> List<KorePattern> {
+    match c {
+        KorePattern::And(_, xs) => List::fold(xs, [], |acc, x| List::concat(acc, bool_test(th, x))),
+        KorePattern::Not(_, q) => match test_side(th, q) {
+            Option::Some((t, _)) => [t],
+            Option::None => [],
+        },
+        _ => [],
+    }
+}
+
+fn exhausted(th: Theory, c: KorePattern) -> Bool {
+    let ts = bool_test(th, c);
+    List::len(unique_pats(ts)) < List::len(ts)
+}
+
+fn branch_unsure(th: Theory, e: KoreEnd) -> List<Str> {
+    match e {
+        KoreEnd::Finals(ps) => List::fold(ps, [], |acc, p| match p {
+            KorePattern::And(_, [t, c]) => if exhausted(th, c) {
+                acc
+            } else {
+                cite(unsure_value(th, t), acc)
+            },
+            _ => acc,
+        }),
+        _ => [],
+    }
+}
+
+fn count_ids(th: Theory, masks: List<Int>) -> List<Str> {
+    List::filter_map([(BY_COUNT, "constructor-term-value-count", T400), (BY_FUNCTIONAL, "functional-attribute-meaning", T397), (BY_INJECTIVE, "injective-attribute-meaning", T493)], |(bit, key, id)| if !Map::contains(th.readings, key) && count_bears(masks, bit) {
+        Option::Some(id)
+    } else {
+        Option::None
+    })
+}
+
 fn counted_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
     let kept = match e {
         KoreEnd::Finals([]) => Option::None,
@@ -353,13 +401,13 @@ fn counted_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
                         let more = if settled {
                             []
                         } else {
-                            List::filter_map([(BY_COUNT, "constructor-term-value-count", T400), (BY_FUNCTIONAL, "functional-attribute-meaning", T397), (BY_INJECTIVE, "injective-attribute-meaning", T493)], |(bit, key, id)| if !Map::contains(th.readings, key) && count_bears(out.masks, bit) {
-                                Option::Some(id)
-                            } else {
-                                Option::None
-                            })
+                            count_ids(th, out.masks)
                         };
-                        let loose = List::filter(out.unsure, |id| id != T13 || !Map::contains(th.readings, "function-application-without-equation"));
+                        let loose = List::filter(if partials {
+                            cite(branch_unsure(run, e), out.unsure)
+                        } else {
+                            out.unsure
+                        }, |id| id != T13 || !Map::contains(th.readings, "function-application-without-equation"));
                         match List::concat(more, loose) {
                             [] => e,
                             all => KoreEnd::Open(cite(all, ids)),
@@ -401,7 +449,7 @@ fn cn_facts_reach(th: Theory) -> Bool {
         KoreSentence::Axiom(_, KorePattern::Implies(_, _, KorePattern::Equals(_, _, l, r)), attrs) => simplification_attr(attrs) || cn_sides_reach(th, l, r),
         KoreSentence::SymbolDecl(KoreHead::Head(f, _), _, _, attrs) => !(bare(attrs, "assoc") && Set::contains(th.law_heads, f)),
         _ => true,
-    }) && !void_facts(th)
+    })
 }
 
 fn weighed_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
@@ -450,7 +498,24 @@ fn cd_marked(th: Theory) -> List<Str> {
     })
 }
 
+const ONE_WAY_FUNCTION: Str = "injective-function-symbol-meaning";
+
+partial fn swaps_apart(th: Theory, marked: List<Str>, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, [x, y])) => (Set::contains(th.comm_heads, f) && Set::contains(th.funcs, f) && has(marked, f) && apart(th, x, y)) || swaps_apart(th, marked, x) || swaps_apart(th, marked, y),
+        _ => List::fold(direct_children(p), false, |acc, x| acc || swaps_apart(th, marked, x)),
+    }
+}
+
 fn settle_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
+    if th.explicit && !Map::contains(th.readings, ONE_WAY_FUNCTION) && !has_vars(start) && swaps_apart(th, cd_marked(th), start) {
+        KoreEnd::Unsupported(UNDECIDED_MATCH)
+    } else {
+        settled_end(th, start, e)
+    }
+}
+
+fn settled_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
     let told = if has_marked(start) || th.weighed || e == KoreEnd::Unsupported(EQUATED_CTOR) {
         cd_open_points(th, start, e)
     } else {
@@ -462,9 +527,209 @@ fn settle_end(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
     } else {
         match cd_unstated(th, start, refined) {
             KoreEnd::Undetermined(id) => KoreEnd::Undetermined(id),
-            other => cd_open_points(th, start, other),
+            other => match as_written(th, start, cd_open_points(th, start, other)) {
+                KoreEnd::Unsupported(ticket) => if th.explicit && cn_weighs(th, ticket) {
+                    common_split(th, start, KoreEnd::Unsupported(ticket))
+                } else {
+                    KoreEnd::Unsupported(ticket)
+                },
+                out => out,
+            },
         }
     }
+}
+
+const APARTNESS: List<Str> = [
+    "constructor-attribute-meaning",
+    "constructor-cycle-through-injection",
+    "constructor-terms-finite",
+    "functional-attribute-meaning",
+    "injective-attribute-meaning",
+    "injective-function-symbol-meaning",
+];
+
+fn named_reading(th: Theory, key: Str) -> Bool {
+    if key == "injective-attribute-meaning" {
+        !List::fold(th.inj_marks, true, |acc, f| acc && one_way_written(th, f))
+    } else if key == "constructor-attribute-meaning" {
+        !shape_written(th)
+    } else if key == "constructor-cycle-through-injection" {
+        casts_anywhere(th)
+    } else if key == "functional-attribute-meaning" {
+        unwritten_count(th)
+    } else if key == "constructor-terms-finite" {
+        casts_anywhere(th) || nests(th)
+    } else if key == "injective-function-symbol-meaning" {
+        th.fn_marks != []
+    } else {
+        has(APARTNESS, key)
+    }
+}
+
+fn one_way_written(th: Theory, f: Str) -> Bool {
+    Set::contains(written_injective(th.sentences), f) || match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym(_, args, _)) => args == [],
+        Option::None => false,
+    }
+}
+
+fn cover_written(th: Theory, s: KoreSort) -> Bool {
+    List::fold(th.sentences, false, |acc, x| acc || match x {
+        KoreSentence::Axiom(_, KorePattern::Or(t, _), _) => t == s,
+        _ => false,
+    })
+}
+
+fn marked_ctors(th: Theory) -> List<(Str, KoreSort)> {
+    List::filter_map(th.sentences, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, r, attrs) => if has_attr(attrs, "constructor") {
+            Option::Some((n, r))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+fn shape_written(th: Theory) -> Bool {
+    let made = marked_ctors(th);
+    List::fold(made, true, |acc, (f, s)| acc && one_way_written(th, f) && cover_written(th, s) && List::fold(made, true, |b, (g, t)| b && (f == g || s != t || Set::contains(th.apart, f ++ "|" ++ g))))
+}
+
+fn unwritten_count(th: Theory) -> Bool {
+    let stated = one_value_names(th.sentences);
+    List::fold(th.sentences, false, |acc, s| acc || match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => has_attr(attrs, "functional") && !has(stated, n),
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(n, _), _, _, attrs) => has_attr(attrs, "functional") && !has(stated, n),
+        _ => false,
+    })
+}
+
+partial fn parts_of(th: Theory, seen: List<KoreSort>, s: KoreSort) -> List<KoreSort> {
+    List::fold(Map::entries(th.syms), seen, |acc, (f, info)| match info {
+        SymInfo::Sym(_, args, r) => if r == s && Set::contains(th.ctors, f) {
+            List::fold(args, acc, |done, a| if List::fold(done, false, |b, x| b || x == a) {
+                done
+            } else {
+                parts_of(th, List::push(done, a), a)
+            })
+        } else {
+            acc
+        },
+    })
+}
+
+fn nests(th: Theory) -> Bool {
+    List::fold(Map::entries(th.syms), false, |acc, (f, info)| acc || match info {
+        SymInfo::Sym(_, args, r) => args != [] && Set::contains(th.ctors, f) && List::fold(parts_of(th, [], r), false, |b, x| b || x == r),
+    })
+}
+
+fn casts_anywhere(th: Theory) -> Bool {
+    List::fold(th.rules, false, |acc, r| acc || casts(cn_rule_lhs(r))) || Map::contains(th.eqns, "inj")
+}
+
+partial fn casts(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App("inj", _, _)) => true,
+        _ => List::fold(direct_children(p), false, |acc, x| acc || casts(x)),
+    }
+}
+
+fn param_id(p: (Str, Str, Str)) -> Str {
+    let (_, id, _) = p;
+    id
+}
+
+const IO_RESULTS: List<Str> = ["SortIOInt", "SortIOString", "SortIOFile"];
+
+partial fn casts_to_result(p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App("inj", [_, KoreSort::App(s, [])], _)) => has(IO_RESULTS, s),
+        _ => List::fold(direct_children(p), false, |acc, x| acc || casts_to_result(x)),
+    }
+}
+
+fn io_choice(th: Theory) -> List<Str> {
+    if !Map::contains(th.readings, "io-result-sort-membership") && List::fold(th.rules, false, |acc, r| acc || casts_to_result(cn_rule_lhs(r))) {
+        ["kk:t770-io-result-error-sorts"]
+    } else {
+        []
+    }
+}
+
+fn repeats_unmarked(th: Theory, start: KorePattern) -> Bool {
+    List::fold(th.rules, false, |acc, r| acc || {
+        let vs = cn_all_vars(cn_rule_lhs(r));
+        List::len(vs) != List::len(cn_term_vars(cn_rule_lhs(r), []))
+    }) && List::fold(th.sentences, false, |acc, x| acc || match x {
+        KoreSentence::SymbolDecl(_, _, _, attrs) => has_unit(attrs),
+        KoreSentence::Axiom(_, _, attrs) => bare(attrs, "anywhere"),
+        _ => false,
+    })
+}
+
+partial fn cn_all_vars(p: KorePattern) -> List<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(v) => [v],
+        _ => List::fold(direct_children(p), [], |acc, x| List::concat(acc, cn_all_vars(x))),
+    }
+}
+
+fn common_split(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
+    let wide = new Theory { ..th, loose: true };
+    match cn_refined(wide, start, e) {
+        KoreEnd::Finals(fs) => {
+            let unread = cd_unread(wide);
+            let target = cd_value(cd_with(wide, unread), start);
+            let points = List::filter(unread, |p| {
+                let (key, _, _) = p;
+                named_reading(th, key)
+            });
+            let seen = List::map(points, |p| (param_id(p), varied(wide, start, target, unread, p)));
+            if repeats_unmarked(th, start) || List::fold(seen, false, |acc, (_, v)| acc || v == Varied::Unsettled) {
+                e
+            } else {
+                match List::concat(List::filter_map(seen, |(id, v)| if v == Varied::Parts {
+                    Option::Some(id)
+                } else {
+                    Option::None
+                }), io_choice(th)) {
+                    [] => if target == KoreEnd::Finals(fs) {
+                        target
+                    } else {
+                        e
+                    },
+                    ids => KoreEnd::Open(List::fold(ids, [], |acc, id| insert_sorted_uniq(id, acc))),
+                }
+            }
+        },
+        _ => e,
+    }
+}
+
+enum Varied {
+    Same,
+    Parts,
+    Unsettled,
+}
+
+fn varied(th: Theory, start: KorePattern, target: KoreEnd, unread: List<(Str, Str, Str)>, p: (Str, Str, Str)) -> Varied {
+    let (k, id, d) = p;
+    let others = List::filter(unread, |(q, _, _)| q != k);
+    List::fold(cd_choices(p), Varied::Same, |acc, (_, _, v)| if acc != Varied::Same || v == d {
+        acc
+    } else {
+        let alt = cd_with(th, List::push(others, (k, id, v)));
+        match cd_value(alt, start) {
+            KoreEnd::Unsupported(_) => Varied::Unsettled,
+            other => if other != target && cd_told_apart(alt, target, other) {
+                Varied::Parts
+            } else {
+                acc
+            },
+        }
+    })
 }
 
 fn cd_open_ticket(t: Str) -> Bool {
@@ -500,7 +765,12 @@ fn cd_with(th: Theory, ps: List<(Str, Str, Str)>) -> Theory {
     } else {
         injective
     };
-    with_anywhere(new Theory { ..th, injective: injective, readings: List::fold(ps, th.readings, |m, (k, _, v)| Map::insert(m, k, v)) })
+    let readings = List::fold(ps, th.readings, |m, (k, _, v)| Map::insert(m, k, v));
+    with_anywhere(new Theory { ..th, injective: if th.loose {
+        injective_table(th.sentences, readings)
+    } else {
+        injective
+    }, readings: readings })
 }
 
 fn cd_reaches(th: Theory, start: KorePattern, target: (Bool, KoreEnd), ps: List<(Str, Str, Str)>) -> Bool {
@@ -610,11 +880,30 @@ fn cd_parts(th: Theory, start: KorePattern, target: KoreEnd, needed: List<(Str, 
     }
 }
 
+pub fn split_list(fs: List<KorePattern>) -> Bool {
+    List::len(fs) > 1 && List::fold(fs, true, |acc, f| acc && match f {
+        KorePattern::And(_, _) => true,
+        _ => false,
+    })
+}
+
+fn split_end(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Finals(fs) => split_list(fs),
+        _ => false,
+    }
+}
+
 fn cd_witness(th: Theory, start: KorePattern, target: KoreEnd, ps: List<(Str, Str, Str)>) -> Bool {
     let alt = cd_with(th, ps);
-    match cd_value(alt, start) {
-        KoreEnd::NoModel(xs) => KoreEnd::NoModel(xs) != target,
-        KoreEnd::Finals(fs) => KoreEnd::Finals(fs) != target && !List::fold(fs, false, |acc, f| acc || stuck_function(alt, f)),
+    let other = cd_value(alt, start);
+    other != target && cd_told_apart(alt, target, other)
+}
+
+fn cd_told_apart(alt: Theory, target: KoreEnd, other: KoreEnd) -> Bool {
+    match other {
+        KoreEnd::NoModel(_) => true,
+        KoreEnd::Finals(fs) => (alt.loose && split_list(fs) != split_end(target)) || !List::fold(fs, false, |acc, f| acc || stuck_function(alt, f)),
         _ => false,
     }
 }
@@ -634,22 +923,95 @@ partial fn cn_two_valued(th: Theory, p: KorePattern) -> Bool {
 }
 
 fn cn_walkable(th: Theory, start: KorePattern) -> Bool {
-    th.stop == Option::None && th.rules != [] && (!has_vars(start) || (open_start(th, start) && cn_unbounded(th, start)))
+    th.stop == Option::None && (th.rules != [] || calls_function(th, start)) && (!has_vars(start) || (open_start(th, start) && cn_unbounded(th, start)))
+}
+
+partial fn literals(p: KorePattern) -> List<KorePattern> {
+    match p {
+        KorePattern::And(_, xs) => List::fold(xs, [], |acc, x| List::concat(acc, literals(x))),
+        _ => [p],
+    }
+}
+
+fn without(qs: List<KorePattern>, l: KorePattern) -> List<KorePattern> {
+    List::filter(qs, |q| q != l)
+}
+
+partial fn covers(s: KoreSort, branches: List<List<KorePattern>>) -> Bool {
+    match List::filter(branches, |b| b == []) {
+        [_, ..] => true,
+        [] => match branches {
+            [[l, ..], ..] => {
+                let (p, n) = match l {
+                    KorePattern::Not(_, q) => (q, l),
+                    _ => (l, KorePattern::Not(s, l)),
+                };
+                covers(s, List::map(List::filter(branches, |b| !has_pat(b, n)), |b| without(b, p))) && covers(s, List::map(List::filter(branches, |b| !has_pat(b, p)), |b| without(b, n)))
+            },
+            _ => false,
+        },
+    }
+}
+
+fn same_ends(fs: List<KorePattern>) -> List<KorePattern> {
+    match fs {
+        [KorePattern::And(s, [t, _]), _, ..] => {
+            let branches = List::filter_map(fs, |f| match f {
+                KorePattern::And(_, [u, c]) => if u == t {
+                    Option::Some(literals(c))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            });
+            if List::len(branches) == List::len(fs) && covers(s, branches) {
+                [t]
+            } else {
+                fs
+            }
+        },
+        _ => fs,
+    }
 }
 
 fn cn_conditioned(th: Theory, start: KorePattern, e: KoreEnd) -> KoreEnd {
-    match norm(th, MAX_FUEL, start) {
-        (Ev::Stop(_), _) => e,
-        (Ev::Val(s0), _) => match cn_walk(th, cn_thin(th), cn_tight(cn_thin(th)), [CnState::At(s0, [], [])], Set::empty(), [], [], false, MAX_STATES) {
+    match cn_starts(th, start, [], START_SPLITS) {
+        Option::None => e,
+        Option::Some(begun) => match cn_walk(th, cn_thin(th), cn_tight(cn_thin(th)), begun, Set::empty(), [], [], false, MAX_STATES) {
             CnWalk::Halted => e,
             CnWalk::Walked(terms, finals, _) => match finals_end(th, terms) {
                 KoreEnd::Finals(_) => if List::fold(finals, false, |acc, f| acc || has_fresh(f)) {
                     e
                 } else {
-                    KoreEnd::Finals(List::map(finals, |f| canon(th, f)))
+                    KoreEnd::Finals(same_ends(List::map(finals, |f| canon(th, f))))
                 },
                 other => other,
             },
+        },
+    }
+}
+
+const START_SPLITS: Int = 6;
+
+partial fn cn_starts(th: Theory, start: KorePattern, ps: List<KorePattern>, spare: Int) -> Option<List<CnState>> {
+    let here = holding_tests(assuming(th, ps), start);
+    match norm(here, MAX_FUEL, start) {
+        (Ev::Val(s0), _) => Option::Some([CnState::At(s0, ps, [])]),
+        (Ev::Stop(e), _) => if e == KoreEnd::Unsupported(BRANCH_VOID) {
+            Option::Some([])
+        } else {
+            match (result_in(th.syms, start), stuck_premise(here, start)) {
+                (Option::Some(s), Option::Some(q)) => if spare <= 0 {
+                    Option::None
+                } else {
+                    let (cut, taken) = parted(ps, s, q);
+                    match (cn_starts(th, start, cut, spare - 1), cn_starts(th, start, taken, spare - 1)) {
+                        (Option::Some(xs), Option::Some(ys)) => Option::Some(List::concat(xs, ys)),
+                        _ => Option::None,
+                    }
+                },
+                _ => Option::None,
+            }
         },
     }
 }
@@ -822,6 +1184,13 @@ fn cn_coll_head(th: Theory, f: Str) -> Bool {
     coll_of(th, f) != Option::None || Map::contains(th.coll_syms, f)
 }
 
+fn plain_constant(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, [])) => !Map::contains(th.hooks, f),
+        _ => false,
+    }
+}
+
 partial fn cn_lhs_apart(th: Theory, tight: Bool, l: KorePattern, t: KorePattern) -> Option<Bool> {
     match (l, t) {
         (KorePattern::ElemVar(_), _) => Option::Some(false),
@@ -829,10 +1198,12 @@ partial fn cn_lhs_apart(th: Theory, tight: Bool, l: KorePattern, t: KorePattern)
         (KorePattern::And(_, xs), _) => cn_fold_apart(List::map(xs, |x| cn_lhs_apart(th, tight, x, t))),
         (KorePattern::App(KoreApp::App(f, fs, ls)), KorePattern::App(KoreApp::App(g, gs, ts))) => if (f != g || cn_built_coll(th, f)) && !has_vars(l) && ranged(th, l, t) {
             Option::Some(range_equal(th, l, t) == Option::Some(false))
-        } else if cn_coll_head(th, f) || cn_coll_head(th, g) {
+        } else if (cn_coll_head(th, f) || cn_coll_head(th, g)) && !(plain_constant(th, l) && plain_constant(th, t)) {
             Option::None
         } else if f == g {
-            if fs != gs || List::len(ls) != List::len(ts) {
+            if fs != gs {
+                Option::Some(tight)
+            } else if List::len(ls) != List::len(ts) {
                 Option::None
             } else if !Set::contains(th.ovl.lawful, f) && injective_head(th, f, fs) || (tight && Set::contains(th.funcs, f) && !Map::contains(th.hooks, f)) {
                 cn_args_apart(th, tight, ls, ts)
@@ -856,8 +1227,10 @@ partial fn cn_lhs_apart(th: Theory, tight: Bool, l: KorePattern, t: KorePattern)
         },
         (KorePattern::Dv(_, _), KorePattern::Dv(_, _)) => if apart(th, l, t) {
             Option::Some(true)
-        } else {
+        } else if th.explicit {
             Option::None
+        } else {
+            Option::Some(tight)
         },
         (_, KorePattern::ElemVar(KoreElemVar::ElemVar(n, _))) => if marked_name(n) {
             Option::Some(apart(th, l, t))
@@ -929,9 +1302,13 @@ fn twice_unnamed(th: Theory, t: KorePattern) -> Bool {
 
 partial fn cn_one_value(th: Theory, t: KorePattern) -> Bool {
     one_value(th, t) || has_choice(th, t) || match t {
-        KorePattern::App(KoreApp::App(f, fs, ps)) => one_value(th, KorePattern::App(KoreApp::App(f, fs, []))) && List::fold(ps, true, |acc, x| acc && cn_one_value(th, x)),
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (one_value(th, KorePattern::App(KoreApp::App(f, fs, []))) || (Set::contains(th.funcs, f) && !Map::contains(th.hooks, f))) && List::fold(ps, true, |acc, x| acc && cn_one_value(th, x)),
         _ => false,
     }
+}
+
+fn below_family(th: Theory, t: KorePattern) -> Bool {
+    th.ovl.on && List::fold(Map::entries(th.syms), false, |acc, (f, _)| acc || Set::contains(th.ovl.fn_heads, f)) && unnamed_calls(th, t, []) != []
 }
 
 fn cn_splittable(th: Theory, r: Rule, t: KorePattern) -> Bool {
@@ -1010,6 +1387,18 @@ fn cn_req_pred(r: Rule, env: Env) -> Option<KorePattern> {
     }
 }
 
+fn cn_told(th: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>, ns: List<KorePattern>, l: KorePattern) -> CnVerdict {
+    let told = List::concat(ps, List::map(ns, |n| KorePattern::Not(s, cn_meet(s, n, t))));
+    if told == [] {
+        CnVerdict::Unknown
+    } else {
+        match entailed(th, KorePattern::Implies(s, cn_chain(s, told), cn_meet(s, l, t))) {
+            Option::Some(true) => CnVerdict::Taken,
+            _ => CnVerdict::Unknown,
+        }
+    }
+}
+
 fn cn_verdict(th: Theory, wide: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>, ns: List<KorePattern>, r: Rule) -> CnVerdict {
     let l = cn_rule_lhs(r);
     if cn_plain_rule(r) && has_pat(ps, cn_meet(s, l, t)) {
@@ -1024,11 +1413,11 @@ fn cn_verdict(th: Theory, wide: Theory, s: KoreSort, t: KorePattern, ps: List<Ko
             Matches::Envs([]) => CnVerdict::Cut,
             Matches::Maybe => match (cn_left_apart(th, false, l, t), cn_left_apart(wide, true, l, t)) {
                 (Option::Some(true), _) => CnVerdict::Cut,
-                (Option::Some(false), Option::Some(false)) => if cn_splittable(th, r, t) {
+                (Option::Some(false), other) => if (other == Option::Some(false) || ((!th.explicit || th.loose) && !below_family(th, t))) && cn_splittable(th, r, t) {
                     match entailed(th, cn_meet(s, l, t)) {
                         Option::Some(true) => CnVerdict::Taken,
                         Option::Some(false) => CnVerdict::Cut,
-                        Option::None => CnVerdict::Unknown,
+                        Option::None => cn_told(th, s, t, ps, ns, l),
                     }
                 } else {
                     CnVerdict::Bail
@@ -1095,6 +1484,18 @@ fn cn_req_open(th: Theory, ps: List<KorePattern>, s: KoreSort, t: KorePattern, r
     }
 }
 
+fn cn_premise_open(th: Theory, t: KorePattern, r: Rule) -> Option<KorePattern> {
+    match r {
+        Rule::Rule(_, lhs, conds, rhs, _, _) => match match_all(th, empty_env(), lhs, t) {
+            Matches::Envs([env]) => match premise_of(th, env, conds) {
+                Option::Some(q) => Option::Some(q),
+                Option::None => stuck_premise(th, KorePattern::And(KoreSort::Var("R"), List::push(List::map(conds, |c| instantiate(env, c)), instantiate(env, rhs)))),
+            },
+            _ => Option::None,
+        },
+    }
+}
+
 fn cn_is_known(p: Prio) -> Bool {
     match p {
         Prio::Known(_) => true,
@@ -1125,12 +1526,32 @@ fn cn_detailed(v: CnVerdict) -> Bool {
     }
 }
 
-fn cn_visit(th: Theory, thin: Theory, wide: Theory, c: CnState) -> CnVisit {
+fn cn_right_at(th: Theory, t: KorePattern, r: Rule) -> KorePattern {
+    let Rule::Rule(_, lhs, _, rhs, _, _) = r;
+    match match_all(th, empty_env(), lhs, t) {
+        Matches::Envs([env]) => instantiate(env, rhs),
+        _ => rhs,
+    }
+}
+
+fn holding_rules(th: Theory, c: CnState) -> Theory {
+    let CnState::At(t, _, _) = c;
+    List::fold(th.rules, th, |acc, r| holding_tests(acc, cn_right_at(acc, t, r)))
+}
+
+fn cn_visit(plain: Theory, thin: Theory, wide: Theory, c: CnState) -> CnVisit {
+    let CnState::At(_, told, _) = c;
+    let th = holding_rules(assuming(plain, told), c);
     match c {
         CnState::At(t, ps, ns) => match cn_state_sort(th, t) {
             Option::None => cn_plain_visit(th, t, ps, ns),
             Option::Some(s) => {
-                let vs = List::map(th.rules, |r| (r, cn_verdict(thin, wide, s, t, ps, ns, r)));
+                let tied = tied_values(th, t);
+                let vs = List::map(th.rules, |r| (r, if tied != [] && List::fold(tied, true, |acc, v| acc && cn_left_apart(thin, false, cn_rule_lhs(r), v) == Option::Some(true)) {
+                    CnVerdict::Cut
+                } else {
+                    cn_verdict(thin, wide, s, t, ps, ns, r)
+                }));
                 if List::fold(vs, false, |acc, (_, v)| acc || v == CnVerdict::Bail) {
                     CnVisit::Stop
                 } else if List::fold(vs, false, |acc, (_, v)| acc || cn_detailed(v)) {
@@ -1145,7 +1566,11 @@ fn cn_visit(th: Theory, thin: Theory, wide: Theory, c: CnState) -> CnVisit {
                         cn_plain_visit(th, t, ps, ns)
                     } else {
                         match step(new Theory { ..th, rules: live }, MAX_FUEL, t) {
-                            (StepOut::Halt(_), _) => CnVisit::Stop,
+                            (StepOut::Halt(e), _) => if e == KoreEnd::Unsupported(BRANCH_VOID) {
+                                CnVisit::Next([], false)
+                            } else {
+                                CnVisit::Stop
+                            },
                             (StepOut::Final, _) => CnVisit::Final(cn_final_of(s, respell_floats(th, t), List::map(ps, |p| respell_floats(th, p)), List::map(ns, |l| respell_floats(th, l)))),
                             (StepOut::Succ(xs), _) => CnVisit::Next(cn_successors(th, xs, ps, ns, s, t), false),
                         }
@@ -1186,7 +1611,10 @@ fn cn_split_visit(th: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>
                         Option::Some(xs) => Option::Some((List::push(hs, (n, xs)), os)),
                         Option::None => match cn_req_open(th, ps, s, t, r) {
                             Option::Some(q) => Option::Some((hs, List::push(os, (n, CnOpen::Req(q))))),
-                            Option::None => Option::None,
+                            Option::None => match cn_premise_open(th, t, r) {
+                                Option::Some(q) => Option::Some((hs, List::push(os, (n, CnOpen::Told(q))))),
+                                Option::None => Option::None,
+                            },
                         },
                     },
                     CnVerdict::Taken => match norm(th, MAX_FUEL, cn_rule_rhs(r)) {
@@ -1213,13 +1641,32 @@ fn cn_split_visit(th: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>
                 let pending = List::filter(opens, |(n, _)| low < 0 || n <= low);
                 let reqs = List::filter_map(pending, |(_, o)| match o {
                     CnOpen::Req(q) => Option::Some(q),
-                    CnOpen::Side(_) => Option::None,
+                    _ => Option::None,
+                });
+                let told = List::fold(pending, Option::None, |acc, (n, o)| match (acc, o) {
+                    (Option::None, CnOpen::Told(q)) => Option::Some((n, q)),
+                    (Option::Some((m, p)), CnOpen::Told(q)) => if n < m || (n == m && pat_cmp(q, p) < 0) {
+                        Option::Some((n, q))
+                    } else {
+                        acc
+                    },
+                    _ => acc,
                 });
                 let sides = List::filter_map(pending, |(n, o)| match o {
                     CnOpen::Side(l) => Option::Some((n, cn_bound(s, l), l)),
-                    CnOpen::Req(_) => Option::None,
+                    _ => Option::None,
                 });
-                match (reqs, sides) {
+                match (List::concat(reqs, match told {
+                    Option::Some(_) => [KorePattern::Top(s)],
+                    Option::None => [],
+                }), sides) {
+                    ([KorePattern::Top(_)], []) => match told {
+                        Option::Some((_, q)) => {
+                            let (cut, taken) = parted(ps, s, q);
+                            CnVisit::Next([CnState::At(t, cut, ns), CnState::At(t, taken, ns)], true)
+                        },
+                        Option::None => CnVisit::Stop,
+                    },
                     ([], []) => if low < 0 {
                         CnVisit::Final(cn_final_of(s, respell_floats(th, t), List::map(ps, |p| respell_floats(th, p)), List::map(ns, |l| respell_floats(th, l))))
                     } else {

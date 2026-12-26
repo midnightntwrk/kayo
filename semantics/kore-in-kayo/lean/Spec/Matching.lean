@@ -22,8 +22,33 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+@[expose] section
+inductive kayo_subst_envIn where
+  | call_subst_env (env : Env) (p : KorePattern)
+inductive kayo_subst_envOut where
+  | ret_subst_env : KorePattern → kayo_subst_envOut
+abbrev __kayo_req_subst_env {ε : Type} (env : Env) (p : KorePattern) : KayoBody kayo_subst_envIn kayo_subst_envOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_subst_env env p)) fun
+    | .ret_subst_env v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_subst_env (env : Env) (p : KorePattern) : KayoBody kayo_subst_envIn kayo_subst_envOut Empty KorePattern :=
+  (KayoBody.lift (__kayo_fn_replace_vars (env).terms p))
+def kayo_subst_env_body : kayo_subst_envIn → KayoBody kayo_subst_envIn kayo_subst_envOut Empty kayo_subst_envOut
+  | .call_subst_env env p => do let v ← __kayo_body_subst_env env p; pure (.ret_subst_env v)
+def kayo_subst_env_step (r : kayo_subst_envIn → Outcome kayo_subst_envOut) (s : kayo_subst_envIn) := (kayo_subst_env_body s).run r
+theorem kayo_subst_env_fuel_mono : FuelMono (runFuel kayo_subst_env_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_subst_env_body)
+def __kayo_fn_subst_env_fuel (fuel : Nat) (env : Env) (p : KorePattern) : Outcome KorePattern := do
+  match ← runFuel kayo_subst_env_step fuel (.call_subst_env env p) with
+  | .ret_subst_env v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_subst_env := @__kayo_fn_subst_env_fuel
+def __kayo_fn_subst_env (env : Env) (p : KorePattern) : Outcome KorePattern := __kayo_fn_subst_env_fuel defaultFuel env p
+end
 @[expose] def __kayo_fn_empty_env : Env :=
   Id.run ((pure ({ terms := (KayoMap.empty : KayoMap String KorePattern), sorts := (KayoMap.empty : KayoMap String KoreSort), loose := ([] : List String), doubt := false } : Env)) : Id Env)
+@[expose] def __kayo_fn_is_elem_var (p : KorePattern) : Bool :=
+  (match p with | (KorePattern.ElemVar _) => true | _ => false)
 def __kayo_fn_cast_edges (th : Theory) : (List (KoreSort × KoreSort)) :=
   Id.run ((if ((th).cast == (Option.some "inj")) then (pure (th).subsorts) else (pure ([] : List (KoreSort × KoreSort)))) : Id (List (KoreSort × KoreSort)))
 def __kayo_fn_coll_head (th : Theory) (f : String) : (Option Coll) :=
@@ -69,8 +94,6 @@ def __kayo_fn_hook_like (th : Theory) (t : KorePattern) : Bool :=
   Id.run ((match t with | (KorePattern.App (KoreApp.App g _ _)) => (if (KayoSet.contains (th).funcs g) then pure true else (pure (KayoMap.contains (th).hooks g))) | _ => (pure true)) : Id Bool)
 def __kayo_fn_is_elem_pat (c : Coll) (p : KorePattern) : Bool :=
   (match (c, p) with | ((Coll.Coll _ _ e _), (KorePattern.App (KoreApp.App f _ _))) => (f == e) | _ => false)
-@[expose] def __kayo_fn_is_elem_var (p : KorePattern) : Bool :=
-  (match p with | (KorePattern.ElemVar _) => true | _ => false)
 def __kayo_fn_bind (env : Env) (key : String) (t : KorePattern) : (Option Env) :=
   Id.run ((let __k_scrut_0 := (KayoMap.get (env).terms key); (match __k_scrut_0 with | (Option.some old) => (if (old == t) then (pure (Option.some env)) else (pure Option.none)) | Option.none => (pure (Option.some ({ env with terms := (KayoMap.insert (env).terms key t) } : Env))))) : Id (Option Env))
 def __kayo_fn_bind_frame (env : Env) (frame : KorePattern) (t : KorePattern) : Outcome (Option Env) :=
@@ -651,29 +674,6 @@ def __kayo_fn_seq_splits_fuel (fuel : Nat) (th : Theory) (env : Env) (c : Coll) 
   | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 abbrev __kayo_worker_seq_splits := @__kayo_fn_seq_splits_fuel
 def __kayo_fn_seq_splits (th : Theory) (env : Env) (c : Coll) (frame : KorePattern) (rest : (List KorePattern)) (vis : (List KorePattern)) (k : Int) (most : Int) : Outcome Matches := __kayo_fn_seq_splits_fuel defaultFuel th env c frame rest vis k most
-end
-@[expose] section
-inductive kayo_subst_envIn where
-  | call_subst_env (env : Env) (p : KorePattern)
-inductive kayo_subst_envOut where
-  | ret_subst_env : KorePattern → kayo_subst_envOut
-abbrev __kayo_req_subst_env {ε : Type} (env : Env) (p : KorePattern) : KayoBody kayo_subst_envIn kayo_subst_envOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_subst_env env p)) fun
-    | .ret_subst_env v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_subst_env (env : Env) (p : KorePattern) : KayoBody kayo_subst_envIn kayo_subst_envOut Empty KorePattern :=
-  (KayoBody.lift (__kayo_fn_replace_vars (env).terms p))
-def kayo_subst_env_body : kayo_subst_envIn → KayoBody kayo_subst_envIn kayo_subst_envOut Empty kayo_subst_envOut
-  | .call_subst_env env p => do let v ← __kayo_body_subst_env env p; pure (.ret_subst_env v)
-def kayo_subst_env_step (r : kayo_subst_envIn → Outcome kayo_subst_envOut) (s : kayo_subst_envIn) := (kayo_subst_env_body s).run r
-theorem kayo_subst_env_fuel_mono : FuelMono (runFuel kayo_subst_env_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_subst_env_body)
-def __kayo_fn_subst_env_fuel (fuel : Nat) (env : Env) (p : KorePattern) : Outcome KorePattern := do
-  match ← runFuel kayo_subst_env_step fuel (.call_subst_env env p) with
-  | .ret_subst_env v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_subst_env := @__kayo_fn_subst_env_fuel
-def __kayo_fn_subst_env (env : Env) (p : KorePattern) : Outcome KorePattern := __kayo_fn_subst_env_fuel defaultFuel env p
 end
 @[expose] def __kayo_fn_without_loose (env : Env) : Env :=
   Id.run ((do let __k_sf_2 ← (do let __k_fl_0 ← (pure (env).loose); let __k_fi_1 ← (pure (env).terms); __k_fl_0.foldlM (fun m k => (pure (KayoMap.remove m k))) __k_fi_1); pure ({ env with terms := __k_sf_2, loose := ([] : List String) } : Env)) : Id Env)

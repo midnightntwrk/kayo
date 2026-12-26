@@ -994,6 +994,18 @@ def LONE_BY_MARK : String :=
   | .ok v => v
   | .refused _ => default
 
+def BRANCH_VOID : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "branch-void") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def PLACE : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "R") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def STEP_FUEL : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (1000 : Int)) : KayoRes Int) with
@@ -1414,6 +1426,30 @@ def T493 : String :=
   | .ok v => v
   | .refused _ => default
 
+def ONE_WAY_FUNCTION : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "injective-function-symbol-meaning") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def APARTNESS : (List String) :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure ["constructor-attribute-meaning", "constructor-cycle-through-injection", "constructor-terms-finite", "functional-attribute-meaning", "injective-attribute-meaning", "injective-function-symbol-meaning"]) : KayoRes (List String)) with
+  | .ok v => v
+  | .refused _ => default
+
+def IO_RESULTS : (List String) :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure ["SortIOInt", "SortIOString", "SortIOFile"]) : KayoRes (List String)) with
+  | .ok v => v
+  | .refused _ => default
+
+def START_SPLITS : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (6 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
 def T423_SPLIT : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t423-unstated-fact-conditional-end (7)") : KayoRes String) with
@@ -1462,6 +1498,18 @@ def T440 : String :=
   | .ok v => v
   | .refused _ => default
 
+def T104 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t104-kseq-attributes") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T710 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t710-ctor-terms-finite") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def T464 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t464-total-attribute-alone") : KayoRes String) with
@@ -1492,7 +1540,7 @@ def T766 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T770 : String :=
+def T770_m6points : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t770-io-result-error-sorts") : KayoRes String) with
   | .ok v => v
@@ -1510,7 +1558,7 @@ def T790 : String :=
   | .ok v => v
   | .refused _ => default
 
-def T801 : String :=
+def T801_m6points : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t801-injective-function-symbol") : KayoRes String) with
   | .ok v => v
@@ -1561,6 +1609,18 @@ def DOMAIN : String :=
 def NUMERAL : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "priority-not-a-numeral") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T770_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t770-io-result-error-sorts") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def T801_m5probe : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t801-injective-function-symbol") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 

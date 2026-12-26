@@ -1519,7 +1519,7 @@ id = "refute-comm-attribute-unread"
 misunderstanding = "`comm` states no equality in a refutation"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "let comm = if valued && bare(attrs, \"comm\") {"
+  find = "let comm = if bare(attrs, \"comm\") {"
   replace = "let comm = if false {"
 
 [[mutation]]
@@ -1527,7 +1527,7 @@ id = "refute-idem-attribute-unread"
 misunderstanding = "`idem` states no equality in a refutation"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "let idem = if valued && bare(attrs, \"idem\") {"
+  find = "let idem = if (valued || gk_twin_valued(cx.kb, ss, c)) && bare(attrs, \"idem\") {"
   replace = "let idem = if false {"
 
 [[mutation]]
@@ -2099,14 +2099,6 @@ misunderstanding = "a hook call that only `functional` gives a value leaves the 
   replace = "false {"
 
 [[mutation]]
-id = "total-hooked-function-counts-bare"
-misunderstanding = "a hooked symbol with `function` and `total` counts as `total` alone (`t464`)"
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "                if has_attr(attrs, \"function\") {\n                    new Traits { ..more, bare_total: t.bare_total }\n                } else {\n                    more\n                }"
-  replace = "                more"
-
-[[mutation]]
 id = "unread-search-ticketed"
 misunderstanding = "explicit mode keeps the ticket of a search whose end every reading gives"
   [[mutation.edit]]
@@ -2137,14 +2129,6 @@ misunderstanding = "an equation between constructor terms over variables and fun
   file = "conditional.kayo"
   find = "        KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => simplification_attr(attrs) || cn_sides_reach(th, l, r),\n"
   replace = "        KoreSentence::Axiom(_, KorePattern::Equals(_, _, _, _), _) => true,\n"
-
-[[mutation]]
-id = "void-facts-weighed"
-misunderstanding = "facts that no model satisfies are weighed like others"
-  [[mutation.edit]]
-  file = "conditional.kayo"
-  find = "    }) && !void_facts(th)\n}"
-  replace = "    })\n}"
 
 [[mutation]]
 id = "unread-unit-bounds-nothing"
@@ -2713,3 +2697,179 @@ misunderstanding = "a value given to a ground join of equal keys is consistent"
   file = "refute_hooks.kayo"
   find = "(if hk_eqn_vars(e) == [] {"
   replace = "(if false {"
+
+[[mutation]]
+id = "written-cover-unread"
+misunderstanding = "a written finite cover never empties a call"
+  [[mutation.edit]]
+  file = "carriers.kayo"
+  find = "if covered(written_covers(th, d), live) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "uncovered-call-is-empty"
+misunderstanding = "a call that no equation gives an element is always empty"
+  [[mutation.edit]]
+  file = "carriers.kayo"
+  find = "} else if !covered(marked_cover(th, d), live) {"
+  replace = "} else if false {"
+
+[[mutation]]
+id = "longest-cover-taken"
+misunderstanding = "the longest of several finite covers names the elements of a sort"
+  [[mutation.edit]]
+  file = "carriers.kayo"
+  find = "if List::len(best) <= List::len(c) {"
+  replace = "if List::len(best) >= List::len(c) {"
+
+[[mutation]]
+id = "right-only-variable-kept"
+misunderstanding = "a right-side variable that the left side does not bind stays a variable"
+  [[mutation.edit]]
+  file = "carriers.kayo"
+  find = "            Option::Some(vs) => List::fold(vs, [], |acc, v| List::concat(acc, each_value("
+  replace = "            Option::Some(vs) => List::fold(List::take(vs, 0), [r], |acc, v| List::concat(acc, each_value("
+
+[[mutation]]
+id = "whole-image-unread"
+misunderstanding = "a rule whose left side has one value at every argument is read as written"
+  [[mutation.edit]]
+  file = "carriers.kayo"
+  find = "Rule::Rule(p, whole_value(th, l), [], x, [], w)"
+  replace = "Rule::Rule(p, l, [], x, [], w)"
+
+[[mutation]]
+id = "every-head-one-way"
+misunderstanding = "two terms of one symbol are equal only where their arguments are"
+  [[mutation.edit]]
+  file = "loose.kayo"
+  find = "} else if one_way_head(th, f, fs) {"
+  replace = "} else if true {"
+
+[[mutation]]
+id = "repeated-loose-variable-free"
+misunderstanding = "a variable met twice below loose heads states no equality"
+  [[mutation.edit]]
+  file = "loose.kayo"
+  find = "[(_, u), ..] => met(th, s, u, t),"
+  replace = "[(_, _), ..] => Option::Some([]),"
+
+[[mutation]]
+id = "denied-premise-holds"
+misunderstanding = "the negated premise of a branch is true in the branch"
+  [[mutation.edit]]
+  file = "premises.kayo"
+  find = "} else if p == KorePattern::Not(s, here) {\n                    Option::Some(false)"
+  replace = "} else if p == KorePattern::Not(s, here) {\n                    Option::Some(true)"
+
+[[mutation]]
+id = "denied-loose-match-fires"
+misunderstanding = "an equation whose match a branch denies stops the call"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some(false) => Option::Some(Fire::Skip),\n                    Option::Some(true) => if has_vars(value) {"
+  replace = "Option::Some(false) => Option::None,\n                    Option::Some(true) => if has_vars(value) {"
+
+[[mutation]]
+id = "written-commutativity-unread"
+misunderstanding = "a written commutativity equation gives no second argument order"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "=> g == f && h == f && x == v && y == u &&"
+  replace = "=> false && h == f && x == v && y == u &&"
+
+[[mutation]]
+id = "empty-value-beside-others-lost"
+misunderstanding = "two right sides of one call are unordered also where one is empty"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if List::fold(rs, false, |acc, r| acc || is_bottom(r)) &&"
+  replace = "if false &&"
+
+[[mutation]]
+id = "predicate-literal-below-disjunction"
+misunderstanding = "`requires-predicate-at-bool` applies below a disjunction"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "holds_any(new Theory { ..th, readings: Map::insert(th.readings, \"requires-predicate-at-bool\", \"evaluates-to-true\") }, fuel, env, xs)"
+  replace = "holds_any(th, fuel, env, xs)"
+
+[[mutation]]
+id = "equated-left-side-as-written"
+misunderstanding = "a ground left side is matched as written although an equation reduces it"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if th.equated_on && !has_vars(p) && mentions_equated(th, p) && !marked_inside(th, p) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "point-premise-is-definedness"
+misunderstanding = "a premise that a term is one point states only that the term has a value"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some(u) => if List::filter_map(cs, |c| point_term(me, c)) == [] {"
+  replace = "Option::Some(u) => if true {"
+
+[[mutation]]
+id = "whole-sort-equals-one-element"
+misunderstanding = "a whole hooked sort may equal one of its elements"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "} else if several_against_one(th, a, b) || several_against_one(th, b, a) {"
+  replace = "} else if false {"
+
+[[mutation]]
+id = "membership-counts-unread"
+misunderstanding = "the count of a functional head that a membership equates bears on no end"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "if List::fold(t.rules, false, |acc, (l, _)| acc || List::fold(heads,"
+  replace = "if false && List::fold(t.rules, false, |acc, (l, _)| acc || List::fold(heads,"
+
+[[mutation]]
+id = "kseq-cycle-point-lost"
+misunderstanding = "a cycle through `kseq` is open on `t710` alone"
+  [[mutation.edit]]
+  file = "points.kayo"
+  find = "if has(ids, T710) && calls_symbol(\"kseq\", t.start) {"
+  replace = "if false {"
+
+[[mutation]]
+id = "io-result-choice-unread"
+misunderstanding = "a cast to an `IO` result sort meets no open point"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "[\"kk:t770-io-result-error-sorts\"]\n    } else {"
+  replace = "[]\n    } else {"
+
+[[mutation]]
+id = "idempotence-needs-stated-count"
+misunderstanding = "the `idem` attribute states nothing where only a written equation gives the count"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "(valued || gk_twin_valued(cx.kb, ss, c))"
+  replace = "valued"
+
+[[mutation]]
+id = "commutative-function-order-kept"
+misunderstanding = "two argument orders of a commutative function are two values"
+  [[mutation.edit]]
+  file = "values.kayo"
+  find = "(Set::contains(th.comm_heads, f) && one_value(th, p) && inner_law(th, f, p)) ||"
+  replace = "(false && one_value(th, p) && inner_law(th, f, p)) ||"
+
+[[mutation]]
+id = "branch-count-unread"
+misunderstanding = "a branch value without a stated count is one element"
+  [[mutation.edit]]
+  file = "conditional.kayo"
+  find = "cite(unsure_value(th, t), acc)"
+  replace = "acc"
+
+[[mutation]]
+id = "total-function-reads-total-alone"
+misunderstanding = "a symbol with `function` and `total` counts as `total` alone (`t464`)"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "(has_attr(attrs, \"function\") || Map::get(resolved, \"total-attribute-meaning\") !="
+  replace = "(false || Map::get(resolved, \"total-attribute-meaning\") !="

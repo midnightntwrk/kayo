@@ -5,6 +5,7 @@ import domain::{hook_name};
 import theory::{T03, T410, T411, T424};
 import hooks::{T764};
 import conditional::{T397};
+import eval::{T396};
 import builtins_int::{int_literal};
 import values::{has_kore_sort};
 import hook_views::{named_sort};
@@ -18,6 +19,10 @@ const T214: Str = "kk:t214-eq-nonexec-owise";
 const T260: Str = "kk:t260-cell-collection-subsort";
 
 const T440: Str = "kk:t440-hookless-token-dv";
+
+const T104: Str = "kk:t104-kseq-attributes";
+
+const T710: Str = "kk:t710-ctor-terms-finite";
 
 const T464: Str = "kk:t464-total-attribute-alone";
 
@@ -400,7 +405,12 @@ fn beside_points(t: Text, ids: List<Str>) -> List<Str> {
     } else {
         []
     };
-    List::concat(chars, List::concat(marks, needle))
+    let sequence = if has(ids, T710) && calls_symbol("kseq", t.start) {
+        [T104, T396]
+    } else {
+        []
+    };
+    List::concat(sequence, List::concat(chars, List::concat(marks, needle)))
 }
 
 fn enum_sorts(t: Text) -> List<KoreSort> {
@@ -473,6 +483,37 @@ fn loose_literals(t: Text, rs: List<KoreReading>, base: KoreEnd, e: KoreEnd) -> 
     }
 }
 
+fn member_head(t: Text, body: KorePattern) -> List<Str> {
+    match body {
+        KorePattern::In(_, _, KorePattern::App(KoreApp::App(f, _, [_, ..])), KorePattern::App(KoreApp::App(_, _, []))) => [f],
+        KorePattern::In(_, _, KorePattern::App(KoreApp::App(_, _, [])), KorePattern::App(KoreApp::App(f, _, [_, ..]))) => [f],
+        _ => [],
+    }
+}
+
+fn equated_apart(t: Text, f: Str) -> Bool {
+    List::fold(t.bodies, false, |acc, (body, _)| acc || match body {
+        KorePattern::Equals(_, _, l, r) => (calls_symbol(f, l) || calls_symbol(f, r)) && !(member_top(l) == f && member_top(r) == f),
+        _ => false,
+    })
+}
+
+fn member_top(p: KorePattern) -> Str {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => f,
+        _ => "",
+    }
+}
+
+fn member_counts(t: Text) -> List<Str> {
+    let heads = List::fold(t.bodies, [], |acc, (body, _)| List::concat(acc, List::filter(member_head(t, body), |f| has_attr(attrs_of(t, f), "functional") && !has_attr(attrs_of(t, f), "function") && !stated_value(t, f) && !equated_apart(t, f))));
+    if List::fold(t.rules, false, |acc, (l, _)| acc || List::fold(heads, false, |b, f| b || calls_symbol(f, l))) {
+        [T397, COUNT_CTOR]
+    } else {
+        []
+    }
+}
+
 pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreReading>, keys: List<(Str, Str)>, base: KoreEnd, e: KoreEnd) -> KoreEnd {
     let t = text_of(ss, start);
     let kept = match e {
@@ -495,7 +536,7 @@ pub fn with_points(ss: List<KoreSentence>, start: KorePattern, rs: List<KoreRead
     };
     match ids {
         Option::None => loose_literals(t, rs, base, kept),
-        Option::Some(xs) => match List::filter(List::concat(unfixed_counts(t, base), List::concat(stated_points(t), beside_points(t, xs))), |id| not_given(rs, keys, id) && !(kept == base && no_model(base) && (id == T03 || id == T207))) {
+        Option::Some(xs) => match List::filter(List::concat(List::concat(unfixed_counts(t, base), member_counts(t)), List::concat(stated_points(t), beside_points(t, xs))), |id| not_given(rs, keys, id) && !(kept == base && no_model(base) && (id == T03 || id == T207))) {
             [] => loose_literals(t, rs, base, kept),
             more => KoreEnd::Open(List::fold(more, xs, |acc, id| insert_sorted_uniq(id, acc))),
         },
