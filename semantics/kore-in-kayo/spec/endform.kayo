@@ -162,13 +162,16 @@ pub partial fn end_pattern(p: KorePattern) -> KorePattern {
             KorePattern::Bottom(_) => KorePattern::Top(s),
             y => KorePattern::Not(s, y),
         },
-        KorePattern::Equals(a, r, x, y) => match ef_ordered([end_pattern(x), end_pattern(y)]) {
-            [u, v] => if u == v {
+        KorePattern::Equals(a, r, x, y) => {
+            let ex = end_pattern(x);
+            let ey = end_pattern(y);
+            if ex == ey {
                 KorePattern::Top(r)
+            } else if pat_cmp(alpha_form(ey), alpha_form(ex)) < 0 {
+                KorePattern::Equals(a, r, ey, ex)
             } else {
-                KorePattern::Equals(a, r, u, v)
-            },
-            _ => p,
+                KorePattern::Equals(a, r, ex, ey)
+            }
         },
         KorePattern::Implies(s, x, y) => KorePattern::Implies(s, end_pattern(x), end_pattern(y)),
         KorePattern::Iff(s, x, y) => KorePattern::Iff(s, end_pattern(x), end_pattern(y)),

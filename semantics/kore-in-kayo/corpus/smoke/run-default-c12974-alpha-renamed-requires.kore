@@ -1,0 +1,22 @@
+#run C12974-KORE-LEAN-T307-ALPHA-RENAMED-REQUIRES #default () {
+Lblgo{}(\dv{SortN{}}("1"))
+
+}
+[]
+module C12974-KORE-LEAN-T307-ALPHA-RENAMED-REQUIRES
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblgo{}(SortN{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblc{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblgo{}(K0:SortN{}))) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R} (Val:SortS{}, \equals{SortS{}, R} (Val:SortS{}, Lblc{}())) [functional{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblb{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblgo{}(X0:SortN{}), Lblc{}())) [constructor{}()]
+  axiom{} \not{SortS{}} (\and{SortS{}} (Lblb{}(), Lblc{}())) [constructor{}()]
+  // Alpha-equivalent existential binders (A vs B) inside \and(\dv("true"), \iff(Y(A), X))
+  axiom{} \rewrites{SortS{}} (\and{SortS{}} (Lblgo{}(X:SortN{}), \equals{SortB{}, SortS{}} (\top{SortB{}}(), \and{SortB{}} (\dv{SortB{}}("true"), \iff{SortB{}} (\and{SortB{}} (\and{SortB{}} (\not{SortB{}} (\exists{SortB{}} (Z:SortB{}, \equals{SortB{}, SortB{}} (Z:SortB{}, \top{SortB{}}()))), \not{SortB{}} (\exists{SortB{}} (M:SortB{}, \equals{SortB{}, SortB{}} (M:SortB{}, \bottom{SortB{}}())))), \or{SortB{}} (\and{SortB{}} (\not{SortB{}} (\exists{SortB{}} (Z:SortB{}, \equals{SortB{}, SortB{}} (Z:SortB{}, \top{SortB{}}()))), \not{SortB{}} (\exists{SortB{}} (M:SortB{}, \equals{SortB{}, SortB{}} (M:SortB{}, \bottom{SortB{}}())))), \not{SortB{}} (\exists{SortB{}} (A:SortB{}, \equals{SortB{}, SortB{}} (A:SortB{}, \top{SortB{}}()))))), \and{SortB{}} (\not{SortB{}} (\exists{SortB{}} (Z:SortB{}, \equals{SortB{}, SortB{}} (Z:SortB{}, \top{SortB{}}()))), \not{SortB{}} (\exists{SortB{}} (M:SortB{}, \equals{SortB{}, SortB{}} (M:SortB{}, \bottom{SortB{}}())))))))), Lblb{}()) []
+  axiom{} \rewrites{SortS{}} (Lblgo{}(X:SortN{}), Lblc{}()) [priority{}("60")]
+endmodule []

@@ -2775,7 +2775,7 @@ id = "empty-value-beside-others-lost"
 misunderstanding = "two right sides of one call are unordered also where one is empty"
   [[mutation.edit]]
   file = "eval.kayo"
-  find = "if List::fold(rs, false, |acc, r| acc || is_bottom(r)) &&"
+  find = "if List::fold(ur, false, |acc, r| acc || is_bottom(r)) &&"
   replace = "if false &&"
 
 [[mutation]]
@@ -2901,10 +2901,10 @@ misunderstanding = "`BYTES.lengthMInt` at a length with the top bit set still yi
 
 [[mutation]]
 id = "mint-mismatched-suffix-stuck"
-misunderstanding = "a `MINT` hook call on a literal whose suffix disagrees with the settled width never stands under `by-name`"
+misunderstanding = "a `MINT` hook call on a literal whose suffix disagrees with the settled width never stands under `marks-width`"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    reading(th, \"mint-kore-width\") == Option::Some(\"by-name\")"
+  find = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    reading(th, \"mint-literal-suffix-against-marks\") == Option::Some(\"marks-width\")"
   replace = "fn word_mismatched(th: Theory, s: KoreSort, raw: Str) -> Bool {\n    false"
 
 [[mutation]]
@@ -3090,3 +3090,235 @@ misunderstanding = "an off-cone `owise` function whose cases leave cone argument
   file = "families.kayo"
   find = "let ow_clean = clean_owise_fns(n, cone, ss);"
   replace = "let ow_clean = if false { clean_owise_fns(n, cone, ss) } else { Set::empty() };"
+
+[[mutation]]
+id = "self-equation-loops-to-budget"
+misunderstanding = "a direct self-equation `f(a) = f(a)` keeps recursing until budget exhaustion instead of holding as a residual (`t11`, `t13`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "} else if ur == [app] {"
+  replace = "} else if false && ur == [app] {"
+
+[[mutation]]
+id = "ruleless-growing-equation-unwitnessed"
+misunderstanding = "a witnessed closed self-looping equation in a ruleless theory ends at `budget` instead of settling to the start (`t06`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "trace_diverge(rigid, f, Map::get_or(rigid.eqns, f, []), start, 12)"
+  replace = "false && trace_diverge(rigid, f, Map::get_or(rigid.eqns, f, []), start, 12)"
+
+[[mutation]]
+id = "closed-head-rewrite-nontermination-unchecked"
+misunderstanding = "universal-variable and closed head-image rewrite rules ignore non-termination coverage and run to `budget` (`t02`, `t06`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "match never_final_cover(th, s) {"
+  replace = "match if false { never_final_cover(th, s) } else { Cover::None } {"
+
+[[mutation]]
+id = "stated-unequal-axiom-ignored"
+misunderstanding = "a universally stated `\\not(\\equals(p, q))` axiom is ignored when deciding ground disequalities (`t746`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "if stated_apart(th, a, b) || stated_unequal(th, a, b) {"
+  replace = "if stated_apart(th, a, b) {"
+
+[[mutation]]
+id = "sort-param-equation-instance-unread"
+misunderstanding = "a sort-parametric equation right-hand side is not matched against its ground sort instance (`t418`)"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "} else if sort_instance_same(th, a, b) || sort_instance_same(th, b, a) {"
+  replace = "} else if false && (sort_instance_same(th, a, b) || sort_instance_same(th, b, a)) {"
+
+[[mutation]]
+id = "ground-congruence-closure-disabled"
+misunderstanding = "ground congruence closure over stated equalities is skipped during matching (`t746`)"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "} else if ground_cc_equal(th, p, t) {"
+  replace = "} else if false && ground_cc_equal(th, p, t) {"
+
+[[mutation]]
+id = "off-relation-inj-decomposes-subsort"
+misunderstanding = "an off-relation self-injection `inj{S,S}` matches and decomposes a genuine subsort injection `inj{Sub,S}` (`t413`)"
+  [[mutation.edit]]
+  file = "matching.kayo"
+  find = "([a, c], [b, d], [x], [y]) => if f == \"inj\" && c == d && is_subsort(edges, a, c) && is_subsort(edges, b, a) {"
+  replace = "([a, c], [b, d], [x], [y]) => if f == \"inj\" && c == d && is_subsort(edges, b, a) {"
+
+[[mutation]]
+id = "total-bottom-valid-arg-unsupported"
+misunderstanding = "a `functional` symbol equated to `\\bottom` on a one-value argument stays `total-bottom` instead of refuting"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "    if all_args_denote_one(th, app) {"
+  replace = "    if false && all_args_denote_one(th, app) {"
+
+[[mutation]]
+id = "dropped-ctor-requires-one-value-reading"
+misunderstanding = "a dropped plain constructor variable requires the `one-value` reading even though every `t400` reading is nonempty"
+  [[mutation.edit]]
+  file = "eval.kayo"
+  find = "Option::Some(v) => !denotes_nonempty(th, v),"
+  replace = "Option::Some(v) => !denotes_one(th, v),"
+
+[[mutation]]
+id = "alpha-eq-dropped-in-or-dedup"
+misunderstanding = "alpha-equivalent one-value disjuncts in `\\or` are not deduplicated as one sentence"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "        _ => alpha_eq(x, y),\n    }\n}"
+  replace = "        _ => x == y,\n    }\n}"
+
+[[mutation]]
+id = "apart-floor-not-folded"
+misunderstanding = "`\\floor` of a constant written apart from a one-value constant is not folded to `\\bottom`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "let ss = apart_floors(named_literals("
+  replace = "let ss = (named_literals("
+
+[[mutation]]
+id = "forced-exists-rhs-ignored"
+misunderstanding = "a forced existential witness bound by an equality hook in a rewrite RHS is left uneliminated"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "KorePattern::Rewrites(s, l, r) => KorePattern::Rewrites(s, l, forced_exists_rhs(rd.hooks, r)),"
+  replace = "KorePattern::Rewrites(s, l, r) => KorePattern::Rewrites(s, l, r),"
+
+[[mutation]]
+id = "plain-fn-equality-left-unread"
+misunderstanding = "a plain non-equation function equality beside a sole unconditional equation is left as `unread-axiom`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "let (unread2, flat2) = resolve_plain_fn_eqs(funcs, eqns, unread, flat);"
+  replace = "let (unread2, flat2) = (unread, flat);"
+
+[[mutation]]
+id = "off-sig-elem-hook-treated-as-fact"
+misunderstanding = "an off-signature collection `element` hook equation is checked as a collection-hook fact"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "if Map::contains(hooks, f) && !off_sig_elem_hook(syms, hooks, f) {"
+  replace = "if Map::contains(hooks, f) {"
+
+[[mutation]]
+id = "finite-carrier-dedekind-step-unchecked"
+misunderstanding = "a total one-way endofunction on a finite carrier apart from a live constant is treated as satisfiable (`t405`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "gk_join_ids(from_cliques, gk_crowded_step(cx, ss, cs))"
+  replace = "from_cliques"
+
+[[mutation]]
+id = "param-outsider-cover-member-unchecked"
+misunderstanding = "a parametric constructor outsider is not checked against overload-family cover members (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "gk_head_sep(cx, h, hs, k, ks) || gk_missed_cover_member(cx, h, hs, k) ||"
+  replace = "gk_head_sep(cx, h, hs, k, ks) ||"
+
+[[mutation]]
+id = "many-dv-disjuncts-skipped"
+misunderstanding = "distinct domain-value disjuncts in an unhooked `Many` equation are suppressed by `rf_risky` (`t244`)"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "RfFinding::Many(_, a) => !Set::contains(kb.hooked, h) && rf_many_dv(th, a),"
+  replace = "RfFinding::Many(_, a) => false,"
+
+[[mutation]]
+id = "empty-start-cast-not-settled"
+misunderstanding = "a start pattern applying a subsort injection proven empty via an idempotent total function stays `carrier-covered`"
+  [[mutation.edit]]
+  file = "rulings.kayo"
+  find = "if pairs != [] && empty_start_cast(th, pairs, start) {"
+  replace = "if false && pairs != [] && empty_start_cast(th, pairs, start) {"
+
+[[mutation]]
+id = "sole-set-constant-unresolved"
+misunderstanding = "a sole one-value `SET.Set` constant apart from `unit` over a singleton element sort is not identified with `el(a)`"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "List::fold(Map::entries(sole_set_constants(th)), base, |acc, (k, v)| if Map::contains(acc, k) {"
+  replace = "List::fold(Map::entries(sole_set_constants(th)), base, |acc, (k, v)| if true || Map::contains(acc, k) {"
+
+[[mutation]]
+id = "bytes2hex-blocked-in-explicit"
+misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`t477`)"
+  [[mutation.edit]]
+  file = "builtins_token.kayo"
+  find = "                        Option::Some(bs) => if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
+  replace = "                        Option::Some(bs) => if th.explicit {\n                            HookResult::Unimplemented\n                        } else if key == \"BYTES.bytes2hex\" {\n                            answer_result(r, hex_answer(bs))"
+
+[[mutation]]
+id = "bytes-concat-past-cap-unknown"
+misunderstanding = "`BYTES.concat` past `BYTES_CAP` returns `Unknown` instead of standing applied as a valued term"
+  [[mutation.edit]]
+  file = "hooks.kayo"
+  find = "    } else if out == HookOut::Unknown && key == \"BYTES.concat\" {"
+  replace = "    } else if false && out == HookOut::Unknown && key == \"BYTES.concat\" {"
+
+[[mutation]]
+id = "mint-length-pad-past-width-open"
+misunderstanding = "a total `BYTES.lengthMInt` over a `BYTES.padRight` already past `2^w` stays open on `t181`"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "if n.keys == [\"bytes-pad-added-length\"] && t.steps == 0 && plain == a.base && has_end(plain) && pad_past_word(a, t, fixed) {"
+  replace = "if false && n.keys == [\"bytes-pad-added-length\"] && t.steps == 0 && plain == a.base && has_end(plain) && pad_past_word(a, t, fixed) {"
+
+[[mutation]]
+id = "string-category-unrecognized"
+misunderstanding = "`STRING.category` is left out of the text hook family (`t793`)"
+  [[mutation.edit]]
+  file = "builtins_text.kayo"
+  find = "        } else if key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
+  replace = "        } else if false && key == \"STRING.category\" {\n            Option::Some(Answer::Choice(\"string-category-results\", [(\"closure-none\", Answer::NoValue), (\"any-member\", Answer::Past), (\"rest\", Answer::Ticket(\"hook-arg\"))]))"
+
+[[mutation]]
+id = "float-two-zeros-select-unread"
+misunderstanding = "`FLOAT.max`/`FLOAT.min` on two signed zeros is left unread (`t814`, `t821`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        (Option::Some(a), Option::Some(b)) => if qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
+  replace = "        (Option::Some(a), Option::Some(b)) => if false && qzero(a) && qzero(b) && Map::contains(rs, \"float-zero-literal-sign\") {"
+
+[[mutation]]
+id = "float-zero-result-sign-alternatives-ignored"
+misunderstanding = "`float-zero-result-sign` ignores `signed-limits` and `nan-and-negative-zero` alternatives (`t143`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "    } else if rd_is(rs, \"float-zero-result-sign\", \"signed-limits\") {\n        Option::Some(false)\n    } else if rd_is(rs, \"float-zero-result-sign\", \"nan-and-negative-zero\") {\n        Option::Some(true)"
+  replace = "    } else if false && rd_is(rs, \"float-zero-result-sign\", \"signed-limits\") {\n        Option::Some(false)"
+
+[[mutation]]
+id = "float-nonpositive-field-some-value-ignored"
+misunderstanding = "`float-format-nonpositive-field`'s `some-value` reading is left unhandled (`t442`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        } else if rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
+  replace = "        } else if false && rd_is(rs, \"float-format-nonpositive-field\", \"some-value\") {\n            spread(Spread::One)"
+
+[[mutation]]
+id = "float-to-integer-inf-unhandled"
+misunderstanding = "`FLOAT.float2int` on an infinity is left unhandled rather than yielding a total unnamed integer (`t143`)"
+  [[mutation.edit]]
+  file = "builtins_float.kayo"
+  find = "        FV::Nan => spread(Spread::TotalOne),\n        FV::Inf(_) => spread(Spread::TotalOne),"
+  replace = "        FV::Nan => spread(Spread::TotalOne),"
+
+[[mutation]]
+id = "json-inherited-constructors-unprobed"
+misunderstanding = "`JSON.json2string` under `json-subsort-extension = inherited-constructors` ignores `function-application-without-equation` (`t803`, `t13`)"
+  [[mutation.edit]]
+  file = "builtins_json.kayo"
+  find = "                } else if library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
+  replace = "                } else if false && library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
+
+[[mutation]]
+id = "overload-family-extra-t493-dropped"
+misunderstanding = "`family_end` returns `overload-unclean` instead of citing `t493` when dropping `injective-attribute-meaning` restores a model"
+  [[mutation.edit]]
+  file = "probe.kayo"
+  find = "        }, if has(rests, T493) && !is_given(a.rs, \"injective-attribute-meaning\") && !no_model(over_end(a, KoreMode::Default, [(\"injective-attribute-meaning\", \"attribute-only\")], a.start)) {\n            [T493]"
+  replace = "        }, if false && has(rests, T493) {\n            [T493]"

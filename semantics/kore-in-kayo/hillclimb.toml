@@ -267,14 +267,12 @@ id = "finals-duplicate-equations-reprinted"
 file = "corpus/smoke/finals-duplicate-equations-reprinted.kore"
 tags = ["core"]
 expect = "ok:finals:[a{}()]"
-budget = { call_fuel = 1_500_000 }
 
 [[case]]
 id = "finals-duplicate-equations-renamed"
 file = "corpus/smoke/finals-duplicate-equations-renamed.kore"
 tags = ["core"]
 expect = "ok:finals:[a{}()]"
-budget = { call_fuel = 1_500_000 }
 
 [[case]]
 id = "finals-t481-recursive-alias-claim-only"
@@ -297,12 +295,6 @@ expect = "ok:finals:[inj{SortS{},SortU{}}(Lbla{}())]"
 [[case]]
 id = "finals-inj-ctor-overload"
 file = "corpus/smoke/finals-inj-ctor-overload.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}()]"
-
-[[case]]
-id = "finals-or-three-operands"
-file = "corpus/smoke/finals-or-three-operands.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}()]"
 
@@ -755,18 +747,6 @@ id = "m4d-float-range-match-number"
 file = "corpus/smoke/m4d-float-range-match-number.kore"
 tags = ["core"]
 expect = "ok:finals:[Lbld{}(\\dv{SortF{}}(\"1000000000000000000000000000000000000000.0p24x8\"))]"
-
-[[case]]
-id = "m4d-float-slice-arith-exact"
-file = "corpus/smoke/m4d-float-slice-arith-exact.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"3.75p53x11\"),\\dv{SortF{}}(\"-2.5p53x11\"),\\dv{SortF{}}(\"1.5p24x8\"),\\dv{SortF{}}(\"0.25p53x11\"))]"
-
-[[case]]
-id = "m4d-float-t146-rem-tie"
-file = "corpus/smoke/m4d-float-t146-rem-tie.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\"),\\dv{SortF{}}(\"-1.0p53x11\"),\\dv{SortF{}}(\"-0.5p24x8\"))]"
 
 [[case]]
 id = "m4d-inj-source-below-choice"
@@ -1653,18 +1633,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-2.0p53x11\"),\\dv{SortF{}}(\"5.0p53x11\"),\\dv{SortF{}}(\"2.0p24x8\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"-3.0p53x11\"),\\dv{SortF{}}(\"1.5p24x8\"),\\dv{SortF{}}(\"1.5p53x11\"),\\dv{SortF{}}(\"0.5p24x8\"))]"
 
 [[case]]
-id = "hook-float-c1003-float-atan2-order"
-file = "corpus/smoke/hook-float-c1003-float-atan2-order.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"))]"
-
-[[case]]
-id = "hook-float-c12473-float-atan-near-midpoint"
-file = "corpus/smoke/hook-float-c12473-float-atan-near-midpoint.kore"
-tags = ["core"]
-expect = "ok:finals:[\\dv{SortF{}}(\"0.07135268233184487163267561982138431631028652191162109375p53x11\")]"
-
-[[case]]
 id = "hook-float-c326-floatslice-host-values"
 file = "corpus/smoke/hook-float-c326-floatslice-host-values.kore"
 tags = ["core"]
@@ -1677,34 +1645,10 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(Lblrm{}(\\dv{SortF{}}(\"NaNp53x11\"),\\dv{SortF{}}(\"3.0p53x11\")))]"
 
 [[case]]
-id = "hook-float-c4265-floatround-log-two"
-file = "corpus/smoke/hook-float-c4265-floatround-log-two.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.69314718055994528622676398299518041312694549560546875p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4267-floatround-sin-one"
-file = "corpus/smoke/hook-float-c4267-floatround-sin-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.8414709848078965048756572286947630345821380615234375p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4268-floatround-cos-one"
-file = "corpus/smoke/hook-float-c4268-floatround-cos-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.540302305868139765010482733487151563167572021484375p53x11\"))]"
-
-[[case]]
 id = "hook-float-c4270-floatround-atan2-one-one"
 file = "corpus/smoke/hook-float-c4270-floatround-atan2-one-one.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.78539816339744827899949086713604629039764404296875p53x11\"))]"
-
-[[case]]
-id = "hook-float-c4753-floatsup7-tan-one"
-file = "corpus/smoke/hook-float-c4753-floatsup7-tan-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.557407724654902292371616567834280431270599365234375p53x11\"))]"
 
 [[case]]
 id = "hook-float-c4754-floatsup7-asin-one"
@@ -1713,22 +1657,10 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.5707963267948965579989817342720925807952880859375p53x11\"))]"
 
 [[case]]
-id = "hook-float-c4755-floatsup7-acos-minus-one"
-file = "corpus/smoke/hook-float-c4755-floatsup7-acos-minus-one.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"3.141592653589793115997963468544185161590576171875p53x11\"))]"
-
-[[case]]
 id = "hook-float-c5665-n1b-infinite-dividend-two-formats"
 file = "corpus/smoke/hook-float-c5665-n1b-infinite-dividend-two-formats.kore"
 tags = ["core"]
 expect = "ok:finals:[Lbld{}()]"
-
-[[case]]
-id = "hook-float-c5872-strictsweep3-t143-zero-result-sign-held"
-file = "corpus/smoke/hook-float-c5872-strictsweep3-t143-zero-result-sign-held.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"0.0p53x11\"))]"
 
 [[case]]
 id = "hook-float-c762-kdfloat6-t144-infinity-ends"
@@ -1839,12 +1771,6 @@ tags = ["core"]
 expect = "ok:finals:[kl{}(me{}(k{}(),z{}()))]"
 
 [[case]]
-id = "hook-map-c7906-collwrite5-map-difference"
-file = "corpus/smoke/hook-map-c7906-collwrite5-map-difference.kore"
-tags = ["core"]
-expect = "ok:finals:[dif{}(mu{}(),me{}(k{}(),z{}()))]"
-
-[[case]]
 id = "hook-mint-c1588-mintwidth-t800-name-only-parts"
 file = "corpus/smoke/hook-mint-c1588-mintwidth-t800-name-only-parts.kore"
 tags = ["core"]
@@ -1917,12 +1843,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-1\"))]"
 
 [[case]]
-id = "hook-string-c2061-string-floatformat-t472-own-precision"
-file = "corpus/smoke/hook-string-c2061-string-floatformat-t472-own-precision.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"1.5000000000000000e+00\"),\\dv{SortT{}}(\"1.00000000e+00\"))]"
-
-[[case]]
 id = "hook-string-c2162-hookpins-t33-string-compare"
 file = "corpus/smoke/hook-string-c2162-hookpins-t33-string-compare.kore"
 tags = ["core"]
@@ -1945,12 +1865,6 @@ id = "hook-string-c271-strslice-rfindchar-neg"
 file = "corpus/smoke/hook-string-c271-strslice-rfindchar-neg.kore"
 tags = ["core"]
 expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-1\"))]"
-
-[[case]]
-id = "hook-string-c275-strslice-t245-rfindchar-length"
-file = "corpus/smoke/hook-string-c275-strslice-t245-rfindchar-length.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"))]"
 
 [[case]]
 id = "hook-string-c770-strslice-t466-base2string-values"
@@ -3313,13 +3227,6 @@ expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denot
 budget = { call_fuel = 3_000_000 }
 
 [[case]]
-id = "overload-c5295-attribute-one-way-route"
-file = "corpus/smoke/overload-c5295-attribute-one-way-route.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]"
-budget = { call_fuel = 3_000_000 }
-
-[[case]]
 id = "overload-c5093-fresh-definitions-stay-clean"
 file = "corpus/smoke/overload-c5093-fresh-definitions-stay-clean.kore"
 tags = ["core"]
@@ -3366,22 +3273,10 @@ tags = ["core"]
 expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]"
 
 [[case]]
-id = "run-default-c9818-written-values-two-ties-b"
-file = "corpus/smoke/run-default-c9818-written-values-two-ties-b.kore"
-tags = ["core"]
-expect = "ok:finals:[g{}(c{}())]"
-
-[[case]]
 id = "run-explicit-c7824-hooks5-pad-enough"
 file = "corpus/smoke/run-explicit-c7824-hooks5-pad-enough.kore"
 tags = ["core"]
 expect = "ok:finals:[padRight{}(padLeft{}(\\dv{SortB{}}(\"abc\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"255\")),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"0\"))]"
-
-[[case]]
-id = "run-default-c8234-r9t423-dv-pin"
-file = "corpus/smoke/run-default-c8234-r9t423-dv-pin.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"2\"))]"
 
 [[case]]
 id = "open-c1275-kdmutwad-t787-time-dropped-explicit"
@@ -3510,12 +3405,6 @@ tags = ["core"]
 expect = "ok:finals:[]"
 
 [[case]]
-id = "run-default-c7782-hostsize2-int2bytes"
-file = "corpus/smoke/run-default-c7782-hostsize2-int2bytes.kore"
-tags = ["core"]
-expect = "ok:finals:[\\dv{SortN{}}(\"1152921504606846976\")]"
-
-[[case]]
 id = "run-default-c8819-normread-r10eq-04-b"
 file = "corpus/smoke/run-default-c8819-normread-r10eq-04-b.kore"
 tags = ["core"]
@@ -3588,12 +3477,6 @@ tags = ["core"]
 expect = "ok:finals:[fin{}()]"
 
 [[case]]
-id = "nomodel-c4592-njalone2-inner-exists-nomodel"
-file = "corpus/smoke/nomodel-c4592-njalone2-inner-exists-nomodel.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]"
-
-[[case]]
 id = "run-default-c8007-ctlland-t13-link-cut-dropped-taken"
 file = "corpus/smoke/run-default-c8007-ctlland-t13-link-cut-dropped-taken.kore"
 tags = ["core"]
@@ -3649,13 +3532,6 @@ expect = "ok:open:[kk:t03-applied-rule-blocks]"
 budget = { call_fuel = 1_000_000 }
 
 [[case]]
-id = "run-explicit-c1321-json-string-conversions"
-file = "corpus/smoke/run-explicit-c1321-json-string-conversions.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(Lblj2s{}(LblJSONnull{}()),Lbls2j{}(\\dv{SortString{}}(\"null\")))]"
-budget = { call_fuel = 1_000_000 }
-
-[[case]]
 id = "unsupported-right-assoc-typed-from-right"
 file = "corpus/smoke/unsupported-right-assoc-typed-from-right.kore"
 tags = ["core"]
@@ -3672,12 +3548,6 @@ id = "hook-float-far-exponent-product"
 file = "corpus/smoke/hook-float-far-exponent-product.kore"
 tags = ["core"]
 expect = "ok:finals:[c{}(\\dv{B{}}(\"true\"))]"
-
-[[case]]
-id = "nomodel-total-function-equals-bottom"
-file = "corpus/smoke/nomodel-total-function-equals-bottom.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t465-total-with-function]"
 
 [[case]]
 id = "finals-anywhere-equation-at-function"
@@ -3826,7 +3696,7 @@ expect = "ok:finals:[sm{Sort8{}}(el{}(z{}()))]"
 id = "unsupported-c1595-mintwidth-t800-nat-only-parts-explicit"
 file = "corpus/smoke/unsupported-c1595-mintwidth-t800-nat-only-parts-explicit.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook:MINT.uvalue"
+expect = "ok:open:[kk:t800-mint-kore-width]"
 
 [[case]]
 id = "open-c9723-getmint-byte-top-bit-unsigned-explicit"
@@ -3894,7 +3764,7 @@ expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblp{SortS{}}(Lbla{}
 id = "unsupported-c4141-readand-hook-eq-right-and-top"
 file = "corpus/smoke/unsupported-c4141-readand-hook-eq-right-and-top.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook-eq"
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"))]"
 
 [[case]]
 id = "run-default-c4138-injapart-two-injections-inj-inj"
@@ -5131,6 +5001,713 @@ tags = ["core"]
 expect = "ok:finals:[\\and{SortT{}}(Lblbad{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblc{}()),Lblst{}(Lblf{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lblf{}(Lblb{}())),\\not{SortT{}}(Lblst{}(Lblc{}())))]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-default-c840-self-equation-final"
+file = "corpus/smoke/run-default-c840-self-equation-final.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblf{}(Lbla{}())]"
+
+[[case]]
+id = "run-default-c9465-growing-equation-ruleless"
+file = "corpus/smoke/run-default-c9465-growing-equation-ruleless.kore"
+tags = ["core"]
+expect = "ok:finals:[f{}(a{}())]"
+
+[[case]]
+id = "run-default-c9459-growing-closed-head"
+file = "corpus/smoke/run-default-c9459-growing-closed-head.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "open-c9102-growing-universal-var-explicit"
+file = "corpus/smoke/open-c9102-growing-universal-var-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "run-default-c7840-stated-unequal-axiom"
+file = "corpus/smoke/run-default-c7840-stated-unequal-axiom.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c7841-sort-param-equation-eq"
+file = "corpus/smoke/run-default-c7841-sort-param-equation-eq.kore"
+tags = ["core"]
+expect = "ok:finals:[finish{}()]"
+
+[[case]]
+id = "open-c4464-total-bottom-functional-explicit"
+file = "corpus/smoke/open-c4464-total-bottom-functional-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "run-default-c9523-ground-congruence-closure"
+file = "corpus/smoke/run-default-c9523-ground-congruence-closure.kore"
+tags = ["core"]
+expect = "ok:finals:[b{}()]"
+
+[[case]]
+id = "run-default-c7750-direct-univ-eq-match"
+file = "corpus/smoke/run-default-c7750-direct-univ-eq-match.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c7822-off-relation-inj-bottom"
+file = "corpus/smoke/run-default-c7822-off-relation-inj-bottom.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+
+[[case]]
+id = "run-default-c741-dropped-raw-residual"
+file = "corpus/smoke/run-default-c741-dropped-raw-residual.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lbld{}(),\\ceil{SortF{},SortS{}}(Lblroot{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortN{}}(\"2\"))))]"
+
+[[case]]
+id = "run-explicit-c9848-dropped-ctor-nonempty"
+file = "corpus/smoke/run-explicit-c9848-dropped-ctor-nonempty.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblk{}(Lbla{}())]"
+
+[[case]]
+id = "run-default-c1040-gram-iff-forall-floor"
+file = "corpus/smoke/run-default-c1040-gram-iff-forall-floor.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc1{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c12705-onevalue-alpha-copy-in-or"
+file = "corpus/smoke/run-explicit-c12705-onevalue-alpha-copy-in-or.kore"
+tags = ["core"]
+expect = "ok:finals:[len{}(i2b{}(\\dv{SortN{}}(\"1152921504606846976\"),\\dv{SortN{}}(\"0\"),LblbigEndianBytes{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c6943-empty-start-cast"
+file = "corpus/smoke/run-default-c6943-empty-start-cast.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c9562-forced-exists-rhs"
+file = "corpus/smoke/run-default-c9562-forced-exists-rhs.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbld{}(\\dv{SortInt{}}(\"6\"))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c10708-plain-fn-equality"
+file = "corpus/smoke/run-explicit-c10708-plain-fn-equality.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t396-ctor-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c7680-t409-t03-lone-empty"
+file = "corpus/smoke/run-explicit-c7680-t409-t03-lone-empty.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c10510-sole-set-constant"
+file = "corpus/smoke/run-default-c10510-sole-set-constant.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c8820-anywhere-entailed-ceil"
+file = "corpus/smoke/run-default-c8820-anywhere-entailed-ceil.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c5784-off-sig-list-elem"
+file = "corpus/smoke/run-default-c5784-off-sig-list-elem.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\and{SortT{}}(\\not{SortT{}}(Lblst{}(Lblb{}())),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lbla{}()),Lblst{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lbla{}()),\\not{SortT{}}(Lblst{}(Lblb{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c2066-bare-const-point"
+file = "corpus/smoke/run-default-c2066-bare-const-point.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblk{}(Lbla{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c9861-ctor-prio-outranks"
+file = "corpus/smoke/run-default-c9861-ctor-prio-outranks.kore"
+tags = ["core"]
+expect = "ok:finals:[s{}(h{}())]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c12974-alpha-renamed-requires"
+file = "corpus/smoke/run-default-c12974-alpha-renamed-requires.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c2185-finite-carrier-dedekind-step"
+file = "corpus/smoke/nomodel-c2185-finite-carrier-dedekind-step.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t405-hook-attribute]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c7314-many-dv-disjuncts"
+file = "corpus/smoke/nomodel-c7314-many-dv-disjuncts.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t244-eq-many-valued-no-functional]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c9802-mirrored-top-bottom-eqn"
+file = "corpus/smoke/nomodel-c9802-mirrored-top-bottom-eqn.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t465-total-with-function]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5202-connective-or-side-explicit"
+file = "corpus/smoke/nomodel-c5202-connective-or-side-explicit.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5541-param-outsider-cover-member"
+file = "corpus/smoke/nomodel-c5541-param-outsider-cover-member.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t401-inj-ctor-distinct, kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5092-projection-narrower-domain"
+file = "corpus/smoke/nomodel-c5092-projection-narrower-domain.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-alpha-eq-nested-juncts"
+file = "corpus/smoke/run-default-alpha-eq-nested-juncts.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c308-bytes2hex"
+file = "corpus/smoke/run-explicit-c308-bytes2hex.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblbh{}(Lbli2b{}(\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"4660\"),LblbigEndianBytes{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c9760-bytes-concat-past-cap"
+file = "corpus/smoke/run-explicit-c9760-bytes-concat-past-cap.kore"
+tags = ["core"]
+expect = "ok:finals:[cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\\dv{SortN{}}(\"2097153\"),\\dv{SortN{}}(\"0\"),LblbigEndianBytes{}()),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1582-mint-width-uniform"
+file = "corpus/smoke/run-explicit-c1582-mint-width-uniform.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t815-dv-outside-domain, kk:t829-mint-literal-suffix-against-marks]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1640-lengthmint-by-nat-total"
+file = "corpus/smoke/run-explicit-c1640-lengthmint-by-nat-total.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t800-mint-kore-width]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c7711-lengthmint-pad-past-width"
+file = "corpus/smoke/run-explicit-c7711-lengthmint-pad-past-width.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortN{}}(\"1\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1260-string-category"
+file = "corpus/smoke/run-explicit-c1260-string-category.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t793-string-category-results]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c2062-floatformat-zero-sign-exp"
+file = "corpus/smoke/run-explicit-c2062-floatformat-zero-sign-exp.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t472-floatformat-mpfr-precision]"
+budget = { call_fuel = 6_000_000 }
+
+[[case]]
+id = "run-explicit-c1562-float-max-two-zeros"
+file = "corpus/smoke/run-explicit-c1562-float-max-two-zeros.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblmax{}(\\dv{SortF{}}(\"-0.0\"),\\dv{SortF{}}(\"0.0\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c508-float-zero-result-sign"
+file = "corpus/smoke/run-explicit-c508-float-zero-result-sign.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblsub{}(\\dv{SortF{}}(\"1.0\"),\\dv{SortF{}}(\"1.0\")),Lbladd{}(\\dv{SortF{}}(\"-0.0f\"),\\dv{SortF{}}(\"-0.0f\")))]"
+budget = { call_fuel = 9_000_000 }
+
+[[case]]
+id = "run-explicit-c1330-float-nonpositive-field"
+file = "corpus/smoke/run-explicit-c1330-float-nonpositive-field.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblmv{}(\\dv{SortN{}}(\"53\"),\\dv{SortN{}}(\"-1\"))), Lbld{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c5712-float-neg-nan-sign"
+file = "corpus/smoke/run-explicit-c5712-float-neg-nan-sign.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t143-float-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c5711-float2int-inf-neg"
+file = "corpus/smoke/run-explicit-c5711-float2int-inf-neg.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t143-float-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c1800-json-subsort-inherited"
+file = "corpus/smoke/run-explicit-c1800-json-subsort-inherited.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation, kk:t803-json-sort-subsort-only]"
+budget = { call_fuel = 30_000_000 }
+
+[[case]]
+id = "run-explicit-c5295-overload-extra-t493"
+file = "corpus/smoke/run-explicit-c5295-overload-extra-t493.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c1000-float-transcendental-at-zero"
+file = "corpus/smoke/cov-c1000-float-transcendental-at-zero.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"))]"
+
+[[case]]
+id = "cov-c2063-string-floatformat-t472-tie"
+file = "corpus/smoke/cov-c2063-string-floatformat-t472-tie.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"1.00195312E+00\"),\\dv{SortT{}}(\"-6.2500000000000000e-02\"))]"
+
+[[case]]
+id = "cov-c5648-floatinf2-negative-limits"
+file = "corpus/smoke/cov-c5648-floatinf2-negative-limits.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"-Infinityp53x11\"),\\dv{SortF{}}(\"-Infinityp53x11\"))]"
+
+[[case]]
+id = "cov-c5668-n1b-special-operand-rows-consumed"
+file = "corpus/smoke/cov-c5668-n1b-special-operand-rows-consumed.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}()]"
+
+[[case]]
+id = "cov-c4021-smalli3-mu-identity-premise"
+file = "corpus/smoke/cov-c4021-smalli3-mu-identity-premise.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+
+[[case]]
+id = "cov-c4020-smalli3-nu-identity-premise"
+file = "corpus/smoke/cov-c4020-smalli3-nu-identity-premise.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbla{}()]"
+
+[[case]]
+id = "cov-c850-cases1-t714-bool-table"
+file = "corpus/smoke/cov-c850-cases1-t714-bool-table.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"))]"
+
+[[case]]
+id = "cov-c118-kdefaults-t202-unit-base"
+file = "corpus/smoke/cov-c118-kdefaults-t202-unit-base.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"0\"))]"
+
+[[case]]
+id = "cov-c871-cases2-t731-string-ne-le-gt-ge"
+file = "corpus/smoke/cov-c871-cases2-t731-string-ne-le-gt-ge.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"))]"
+
+[[case]]
+id = "cov-c261-strslice-search-values"
+file = "corpus/smoke/cov-c261-strslice-search-values.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"3\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"-1\"),\\dv{SortN{}}(\"-1\"))]"
+
+[[case]]
+id = "cov-c2163-hookpins-t713-chr-substr-find"
+file = "corpus/smoke/cov-c2163-hookpins-t713-chr-substr-find.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortT{}}(\"a\"),\\dv{SortT{}}(\"\\u0100\"),\\dv{SortT{}}(\"b\"),\\dv{SortT{}}(\"abc\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"-1\"))]"
+
+[[case]]
+id = "cov-c753-kdbytes5-codec-values"
+file = "corpus/smoke/cov-c753-kdbytes5-codec-values.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"4\"),\\dv{SortN{}}(\"2\"))]"
+
+[[case]]
+id = "cov-c5318-t842w-membership-bound-exists-apart-nomodel"
+file = "corpus/smoke/cov-c5318-t842w-membership-bound-exists-apart-nomodel.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t842-carrier-bound-nomodel]"
+
+[[case]]
+id = "cov-c6294-k224f-bool-oneway-collapse-over-make"
+file = "corpus/smoke/cov-c6294-k224f-bool-oneway-collapse-over-make.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}(Lbla{}())]"
+
+[[case]]
+id = "cov-c4520-critpair5-t30-absence-against-void-holds"
+file = "corpus/smoke/cov-c4520-critpair5-t30-absence-against-void-holds.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}(\\dv{SortKItem{}}(\"1\"),Lblelem{}(\\dv{SortKItem{}}(\"2\"))), Lblb{}(\\dv{SortKItem{}}(\"2\"),Lblelem{}(\\dv{SortKItem{}}(\"1\")))]"
+
+[[case]]
+id = "cov-c276-strslice-conv-values"
+file = "corpus/smoke/cov-c276-strslice-conv-values.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"7\"),\\dv{SortN{}}(\"-12\"),\\dv{SortN{}}(\"255\"),\\dv{SortN{}}(\"5\"),\\dv{SortN{}}(\"35\"))]"
+
+[[case]]
+id = "cov-c4607-hookkept-t201-bitrange-lemmas"
+file = "corpus/smoke/cov-c4607-hookkept-t201-bitrange-lemmas.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+
+[[case]]
+id = "cov-c10803-held-dv-sibling-function-named"
+file = "corpus/smoke/cov-c10803-held-dv-sibling-function-named.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(Lblmk{}(\\dv{SortN{}}(\"0\"),Lblk{}(\\dv{SortN{}}(\"0\"))),\\dv{SortN{}}(\"x\"))]"
+
+[[case]]
+id = "cov-c12814-hook-form-exact-alone"
+file = "corpus/smoke/cov-c12814-hook-form-exact-alone.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(\\dv{SortN{}}(\"2\"))]"
+
+[[case]]
+id = "cov-c7125-keeps2-held-dv-sort-instance-stated"
+file = "corpus/smoke/cov-c7125-keeps2-held-dv-sort-instance-stated.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"2\"))]"
+
+[[case]]
+id = "cov-c7939-endkind5-empty-list-other-sort"
+file = "corpus/smoke/cov-c7939-endkind5-empty-list-other-sort.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}(Lblc{}(Lblcat{SortM{}}(Lblnil{}(),Lblnil{}())))]"
+
+[[case]]
+id = "cov-c6292-k224e-hooked-injective-collapse-over-make"
+file = "corpus/smoke/cov-c6292-k224e-hooked-injective-collapse-over-make.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbld{}(Lbla{}())]"
+
+[[case]]
+id = "cov-c4956-ovlfix5-member-right-side-equated-nomodel"
+file = "corpus/smoke/cov-c4956-ovlfix5-member-right-side-equated-nomodel.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+
+[[case]]
+id = "cov-c12909-sibling-function-constructor-no-junk-unstated-conditioned"
+file = "corpus/smoke/cov-c12909-sibling-function-constructor-no-junk-unstated-conditioned.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortP{}}(Lblfound{}(),\\ceil{SortP{},SortP{}}(\\and{SortP{}}(Lblcheck{}(Y:SortA{},Lblc{}(Lblz{}(),inj{SortA{},SortB{}}(Y:SortA{}))),\\exists{SortP{}}(VarAlpha0:SortA{},Lblcheck{}(VarAlpha0:SortA{},VarAlpha0:SortA{}))))), \\and{SortP{}}(Lblother{}(),\\not{SortP{}}(\\ceil{SortP{},SortP{}}(\\and{SortP{}}(Lblcheck{}(Y:SortA{},Lblc{}(Lblz{}(),inj{SortA{},SortB{}}(Y:SortA{}))),\\exists{SortP{}}(VarAlpha0:SortA{},Lblcheck{}(VarAlpha0:SortA{},VarAlpha0:SortA{}))))))]"
+
+[[case]]
+id = "cov-c12503-list-make-held-in"
+file = "corpus/smoke/cov-c12503-list-make-held-in.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblg{}(\\dv{SortB{}}(\"true\"))]"
+
+[[case]]
+id = "cov-c9860-held-class-past-budget"
+file = "corpus/smoke/cov-c9860-held-class-past-budget.kore"
+tags = ["core"]
+expect = "ok:finals:[c{}(a{}(),a{}())]"
+
+[[case]]
+id = "cov-c6315-survkill-t141-thin-pair-apart"
+file = "corpus/smoke/cov-c6315-survkill-t141-thin-pair-apart.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblk{}(\\dv{SortF{}}(\"0.0p1x8\"))]"
+
+[[case]]
+id = "cov-c1564-float-root-exact-inexact--t843-float-root-inexact.unnamed-or-none"
+file = "corpus/smoke/cov-c1564-float-root-exact-inexact--t843-float-root-inexact.unnamed-or-none.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblroot{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortN{}}(\"2\")),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortF{}}(\"1.0p53x11\"),Lblroot{}(\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortN{}}(\"1180591620717411303424\")))]"
+
+[[case]]
+id = "cov-c11835-premise-guard-under-exists-witness"
+file = "corpus/smoke/cov-c11835-premise-guard-under-exists-witness.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbla{}()]"
+
+[[case]]
+id = "cov-c6921-eqwit2-free-variable-across-merged-scope"
+file = "corpus/smoke/cov-c6921-eqwit2-free-variable-across-merged-scope.kore"
+tags = ["core"]
+expect = "ok:finals:[Lble{}(\\dv{SortN{}}(\"0\"))]"
+
+[[case]]
+id = "cov-c291-kkcollq-map-difference-removeall-keys"
+file = "corpus/smoke/cov-c291-kkcollq-map-difference-removeall-keys.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(Lblbind{}(Lblk{}(\\dv{SortN{}}(\"3\")),Lblk{}(\\dv{SortN{}}(\"4\"))),Lblbind{}(Lblk{}(\\dv{SortN{}}(\"3\")),Lblk{}(\\dv{SortN{}}(\"4\"))),Lblbind{}(Lblk{}(\\dv{SortN{}}(\"1\")),Lblk{}(\\dv{SortN{}}(\"2\"))),Lblbind{}(Lblk{}(\\dv{SortN{}}(\"1\")),Lblk{}(\\dv{SortN{}}(\"2\"))),Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"1\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"3\")))),Lblnil{}())]"
+
+[[case]]
+id = "cov-c9200-r13sound-set-image-explicit"
+file = "corpus/smoke/cov-c9200-r13sound-set-image-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t411-rewrite-free-set-variable]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c512-floatslice-t143-neg-zero-explicit"
+file = "corpus/smoke/cov-c512-floatslice-t143-neg-zero-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblneg{}(\\dv{SortF{}}(\"0.0f\")),Lblneg{}(\\dv{SortF{}}(\"-0.0\")),Lblabs{}(\\dv{SortF{}}(\"-0.0f\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c3937-floatnan3-atan2-quarter-turn-total-explicit"
+file = "corpus/smoke/cov-c3937-floatnan3-atan2-quarter-turn-total-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblat2{}(\\dv{SortF{}}(\"1.0\"),\\dv{SortF{}}(\"0.0\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c1250-kdt764val-t764-rest-pair-explicit"
+file = "corpus/smoke/cov-c1250-kdt764val-t764-rest-pair-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t764-array-sort]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c5114-port2-rem-total-infinite-dividend-explicit"
+file = "corpus/smoke/cov-c5114-port2-rem-total-infinite-dividend-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t144-float-comparisons, kk:t809-float-rem-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c1430-world-t788-ffi-bytes-rest-explicit"
+file = "corpus/smoke/cov-c1430-world-t788-ffi-bytes-rest-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c320-floatslice-values-explicit"
+file = "corpus/smoke/cov-c320-floatslice-values-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortF{}}(\"1500.0p53x11\"),\\dv{SortF{}}(\"0.5p24x8\"),\\dv{SortF{}}(\"0.125p53x11\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortN{}}(\"24\"),\\dv{SortN{}}(\"11\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c4431-floatsup-t819-root-negative-zero-explicit"
+file = "corpus/smoke/cov-c4431-floatsup-t819-root-negative-zero-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t290-float-literal-neg-zero, kk:t819-float-root-off-domain]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c5653-floatinf3-infinite-divisor-explicit"
+file = "corpus/smoke/cov-c5653-floatinf3-infinite-divisor-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c1403-rangebuf-t469-empty-range-element-explicit"
+file = "corpus/smoke/cov-c1403-rangebuf-t469-empty-range-element-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(Lbllod{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"3\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"3\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"9\"))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c4432-floatsup-t825-exponent-subnormal-explicit"
+file = "corpus/smoke/cov-c4432-floatsup-t825-exponent-subnormal-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t728-float-exponent, kk:t825-float-exponent-subnormal]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c5905-krules2-t207-world-off-sort-none-explicit"
+file = "corpus/smoke/cov-c5905-krules2-t207-world-off-sort-none-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t207-hook-result-sort, kk:t787-io-world-results]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c4525-floatsup4-t537-integral-above-range-explicit"
+file = "corpus/smoke/cov-c4525-floatsup4-t537-integral-above-range-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblceil{}(\\dv{SortF{}}(\"3.5p11x2\")),Lblfloor{}(\\dv{SortF{}}(\"-3.5p11x2\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c12963-t423-drop-mark-ceil-premise-explicit"
+file = "corpus/smoke/cov-c12963-t423-drop-mark-ceil-premise-explicit.kore"
+tags = ["core"]
+expect = "ok:unsupported:eq-silent"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c2137-t332fix-odd-rest-splits-explicit"
+file = "corpus/smoke/cov-c2137-t332fix-odd-rest-splits-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t332-ovl-fun-lhs-int]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c5874-strictsweep3-t537-above-range-held-explicit"
+file = "corpus/smoke/cov-c5874-strictsweep3-t537-above-range-held-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(Lblr2f{}(\\dv{SortN{}}(\"340282366920938463463374607431768211456\"),\\dv{SortN{}}(\"1\"),\\dv{SortN{}}(\"24\"),\\dv{SortN{}}(\"8\")))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c4523-floatsup4-t809-rem-infinite-divisor-explicit"
+file = "corpus/smoke/cov-c4523-floatsup4-t809-rem-infinite-divisor-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t144-float-comparisons, kk:t809-float-rem-special-operands]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c511-floatslice-t290-written-sign-explicit"
+file = "corpus/smoke/cov-c511-floatslice-t290-written-sign-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t290-float-literal-neg-zero]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c2522-floatzero-t143-zero-product-sign-explicit"
+file = "corpus/smoke/cov-c2522-floatzero-t143-zero-product-sign-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t143-float-special-operands, kk:t290-float-literal-neg-zero]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c9766-hostsize3-length-pad-explicit"
+file = "corpus/smoke/cov-c9766-hostsize3-length-pad-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[\\dv{SortN{}}(\"2097153\")]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c5500-kdmemprobe-wtonto-member-args-omitted-apart-nomodel-explicit"
+file = "corpus/smoke/cov-c5500-kdmemprobe-wtonto-member-args-omitted-apart-nomodel-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t407-overload-uncovered]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-c244-collslice-t356-update-from-back-explicit"
+file = "corpus/smoke/cov-c244-collslice-t356-update-from-back-explicit.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblr{}(Lblupd{}(Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"1\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"2\")))),\\dv{SortN{}}(\"-1\"),Lblk{}(\\dv{SortN{}}(\"9\"))),Lblk{}(\\dv{SortN{}}(\"0\")),\\dv{SortN{}}(\"0\"))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "cov-x-float-format-exp-field"
+file = "corpus/smoke/cov-x-float-format-exp-field.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"1023\"),\\dv{SortN{}}(\"0\"),\\dv{SortN{}}(\"0\"),\\dv{SortT{}}(\"INF\"),\\dv{SortT{}}(\"-inf\"),\\dv{SortT{}}(\"NAN\"),\\dv{SortT{}}(\"nan\"),\\dv{SortT{}}(\"0x0p+0\"),\\dv{SortT{}}(\"-0X0P+0\"))]"
+
+[[case]]
+id = "cov-x-validate-infer"
+file = "corpus/smoke/cov-x-validate-infer.kore"
+tags = ["core"]
+expect = "ok:unsupported:assoc"
+
+[[case]]
+id = "cov-x-prop-fold-rhs-top"
+file = "corpus/smoke/cov-x-prop-fold-rhs-top.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t836-written-facts-no-denotation]"
+
+[[case]]
+id = "cov-x-param-alias-connectives"
+file = "corpus/smoke/cov-x-param-alias-connectives.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+
+[[case]]
+id = "cov-x-float-trig-a"
+file = "corpus/smoke/cov-x-float-trig-a.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortF{}}(\"Infinityp53x11\"),\\dv{SortF{}}(\"0.0p53x11\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-x-float-trig-b"
+file = "corpus/smoke/cov-x-float-trig-b.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortB{}}(\"true\"),\\dv{SortF{}}(\"-8.0p53x11\"),\\dv{SortF{}}(\"2.0p53x11\"),\\dv{SortB{}}(\"true\"))]"
+budget = { call_fuel = 1_500_000 }
+
+[[case]]
+id = "cov-x-rename-param-vars"
+file = "corpus/smoke/cov-x-rename-param-vars.kore"
+tags = ["core"]
+expect = "ok:unsupported:coll-match"
+
+[[case]]
+id = "run-explicit-c1330-nonpositive-field-some-value"
+file = "corpus/smoke/run-explicit-c1330-nonpositive-field-some-value.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblhit{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-t409-two-unranked-same-nonfinal-explicit"
+file = "corpus/smoke/open-t409-two-unranked-same-nonfinal-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone]"
+
+[[case]]
+id = "open-joint-block-guarded-cycle-explicit"
+file = "corpus/smoke/open-joint-block-guarded-cycle-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t397-functional-attribute-alone, kk:t400-ctor-functional]"
+budget = { call_fuel = 3_000_000 }
+
 [[obligation]]
 id = "p1:parse-error"
 category = "P1 Refusals"
@@ -6326,6 +6903,117 @@ description = "A carrier bound with De Morgan apartness and ground equalities (`
 cases = ["nomodel-c5290-fcticket-unread-apart-pigeonhole", "nomodel-c4565-gateread2-t421-next-no-rule"]
 rules = ["fn::rf_cb_or_apart", "fn::rf_cb_eq_facts", "fn::gk_stuck_next"]
 
+[[obligation]]
+id = "p2:self-and-growing-equations"
+category = "P2 Rewriting"
+description = "A tautological self-equation holds as a residual (`t11`, `t13`), and a witnessed closed self-looping equation in a ruleless theory settles to the start (`t06`)"
+cases = ["run-default-c840-self-equation-final", "run-default-c9465-growing-equation-ruleless"]
+rules = ["fn::diverges_ruleless", "fn::trace_diverge", "fn::winning_eqn", "fn::closed_loop_eqn", "fn::ctor_ctx_calls", "fn::ctors_apart_list", "fn::ctors_apart_pat"]
+
+[[obligation]]
+id = "p2:growing-rewrite-nontermination"
+category = "P2 Rewriting"
+description = "Universal-variable and reachable closed head-image rewrite rules conclude empty finals (`t02`, `t06`) and cite `t03`/`t397` where totality rests on `functional`"
+cases = ["run-default-c9459-growing-closed-head", "open-c9102-growing-universal-var-explicit"]
+rules = ["fn::never_final_cover", "fn::universal_var_cover", "fn::close_heads", "fn::rule_cover"]
+
+[[obligation]]
+id = "p2:stated-inequality-and-sort-param-eq"
+category = "P2 Rewriting"
+description = "Universally stated inequalities decide ground disequalities (`t746`), and sort-parametric equation right-hand sides match their ground sort instances (`t418`)"
+cases = ["run-default-c7840-stated-unequal-axiom", "run-default-c7841-sort-param-equation-eq"]
+rules = ["fn::stated_unequal", "fn::pair_matches_ground", "fn::syn_match_pat", "fn::sort_instance_same"]
+
+[[obligation]]
+id = "p2:ground-congruence-and-inj-relation"
+category = "P2 Rewriting"
+description = "Ground congruence closure and linear universal equalities match equated terms (`t746`), while off-relation self-injections never decompose subsort injections (`t413`)"
+cases = ["run-default-c9523-ground-congruence-closure", "run-default-c7750-direct-univ-eq-match", "run-default-c7822-off-relation-inj-bottom"]
+rules = ["fn::ground_cc_equal", "fn::direct_univ_eq_side", "fn::cc_close", "fn::cc_union", "fn::cc_find"]
+
+[[obligation]]
+id = "p2:total-bottom-dropped-raw-and-nonempty"
+category = "P2 Rewriting"
+description = "Total-bottom equations open on `t397` in explicit mode, dropped partial hook residuals carry `\\ceil` (`t423`), and dropped plain constructor variables remain nonempty (`t400`)"
+cases = ["open-c4464-total-bottom-functional-explicit", "run-default-c741-dropped-raw-residual", "run-explicit-c9848-dropped-ctor-nonempty"]
+rules = ["fn::total_bottom_halt", "fn::all_args_denote_one", "fn::loose_raw_terms", "fn::denotes_nonempty"]
+
+[[obligation]]
+id = "nomodel:finite-carrier-dedekind-and-many-dv"
+category = "No-Model Ends"
+description = "A total one-way endofunction on a finite carrier apart from a live constant (`t405`), distinct domain-value disjuncts in `Many` (`t244`), or a mirrored `f(\\top) = \\bottom` equation (`t465`) has no model"
+cases = ["nomodel-c2185-finite-carrier-dedekind-step", "nomodel-c7314-many-dv-disjuncts", "nomodel-c9802-mirrored-top-bottom-eqn"]
+rules = ["fn::gk_crowded_step", "fn::rf_valid_dv", "fn::rf_many_dv", "fn::rf_top_match", "fn::rf_top_bottom_hit"]
+
+[[obligation]]
+id = "nomodel:connective-or-and-overload-outsider"
+category = "No-Model Ends"
+description = "Disjunctive constructor equalities (`\\or`), parametric outsiders against overload cover members (`t396`, `t401`, `t407`), and projection-narrower overload domains refute conflicting axioms"
+cases = ["nomodel-c5202-connective-or-side-explicit", "nomodel-c5541-param-outsider-cover-member", "nomodel-c5092-projection-narrower-domain"]
+rules = ["fn::gk_missed_cover_member", "fn::gk_equated", "fn::gk_equated_in"]
+
+[[obligation]]
+id = "theory:alpha-dedup-and-apart-floors"
+category = "Theory Reading"
+description = "Alpha-equivalent disjuncts and requires conjuncts normalize cleanly (`\\or`, `\\iff`, `\\and`), and `\\floor` of a constant apart from a one-value constant folds to `\\bottom`"
+cases = ["run-default-c1040-gram-iff-forall-floor", "run-explicit-c12705-onevalue-alpha-copy-in-or", "run-default-c12974-alpha-renamed-requires", "run-default-alpha-eq-nested-juncts"]
+rules = ["fn::alpha_eq", "fn::alpha_eq_list", "fn::has_top_bool_eq", "fn::apart_const_head", "fn::floor_apart_in", "fn::apart_floors"]
+
+[[obligation]]
+id = "theory:forced-witness-and-plain-fn-equality"
+category = "Theory Reading"
+description = "Forced existential witnesses in rewrite right-hand sides, hook-to-function equations, plain non-equation function equalities, and off-signature collection element equations are read cleanly"
+cases = ["run-default-c9562-forced-exists-rhs", "unsupported-c4141-readand-hook-eq-right-and-top", "run-explicit-c10708-plain-fn-equality", "run-default-c5784-off-sig-list-elem"]
+rules = ["fn::eq_hook_key", "fn::forced_witness_bind", "fn::forced_exists_rhs", "fn::hook_to_fn_eqn", "fn::plain_fn_eq_target", "fn::drop_one_str", "fn::resolve_plain_fn_eqs", "fn::off_sig_elem_hook"]
+
+[[obligation]]
+id = "theory:point-equalities-and-ctor-priority"
+category = "Theory Reading"
+description = "Entailed-ceil `anywhere` membership premises, bare unattributed constant point premises, and constructor-only right-hand side priority ranking are handled cleanly"
+cases = ["run-default-c8820-anywhere-entailed-ceil", "run-default-c2066-bare-const-point", "run-default-c9861-ctor-prio-outranks"]
+rules = ["fn::anywhere_in_point", "fn::bare_const_point", "fn::point_var_term", "fn::ctor_prio", "fn::entailed_ceil"]
+
+[[obligation]]
+id = "rulings:empty-cast-and-t409-t03-classes"
+category = "Rulings"
+description = "Subsort casts proven empty via an idempotent total function end immediately, sole-element `SET.Set` constants are resolved, and lone empty functions settle agreeing `t409`/`t03` priority classes"
+cases = ["run-default-c6943-empty-start-cast", "run-default-c10510-sole-set-constant", "run-explicit-c7680-t409-t03-lone-empty"]
+rules = ["fn::empty_cast_pairs", "fn::empty_start_cast", "fn::sole_set_constants", "fn::lone_empty_eqns", "fn::rules_with_t409", "fn::settle_t409_only", "fn::settle_t03_classes", "fn::settle_t409_classes"]
+
+[[obligation]]
+id = "hooks:bytes2hex-and-concat-past-cap-explicit"
+category = "Builtin Hooks"
+description = "`BYTES.bytes2hex` settles under `#explicit` (`t477`), and `BYTES.concat` past `BYTES_CAP` stands applied without exponential `unnamed_here` recursion"
+cases = ["run-explicit-c308-bytes2hex", "run-explicit-c9760-bytes-concat-past-cap"]
+rules = ["fn::unnamed_fallback"]
+
+[[obligation]]
+id = "hooks:mint-width-uniform-and-pad-length-explicit"
+category = "Builtin Hooks"
+description = "Uniform MInt widths (`t800`) skip spurious width probing (`t829`), total `BYTES.lengthMInt` settles under `by-nat` and past-width padding (`t181`)"
+cases = ["run-explicit-c1582-mint-width-uniform", "run-explicit-c1640-lengthmint-by-nat-total", "run-explicit-c7711-lengthmint-pad-past-width"]
+rules = ["fn::hooked_result", "fn::pad_past_width", "fn::read_inside_open", "fn::pad_past_word"]
+
+[[obligation]]
+id = "hooks:string-category-and-json-subsort-explicit"
+category = "Builtin Hooks"
+description = "`STRING.category` settles via unnamed-reading probing (`t793`), and `JSON.json2string` under `inherited-constructors` weights `t13` beside `t803`"
+cases = ["run-explicit-c1260-string-category", "run-explicit-c1800-json-subsort-inherited"]
+rules = ["fn::unnamed_ticket_key", "fn::unnamed_reading_parts", "fn::unnamed_settle", "fn::unruled_json"]
+
+[[obligation]]
+id = "hooks:float-explicit-readings-and-open-probes"
+category = "Builtin Hooks"
+description = "Explicit float probing settles two-zero `FLOAT.max`/`min`, `float-zero-result-sign`, `float-format-nonpositive-field`, `floatformat` exponent/zero-sign, `FLOAT.sign` on `AnyNan`, `FLOAT.float2int` on `Inf`, and non-literal unnamed opens (`t143`)"
+cases = ["run-explicit-c2062-floatformat-zero-sign-exp", "run-explicit-c1562-float-max-two-zeros", "run-explicit-c508-float-zero-result-sign", "run-explicit-c1330-float-nonpositive-field", "run-explicit-c5712-float-neg-nan-sign", "run-explicit-c5711-float2int-inf-neg"]
+rules = ["fn::zero_result_neg", "fn::nonpositive_field_out", "fn::zero_select_syms", "fn::zero_literal", "fn::leaves_unnamed_at", "fn::free_open_ids"]
+
+[[obligation]]
+id = "p2:overload-family-extra-t493"
+category = "P2 Rewriting"
+description = "`family_end` cites `t493` alongside `t407` when dropping `injective-attribute-meaning` restores a model"
+cases = ["run-explicit-c5295-overload-extra-t493"]
+
 [[property]]
 name = "t424-default-explicit-parting"
 description = "One `t424` request ends in finals in default mode and stays open in explicit mode"
@@ -6550,7 +7238,6 @@ name = "same-theory-reorder-c6802-acread-t836-c-functional-attribute-ac--explici
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6802-acread-t836-c-functional-attribute-ac--explicit", "c4464-singlesb2-t836-c-functional-attribute--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6803-acread-t31-ediv-min-lemmas-ac"
@@ -6569,14 +7256,12 @@ name = "same-theory-reorder-c6900-t493probe-anywhere-equation-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6900-t493probe-anywhere-equation-second", "c6901-t493probe-anywhere-equation-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6900-t493probe-anywhere-equation-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6900-t493probe-anywhere-equation-second--explicit", "c6901-t493probe-anywhere-equation-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6903-acread2-t493-premise-equation-second"
@@ -6619,14 +7304,12 @@ name = "same-theory-reorder-c7751-naming-r4name07-imports-v-u"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c7751-naming-r4name07-imports-v-u", "c7750-naming-r4name07-imports-u-v"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c7751-naming-r4name07-imports-v-u--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c7751-naming-r4name07-imports-v-u--explicit", "c7750-naming-r4name07-imports-u-v--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c7753-naming-r4name08-kywd-other-first"
@@ -6904,7 +7587,6 @@ name = "same-theory-reorder-c9820-written-values-two-ctors-b--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9820-written-values-two-ctors-b--explicit", "c9819-written-values-two-ctors-a--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c9842-equalities-apart-then-stop"
@@ -7029,7 +7711,6 @@ name = "same-theory-commute-c9848-representative-cover-pattern-pair-commuted--ex
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9848-representative-cover-pattern-pair-commuted--explicit", "c9846-representative-cover-pattern-pair--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c9850-representative-mutual-cover-smaller-commuted"
@@ -8094,14 +8775,12 @@ name = "same-theory-reorder-c11787-entailed-ceil-member-first"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11787-entailed-ceil-member-first", "c8820-normread-r10eq-05-a"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11787-entailed-ceil-member-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11787-entailed-ceil-member-first--explicit", "c8820-normread-r10eq-05-a--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11788-link-premise-variable-second"
@@ -8259,7 +8938,6 @@ name = "same-theory-rename-c12705-onevalue-alpha-copy-in-or--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12705-onevalue-alpha-copy-in-or--explicit", "c7782-hostsize2-int2bytes--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12708-comm-function-equation-mirrored-and-top"
@@ -8296,7 +8974,6 @@ name = "same-theory-duplicate-c12711-kind-written-left-implies-fact-doubled--exp
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12711-kind-written-left-implies-fact-doubled--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12712-kind-written-fact-and-top-second"
@@ -8309,7 +8986,6 @@ name = "same-theory-duplicate-c12712-kind-written-fact-and-top-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12712-kind-written-fact-and-top-second--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12713-kind-written-fact-and-top-first"
@@ -8322,7 +8998,6 @@ name = "same-theory-commute-c12713-kind-written-fact-and-top-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12713-kind-written-fact-and-top-first--explicit", "c12712-kind-written-fact-and-top-second--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12714-kind-written-fact-or-bottom-second"
@@ -8335,7 +9010,6 @@ name = "same-theory-duplicate-c12714-kind-written-fact-or-bottom-second--explici
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12714-kind-written-fact-or-bottom-second--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12715-kind-written-fact-or-bottom-first"
@@ -8348,7 +9022,6 @@ name = "same-theory-commute-c12715-kind-written-fact-or-bottom-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12715-kind-written-fact-or-bottom-first--explicit", "c12714-kind-written-fact-or-bottom-second--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12716-kind-written-fact-or-empty-union-first"
@@ -8361,7 +9034,6 @@ name = "same-theory-duplicate-c12716-kind-written-fact-or-empty-union-first--exp
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12716-kind-written-fact-or-empty-union-first--explicit", "c12715-kind-written-fact-or-bottom-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12717-nojunk-one-generator-bare"

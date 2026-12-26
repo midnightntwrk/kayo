@@ -771,6 +771,12 @@ def WITNESS_BOUND : Int :=
   | .ok v => v
   | .refused _ => default
 
+def T397_ID : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t397-functional-attribute-alone") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def T396 : String :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure "kk:t396-ctor-attribute-alone") : KayoRes String) with

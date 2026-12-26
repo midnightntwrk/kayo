@@ -39,6 +39,7 @@ import eval::{
     hook_of,
     instantiate,
     may_miss,
+    named_literal,
     norm,
     open_start,
     premise_of,
@@ -1943,12 +1944,12 @@ partial fn cd_below_pow2(n: Int, w: Int) -> Bool {
 }
 
 fn cd_branch(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
-    cd_constructed(th) && reading_is(th, "mint-kore-width", "by-name") && match x {
+    cd_constructed(th) && match x {
         KorePattern::App(KoreApp::App(w, ws, [arg])) => match (cd_const(l), arg) {
-            (Option::Some(g), KorePattern::Dv(s, t)) => start == l && ws == [] && g != w && cd_sort_hook(th, s) == Option::Some("BOOL.Bool") && bool_literal(lit_body(t)) == Option::None && cd_branch_sorts(th, s, true),
+            (Option::Some(g), KorePattern::Dv(s, t)) => reading_is(th, "mint-kore-width", "by-name") && start == l && ws == [] && g != w && cd_sort_hook(th, s) == Option::Some("BOOL.Bool") && bool_literal(lit_body(t)) == Option::None && cd_branch_sorts(th, s, true),
             (Option::Some(g), KorePattern::App(KoreApp::App(f, _, [KorePattern::Dv(s, t)]))) => start == l && ws == [] && g != w && Map::get(th.hooks, f) == Option::Some("MINT.uvalue") && cd_mismatch(th, s, t) && cd_branch_sorts(th, s, false),
             (Option::Some(g), KorePattern::App(KoreApp::App(f, _, [KorePattern::Dv(s, a), KorePattern::Dv(_, b)]))) => start == l && ws == [] && g != w && Map::get(th.hooks, f) == Option::Some("MINT.and") && cd_mismatch(th, s, a) && cd_mismatch(th, s, b) && cd_branch_sorts(th, s, false),
-            (Option::None, KorePattern::Dv(s, d)) => cd_sort_hook(th, s) == Option::Some("MINT.MInt") && match (start, l) {
+            (Option::None, KorePattern::Dv(s, d)) => reading_is(th, "mint-kore-width", "by-name") && cd_sort_hook(th, s) == Option::Some("MINT.MInt") && match (start, l) {
                 (KorePattern::App(KoreApp::App(w1, ws1, [KorePattern::Dv(s1, a)])), KorePattern::App(KoreApp::App(w2, ws2, [KorePattern::Dv(s2, b)]))) => w1 == w && w2 == w && ws1 == ws && ws2 == ws && s1 == s && s2 == s && cd_image(th, s, a, b, d),
                 _ => false,
             },
@@ -1975,7 +1976,7 @@ fn cd_unfixed(th: Theory, lenient: Bool, start: KorePattern, l: KorePattern, x: 
 
 fn cd_held(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> Bool {
     cd_const(l) != Option::None && start == l && cd_constructed(th) && reading_is(th, "list-off-range", "no-value") && match x {
-        KorePattern::App(KoreApp::App(_, [], [KorePattern::App(KoreApp::App(m, [], [KorePattern::Dv(_, n), KorePattern::App(KoreApp::App(k, [], [KorePattern::Dv(_, v)]))])), KorePattern::Dv(s, t)])) => Map::get(th.hooks, m) == Option::Some("LIST.make") && Map::get(th.hooks, k) == Option::Some("LIST.element") && cd_int(n) == Option::Some(0) && cd_int(v) != Option::None && cd_sort_hook(th, s) == Option::Some("INT.Int") && cd_int(t) == Option::None,
+        KorePattern::App(KoreApp::App(_, [], [KorePattern::App(KoreApp::App(m, [], [KorePattern::Dv(_, n), KorePattern::App(KoreApp::App(k, [], [KorePattern::Dv(_, v)]))])), KorePattern::Dv(s, t)])) => Map::get(th.hooks, m) == Option::Some("LIST.make") && (Map::get(th.hooks, k) == Option::Some("LIST.element") || (Set::contains(th.ctors, k) && !Set::contains(th.funcs, k))) && cd_int(n) == Option::Some(0) && cd_int(v) != Option::None && cd_sort_hook(th, s) == Option::Some("INT.Int") && cd_int(t) == Option::None && !named_literal(th, KorePattern::Dv(s, t)),
         _ => false,
     }
 }

@@ -41,23 +41,21 @@ theorem axiom_bodies_skip {s : KoreSentence} (hs : ToldInert s) (a b : List Kore
   all_goals
     simp (disch := skip_fold) only [__kayo_fn_axiom_bodies, prog_pure_bind, foldlM_skip_prog]
 
-theorem units_of_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
-    __kayo_fn_units_of (a ++ s :: b) = __kayo_fn_units_of (a ++ b) := by
-  simp only [__kayo_fn_units_of, pure_bind]
+theorem empty_cast_pairs_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
+    __kayo_fn_empty_cast_pairs (a ++ s :: b) = __kayo_fn_empty_cast_pairs (a ++ b) := by
+  funext bodies
+  simp only [__kayo_fn_empty_cast_pairs, kayoFilterMapGather, pure_bind]
   rw [foldlM_skip_id]
   cases s <;> simp only [ToldInert] at hs <;> skip_fold
 
 theorem covering_values_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_covering_values (a ++ s :: b) = __kayo_fn_covering_values (a ++ b) := by
   funext bodies
-  simp only [__kayo_fn_covering_values, pure_bind]
-  rw [foldlM_skip_id]
-  cases s <;> simp only [ToldInert] at hs <;> skip_fold
-
-theorem sole_member_sets_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
-    __kayo_fn_sole_member_sets (a ++ s :: b) = __kayo_fn_sole_member_sets (a ++ b) := by
-  funext bodies
-  simp only [__kayo_fn_sole_member_sets, units_of_skip hs]
+  simp only [__kayo_fn_covering_values, empty_cast_pairs_skip hs, pure_bind]
+  split
+  · rw [foldlM_skip_id]
+    cases s <;> simp only [ToldInert] at hs <;> skip_fold
+  · rfl
 
 theorem unread_generator_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) :
     __kayo_fn_unread_generator (a ++ s :: b) = __kayo_fn_unread_generator (a ++ b) := by
@@ -94,6 +92,6 @@ theorem hook_valued_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreS
 theorem told_skip {s : KoreSentence} (hs : ToldInert s) (a b : List KoreSentence) (e : KoreEnd) :
     __kayo_fn_told (a ++ s :: b) e = __kayo_fn_told (a ++ b) e := by
   simp only [__kayo_fn_told, axiom_bodies_skip hs, unread_generator_skip hs,
-    sole_member_sets_skip hs, covering_values_skip hs, hook_valued_skip hs]
+    covering_values_skip hs, hook_valued_skip hs]
 
 end KoreProofs

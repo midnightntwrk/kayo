@@ -262,7 +262,7 @@ partial fn gk_one_deep(cx: GkCx, st: GkSt, p: KorePattern) -> Bool {
 }
 
 fn gk_cast_heads(cx: GkCx, h: Str, g: Str, gs: List<KoreSort>) -> Bool {
-    g == "inj" && h != "inj" && Set::contains(cx.th.cast_scope, h) && !Set::contains(cx.kb.family, h) && linked_cast(cx.th, g, gs) && List::fold(gs, true, |acc, s| acc && rf_ground_sort(s))
+    g == "inj" && h != "inj" && (Set::contains(cx.th.cast_scope, h) || gk_free(cx, h)) && !Set::contains(cx.kb.family, h) && linked_cast(cx.th, g, gs) && List::fold(gs, true, |acc, s| acc && rf_ground_sort(s))
 }
 
 fn gk_casts_part(cx: GkCx, hs: List<KoreSort>, gs: List<KoreSort>) -> Bool {
@@ -776,7 +776,27 @@ partial fn gk_take(cx: GkCx, st: GkSt, q: KorePattern) -> GkSt {
             } else if is_top(b) && gk_predicate(a) {
                 gk_take(cx, st, a)
             } else {
-                gk_merge(cx, st, 40, a, b)
+                match (a, b) {
+                    (KorePattern::Or(_, xs), _) => if gk_one(cx, st, b) {
+                        List::fold(xs, st, |acc, x| if acc.bad || !gk_live(cx, acc, x) {
+                            acc
+                        } else {
+                            gk_merge(cx, acc, 40, x, b)
+                        })
+                    } else {
+                        st
+                    },
+                    (_, KorePattern::Or(_, ys)) => if gk_one(cx, st, a) {
+                        List::fold(ys, st, |acc, y| if acc.bad || !gk_live(cx, acc, y) {
+                            acc
+                        } else {
+                            gk_merge(cx, acc, 40, a, y)
+                        })
+                    } else {
+                        st
+                    },
+                    _ => gk_merge(cx, st, 40, a, b),
+                }
             },
             KorePattern::In(_, _, a, b) => if gk_one(cx, st, a) && gk_one(cx, st, b) {
                 gk_merge(cx, st, 40, a, b)
@@ -895,12 +915,16 @@ fn gk_missed_args(cx: GkCx, st: GkSt, gs: List<KorePattern>, xs: List<KorePatter
     hit
 }
 
+fn gk_missed_cover_member(cx: GkCx, h: Str, hs: List<KoreSort>, k: Str) -> Bool {
+    hs != [] && gk_members_apart(cx) && Set::contains(cx.kb.family, k) && gk_outsider(cx, h)
+}
+
 fn gk_missed(cx: GkCx, st: GkSt, t: KorePattern, g: KorePattern) -> Bool {
     if !has_vars(g) {
         gk_sep(cx, st, 3, t, gk_norm(cx, st, g))
     } else {
         List::fold(gk_members(st, t), false, |acc, m| acc || match (m, g) {
-            (KorePattern::App(KoreApp::App(h, hs, xs)), KorePattern::App(KoreApp::App(k, ks, gs))) => gk_head_sep(cx, h, hs, k, ks) || (cx.kin != [] && gk_members_off(cx, m, g)) || (h == k && hs == ks && gk_one_way(cx, h, hs) && gk_missed_args(cx, st, gs, xs)),
+            (KorePattern::App(KoreApp::App(h, hs, xs)), KorePattern::App(KoreApp::App(k, ks, gs))) => gk_head_sep(cx, h, hs, k, ks) || gk_missed_cover_member(cx, h, hs, k) || (cx.kin != [] && gk_members_off(cx, m, g)) || (h == k && hs == ks && gk_one_way(cx, h, hs) && gk_missed_args(cx, st, gs, xs)),
             _ => false,
         })
     }
@@ -931,7 +955,12 @@ fn gk_terms(cx: GkCx, st: GkSt) -> List<KorePattern> {
 }
 
 fn gk_points(cx: GkCx, st: GkSt) -> List<(KorePattern, KoreSort)> {
-    let raw = List::concat(cx.seeds, List::filter_map(cx.wits, |(w, t)| if gk_live(cx, st, gk_norm(cx, st, t)) {
+    let base = if cx.kin != [] {
+        List::concat(cx.seeds, List::take(st.live, 8))
+    } else {
+        cx.seeds
+    };
+    let raw = List::concat(base, List::filter_map(cx.wits, |(w, t)| if gk_live(cx, st, gk_norm(cx, st, t)) {
         Option::Some(w)
     } else {
         Option::None
@@ -1847,10 +1876,10 @@ fn gk_theory(ss: List<KoreSentence>) -> List<KoreSentence> {
     }
 }
 
-fn gk_equated(funcs: Set<Str>, ss: List<KoreSentence>) -> Set<Str> {
+fn gk_equated(funcs: Set<Str>, both: Bool, ss: List<KoreSentence>) -> Set<Str> {
     List::fold(ss, Set::empty(), |acc, s| match s {
         KoreSentence::Axiom(_, body, attrs) => if rf_asserted(body, attrs) {
-            gk_equated_in(funcs, acc, body)
+            gk_equated_in(funcs, both, acc, body)
         } else {
             acc
         },
@@ -1858,17 +1887,27 @@ fn gk_equated(funcs: Set<Str>, ss: List<KoreSentence>) -> Set<Str> {
     })
 }
 
-partial fn gk_equated_in(funcs: Set<Str>, acc: Set<Str>, p: KorePattern) -> Set<Str> {
+partial fn gk_equated_in(funcs: Set<Str>, both: Bool, acc: Set<Str>, p: KorePattern) -> Set<Str> {
     match p {
         KorePattern::Exists(_, _, KorePattern::Equals(_, _, KorePattern::ElemVar(_), _)) => acc,
-        KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => if Set::contains(funcs, f) || Set::contains(funcs, g) {
+        KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => if Set::contains(funcs, f) || (both && Set::contains(funcs, g)) {
+            acc
+        } else if both {
+            Set::insert(Set::insert(acc, f), g)
+        } else {
+            Set::insert(acc, f)
+        },
+        KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), _) => if Set::contains(funcs, f) {
             acc
         } else {
-            Set::insert(Set::insert(acc, f), g)
+            Set::insert(acc, f)
         },
-        KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(f, _, _)), _) => Set::insert(acc, f),
-        KorePattern::Equals(_, _, _, KorePattern::App(KoreApp::App(f, _, _))) => Set::insert(acc, f),
-        _ => List::fold(direct_children(p), acc, |a, x| gk_equated_in(funcs, a, x)),
+        KorePattern::Equals(_, _, KorePattern::ElemVar(_), KorePattern::App(KoreApp::App(f, _, _))) => if Set::contains(funcs, f) {
+            acc
+        } else {
+            Set::insert(acc, f)
+        },
+        _ => List::fold(direct_children(p), acc, |a, x| gk_equated_in(funcs, both, a, x)),
     }
 }
 
@@ -1946,7 +1985,7 @@ fn gk_kb(th: Theory, ss: List<KoreSentence>) -> RfKb {
         raw_ainj
     } };
     if kb.ctor_mode == Option::None || kb.ctor_mode == Option::Some("stated-laws-only") {
-        let equated = gk_equated(th.funcs, ss);
+        let equated = gk_equated(th.funcs, kb.family != Set::empty(), ss);
         let firm = List::fold(ss, Set::empty(), |acc, s| match s {
             KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => if Set::contains(kb.stable, n) && !bare(attrs, "anywhere") && !Set::contains(equated, n) {
                 Set::insert(acc, n)
@@ -2007,8 +2046,10 @@ fn gk_member_sort(cx: GkCx, s: KoreSort) -> Bool {
 }
 
 fn gk_calls(cx: GkCx, pool: List<KorePattern>, acc: List<KorePattern>, f: Str, fs: List<KoreSort>, args: List<KoreSort>, r: KoreSort) -> List<KorePattern> {
-    if !(gk_covered_sort(cx, r) || (cx.kin != [] && gk_member_sort(cx, r)) || (f != "inj" && cx.kin != [] && gk_one_way(cx, f, fs) && List::fold(args, false, |acc, t| acc || gk_member_sort(cx, t)))) || args == [] || List::len(args) > 2 || !List::fold(args, true, |ok, t| ok && ground(t)) {
+    if !(gk_covered_sort(cx, r) || (cx.kin != [] && gk_member_sort(cx, r)) || (f != "inj" && cx.kin != [] && gk_one_way(cx, f, fs) && List::fold(args, false, |acc, t| acc || gk_member_sort(cx, t)))) || (args == [] && fs == []) || List::len(args) > 2 || !List::fold(args, true, |ok, t| ok && ground(t)) {
         acc
+    } else if args == [] {
+        gk_add(acc, KorePattern::App(KoreApp::App(f, fs, [])))
     } else {
         let typed = List::filter_map(pool, |t| if has_vars(t) {
             Option::None
@@ -2307,6 +2348,28 @@ fn gk_carrier(ws: Words, ss: List<KoreSentence>, s: KoreSort) -> Option<(Int, St
     })
 }
 
+fn gk_crowded_step(cx: GkCx, ss: List<KoreSentence>, cs: List<(KorePattern, KoreSort, Int, Str)>) -> List<Str> {
+    let st = gk_start();
+    List::fold(ss, [], |acc, x| match x {
+        KoreSentence::SymbolDecl(KoreHead::Head(s, []), [arg], r, _) => if arg == r && gk_yields(cx, s, []) && gk_one_way(cx, s, []) {
+            match gk_carrier(cx.th.words, ss, r) {
+                Option::Some((_, id)) => if List::fold(cs, false, |hit, (z, t, _, _)| hit || (t == r && gk_live(cx, st, z) && match z {
+                    KorePattern::App(KoreApp::App(zn, [], [])) => gk_head_sep(cx, zn, [], s, []),
+                    _ => false,
+                })) {
+                    gk_join_ids(acc, [id])
+                } else {
+                    acc
+                },
+                Option::None => acc,
+            }
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
 fn gk_crowded(cx: GkCx, ss: List<KoreSentence>) -> List<Str> {
     let st = gk_start();
     let cs = List::filter_map(ss, |x| match x {
@@ -2316,7 +2379,7 @@ fn gk_crowded(cx: GkCx, ss: List<KoreSentence>) -> List<Str> {
         },
         _ => Option::None,
     });
-    List::fold(List::take(cs, 12), [], |acc, (_, r, most, id)| {
+    let from_cliques = List::fold(List::take(cs, 12), [], |acc, (_, r, most, id)| {
         let clique = List::fold(cs, [], |ys, (d, t, _, _)| if t == r && gk_live(cx, st, d) && List::fold(ys, true, |ok, y| ok && gk_sep(cx, st, 1, d, y)) {
             List::push(ys, d)
         } else {
@@ -2327,7 +2390,8 @@ fn gk_crowded(cx: GkCx, ss: List<KoreSentence>) -> List<Str> {
         } else {
             acc
         }
-    })
+    });
+    gk_join_ids(from_cliques, gk_crowded_step(cx, ss, cs))
 }
 
 partial fn gk_steps(s: KoreSort, p: KorePattern) -> Bool {

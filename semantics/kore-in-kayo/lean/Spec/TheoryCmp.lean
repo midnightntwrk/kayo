@@ -1,12 +1,6 @@
 module
 public import Spec.TheoryDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.HookViewsCmp
-public import Spec.MintWidthCmp
-public import Spec.NormalizeCmp
 public import Spec.OverloadCmp
-public import Spec.SignatureCmp
 public import Spec.ValidateCmp
 
 @[expose] public section
@@ -27,7 +21,17 @@ def __kayo_cmp_Coll (x y : Coll) : Ordering :=
   match x with
   | .Coll a0 a1 a2 a3 => match y with | .Coll b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
 instance : KayoCmp Coll := ⟨__kayo_cmp_Coll⟩
-instance : BEq Coll := ⟨fun x y => __kayo_cmp_Coll x y == .eq⟩
+def __kayo_cmp_Coll.beq (x y : Coll) : Bool :=
+  match x, y with
+  | .Coll a0 a1 a2 a3, .Coll b0 b1 b2 b3 => a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3
+theorem __kayo_cmp_Coll.beq_eq (x y : Coll) : __kayo_cmp_Coll.beq x y = (__kayo_cmp_Coll x y == .eq) := by
+  cases x with | Coll a0 a1 a2 a3 =>
+  cases y with | Coll b0 b1 b2 b3 =>
+  simp only [__kayo_cmp_Coll.beq, __kayo_cmp_Coll, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> try rfl
+  cases compare a2 b2 <;> rfl
+instance : BEq Coll := ⟨__kayo_cmp_Coll.beq⟩
 instance : KayoKeyOrd Coll := ⟨fun x y => __kayo_cmp_Coll x y == .lt⟩
 def __kayo_tag_Prio : Prio → Nat
   | .Known _ => 0
@@ -75,7 +79,7 @@ instance : BEq Collected := ⟨fun x y => __kayo_cmp_Collected x y == .eq⟩
 instance : KayoKeyOrd Collected := ⟨fun x y => __kayo_cmp_Collected x y == .lt⟩
 def __kayo_cmp_Reader (x y : Reader) : Ordering :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (KayoCmp.kCmp a9 b9) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (KayoCmp.kCmp a11 b11) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
 instance : KayoCmp Reader := ⟨__kayo_cmp_Reader⟩
 instance : BEq Reader := ⟨fun x y => __kayo_cmp_Reader x y == .eq⟩
 instance : KayoKeyOrd Reader := ⟨fun x y => __kayo_cmp_Reader x y == .lt⟩

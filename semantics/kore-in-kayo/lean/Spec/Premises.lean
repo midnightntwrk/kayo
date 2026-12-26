@@ -1,9 +1,4 @@
 module
-public import Spec.Types
-public import Spec.Ast
-public import Spec.Theory
-public import Spec.Signature
-public import Spec.Values
 public import Spec.BuiltinsFloat
 
 public section
@@ -25,7 +20,7 @@ def __kayo_fn_assumed_sides (th : Theory) (x : KorePattern) (y : KorePattern) : 
 @[expose] def __kayo_fn_placed (s : KoreSort) (p : KorePattern) : Outcome KorePattern :=
   ((KayoBody.lift (__kayo_fn_subst_sort_pat [PLACE] [s] p)) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 def __kayo_fn_assumed_whole (th : Theory) (q : KorePattern) : Outcome (Option Bool) :=
-  ((do let __k_fl_0 ← (pure (th).assumed); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc p => (match acc with | (Option.some _) => (pure acc) | Option.none => (do let __k_scrut_2 ← (KayoLift.kLift (__kayo_fn_annotated p)); (match __k_scrut_2 with | Option.none => (pure Option.none) | (Option.some s) => (do let __k_lv_3 ← (KayoBody.lift (__kayo_fn_placed s q)); (let here := __k_lv_3; (if (p == here) then (pure (Option.some true)) else (if (p == (KorePattern.Not s here)) then (pure (Option.some false)) else (pure Option.none))))))))) __k_fi_1) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)
+  ((do let __k_fl_0 ← (pure (th).assumed); let __k_fi_1 ← (pure Option.none); __k_fl_0.foldlM (fun acc p => (match acc with | (Option.some _) => (pure acc) | Option.none => (let __k_scrut_2 := (__kayo_fn_annotated p); (match __k_scrut_2 with | Option.none => (pure Option.none) | (Option.some s) => (do let __k_lv_3 ← (KayoBody.lift (__kayo_fn_placed s q)); (let here := __k_lv_3; (if (p == here) then (pure (Option.some true)) else (if (p == (KorePattern.Not s here)) then (pure (Option.some false)) else (pure Option.none))))))))) __k_fi_1) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_assumed_truth (th : Theory) (q : KorePattern) : Outcome (Option Bool) :=
   ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_assumed_whole th q)); (match __k_scrut_0 with | (Option.some b) => (pure (Option.some b)) | Option.none => (match q with | (KorePattern.Equals _ _ x y) => (KayoBody.lift (__kayo_fn_assumed_sides th x y)) | _ => (pure Option.none)))) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_names_one (th : Theory) (p : KorePattern) : Outcome Bool :=

@@ -12,7 +12,8 @@ import refute_ground::{BRIEF};
 import rulings::{after_search, before_search, told};
 import conditional::{T332, T397, T400, T493, T818, leaves_ticket, split_list};
 import hooks::{AS_WRITTEN, HELD, leaves_unnamed, marked_unnamed};
-import mint_width::{respell};
+import builtins_int::{int_literal, pow2};
+import mint_width::{respell, width_of, word_table};
 import domain::{hook_name};
 import builtins_float::{PINNED_FLOATS, respelled, rounds_to_zero};
 import builtins_scalar::{off_enum_sorts};
@@ -138,17 +139,32 @@ fn zero_literal(raw: Str) -> Bool {
     Str::starts_with(bare, "0.0") && !List::fold(["1", "2", "3", "4", "5", "6", "7", "8", "9"], false, |acc, d| acc || Str::starts_with(bare, "0.0" ++ d))
 }
 
-partial fn takes_zero(p: KorePattern) -> Bool {
+fn zero_select_syms(ss: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(f, _), _, _, attrs) => match hook_name(attrs) {
+            Option::Some(h) => if h == "FLOAT.max" || h == "FLOAT.min" {
+                Option::Some(f)
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        },
+        _ => Option::None,
+    })
+}
+
+partial fn takes_zero(fs: List<Str>, p: KorePattern) -> Bool {
     match p {
-        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || match x {
+        KorePattern::App(KoreApp::App(f, _, ps)) => List::fold(ps, false, |acc, x| acc || (has(fs, f) && match x {
             KorePattern::Dv(_, raw) => zero_literal(raw),
-            _ => takes_zero(x),
-        }),
-        _ => List::fold(children(p), false, |acc, x| acc || takes_zero(x)),
+            _ => false,
+        }) || takes_zero(fs, x)),
+        _ => List::fold(children(p), false, |acc, x| acc || takes_zero(fs, x)),
     }
 }
 
 fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
+    let selects = zero_select_syms(ss);
     let none = new Traits {
         ctors: false,
         unvalued: [],
@@ -160,7 +176,7 @@ fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
         odd: false,
         steps: 0,
         dvs: has_dv(start),
-        zeros: takes_zero(start),
+        zeros: takes_zero(selects, start),
         loose_hook: [],
         valued: Set::empty(),
     };
@@ -185,7 +201,7 @@ fn traits_of(ss: List<KoreSentence>, start: KorePattern) -> Traits {
                     _ => t.steps,
                 },
                 dvs: t.dvs || has_dv(body),
-                zeros: t.zeros || takes_zero(body),
+                zeros: t.zeros || takes_zero(selects, body),
                 valued: match body {
                     KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(f, _, _)))) => if x == y {
                         Set::insert(t.valued, f)
@@ -680,13 +696,26 @@ fn family_end(a: Ask, base: KoreEnd, e: KoreEnd) -> KoreEnd {
     if !has(rests, T407) || is_given(a.rs, key) {
         e
     } else {
+        let ss = scope_sentences(a.nmods, a.root);
+        let extra = cite(if has(rests, T396) && !is_given(a.rs, "constructor-attribute-meaning") && !no_model(over_end(a, KoreMode::Default, [("constructor-attribute-meaning", "stated-laws-only")], a.start)) {
+            [T396]
+        } else {
+            []
+        }, if has(rests, T493) && !is_given(a.rs, "injective-attribute-meaning") && !no_model(over_end(a, KoreMode::Default, [("injective-attribute-meaning", "attribute-only")], a.start)) {
+            [T493]
+        } else {
+            []
+        });
         match over_end(a, KoreMode::Default, [(key, "overload-equal-covered-only")], a.start) {
-            KoreEnd::Finals(ps) => if List::fold([T396, T493], false, |acc, id| acc || (has(rests, id) && !has(ids_of(e), id))) {
-                KoreEnd::Unsupported("overload-unclean")
-            } else if ps == [a.start] {
-                e
-            } else {
-                KoreEnd::Open(cite(ids_of(e), uncounted_ids(scope_sentences(a.nmods, a.root), a.start)))
+            KoreEnd::Finals(ps) => {
+                let with_extra = cite(ids_of(e), extra);
+                if List::fold([T396, T493], false, |acc, id| acc || (has(rests, id) && !has(with_extra, id))) {
+                    KoreEnd::Unsupported("overload-unclean")
+                } else if ps == [a.start] {
+                    KoreEnd::Open(with_extra)
+                } else {
+                    KoreEnd::Open(cite(with_extra, uncounted_ids(ss, a.start)))
+                }
             },
             KoreEnd::Unsupported(_) => KoreEnd::Unsupported("overload-unclean"),
             _ => e,
@@ -877,15 +906,38 @@ fn bearing(a: Ask, ps: List<KoreParam>) -> List<KoreParam> {
     List::filter(ps, |p| has(List::map(alone, |q| param_key(q)), param_key(p)) || List::fold(alone, false, |acc, q| acc || moves_beside(a, p, q)))
 }
 
+fn leaves_unnamed_at(key: Str, v: Str) -> Bool {
+    leaves_unnamed(v) || (key == "float-format-nonpositive-field" && (v == "productions" || v == "prose-form"))
+}
+
 fn read_point(a: Ask, acc: Named, p: KoreParam) -> Named {
     let key = param_key(p);
     let id = param_entry(p);
     {
         let seen = new Named { ..acc, keys: List::push(acc.keys, key), ids: insert_sorted_uniq(id, acc.ids) };
-        List::fold(others(key), seen, |n, v| if leaves_unnamed(v) && !has_end(a.base) && !literal_point(key) {
+        List::fold(others(key), seen, |n, v| if leaves_unnamed_at(key, v) && !has_end(a.base) && !literal_point(key) {
             new Named { ..n, none: insert_sorted_uniq(id, n.none), blocks: true }
-        } else if leaves_unnamed(v) {
-            new Named { ..n, free: n.free || key != "float-zero-literal-sign", open: n.open || !literal_point(key) }
+        } else if leaves_unnamed_at(key, v) {
+            new Named { ..n, free: n.free || key != "float-zero-literal-sign", open: n.open || (!literal_point(key) && key != "float-zero-result-sign") }
+        } else if key == "json-subsort-extension" && v == "inherited-constructors" && !is_given(a.rs, "function-application-without-equation") {
+            let c0 = over_end(a, KoreMode::Default, [(key, v), ("function-application-without-equation", "closure-none")], a.start);
+            let c1 = over_end(a, KoreMode::Default, [(key, v), ("function-application-without-equation", "any-member")], a.start);
+            if end_known(c0) && end_known(c1) && c0 != c1 {
+                let b = over_end(
+                    a,
+                    KoreMode::Default,
+                    [(key, v), ("function-application-without-equation", "closure-none"), (BLOCKS, "undefined-rhs-does-not-block")],
+                    a.start,
+                ) != c0;
+                new Named {
+                    ..n,
+                    none: insert_sorted_uniq(id, n.none),
+                    valued: insert_sorted_uniq(T13, n.valued),
+                    blocks: n.blocks || b,
+                }
+            } else {
+                new Named { ..n, unsure: true }
+            }
         } else {
             let e = over_end(a, KoreMode::Default, [(key, v)], a.start);
             if e == a.base {
@@ -923,7 +975,7 @@ fn spelled_ids(a: Ask, t: Traits, n: Named) -> List<Str> {
         []
     };
     match a.base {
-        KoreEnd::Finals(ps) => if has(n.keys, ZERO) && List::fold(ps, false, |acc, p| acc || writes_zero(t, p)) {
+        KoreEnd::Finals(ps) => if has(n.keys, ZERO) && List::fold(ps, false, |acc, p| acc || writes_zero(t, p) || writes_infinity(p)) {
             insert_sorted_uniq(T290, infinite)
         } else {
             infinite
@@ -983,11 +1035,116 @@ fn names_nan(v: Str) -> Bool {
 }
 
 fn naming_alone(n: Named) -> Bool {
-    List::fold(n.keys, true, |acc, k| acc && (literal_point(k) || List::fold(List::push(others(k), default_text(k)), false, |b, v| b || leaves_unnamed(v) || names_nan(v))))
+    List::fold(n.keys, true, |acc, k| acc && k != "mint-kore-width" && (literal_point(k) || List::fold(List::push(others(k), default_text(k)), false, |b, v| b || leaves_unnamed(v) || names_nan(v))))
 }
 
 fn lacks_value(n: Named) -> Bool {
     List::fold(n.keys, true, |acc, k| acc && (default_text(k) == "no-value" || default_text(k) == "scalar-values-only"))
+}
+
+fn hooked_result(a: Ask, f: Str) -> Option<KoreSort> {
+    List::fold(scope_sentences(a.nmods, a.root), Option::None, |acc, s| match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, []), _, r, _) => if g == f {
+            Option::Some(r)
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn pad_past_width(a: Ask, t: Traits, f: Str, x: KorePattern) -> Bool {
+    hooked_key(a, f) == "BYTES.lengthMInt" && Set::contains(t.valued, f) && match x {
+        KorePattern::App(KoreApp::App(g, _, [_, KorePattern::Dv(_, nraw), _])) => {
+            let gh = hooked_key(a, g);
+            (gh == "BYTES.padRight" || gh == "BYTES.padLeft") && match (int_literal(lit_body(nraw)), hooked_result(a, f), resolve_readings(KoreMode::Default, a.rs)) {
+                (Option::Some(n), Option::Some(r), Result::Ok(rs)) => match width_of(word_table(scope_sentences(a.nmods, a.root), a.start, rs), r) {
+                    Option::Some(w) => w > 0 && w <= 256 && n >= pow2(w),
+                    Option::None => false,
+                },
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+partial fn read_inside_open(a: Ask, t: Traits, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, ps)) => {
+            let h = hooked_key(a, f);
+            List::fold(ps, false, |acc, x| acc || (h != "" && !sized_key(h) && !pad_past_width(a, t, f, x) && match x {
+                KorePattern::App(KoreApp::App(g, _, _)) => sized_key(hooked_key(a, g)),
+                _ => false,
+            }) || (!pad_past_width(a, t, f, x) && read_inside_open(a, t, x)))
+        },
+        _ => List::fold(children(p), false, |acc, x| acc || read_inside_open(a, t, x)),
+    }
+}
+
+fn pad_past_word(a: Ask, t: Traits, e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Finals(ps) => !List::fold(ps, false, |acc, p| acc || read_inside_open(a, t, p)),
+        _ => false,
+    }
+}
+
+fn rangemap_ticket(e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Unsupported(t) => t == "range-match" || Str::starts_with(t, "hook:RANGEMAP."),
+        _ => false,
+    }
+}
+
+fn free_open_ids(n: Named) -> List<Str> {
+    List::fold(n.keys, [], |acc, k| if !literal_point(k) && k != "float-zero-result-sign" && List::fold(others(k), false, |b, v| b || leaves_unnamed_at(k, v)) {
+        match find_param(k) {
+            Option::Some(p) => insert_sorted_uniq(param_entry(p), acc),
+            Option::None => acc,
+        }
+    } else {
+        acc
+    })
+}
+
+partial fn same_head_pat(p: KorePattern, q: KorePattern) -> Bool {
+    match (p, q) {
+        (KorePattern::Dv(s, _), KorePattern::Dv(t, _)) => s == t,
+        (KorePattern::App(KoreApp::App(f, ss, ps)), KorePattern::App(KoreApp::App(g, ts, qs))) => f == g && ss == ts && same_head_list(ps, qs),
+        (KorePattern::And(s, ps), KorePattern::And(t, qs)) => s == t && same_head_list(ps, qs),
+        (KorePattern::Not(s, x), KorePattern::Not(t, y)) => s == t && same_head_pat(x, y),
+        (KorePattern::Ceil(a, s, x), KorePattern::Ceil(b, t, y)) => a == b && s == t && same_head_pat(x, y),
+        _ => p == q,
+    }
+}
+
+partial fn same_head_list(ps: List<KorePattern>, qs: List<KorePattern>) -> Bool {
+    match (ps, qs) {
+        ([], []) => true,
+        ([p, pr @ ..], [q, qr @ ..]) => same_head_pat(p, q) && same_head_list(pr, qr),
+        _ => false,
+    }
+}
+
+fn same_heads(a: KoreEnd, b: KoreEnd) -> Bool {
+    match (a, b) {
+        (KoreEnd::Finals(ps), KoreEnd::Finals(qs)) => same_head_list(ps, qs),
+        _ => false,
+    }
+}
+
+partial fn pat_has_hook(a: Ask, p: KorePattern) -> Bool {
+    (match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => hooked_key(a, f) != "",
+        _ => false,
+    }) || List::fold(children(p), false, |acc, x| acc || pat_has_hook(a, x))
+}
+
+fn has_hook_call(a: Ask, e: KoreEnd) -> Bool {
+    match e {
+        KoreEnd::Finals(ps) => List::fold(ps, false, |acc, p| acc || pat_has_hook(a, p)),
+        _ => false,
+    }
 }
 
 fn blocks_only(e: KoreEnd, plain: KoreEnd) -> Bool {
@@ -1125,7 +1282,7 @@ fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     } else {
         let n = List::fold(bearing(a, read_params(a, params)), new Named { keys: [], ids: [], valued: [], none: [], blocks: false, unsure: false, free: false, open: false }, |acc, p| read_point(a, acc, p));
         let plain = over_end(a, KoreMode::Explicit, family, a.start);
-        let mark = if n.open || (naming_alone(n) && !List::fold(n.keys, true, |acc, k| acc && literal_point(k))) {
+        let mark = if n.open || (naming_alone(n) && !List::fold(n.keys, true, |acc, k| acc && (literal_point(k) || k == "float-zero-result-sign"))) {
             HELD
         } else {
             "unnamed"
@@ -1145,7 +1302,11 @@ fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
             plain
         } else if length_free(n.keys) && !leaves_ticket(plain) {
             if !names_apart(a, fixed) {
-                KoreEnd::Open(cite(n.ids, ids_of(plain)))
+                if n.keys == ["bytes-pad-added-length"] && t.steps == 0 && plain == a.base && has_end(plain) && pad_past_word(a, t, fixed) {
+                    plain
+                } else {
+                    KoreEnd::Open(cite(n.ids, ids_of(plain)))
+                }
             } else if t.steps == 0 {
                 fixed
             } else {
@@ -1158,7 +1319,7 @@ fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
                 KoreEnd::Open(ids) => KoreEnd::Open(ids),
                 _ => fixed,
             }
-        } else if has_end(fixed) && !leaves_ticket(plain) && !(n.unsure && leaves_ticket(old)) && naming_alone(n) && !no_model(a.base) && blocks_only(written, plain) {
+        } else if has_end(fixed) && !leaves_ticket(plain) && !(n.unsure && leaves_ticket(old)) && naming_alone(n) && !no_model(a.base) && blocks_only(written, plain) && !has(valued, T13) && !(has_hook_call(a, a.base) && !same_heads(a.base, fixed)) {
             written
         } else if n.unsure {
             old
@@ -1171,16 +1332,25 @@ fn hook_stage(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
                     []
                 }, ids_of(plain)))))),
             }
-        } else if List::fold(n.keys, true, |acc, k| acc && k == ZERO) && !t.zeros && spelled_ids(a, t, n) != [] && !leaves_ticket(plain) {
+        } else if !t.zeros && List::fold(n.keys, true, |acc, k| acc && k == ZERO) && spelled_ids(a, t, n) != [] && !leaves_ticket(plain) {
             KoreEnd::Open(insert_sorted_uniq(T290, ids_of(plain)))
-        } else if n.free || (valued == [] && end_known(written) && written != plain) {
+        } else if n.free && n.open && !has(n.keys, "mint-kore-width") && !rangemap_ticket(old) && (written == KoreEnd::Unsupported(UNDECIDED_MATCH) || written == KoreEnd::Unsupported(FLOAT_MATCH) || (has_end(written) && has_hook_call(a, a.base) && !same_heads(a.base, written))) {
+            KoreEnd::Open(cite(free_open_ids(n), cite(valued, ids_of(plain))))
+        } else if (n.free && !has(n.keys, "mint-kore-width") && (naming_alone(n) || !rangemap_ticket(old))) || (!rangemap_ticket(old) && valued == [] && end_known(written) && written != plain) {
             match written {
                 KoreEnd::Open(ids) => KoreEnd::Open(if valued == [] || !has(ids, T03) {
                     ids
+                } else if !naming_alone(n) && has(n.keys, "floatformat-input-precision") {
+                    cite(valued, cite(spelled_ids(a, t, n), ids_of(plain)))
                 } else {
                     cite(valued, cite(spelled_ids(a, t, n), ids))
                 }),
                 KoreEnd::Finals(ps) => KoreEnd::Finals(ps),
+                KoreEnd::Unsupported("hook:KEQUAL.eq") => if has_end(plain) {
+                    plain
+                } else {
+                    old
+                },
                 _ => old,
             }
         } else {
@@ -1271,7 +1441,10 @@ fn off_library_sorts(ss: List<KoreSentence>) -> Bool {
 
 partial fn may_lack_value(a: Ask, t: Traits, p: KorePattern) -> Bool {
     (match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => has(t.loose_hook, f) && !Set::contains(t.valued, f) && !Str::starts_with(hooked_key(a, f), "BYTES.pad"),
+        KorePattern::App(KoreApp::App(f, _, _)) => has(t.loose_hook, f) && !Set::contains(t.valued, f) && {
+            let k = hooked_key(a, f);
+            !Str::starts_with(k, "BYTES.pad") && k != "BYTES.concat"
+        },
         _ => false,
     }) || List::fold(children(p), false, |acc, x| acc || may_lack_value(a, t, x))
 }
@@ -1450,6 +1623,8 @@ fn probed_ends(nmods: List<KoreModule>, root: Str, rs: List<KoreReading>, start:
                             (base, base)
                         } else if e == KoreEnd::Open(["kk:t425-eq-owise-beside-another-priority"]) && unparted(a) {
                             (base, KoreEnd::Unsupported("eq-ends-undecided"))
+                        } else if t.zeros && has_hook_call(a, e) {
+                            (base, family_end(a, base, e))
                         } else {
                             (base, base_spelling(base, family_end(a, base, e)))
                         }
@@ -1470,7 +1645,7 @@ fn plain_end(a: Ask, over: List<(Str, Str)>) -> KoreEnd {
 
 partial fn plain_reads(a: Ask, ps: List<KoreParam>) -> Bool {
     let n = U64::to_int(List::len(ps));
-    n > 0 && plain_end(a, List::map(ps, |p| (param_key(p), "#probe"))) != a.base
+    n > 0 && base_spelling(a.base, plain_end(a, List::map(ps, |p| (param_key(p), "#probe")))) != a.base
 }
 
 const NAMELESS: List<Str> = ["STRING.floatFormat", "FLOAT.max", "FLOAT.min", "FLOAT.maxValue"];
@@ -1626,32 +1801,90 @@ fn swept_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     }
 }
 
+fn unnamed_ticket_key(ticket: Str) -> Option<Str> {
+    match Str::strip_prefix(ticket, "reading:") {
+        Option::Some(k) => if k == "string-category-results" || k == "bytes-pad-added-length" {
+            Option::Some(k)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
+fn unnamed_reading_parts(a: Ask, ps: List<KorePattern>, key: Str) -> Option<List<Str>> {
+    match find_param(key) {
+        Option::None => Option::None,
+        Option::Some(p) => {
+            let id = param_entry(p);
+            let asked = List::fold(ps, false, |acc, x| acc || asks_value(x));
+            if key == "bytes-pad-added-length" {
+                let all_same = List::fold(others(key), true, |acc, v| acc && plain_end(a, [(key, v)]) == a.base);
+                if all_same {
+                    Option::Some([])
+                } else {
+                    Option::None
+                }
+            } else if asked {
+                let parts = List::fold(others(key), [], |acc, v| match plain_end(a, [(key, v)]) {
+                    KoreEnd::Unsupported(_) => acc,
+                    e => if differs(a.base, e) {
+                        insert_sorted_uniq(id, acc)
+                    } else {
+                        acc
+                    },
+                });
+                Option::Some(parts)
+            } else {
+                Option::Some([])
+            }
+        },
+    }
+}
+
+fn unnamed_settle(a: Ask, t: Traits, old: KoreEnd, ps: List<KorePattern>, extra: List<Str>) -> KoreEnd {
+    let loose = loose_of(scope_sentences(a.nmods, a.root), t);
+    let blocks = cite(extra, cite(if t.steps > 0 && !is_given(a.rs, BLOCKS) && List::fold(ps, false, |acc, p| acc || calls_any(loose.calls, p)) {
+        [T03]
+    } else {
+        []
+    }, if t.steps > 0 && !is_given(a.rs, "functional-attribute-meaning") && List::fold(ps, false, |acc, p| acc || calls_any(loose.marked, p)) {
+        [T397]
+    } else {
+        []
+    }));
+    let seen = List::fold(unread_points(a.rs, t, a.base, []), new Seen { parts: blocks, open: [] }, |acc, point| match point {
+        Point::Point(key, id, vs, _) => List::fold(vs, acc, |s, v| unnamed_point(a, s, id, key, v)),
+    });
+    if seen.open != [] || (seen.parts != [] && t.steps == 0) || List::fold(ps, false, |acc, p| acc || (asks_value(p) && seen.parts == []) || calls_any(loose.plain, p)) {
+        old
+    } else if seen.parts == [] {
+        a.base
+    } else {
+        KoreEnd::Open(seen.parts)
+    }
+}
+
 fn unnamed_end(a: Ask, t: Traits, old: KoreEnd) -> KoreEnd {
     let named = List::filter(registry(), |p| !is_given(a.rs, param_key(p)) && !core_point(param_key(p)));
     match (old, a.base) {
-        (KoreEnd::Unsupported(ticket), KoreEnd::Finals(ps)) => if !Str::starts_with(ticket, "hook:") || loose_float_match(a, old) || plain_reads(a, named) {
-            old
-        } else {
-            let loose = loose_of(scope_sentences(a.nmods, a.root), t);
-            let blocks = cite(if t.steps > 0 && !is_given(a.rs, BLOCKS) && List::fold(ps, false, |acc, p| acc || calls_any(loose.calls, p)) {
-                [T03]
-            } else {
-                []
-            }, if t.steps > 0 && !is_given(a.rs, "functional-attribute-meaning") && List::fold(ps, false, |acc, p| acc || calls_any(loose.marked, p)) {
-                [T397]
-            } else {
-                []
-            });
-            let seen = List::fold(unread_points(a.rs, t, a.base, []), new Seen { parts: blocks, open: [] }, |acc, point| match point {
-                Point::Point(key, id, vs, _) => List::fold(vs, acc, |s, v| unnamed_point(a, s, id, key, v)),
-            });
-            if seen.open != [] || (seen.parts != [] && t.steps == 0) || List::fold(ps, false, |acc, p| acc || asks_value(p) || calls_any(loose.plain, p)) {
+        (KoreEnd::Unsupported(ticket), KoreEnd::Finals(ps)) => match unnamed_ticket_key(ticket) {
+            Option::Some(key) => {
+                let others_named = List::filter(named, |p| param_key(p) != key);
+                if plain_reads(a, others_named) {
+                    old
+                } else {
+                    match unnamed_reading_parts(a, ps, key) {
+                        Option::None => old,
+                        Option::Some(extra) => unnamed_settle(a, t, old, ps, extra),
+                    }
+                }
+            },
+            Option::None => if !Str::starts_with(ticket, "hook:") || loose_float_match(a, old) || plain_reads(a, named) {
                 old
-            } else if seen.parts == [] {
-                a.base
             } else {
-                KoreEnd::Open(seen.parts)
-            }
+                unnamed_settle(a, t, old, ps, [])
+            },
         },
         _ => old,
     }

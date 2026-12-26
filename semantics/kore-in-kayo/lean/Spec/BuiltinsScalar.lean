@@ -1,12 +1,6 @@
 module
-public import Spec.BuiltinsScalarDecls
 public import Spec.BuiltinsScalarCmp
 public import Spec.BuiltinsScalarCanon
-public import Spec.Types
-public import Spec.Ast
-public import Spec.Signature
-public import Spec.BuiltinsInt
-public import Spec.BuiltinsText
 public import Spec.BuiltinsBytes
 public import Spec.Values
 
@@ -118,7 +112,7 @@ abbrev __kayo_worker_read_typed := @__kayo_fn_read_typed_fuel
 def __kayo_fn_read_typed (funcs : (KayoSet String)) (hooks : (KayoMap String String)) (sort_hooks : (KayoMap String String)) (ws : (List String)) (ps : (List KorePattern)) : Outcome (List Arg) := __kayo_fn_read_typed_fuel defaultFuel funcs hooks sort_hooks ws ps
 end
 @[expose] def __kayo_fn_read_values (reads : (List Arg)) : (List HVal) :=
-  Id.run ((do let __k_fl_0 ← (pure reads); let __k_fi_1 ← (pure ([] : List HVal)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let r := __fold_el_1; (do let __k_scrut_3 ← (match r with | (Arg.Read v) => (pure (Option.some v)) | _ => (pure Option.none)); (match __k_scrut_3 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_1) : Id (List HVal))
+  Id.run ((do let __k_fl_0 ← (pure reads); kayoFilterMapGather (β := HVal) __k_fl_0 (fun __fold_el_1 => (let r := __fold_el_1; (match r with | (Arg.Read v) => (pure (Option.some v)) | _ => (pure Option.none))))) : Id (List HVal))
 @[expose] section
 inductive kayo_settleIn where
   | call_settle (readings : (KayoMap String String)) (a : Answer)

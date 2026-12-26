@@ -1,0 +1,15 @@
+#run GROW-EQ #default () {
+f{}(a{}())
+
+}
+[]
+module GROW-EQ
+  sort S{} []
+  symbol a{}() : S{} [constructor{}(), functional{}()]
+  symbol b{}() : S{} [constructor{}(), functional{}()]
+  symbol s{}(S{}) : S{} [constructor{}(), functional{}()]
+  symbol f{}(S{}) : S{} [function{}()]
+  axiom{R} \equals{S{}, R} (f{}(s{}(X:S{})), f{}(s{}(s{}(X:S{})))) []
+  axiom{R} \equals{S{}, R} (f{}(a{}()), f{}(s{}(a{}()))) []
+  axiom{R} \equals{S{}, R} (f{}(b{}()), a{}()) []
+endmodule []

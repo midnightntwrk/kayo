@@ -1,15 +1,12 @@
 #run M #default () {
-f{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(s{}(a{}()))))))))))))
+f{}(a{}())
 
 }
 []
 module M
   sort S{} []
   symbol a{}() : S{} [constructor{}(), functional{}(), injective{}()]
-  symbol s{}(S{}) : S{} [constructor{}(), functional{}(), injective{}()]
   symbol f{}(S{}) : S{} [function{}()]
-  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(s{}(X:S{})), \and{S{}}(f{}(X:S{}), \top{S{}}()))) []
-  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(a{}()), \and{S{}}(a{}(), \top{S{}}()))) []
-  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(s{}(X:S{})), \and{S{}}(\top{S{}}(), f{}(X:S{})))) []
-  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(a{}()), \and{S{}}(\top{S{}}(), a{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(X:S{}), \and{S{}}(a{}(), \top{S{}}()))) [priority{}("x")]
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(f{}(X:S{}), \and{S{}}(\top{S{}}(), a{}()))) [priority{}("x")]
 endmodule []

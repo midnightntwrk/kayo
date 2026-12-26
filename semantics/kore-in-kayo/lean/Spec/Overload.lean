@@ -1,9 +1,6 @@
 module
-public import Spec.OverloadDecls
 public import Spec.OverloadCmp
 public import Spec.OverloadCanon
-public import Spec.Types
-public import Spec.Ast
 public import Spec.Signature
 
 public section
@@ -21,7 +18,7 @@ namespace KayoSpec
 @[expose] def __kayo_fn_linked (o : Overloads) (wide : String) (narrow : String) : Bool :=
   Id.run ((pure (KayoSet.contains (o).links (__kayo_fn_link_key wide narrow))) : Id Bool)
 @[expose] def __kayo_fn_common_parent (o : Overloads) (f : String) (g : String) : (Option String) :=
-  Id.run ((let above := (KayoMap.getOr (o).parents g ([] : List String)); (do let __k_scrut_5 ← (do let __k_fl_1 ← (pure (KayoMap.getOr (o).parents f ([] : List String))); let __k_fi_2 ← (pure ([] : List String)); __k_fl_1.foldlM (fun __fold_acc_0 __fold_el_1 => (let q := __fold_el_1; (do let __k_if_4 ← (if (__kayo_fn_has above q) then (pure (!(__kayo_fn_linked o f q))) else pure false); if __k_if_4 then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_2); (match __k_scrut_5 with | [q] => (pure (Option.some q)) | _ => (pure Option.none)))) : Id (Option String))
+  Id.run ((let above := (KayoMap.getOr (o).parents g ([] : List String)); (do let __k_scrut_5 ← (do let __k_fl_1 ← (pure (KayoMap.getOr (o).parents f ([] : List String))); kayoFilterMapGather (β := String) __k_fl_1 (fun __fold_el_1 => (let q := __fold_el_1; (do let __k_keep_4 ← (if (__kayo_fn_has above q) then (pure (!(__kayo_fn_linked o f q))) else pure false); pure (if __k_keep_4 then Option.some __fold_el_1 else Option.none))))); (match __k_scrut_5 with | [q] => (pure (Option.some q)) | _ => (pure Option.none)))) : Id (Option String))
 @[expose] def __kayo_fn_cast_up (p : KoreSort) (q : KoreSort) (t : KorePattern) : KorePattern :=
   (match t with | (KorePattern.App (KoreApp.App "inj" (a :: [b]) [x])) => (if (b == p) then (KorePattern.App (KoreApp.App "inj" [a, q] [x])) else (KorePattern.App (KoreApp.App "inj" [p, q] [t]))) | _ => (KorePattern.App (KoreApp.App "inj" [p, q] [t])))
 @[expose] section
@@ -62,7 +59,7 @@ end
 @[expose] def __kayo_fn_no_anywhere : Anywhere :=
   Id.run ((pure ({ apart := ([] : List String), fixed := (KayoSet.empty : KayoSet String) } : Anywhere)) : Id Anywhere)
 @[expose] def __kayo_fn_attr_pairs (attrs : (List KoreApp)) : (List (String × String)) :=
-  Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure ([] : List (String × String))); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let a := __fold_el_1; (do let __k_scrut_3 ← (match a with | (KoreApp.App n [] ((KorePattern.App (KoreApp.App q [] [])) :: [(KorePattern.App (KoreApp.App p [] []))])) => (if (n == "symbol-overload") then (pure (Option.some (q, p))) else (pure Option.none)) | _ => (pure Option.none)); (match __k_scrut_3 with | (Option.some __fm_val_2) => (pure (__fold_acc_0 ++ [__fm_val_2])) | Option.none => (pure __fold_acc_0))))) __k_fi_1) : Id (List (String × String)))
+  Id.run ((do let __k_fl_0 ← (pure attrs); kayoFilterMapGather (β := (String × String)) __k_fl_0 (fun __fold_el_1 => (let a := __fold_el_1; (match a with | (KoreApp.App n [] ((KorePattern.App (KoreApp.App q [] [])) :: [(KorePattern.App (KoreApp.App p [] []))])) => (if (n == "symbol-overload") then (pure (Option.some (q, p))) else (pure Option.none)) | _ => (pure Option.none))))) : Id (List (String × String)))
 @[expose] section
 inductive kayo_lifted_argsIn where
   | call_lifted_args (xs : (List KorePattern)) (ks : (List KorePattern)) (ps : (List KoreSort)) (qs : (List KoreSort))

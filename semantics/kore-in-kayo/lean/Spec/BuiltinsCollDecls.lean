@@ -1,16 +1,6 @@
 module
-public import KayoPrelude
-public import Spec.AstDecls
 public import Spec.BuiltinsFloatDecls
-public import Spec.BuiltinsIntDecls
 public import Spec.BuiltinsScalarDecls
-public import Spec.HookViewsDecls
-public import Spec.MintWidthDecls
-public import Spec.NormalizeDecls
-public import Spec.OverloadDecls
-public import Spec.SignatureDecls
-public import Spec.TheoryDecls
-public import Spec.ValidateDecls
 
 @[expose] public section
 set_option autoImplicit false

@@ -1,0 +1,16 @@
+#run M #default () {
+Lbla{}()
+
+}
+[]
+module M
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblf{}(SortS{}, SortS{}) : SortS{} [constructor{}(), functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lbla{}())) [functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(V:SortS{}, \equals{SortS{}, R}(V:SortS{}, Lblf{}(K0:SortS{}, K1:SortS{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lbla{}(), Lblb{}())) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(\and{SortS{}}(Lbla{}(), \iff{SortS{}}(\and{SortS{}}(\exists{SortS{}}(X:SortS{}, Lblf{}(X:SortS{}, Lbla{}())), \exists{SortS{}}(Y:SortS{}, Lblf{}(Y:SortS{}, Lblb{}()))), \and{SortS{}}(\exists{SortS{}}(U:SortS{}, Lblf{}(U:SortS{}, Lbla{}())), \exists{SortS{}}(V:SortS{}, Lblf{}(V:SortS{}, Lblb{}()))))), Lblb{}()) []
+endmodule []

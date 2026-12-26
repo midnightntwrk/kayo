@@ -1,6 +1,4 @@
 module
-public import Spec.Types
-public import Spec.Ast
 public import Spec.Theory
 
 public section
@@ -135,7 +133,7 @@ abbrev __kayo_worker_only_marked := @__kayo_fn_only_marked_fuel
 def __kayo_fn_only_marked (p : KorePattern) : Outcome Bool := __kayo_fn_only_marked_fuel defaultFuel p
 end
 @[expose] def __kayo_fn_fresh_elems (p : KorePattern) : Outcome (List KoreElemVar) :=
-  ((do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems p)); let __k_fi_1 ← (pure ([] : List KoreElemVar)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let v := __fold_el_1; (if (kayoStrStartsWith (__kayo_fn_elem_named v) FRESH_MARK) then (pure (__fold_acc_0 ++ [__fold_el_1])) else (pure __fold_acc_0)))) __k_fi_1) : KayoBody Unit Unit Empty (List KoreElemVar)).run (fun _ => .timeout)
+  ((do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems p)); kayoFilterMapGather (β := KoreElemVar) __k_fl_0 (fun __fold_el_1 => (let v := __fold_el_1; (pure (if (kayoStrStartsWith (__kayo_fn_elem_named v) FRESH_MARK) then Option.some __fold_el_1 else Option.none))))) : KayoBody Unit Unit Empty (List KoreElemVar)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_closed_final (s : KoreSort) (p : KorePattern) : Outcome KorePattern :=
   ((do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_fresh_elems p)); KayoBody.lift (__kayo_fn_bound_over s __k_arg_0 p)) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 @[expose] def __kayo_fn_has_fresh (p : KorePattern) : Outcome Bool :=
@@ -143,6 +141,6 @@ end
 @[expose] def __kayo_fn_mark_start (p : KorePattern) : Outcome KorePattern :=
   ((do let __k_arg_3 ← (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems p)); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String KorePattern)); __k_fl_0.foldlM (fun m v => (match v with | (KoreElemVar.ElemVar n s) => (do let __k_k_2 ← (KayoBody.lift (__kayo_fn_var_key n s)); pure (KayoMap.insert m __k_k_2 (KorePattern.ElemVar (KoreElemVar.ElemVar (KayoConcat.kConcat START_MARK n) s)))))) __k_fi_1); KayoBody.lift (__kayo_fn_replace_vars __k_arg_3 p)) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 @[expose] def __kayo_fn_unmark_end (start : KorePattern) (e : KoreEnd) : Outcome KoreEnd :=
-  ((do let __k_lv_3 ← (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems start)); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String KorePattern)); __k_fl_0.foldlM (fun m v => (match v with | (KoreElemVar.ElemVar n s) => (do let __k_k_2 ← (KayoBody.lift (__kayo_fn_var_key (KayoConcat.kConcat START_MARK n) s)); pure (KayoMap.insert m __k_k_2 (KorePattern.ElemVar (KoreElemVar.ElemVar n s)))))) __k_fi_1); (let back := __k_lv_3; (match e with | (KoreEnd.Finals ps) => (if (back == (KayoMap.empty : KayoMap String KorePattern)) then (pure e) else (do let __k_ca_8 ← (do let __k_fl_4 ← (pure ps); let __k_fi_5 ← (pure ([] : List KorePattern)); __k_fl_4.foldlM (fun __fold_acc_0 __fold_el_1 => (let p := __fold_el_1; (do let __k_e_7 ← (KayoBody.lift (__kayo_fn_replace_vars back p)); pure (__fold_acc_0 ++ [__k_e_7])))) __k_fi_5); pure (KoreEnd.Finals __k_ca_8))) | _ => (pure e)))) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
+  ((do let __k_lv_3 ← (do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems start)); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String KorePattern)); __k_fl_0.foldlM (fun m v => (match v with | (KoreElemVar.ElemVar n s) => (do let __k_k_2 ← (KayoBody.lift (__kayo_fn_var_key (KayoConcat.kConcat START_MARK n) s)); pure (KayoMap.insert m __k_k_2 (KorePattern.ElemVar (KoreElemVar.ElemVar n s)))))) __k_fi_1); (let back := __k_lv_3; (match e with | (KoreEnd.Finals ps) => (if (back == (KayoMap.empty : KayoMap String KorePattern)) then (pure e) else (do let __k_ca_8 ← (do let __k_fl_4 ← (pure ps); kayoFilterMapGather (β := KorePattern) __k_fl_4 (fun __fold_el_1 => (let p := __fold_el_1; (do let __k_item_7 ← (KayoBody.lift (__kayo_fn_replace_vars back p)); pure (Option.some __k_item_7))))); pure (KoreEnd.Finals __k_ca_8))) | _ => (pure e)))) : KayoBody Unit Unit Empty KoreEnd).run (fun _ => .timeout)
 
 end KayoSpec

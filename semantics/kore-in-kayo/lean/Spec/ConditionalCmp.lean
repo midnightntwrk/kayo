@@ -1,28 +1,6 @@
 module
 public import Spec.ConditionalDecls
-public import Spec.AstCmp
-public import Spec.BuiltinsCollCmp
-public import Spec.BuiltinsFloatCmp
-public import Spec.BuiltinsIntCmp
-public import Spec.BuiltinsJsonCmp
-public import Spec.BuiltinsRangemapCmp
-public import Spec.BuiltinsScalarCmp
-public import Spec.BuiltinsWorldCmp
-public import Spec.EvalCmp
 public import Spec.FactsCmp
-public import Spec.HookViewsCmp
-public import Spec.HooksCmp
-public import Spec.LooseCmp
-public import Spec.MatchingCmp
-public import Spec.MintWidthCmp
-public import Spec.NormalizeCmp
-public import Spec.OverloadCmp
-public import Spec.RefuteCmp
-public import Spec.RefuteHooksCmp
-public import Spec.SignatureCmp
-public import Spec.TheoryCmp
-public import Spec.UnwrittenCmp
-public import Spec.ValidateCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -103,7 +81,9 @@ def __kayo_tag_Varied : Varied → Nat
 def __kayo_cmp_Varied (x y : Varied) : Ordering :=
   compare (__kayo_tag_Varied x) (__kayo_tag_Varied y)
 instance : KayoCmp Varied := ⟨__kayo_cmp_Varied⟩
-instance : BEq Varied := ⟨fun x y => __kayo_cmp_Varied x y == .eq⟩
+def __kayo_cmp_Varied.beq (x y : Varied) : Bool := __kayo_tag_Varied x == __kayo_tag_Varied y
+theorem __kayo_cmp_Varied.beq_eq (x y : Varied) : __kayo_cmp_Varied.beq x y = (__kayo_cmp_Varied x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq Varied := ⟨__kayo_cmp_Varied.beq⟩
 instance : KayoKeyOrd Varied := ⟨fun x y => __kayo_cmp_Varied x y == .lt⟩
 
 end KayoSpec
