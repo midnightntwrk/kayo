@@ -1,7 +1,7 @@
 import ast::{KoreApp, KorePattern, KoreSort};
-import theory::{Theory, flatten_and, has_vars, subst_sort_pat};
+import theory::{Theory, flatten_and, has_vars, reading, subst_sort_pat};
 import signature::{annotated};
-import values::{canon, one_value, same_value};
+import values::{canon, is_coll_ctor, linked_cast, one_value, same_value};
 import builtins_float::{respell_floats};
 
 pub const BRANCH_VOID: Str = "branch-void";
@@ -71,18 +71,34 @@ fn assumed_whole(th: Theory, q: KorePattern) -> Option<Bool> {
     })
 }
 
-pub fn assumed_truth(th: Theory, q: KorePattern) -> Option<Bool> {
+pub partial fn assumed_truth(th: Theory, q: KorePattern) -> Option<Bool> {
     match assumed_whole(th, q) {
         Option::Some(b) => Option::Some(b),
         Option::None => match q {
             KorePattern::Equals(_, _, x, y) => assumed_sides(th, x, y),
+            KorePattern::And(_, _) => {
+                let cs = flatten_and(q);
+                if cs == [] {
+                    Option::None
+                } else {
+                    List::fold(cs, Option::Some(true), |acc, c| match (acc, assumed_truth(th, c)) {
+                        (Option::Some(false), _) => Option::Some(false),
+                        (_, Option::Some(false)) => Option::Some(false),
+                        (Option::Some(true), Option::Some(true)) => Option::Some(true),
+                        _ => Option::None,
+                    })
+                }
+            },
             _ => Option::None,
         },
     }
 }
 
-pub fn names_one(th: Theory, p: KorePattern) -> Bool {
-    !has_vars(p) && one_value(th, p)
+pub partial fn names_one(th: Theory, p: KorePattern) -> Bool {
+    !has_vars(p) && (one_value(th, p) || match p {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (linked_cast(th, f, fs) || Set::contains(th.total, f) || is_coll_ctor(Map::get_or(th.hooks, f, "")) || (!Set::contains(th.funcs, f) && reading(th, "constructor-term-value-count") == Option::Some("one-value"))) && List::fold(ps, true, |acc, x| acc && names_one(th, x)),
+        _ => false,
+    })
 }
 
 pub fn spelled(th: Theory, p: KorePattern) -> KorePattern {

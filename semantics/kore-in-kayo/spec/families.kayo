@@ -909,10 +909,13 @@ fn overload_table(
                 _ => acc,
             }),
             inverse: List::fold(written, Map::empty(), |acc, (body, attrs, _)| match inverse_of(syms, funcs, hooks, sort_hooks, named, edges, eqns, ss, body, attrs) {
-                Option::Some((q, v)) => if Map::contains(acc, q) {
-                    Map::insert(acc, q, new Inverse { ..v, factor: 0 })
-                } else {
-                    Map::insert(acc, q, v)
+                Option::Some((q, v)) => match Map::get(acc, q) {
+                    Option::Some(old) => if old == v {
+                        acc
+                    } else {
+                        Map::insert(acc, q, new Inverse { ..v, factor: 0 })
+                    },
+                    Option::None => Map::insert(acc, q, v),
                 },
                 Option::None => acc,
             }),

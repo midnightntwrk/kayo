@@ -3665,7 +3665,7 @@ budget = { call_fuel = 1_000_000 }
 id = "unsupported-c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic"
 file = "corpus/smoke/unsupported-c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic.kore"
 tags = ["core"]
-expect = "ok:unsupported:undecided-match"
+expect = "ok:finals:[Lblother{}()]"
 
 [[case]]
 id = "open-c10892-cc-open-beside-nojunk-one-explicit"
@@ -7629,28 +7629,24 @@ name = "same-theory-repeat-commuted-c9662-overload-axiom-both-orders-even-invert
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9662-overload-axiom-both-orders-even-inverts", "c1881-kdjsoninj-t332-even-inverts"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-repeat-commuted-c9662-overload-axiom-both-orders-even-inverts--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9662-overload-axiom-both-orders-even-inverts--explicit", "c1881-kdjsoninj-t332-even-inverts--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-repeat-commuted-c9663-overload-axiom-both-orders-odd-terms-only"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9663-overload-axiom-both-orders-odd-terms-only", "c1940-kdv2-t332-odd-terms-only"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-repeat-commuted-c9663-overload-axiom-both-orders-odd-terms-only--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9663-overload-axiom-both-orders-odd-terms-only--explicit", "c1940-kdv2-t332-odd-terms-only--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-forall-closure-c9664-overload-axiom-forall-closed-function-value"
@@ -7963,7 +7959,6 @@ name = "same-theory-reprint-c12412-attr-form-domain-values-token-payload--explic
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12412-attr-form-domain-values-token-payload--explicit", "c12411-attr-form-domain-values-token-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12413-attr-form-domain-values-token-sort-parameter"
@@ -7976,7 +7971,6 @@ name = "same-theory-reprint-c12413-attr-form-domain-values-token-sort-parameter-
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12413-attr-form-domain-values-token-sort-parameter--explicit", "c12411-attr-form-domain-values-token-twin--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reprint-c12414-attr-form-world-result-sort-dv-payload"
@@ -8817,7 +8811,6 @@ name = "same-theory-reorder-c11794-free-premise-variable-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11794-free-premise-variable-second--explicit", "c11793-free-premise-variable-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11812-ctor-premise-bound-side-second"
