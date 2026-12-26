@@ -1337,7 +1337,7 @@ private def expanding (ctx : Context) (check : Pat → Pat) (cap : Nat)
     (h : Head) (args : List Pat) (es : List Equation) (rhs : Pat) : Bool :=
   ctx.growingCall h args rhs fun ps =>
     ctx.sig.rules.isEmpty && Equation.rewritten ctx.sig h &&
-      match Equation.uniqueMatch id Equation.rank es (ctx.applyEquation? check cap h ps) with
+      match Equation.uniqueMatch ctx.respell Equation.rank es (ctx.applyEquation? check cap h ps) with
       | .Unique next => ctx.growingCall h ps next (fun _ => true)
       | .Conflict | .NoMatch => false
 
@@ -1354,11 +1354,11 @@ def equationRoot (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pat
         let rewritten := Equation.rewritten ctx.sig h
         let found :=
           if rewritten then
-            Equation.uniqueMatch id Equation.rank eqns (ctx.applyEquation? check cap h args)
+            Equation.uniqueMatch ctx.respell Equation.rank eqns (ctx.applyEquation? check cap h args)
           else Equation.heldChoice ctx.sig (eqns.filterMap fun e =>
             (ctx.applyEquation? check cap h args e).map (Equation.heldKey ctx.sig e, ·))
         match found with
-        | .Unique rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.retain raw rhs
+        | .Unique rhs => if ctx.expanding check cap h args eqns rhs then raw else ctx.respell (ctx.retain raw rhs)
         | .Conflict => raw
         | .NoMatch =>
           if rewritten && Equation.callable ctx.sig h then
@@ -2377,9 +2377,9 @@ def groundRoot (ctx : Context) (known : GroundFrame) (recur : GroundFrame → Pa
     if out != raw then out else
       match ctx.info.equations[h.name]? with
       | some eqns =>
-        match Equation.uniqueMatch Prod.snd Equation.rank eqns
+        match Equation.uniqueMatch (ctx.respell ∘ Prod.snd) Equation.rank eqns
             (ctx.groundCall known recur cap h args) with
-        | .Unique (done,rhs) => recur done rhs
+        | .Unique (done,rhs) => recur done (ctx.respell rhs)
         | _ => raw
       | none => raw
   | raw@(.cmp .mem a s p q) =>
@@ -2535,9 +2535,9 @@ def groundRootM (ctx : Context) (known : GroundFrame) (recur : GroundRecur) (cap
     match ctx.info.equations[h.name]? with
     | none => return raw
     | some eqns =>
-      match ← uniqueMatchM Prod.snd Equation.rank eqns
+      match ← uniqueMatchM (ctx.respell ∘ Prod.snd) Equation.rank eqns
           (ctx.groundCallM known recur cap h args) with
-      | .Unique (done, rhs) => recur done rhs
+      | .Unique (done, rhs) => recur done (ctx.respell rhs)
       | .NoMatch => return raw
       | .Conflict => throw .conflict
   | p => emitGround (ctx.groundRoot known (fun _ => id) cap p)

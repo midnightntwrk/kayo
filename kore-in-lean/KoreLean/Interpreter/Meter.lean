@@ -202,21 +202,16 @@ def uniqueMatchM {α β : Type} (key : β → Pat) (rankOf : α → Option Int)
     (xs : List α) (f : α → GroundM (Option β)) : GroundM (Equation.Selection β) :=
   go xs none
 where
-  go : List α → Option (β × Option Int) → GroundM (Equation.Selection β)
-    | [], none => pure .NoMatch
-    | [], some (v, _) => pure (.Unique v)
+  go : List α → Equation.Winning β → GroundM (Equation.Selection β)
+    | [], acc => pure (Equation.finish acc)
     | x :: rest, acc => do
       spendWork 1
-      match acc with
-      | none =>
-        match ← f x with
-        | none => go rest none
-        | some v => go rest (some (v, rankOf x))
-      | some (prev, rank) =>
-        if rankOf x != rank then go rest acc
-        else match ← f x with
-          | none => go rest acc
-          | some v => if key v == key prev then go rest acc else return .Conflict
+      if acc.any (fun a => rankOf x != a.2.1) then go rest acc
+      else match ← f x with
+        | none => go rest acc
+        | some v =>
+          if Equation.bottomHit? key v then return .Unique v
+          else go rest (Equation.record key (rankOf x) v acc)
 
 def emitGround (p : Pat) : GroundM Pat := do
   spendOutput 1

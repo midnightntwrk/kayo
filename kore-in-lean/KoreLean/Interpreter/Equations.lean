@@ -250,25 +250,31 @@ inductive Selection (α : Type) where
   | Conflict
   deriving Inhabited, Repr, BEq, DecidableEq
 
-def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int) :
-    List α → (α → Option β) → Selection β :=
-  fun xs f => go xs f none
+abbrev Winning (β : Type) := Option (β × Option Int × Bool)
+
+def bottomHit? {β : Type} (key : β → Pat) (v : β) : Bool :=
+  key v matches .bot _
+
+def finish {β : Type} : Winning β → Selection β
+  | none => .NoMatch
+  | some (v, _, conflict) => if conflict then .Conflict else .Unique v
+
+def record {β : Type} (key : β → Pat) (rank : Option Int) (v : β) : Winning β → Winning β
+  | none => some (v, rank, false)
+  | some (prev, r, conflict) => some (prev, r, conflict || key v != key prev)
+
+def uniqueMatch {α β : Type} (key : β → Pat) (rankOf : α → Option Int)
+    (xs : List α) (f : α → Option β) : Selection β :=
+  go xs none
 where
-  go : List α → (α → Option β) → Option (β × Option Int) → Selection β
-    | [], _, acc => match acc with
-      | none => .NoMatch
-      | some (v, _) => .Unique v
-    | x :: xs, f, acc =>
-      match acc with
-      | none =>
-        match f x with
-        | none => go xs f none
-        | some v => go xs f (some (v, rankOf x))
-      | some (prev, prevRank) =>
-        if rankOf x != prevRank then go xs f (some (prev, prevRank))
-        else match f x with
-          | none => go xs f (some (prev, prevRank))
-          | some v => if key v == key prev then go xs f (some (prev, prevRank)) else .Conflict
+  go : List α → Winning β → Selection β
+    | [], acc => finish acc
+    | x :: rest, acc =>
+      if acc.any (fun a => rankOf x != a.2.1) then go rest acc
+      else match f x with
+        | none => go rest acc
+        | some v => if bottomHit? key v then .Unique v
+          else go rest (record key (rankOf x) v acc)
 
 def heldChoice (sig : Signature) (hits : List ((Nat × Nat × Nat) × Pat)) : Selection Pat :=
   match hits.head? with
