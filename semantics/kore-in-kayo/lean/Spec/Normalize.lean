@@ -169,4 +169,169 @@ end
 @[expose] def __kayo_fn_norm_modules (mods : (List KoreModule)) : Outcome (List KoreModule) :=
   ((do let __k_fl_0 ← (pure mods); let __k_fi_1 ← (pure ([] : List KoreModule)); __k_fl_0.foldlM (fun __fold_acc_0 __fold_el_1 => (let m := __fold_el_1; (do let __k_e_5 ← (match m with | (KoreModule.Module n ss attrs) => (do let __k_ca_3 ← (KayoBody.lift (__kayo_fn_norm_sentences ss)); let __k_ca_4 ← (KayoBody.lift (__kayo_fn_norm_attrs attrs)); pure (KoreModule.Module n __k_ca_3 __k_ca_4))); pure (__fold_acc_0 ++ [__k_e_5])))) __k_fi_1) : KayoBody Unit Unit Empty (List KoreModule)).run (fun _ => .timeout)
 
+theorem chain_junction_raw_succ (__k : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) :
+    runFuel kayo_chain_junction_step (__k + 1) (.call_chain_junction conj s ps) =
+      tagOutcome kayo_chain_junctionOut.ret_chain_junction (KayoProg.run (__kayo_body_chain_junction conj s ps) (runFuel kayo_chain_junction_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_chain_junction conj s ps) (runFuel kayo_chain_junction_step __k) kayo_chain_junctionOut.ret_chain_junction
+
+theorem chain_junction_succ (__k : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) :
+    __kayo_fn_chain_junction_fuel (__k + 1) conj s ps = KayoProg.run (__kayo_body_chain_junction conj s ps) (runFuel kayo_chain_junction_step __k) := by
+  unfold __kayo_fn_chain_junction_fuel
+  rw [chain_junction_raw_succ]
+  cases KayoProg.run (__kayo_body_chain_junction conj s ps) (runFuel kayo_chain_junction_step __k) <;> rfl
+
+theorem chain_junction_dispatch (__k : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) :
+    runFuel kayo_chain_junction_step __k (.call_chain_junction conj s ps) = tagOutcome kayo_chain_junctionOut.ret_chain_junction (__kayo_fn_chain_junction_fuel __k conj s ps) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [chain_junction_raw_succ, chain_junction_succ]
+
+theorem chain_junction_request_eval {ε : Type} (__k : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) :
+    KayoProg.eval (__kayo_req_chain_junction (ε := ε) conj s ps) (runFuel kayo_chain_junction_step __k) =
+      match __kayo_fn_chain_junction_fuel __k conj s ps with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_chain_junction KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, chain_junction_dispatch]
+  cases __kayo_fn_chain_junction_fuel __k conj s ps <;> rfl
+
+theorem chain_junction_request_run (__k : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) :
+    KayoProg.run (__kayo_req_chain_junction (ε := Empty) conj s ps) (runFuel kayo_chain_junction_step __k) = __kayo_fn_chain_junction_fuel __k conj s ps := by
+  unfold KayoProg.run
+  rw [chain_junction_request_eval]
+  cases __kayo_fn_chain_junction_fuel __k conj s ps <;> rfl
+
+theorem chain_right_raw_succ (__k : Nat) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) :
+    runFuel kayo_chain_right_step (__k + 1) (.call_chain_right f ss ps) =
+      tagOutcome kayo_chain_rightOut.ret_chain_right (KayoProg.run (__kayo_body_chain_right f ss ps) (runFuel kayo_chain_right_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_chain_right f ss ps) (runFuel kayo_chain_right_step __k) kayo_chain_rightOut.ret_chain_right
+
+theorem chain_right_succ (__k : Nat) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) :
+    __kayo_fn_chain_right_fuel (__k + 1) f ss ps = KayoProg.run (__kayo_body_chain_right f ss ps) (runFuel kayo_chain_right_step __k) := by
+  unfold __kayo_fn_chain_right_fuel
+  rw [chain_right_raw_succ]
+  cases KayoProg.run (__kayo_body_chain_right f ss ps) (runFuel kayo_chain_right_step __k) <;> rfl
+
+theorem chain_right_dispatch (__k : Nat) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) :
+    runFuel kayo_chain_right_step __k (.call_chain_right f ss ps) = tagOutcome kayo_chain_rightOut.ret_chain_right (__kayo_fn_chain_right_fuel __k f ss ps) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [chain_right_raw_succ, chain_right_succ]
+
+theorem chain_right_request_eval {ε : Type} (__k : Nat) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) :
+    KayoProg.eval (__kayo_req_chain_right (ε := ε) f ss ps) (runFuel kayo_chain_right_step __k) =
+      match __kayo_fn_chain_right_fuel __k f ss ps with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_chain_right KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, chain_right_dispatch]
+  cases __kayo_fn_chain_right_fuel __k f ss ps <;> rfl
+
+theorem chain_right_request_run (__k : Nat) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) :
+    KayoProg.run (__kayo_req_chain_right (ε := Empty) f ss ps) (runFuel kayo_chain_right_step __k) = __kayo_fn_chain_right_fuel __k f ss ps := by
+  unfold KayoProg.run
+  rw [chain_right_request_eval]
+  cases __kayo_fn_chain_right_fuel __k f ss ps <;> rfl
+
+theorem norm_app_raw_succ (__k : Nat) (a : KoreApp) :
+    runFuel kayo_norm_app_step (__k + 1) (.call_norm_app a) =
+      tagOutcome kayo_norm_appOut.ret_norm_app (KayoProg.run (__kayo_body_norm_app a) (runFuel kayo_norm_app_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_norm_app a) (runFuel kayo_norm_app_step __k) kayo_norm_appOut.ret_norm_app
+
+theorem norm_app_succ (__k : Nat) (a : KoreApp) :
+    __kayo_fn_norm_app_fuel (__k + 1) a = KayoProg.run (__kayo_body_norm_app a) (runFuel kayo_norm_app_step __k) := by
+  unfold __kayo_fn_norm_app_fuel
+  rw [norm_app_raw_succ]
+  cases KayoProg.run (__kayo_body_norm_app a) (runFuel kayo_norm_app_step __k) <;> rfl
+
+theorem norm_app_dispatch (__k : Nat) (a : KoreApp) :
+    runFuel kayo_norm_app_step __k (.call_norm_app a) = tagOutcome kayo_norm_appOut.ret_norm_app (__kayo_fn_norm_app_fuel __k a) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [norm_app_raw_succ, norm_app_succ]
+
+theorem norm_app_request_eval {ε : Type} (__k : Nat) (a : KoreApp) :
+    KayoProg.eval (__kayo_req_norm_app (ε := ε) a) (runFuel kayo_norm_app_step __k) =
+      match __kayo_fn_norm_app_fuel __k a with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_norm_app KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, norm_app_dispatch]
+  cases __kayo_fn_norm_app_fuel __k a <;> rfl
+
+theorem norm_app_request_run (__k : Nat) (a : KoreApp) :
+    KayoProg.run (__kayo_req_norm_app (ε := Empty) a) (runFuel kayo_norm_app_step __k) = __kayo_fn_norm_app_fuel __k a := by
+  unfold KayoProg.run
+  rw [norm_app_request_eval]
+  cases __kayo_fn_norm_app_fuel __k a <;> rfl
+
+theorem norm_pat_raw_succ (__k : Nat) (p : KorePattern) :
+    runFuel kayo_norm_app_step (__k + 1) (.call_norm_pat p) =
+      tagOutcome kayo_norm_appOut.ret_norm_pat (KayoProg.run (__kayo_body_norm_pat p) (runFuel kayo_norm_app_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_norm_pat p) (runFuel kayo_norm_app_step __k) kayo_norm_appOut.ret_norm_pat
+
+theorem norm_pat_succ (__k : Nat) (p : KorePattern) :
+    __kayo_fn_norm_pat_fuel (__k + 1) p = KayoProg.run (__kayo_body_norm_pat p) (runFuel kayo_norm_app_step __k) := by
+  unfold __kayo_fn_norm_pat_fuel
+  rw [norm_pat_raw_succ]
+  cases KayoProg.run (__kayo_body_norm_pat p) (runFuel kayo_norm_app_step __k) <;> rfl
+
+theorem norm_pat_dispatch (__k : Nat) (p : KorePattern) :
+    runFuel kayo_norm_app_step __k (.call_norm_pat p) = tagOutcome kayo_norm_appOut.ret_norm_pat (__kayo_fn_norm_pat_fuel __k p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [norm_pat_raw_succ, norm_pat_succ]
+
+theorem norm_pat_request_eval {ε : Type} (__k : Nat) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_norm_pat (ε := ε) p) (runFuel kayo_norm_app_step __k) =
+      match __kayo_fn_norm_pat_fuel __k p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_norm_pat KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, norm_pat_dispatch]
+  cases __kayo_fn_norm_pat_fuel __k p <;> rfl
+
+theorem norm_pat_request_run (__k : Nat) (p : KorePattern) :
+    KayoProg.run (__kayo_req_norm_pat (ε := Empty) p) (runFuel kayo_norm_app_step __k) = __kayo_fn_norm_pat_fuel __k p := by
+  unfold KayoProg.run
+  rw [norm_pat_request_eval]
+  cases __kayo_fn_norm_pat_fuel __k p <;> rfl
+
+theorem norm_sentences_raw_succ (__k : Nat) (ss : (List KoreSentence)) (__prev : Option Int) :
+    runFuel kayo_norm_sentences_step (__k + 1) (.call_norm_sentences ss __prev) =
+      tagOutcome kayo_norm_sentencesOut.ret_norm_sentences (KayoProg.run (__kayo_body_norm_sentences ss __prev) (runFuel kayo_norm_sentences_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_norm_sentences ss __prev) (runFuel kayo_norm_sentences_step __k) kayo_norm_sentencesOut.ret_norm_sentences
+
+theorem norm_sentences_succ (__k : Nat) (ss : (List KoreSentence)) (__prev : Option Int) :
+    __kayo_worker_norm_sentences (__k + 1) ss __prev = KayoProg.run (__kayo_body_norm_sentences ss __prev) (runFuel kayo_norm_sentences_step __k) := by
+  unfold __kayo_worker_norm_sentences
+  rw [norm_sentences_raw_succ]
+  cases KayoProg.run (__kayo_body_norm_sentences ss __prev) (runFuel kayo_norm_sentences_step __k) <;> rfl
+
+theorem norm_sentences_dispatch (__k : Nat) (ss : (List KoreSentence)) (__prev : Option Int) :
+    runFuel kayo_norm_sentences_step __k (.call_norm_sentences ss __prev) = tagOutcome kayo_norm_sentencesOut.ret_norm_sentences (__kayo_worker_norm_sentences __k ss __prev) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [norm_sentences_raw_succ, norm_sentences_succ]
+
+theorem norm_sentences_request_eval {ε : Type} (__k : Nat) (ss : (List KoreSentence)) (__prev : Option Int) :
+    KayoProg.eval (__kayo_req_norm_sentences (ε := ε) ss __prev) (runFuel kayo_norm_sentences_step __k) =
+      match __kayo_worker_norm_sentences __k ss __prev with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_norm_sentences KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, norm_sentences_dispatch]
+  cases __kayo_worker_norm_sentences __k ss __prev <;> rfl
+
+theorem norm_sentences_request_run (__k : Nat) (ss : (List KoreSentence)) (__prev : Option Int) :
+    KayoProg.run (__kayo_req_norm_sentences (ε := Empty) ss __prev) (runFuel kayo_norm_sentences_step __k) = __kayo_worker_norm_sentences __k ss __prev := by
+  unfold KayoProg.run
+  rw [norm_sentences_request_eval]
+  cases __kayo_worker_norm_sentences __k ss __prev <;> rfl
+
 end KayoSpec

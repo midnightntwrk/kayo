@@ -1,5 +1,4 @@
 import Spec.Normalize
-import Spec.NormalizeEqns
 import Proofs.Fold
 
 set_option linter.unusedSimpArgs false

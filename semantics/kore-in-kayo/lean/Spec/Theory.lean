@@ -1729,4 +1729,37 @@ def __kayo_fn_untopped (x : KoreSentence) : KoreSentence :=
 @[expose] def __kayo_fn_build_theory (nmods : (List KoreModule)) (root : String) (mode : KoreMode) (resolved : (KayoMap String String)) (start : KorePattern) : Outcome Built :=
   ((do let __k_lv_0 ← (KayoLift.kLift (__kayo_fn_scope_sentences nmods root)); (let written := __k_lv_0; (do let __k_lv_1 ← (KayoBody.lift (__kayo_fn_word_table written start resolved)); (let words := __k_lv_1; (do let __k_scrut_2 ← (KayoBody.lift (__kayo_fn_literal_ticket words resolved written start)); (match __k_scrut_2 with | (Option.some t) => (pure (Built.Stop (KoreEnd.Unsupported t))) | Option.none => (do let __k_lv_6 ← (do let __k_fl_3 ← (KayoBody.lift (__kayo_fn_respell_sentences words resolved written)); let __k_fi_4 ← (pure ([] : List KoreSentence)); __k_fl_3.foldlM (fun __fold_acc_0 __fold_el_1 => (let x := __fold_el_1; (pure (__fold_acc_0 ++ [(__kayo_fn_untopped x)])))) __k_fi_4); (let respelt := __k_lv_6; (let sig := (__kayo_fn_sig_of_module nmods root); (let aliases := (__kayo_fn_alias_table respelt); (do let __k_lv_14 ← (do let __k_arg_13 ← (do let __k_arg_12 ← (do let __k_arg_11 ← (do let __k_arg_9 ← (KayoBody.lift (__kayo_fn_low_unit_table respelt)); let __k_arg_10 ← (KayoBody.lift (__kayo_fn_overloads_faced respelt)); KayoBody.lift (__kayo_fn_unit_law_applied (__kayo_fn_unit_table respelt) __k_arg_9 aliases __k_arg_10)); KayoBody.lift (__kayo_fn_unmet_equalities resolved __k_arg_11)); KayoBody.lift (__kayo_fn_left_literals __k_arg_12)); KayoBody.lift (__kayo_fn_named_literals __k_arg_13)); (let ss := __k_lv_14; (let funcs := (__kayo_fn_function_names ss resolved); (let ends := (__kayo_fn_rule_ends ss); (do let __k_lv_26 ← (do let __k_sf_17 ← (KayoLift.kLift (__kayo_fn_hook_table ss)); let __k_sf_24 ← (do let __k_fl_18 ← (pure ends); let __k_fi_19 ← (pure [start]); __k_fl_18.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_21 ← (pure __fold_elem); (let __k_p1_22 := (__k_lv_21).1; let __k_p2_23 := (__k_lv_21).2; (let l := __k_p1_22; (let r := __k_p2_23; (pure ((acc ++ [l]) ++ [r])))))))) __k_fi_19); let __k_sf_25 ← (KayoBody.lift (__kayo_fn_total_table ss resolved)); pure ({ sig := sig, funcs := funcs, ctors := (__kayo_fn_constructor_names ss), hooks := __k_sf_17, injections := (__kayo_fn_cast_names ss), resolved := resolved, start := start, live := __k_sf_24, steps := ends, valued := __k_sf_25 } : Reader)); (let rd := __k_lv_26; (do let __k_scrut_28 ← (do let __k_arg_27 ← (KayoBody.lift (__kayo_fn_closed_aliases aliases)); KayoBody.lift (__kayo_fn_collect rd aliases __k_arg_27 ss)); (match __k_scrut_28 with | (Collected.Collected rules eqns bottom unread flat aside) => (do let __k_arg_29 ← (KayoBody.lift (__kayo_fn_unit_reads (__kayo_fn_unit_table respelt) respelt)); KayoBody.lift (__kayo_fn_assemble (sig).symbols funcs ss flat aside rules eqns bottom unread mode resolved words __k_arg_29)))))))))))))))))))) : KayoBody Unit Unit Empty Built).run (fun _ => .timeout)
 
+theorem subst_sort_pat_raw_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (p : KorePattern) :
+    runFuel kayo_subst_sort_pat_step (__k + 1) (.call_subst_sort_pat ps xs p) =
+      tagOutcome kayo_subst_sort_patOut.ret_subst_sort_pat (KayoProg.run (__kayo_body_subst_sort_pat ps xs p) (runFuel kayo_subst_sort_pat_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_subst_sort_pat ps xs p) (runFuel kayo_subst_sort_pat_step __k) kayo_subst_sort_patOut.ret_subst_sort_pat
+
+theorem subst_sort_pat_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (p : KorePattern) :
+    __kayo_fn_subst_sort_pat_fuel (__k + 1) ps xs p = KayoProg.run (__kayo_body_subst_sort_pat ps xs p) (runFuel kayo_subst_sort_pat_step __k) := by
+  unfold __kayo_fn_subst_sort_pat_fuel
+  rw [subst_sort_pat_raw_succ]
+  cases KayoProg.run (__kayo_body_subst_sort_pat ps xs p) (runFuel kayo_subst_sort_pat_step __k) <;> rfl
+
+theorem subst_sort_pat_dispatch (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (p : KorePattern) :
+    runFuel kayo_subst_sort_pat_step __k (.call_subst_sort_pat ps xs p) = tagOutcome kayo_subst_sort_patOut.ret_subst_sort_pat (__kayo_fn_subst_sort_pat_fuel __k ps xs p) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [subst_sort_pat_raw_succ, subst_sort_pat_succ]
+
+theorem subst_sort_pat_request_eval {ε : Type} (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (p : KorePattern) :
+    KayoProg.eval (__kayo_req_subst_sort_pat (ε := ε) ps xs p) (runFuel kayo_subst_sort_pat_step __k) =
+      match __kayo_fn_subst_sort_pat_fuel __k ps xs p with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_subst_sort_pat KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, subst_sort_pat_dispatch]
+  cases __kayo_fn_subst_sort_pat_fuel __k ps xs p <;> rfl
+
+theorem subst_sort_pat_request_run (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (p : KorePattern) :
+    KayoProg.run (__kayo_req_subst_sort_pat (ε := Empty) ps xs p) (runFuel kayo_subst_sort_pat_step __k) = __kayo_fn_subst_sort_pat_fuel __k ps xs p := by
+  unfold KayoProg.run
+  rw [subst_sort_pat_request_eval]
+  cases __kayo_fn_subst_sort_pat_fuel __k ps xs p <;> rfl
+
 end KayoSpec

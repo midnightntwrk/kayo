@@ -249,4 +249,70 @@ end
 @[expose] def __kayo_fn_app_name (a : KoreApp) : String :=
   (match a with | (KoreApp.App f _ _) => f)
 
+theorem lookup_sort_raw_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort) :
+    runFuel kayo_lookup_sort_step (__k + 1) (.call_lookup_sort ps xs n fallback) =
+      tagOutcome kayo_lookup_sortOut.ret_lookup_sort (KayoProg.run (__kayo_body_lookup_sort ps xs n fallback) (runFuel kayo_lookup_sort_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_lookup_sort ps xs n fallback) (runFuel kayo_lookup_sort_step __k) kayo_lookup_sortOut.ret_lookup_sort
+
+theorem lookup_sort_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort) :
+    __kayo_fn_lookup_sort_fuel (__k + 1) ps xs n fallback = KayoProg.run (__kayo_body_lookup_sort ps xs n fallback) (runFuel kayo_lookup_sort_step __k) := by
+  unfold __kayo_fn_lookup_sort_fuel
+  rw [lookup_sort_raw_succ]
+  cases KayoProg.run (__kayo_body_lookup_sort ps xs n fallback) (runFuel kayo_lookup_sort_step __k) <;> rfl
+
+theorem lookup_sort_dispatch (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort) :
+    runFuel kayo_lookup_sort_step __k (.call_lookup_sort ps xs n fallback) = tagOutcome kayo_lookup_sortOut.ret_lookup_sort (__kayo_fn_lookup_sort_fuel __k ps xs n fallback) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [lookup_sort_raw_succ, lookup_sort_succ]
+
+theorem lookup_sort_request_eval {ε : Type} (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort) :
+    KayoProg.eval (__kayo_req_lookup_sort (ε := ε) ps xs n fallback) (runFuel kayo_lookup_sort_step __k) =
+      match __kayo_fn_lookup_sort_fuel __k ps xs n fallback with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_lookup_sort KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, lookup_sort_dispatch]
+  cases __kayo_fn_lookup_sort_fuel __k ps xs n fallback <;> rfl
+
+theorem lookup_sort_request_run (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort) :
+    KayoProg.run (__kayo_req_lookup_sort (ε := Empty) ps xs n fallback) (runFuel kayo_lookup_sort_step __k) = __kayo_fn_lookup_sort_fuel __k ps xs n fallback := by
+  unfold KayoProg.run
+  rw [lookup_sort_request_eval]
+  cases __kayo_fn_lookup_sort_fuel __k ps xs n fallback <;> rfl
+
+theorem subst_sort_raw_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) :
+    runFuel kayo_subst_sort_step (__k + 1) (.call_subst_sort ps xs s) =
+      tagOutcome kayo_subst_sortOut.ret_subst_sort (KayoProg.run (__kayo_body_subst_sort ps xs s) (runFuel kayo_subst_sort_step __k)) :=
+  KayoProg.run_map_ret (__kayo_body_subst_sort ps xs s) (runFuel kayo_subst_sort_step __k) kayo_subst_sortOut.ret_subst_sort
+
+theorem subst_sort_succ (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) :
+    __kayo_fn_subst_sort_fuel (__k + 1) ps xs s = KayoProg.run (__kayo_body_subst_sort ps xs s) (runFuel kayo_subst_sort_step __k) := by
+  unfold __kayo_fn_subst_sort_fuel
+  rw [subst_sort_raw_succ]
+  cases KayoProg.run (__kayo_body_subst_sort ps xs s) (runFuel kayo_subst_sort_step __k) <;> rfl
+
+theorem subst_sort_dispatch (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) :
+    runFuel kayo_subst_sort_step __k (.call_subst_sort ps xs s) = tagOutcome kayo_subst_sortOut.ret_subst_sort (__kayo_fn_subst_sort_fuel __k ps xs s) := by
+  cases __k with
+  | zero => rfl
+  | succ k => rw [subst_sort_raw_succ, subst_sort_succ]
+
+theorem subst_sort_request_eval {ε : Type} (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) :
+    KayoProg.eval (__kayo_req_subst_sort (ε := ε) ps xs s) (runFuel kayo_subst_sort_step __k) =
+      match __kayo_fn_subst_sort_fuel __k ps xs s with
+      | .ok __v => .ok (.ok __v)
+      | .refused __c => .refused __c
+      | .timeout => .timeout := by
+  unfold __kayo_req_subst_sort KayoBody.bind KayoBody.request
+  rw [KayoProg.eval_request_bind, subst_sort_dispatch]
+  cases __kayo_fn_subst_sort_fuel __k ps xs s <;> rfl
+
+theorem subst_sort_request_run (__k : Nat) (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) :
+    KayoProg.run (__kayo_req_subst_sort (ε := Empty) ps xs s) (runFuel kayo_subst_sort_step __k) = __kayo_fn_subst_sort_fuel __k ps xs s := by
+  unfold KayoProg.run
+  rw [subst_sort_request_eval]
+  cases __kayo_fn_subst_sort_fuel __k ps xs s <;> rfl
+
 end KayoSpec
