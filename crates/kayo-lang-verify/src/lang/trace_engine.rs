@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kayo_budget::{Budget, HostBudgetLimits, NormativeLimits};
-use kayo_cas_core::ContentDigest;
 use kayo_cas_core::store::CasStore;
+use kayo_cas_core::{ArtifactKind, ContentDigest};
+use kayo_hooks::tape::HookCassette;
 use kayo_native_rt::KayoInt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -20,11 +21,12 @@ use super::core_eval::{EvalOutcome, MachineSession, PreparedProgram, SessionStep
 use super::core_ir::{CoreMachine, CoreProgram, RuleDecl, TypeExpr};
 use super::itf_export::itf_value;
 use super::itf_replay::{
-    DeclDigestDiff, ReplaySpecSnapshot, decode_itf_value, decode_itf_variant,
+    DeclDigestDiff, ReplayAction, ReplaySpecSnapshot, decode_itf_value, decode_itf_variant,
     elaborate_from_snapshot,
 };
 use super::kayotrc::{
-    KAYOTRC_MAGIC, KayotrcError, KayotrcReader, MAX_FILE_BYTES, WireTraceEnd,
+    CheckpointCache, KAYOTRC_MAGIC, KayotrcError, KayotrcReader, MAX_ACTIONS, MAX_FILE_BYTES,
+    WireTraceEnd, build_replaying_hooks_at, capture_hook_cursors, seek_session_with_hooks_at,
 };
 use super::project::WasmHooks;
 use super::val::Val;
@@ -47,6 +49,9 @@ pub const DEFAULT_QUERY_FUEL: u64 = 10_000;
 
 /// Hard upper bound on call fuel permitted for [`TracePredicate::KayoQuery`].
 pub const MAX_QUERY_FUEL: u64 = 100_000;
+
+/// Maximum byte length of an inline [`TracePredicate::KayoQuery`] expression.
+pub const MAX_INLINE_QUERY_EXPR_BYTES: usize = 4_096;
 
 /// Default maximum counterfactual steps produced by [`TraceEngine::replay_probe`].
 pub const DEFAULT_PROBE_MAX_STEPS: u64 = 1_024;
@@ -230,6 +235,7 @@ impl IndexedItfFile {
         let mut meta = Value::Null;
         let mut vars: Vec<String> = Vec::new();
         let mut state_spans: Vec<(u64, u32)> = Vec::new();
+        let mut saw_states = false;
 
         loop {
             scanner.skip_ws()?;
@@ -270,6 +276,7 @@ impl IndexedItfFile {
                     vars = serde_json::from_slice(&raw)?;
                 }
                 "states" => {
+                    saw_states = true;
                     state_spans = scanner.index_states_array()?;
                 }
                 _ => {
@@ -281,6 +288,11 @@ impl IndexedItfFile {
         if meta["format"].as_str() != Some("ITF") {
             return Err(TraceEngineError::Malformed(
                 "expected `#meta.format == \"ITF\"`".to_owned(),
+            ));
+        }
+        if !saw_states {
+            return Err(TraceEngineError::Malformed(
+                "missing top-level `states` array".to_owned(),
             ));
         }
 
@@ -546,6 +558,11 @@ impl JsonStreamScanner {
                     let _ = self.read_byte()?;
                 }
                 Some(b'{') => {
+                    if spans.len() >= MAX_ACTIONS {
+                        return Err(TraceEngineError::Malformed(format!(
+                            "ITF `states` array exceeds MAX_ACTIONS ({MAX_ACTIONS})"
+                        )));
+                    }
                     let start = self.pos;
                     self.skip_value()?;
                     let len = self.pos.saturating_sub(start);
@@ -1244,16 +1261,22 @@ impl TraceEngine {
 
         if let Some(dim_id) = ktrc_dim_id {
             let mut cursor = from_step;
+            let mut first_iter = true;
             loop {
                 let candidate = match (&self.source, direction) {
                     (TraceSource::Kayotrc(r), WatchDirection::Backward) => {
-                        r.index().dim_index.prev_change(dim_id, cursor)
+                        if first_iter {
+                            r.index().dim_index.last_change(dim_id, cursor)
+                        } else {
+                            r.index().dim_index.prev_change(dim_id, cursor)
+                        }
                     }
                     (TraceSource::Kayotrc(r), WatchDirection::Forward) => {
                         r.index().dim_index.next_change(dim_id, cursor)
                     }
                     _ => None,
                 };
+                first_iter = false;
                 let Some(cand_step) = candidate else {
                     return Ok(WatchResult {
                         dim_path: dim_path.to_owned(),
@@ -1739,7 +1762,15 @@ impl TraceEngine {
         };
 
         let prepared = Box::new(PreparedProgram::new(target_core));
-        let hooks = wasm_hooks.cloned().unwrap_or_default();
+        let base_hooks = wasm_hooks.cloned().unwrap_or_default();
+        let hooks = self.prepare_probe_hooks(
+            target_core,
+            &prepared,
+            machine,
+            opts,
+            &base_hooks,
+            limits,
+        )?;
         let mut session = Box::new(
             MachineSession::from_state_with_hooks(
                 &prepared,
@@ -1973,6 +2004,139 @@ impl TraceEngine {
         })
     }
 
+    fn prepare_probe_hooks(
+        &mut self,
+        target_core: &CoreProgram,
+        prepared: &PreparedProgram<'_>,
+        machine: &CoreMachine,
+        opts: &ReplayProbeOptions,
+        base_hooks: &WasmHooks,
+        limits: NormativeLimits,
+    ) -> Result<WasmHooks, TraceEngineError> {
+        let cassettes = if opts.hook_cassettes.is_empty() {
+            self.extract_recorded_hook_cassettes(opts.cas_store_path.as_deref())?
+        } else {
+            opts.hook_cassettes.clone()
+        };
+        if cassettes.is_empty() {
+            return Ok(base_hooks.clone());
+        }
+
+        let cursors = if !opts.hook_cursors.is_empty() {
+            opts.hook_cursors.clone()
+        } else if opts.fork_at == 0 {
+            BTreeMap::new()
+        } else {
+            self.resolve_hook_cursors_at(
+                target_core,
+                prepared,
+                machine,
+                opts.fork_at,
+                base_hooks,
+                &cassettes,
+                limits,
+            )?
+        };
+        Ok(build_replaying_hooks_at(base_hooks, &cassettes, &cursors)?)
+    }
+
+    fn extract_recorded_hook_cassettes(
+        &self,
+        cas_store_path: Option<&Path>,
+    ) -> Result<BTreeMap<String, HookCassette>, TraceEngineError> {
+        match &self.source {
+            TraceSource::ItfMemory { meta, .. } => decode_itf_meta_cassettes(meta),
+            TraceSource::ItfIndexed(idx) => decode_itf_meta_cassettes(&idx.meta),
+            TraceSource::Kayotrc(reader) => {
+                let digests = &reader.header().hook_tape_digests;
+                if digests.is_empty() {
+                    return Ok(BTreeMap::new());
+                }
+                let Some(cas_path) = cas_store_path else {
+                    return Ok(BTreeMap::new());
+                };
+                let store = CasStore::open(cas_path)
+                    .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
+                let mut out = BTreeMap::new();
+                for (hook, hex_digest) in digests {
+                    let digest = parse_content_digest_hex(hex_digest)?;
+                    let Some((kind, payload)) = store
+                        .get_blob(&digest)
+                        .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?
+                    else {
+                        return Err(TraceEngineError::CasSnapshot(format!(
+                            "missing CAS HookTape blob {digest} for hook `{hook}`"
+                        )));
+                    };
+                    if kind != ArtifactKind::HookTape {
+                        return Err(TraceEngineError::CasSnapshot(format!(
+                            "CAS blob {digest} for hook `{hook}` has kind {kind:?}, expected HookTape"
+                        )));
+                    }
+                    let cassette = HookCassette::decode(&payload).map_err(|e| {
+                        TraceEngineError::Malformed(format!(
+                            "failed to decode CAS hook cassette for `{hook}`: {e}"
+                        ))
+                    })?;
+                    out.insert(hook.clone(), cassette);
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "explicit cursor seek parameters")]
+    fn resolve_hook_cursors_at(
+        &mut self,
+        target_core: &CoreProgram,
+        prepared: &PreparedProgram<'_>,
+        machine: &CoreMachine,
+        fork_at: u64,
+        base_hooks: &WasmHooks,
+        cassettes: &BTreeMap<String, HookCassette>,
+        limits: NormativeLimits,
+    ) -> Result<BTreeMap<String, usize>, TraceEngineError> {
+        let mut cache = CheckpointCache::default();
+        let (init_tapes, actions) = match &mut self.source {
+            TraceSource::Kayotrc(reader) => {
+                if let Some(cp_idx) = reader.nearest_checkpoint_index(fork_at) {
+                    let (entry, saved) =
+                        reader.read_checkpoint(cp_idx, Some(target_core.consts.len()))?;
+                    if entry.step == fork_at {
+                        return Ok(saved.hook_cursors().clone());
+                    }
+                    let action_idx = usize::try_from(entry.action_index).unwrap_or(0);
+                    cache.insert_with_action(entry.step, action_idx, 0, saved);
+                }
+                let mut init_tapes = BTreeMap::new();
+                for (k, wv) in reader.header().init_tapes.clone() {
+                    init_tapes.insert(k, wv.into_val()?);
+                }
+                let actions = reader.read_all_actions()?;
+                (init_tapes, actions)
+            }
+            TraceSource::ItfMemory { meta, .. } => {
+                decode_itf_replay_inputs(target_core, machine, meta)?
+            }
+            TraceSource::ItfIndexed(idx) => {
+                decode_itf_replay_inputs(target_core, machine, &idx.meta)?
+            }
+        };
+
+        let (_, active_hooks) = seek_session_with_hooks_at(
+            prepared,
+            &machine.name,
+            &init_tapes,
+            &actions,
+            base_hooks,
+            cassettes,
+            limits,
+            &mut cache,
+            fork_at,
+        )?;
+        Ok(capture_hook_cursors(&active_hooks))
+    }
+
     fn extract_guided_actions(
         &mut self,
         machine: &CoreMachine,
@@ -2011,6 +2175,154 @@ impl TraceEngine {
         }
         Ok(actions)
     }
+}
+
+fn decode_hex_bytes_strict(digits: &str) -> Result<Vec<u8>, String> {
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) || !digits.len().is_multiple_of(2) {
+        return Err(format!("invalid hex string `{digits}`"));
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&digits[i..i + 2], 16)
+                .map_err(|_| format!("invalid hex byte `{}`", &digits[i..i + 2]))
+        })
+        .collect()
+}
+
+fn decode_itf_meta_cassettes(
+    meta: &Value,
+) -> Result<BTreeMap<String, HookCassette>, TraceEngineError> {
+    let Some(raw) = meta["kayo"]["replay"].get("hooks_cassette") else {
+        return Ok(BTreeMap::new());
+    };
+    if raw.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let obj = raw.as_object().ok_or_else(|| {
+        TraceEngineError::Malformed("`#meta.kayo.replay.hooks_cassette` must be an object".to_owned())
+    })?;
+    let mut out = BTreeMap::new();
+    for (hook, val) in obj {
+        let hex_str = val.as_str().ok_or_else(|| {
+            TraceEngineError::Malformed(format!("cassette for hook `{hook}` must be a hex string"))
+        })?;
+        let bytes = decode_hex_bytes_strict(hex_str).map_err(|d| {
+            TraceEngineError::Malformed(format!("cassette hex decode for `{hook}` failed: {d}"))
+        })?;
+        let cassette = HookCassette::decode(&bytes).map_err(|e| {
+            TraceEngineError::Malformed(format!("cassette decode for `{hook}` failed: {e}"))
+        })?;
+        out.insert(hook.clone(), cassette);
+    }
+    Ok(out)
+}
+
+fn decode_itf_replay_inputs(
+    core: &CoreProgram,
+    machine: &CoreMachine,
+    meta: &Value,
+) -> Result<(BTreeMap<String, Val>, Vec<ReplayAction>), TraceEngineError> {
+    let replay = meta["kayo"]["replay"].as_object().ok_or_else(|| {
+        TraceEngineError::ReplayProbe(
+            "cannot resolve hook cursors at fork_at > 0 without `#meta.kayo.replay` or explicit `hook_cursors`".to_owned(),
+        )
+    })?;
+    let raw_tapes = replay
+        .get("init_tapes")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            TraceEngineError::Malformed("missing `#meta.kayo.replay.init_tapes`".to_owned())
+        })?;
+    let mut init_tapes = BTreeMap::new();
+    for tape in &machine.tapes {
+        let raw_v = raw_tapes.get(&tape.name).ok_or_else(|| {
+            TraceEngineError::SchemaIncompatible(format!(
+                "missing init tape `{}` in `#meta.kayo.replay.init_tapes`",
+                tape.name
+            ))
+        })?;
+        let val = decode_itf_value(core, &tape.ty, raw_v).map_err(|d| {
+            TraceEngineError::SchemaIncompatible(format!(
+                "failed to decode init tape `{}`: {d}",
+                tape.name
+            ))
+        })?;
+        init_tapes.insert(tape.name.clone(), val);
+    }
+
+    let raw_actions = replay
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            TraceEngineError::Malformed("missing `#meta.kayo.replay.actions`".to_owned())
+        })?;
+    let mut actions = Vec::with_capacity(raw_actions.len());
+    for item in raw_actions {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| TraceEngineError::Malformed("replay action must be an object".to_owned()))?;
+        let kind = match obj.get("kind").and_then(Value::as_str) {
+            Some(k) => k,
+            None if obj.contains_key("rule") => "invoke",
+            None => {
+                return Err(TraceEngineError::Malformed(
+                    "replay action missing `kind`".to_owned(),
+                ));
+            }
+        };
+        match kind {
+            "resume" => match obj.get("max_steps").and_then(Value::as_u64) {
+                Some(max_steps) => actions.push(ReplayAction::ResumeSteps { max_steps }),
+                None => actions.push(ReplayAction::Resume),
+            },
+            "invoke" => {
+                let rule_name = obj.get("rule").and_then(Value::as_str).ok_or_else(|| {
+                    TraceEngineError::Malformed("invoke action missing `rule`".to_owned())
+                })?;
+                let raw_args = obj.get("args").and_then(Value::as_array).ok_or_else(|| {
+                    TraceEngineError::Malformed("invoke action missing `args`".to_owned())
+                })?;
+                let rule_decl = machine
+                    .rules
+                    .iter()
+                    .find(|r| r.name == rule_name && is_input_rule(r))
+                    .ok_or_else(|| {
+                        TraceEngineError::SchemaIncompatible(format!(
+                            "unknown input rule `{rule_name}` on machine `{}`",
+                            machine.name
+                        ))
+                    })?;
+                let params = rule_params(rule_decl);
+                if params.len() != raw_args.len() {
+                    return Err(TraceEngineError::SchemaIncompatible(format!(
+                        "input rule `{rule_name}` expects {} args, got {}",
+                        params.len(),
+                        raw_args.len()
+                    )));
+                }
+                let mut decoded_args = Vec::with_capacity(params.len());
+                for ((pname, pty), raw_arg) in params.into_iter().zip(raw_args) {
+                    let val = decode_itf_value(core, pty, raw_arg).map_err(|d| {
+                        TraceEngineError::SchemaIncompatible(format!(
+                            "rule `{rule_name}` arg `{pname}` decode failed: {d}"
+                        ))
+                    })?;
+                    decoded_args.push(val);
+                }
+                actions.push(ReplayAction::Invoke {
+                    rule: rule_name.to_owned(),
+                    args: decoded_args,
+                });
+            }
+            other => {
+                return Err(TraceEngineError::Malformed(format!(
+                    "unknown replay action kind `{other}`"
+                )));
+            }
+        }
+    }
+    Ok((init_tapes, actions))
 }
 
 fn load_cas_v1_snapshot(
@@ -2426,8 +2738,13 @@ pub struct ReplayProbeOptions {
     pub check_invariants: Vec<TracePredicate>,
     /// Optional patched v2 [`CoreProgram`] for CAS v1 -> v2 counterfactual spec switching.
     pub patched_core: Option<CoreProgram>,
-    /// Optional CAS store root directory for loading the original v1 [`ReplaySpecSnapshot`].
+    /// Optional CAS store root directory for loading the original v1 [`ReplaySpecSnapshot`] or
+    /// recorded hook tapes.
     pub cas_store_path: Option<PathBuf>,
+    /// Optional explicit Wasm hook cassettes (auto-extracted from trace metadata/CAS when empty).
+    pub hook_cassettes: BTreeMap<String, HookCassette>,
+    /// Optional explicit per-hook replay cursors at `fork_at` (auto-resolved when empty).
+    pub hook_cursors: BTreeMap<String, usize>,
 }
 
 /// One step produced by [`TraceEngine::replay_probe`].
@@ -2742,6 +3059,12 @@ impl<'a> QueryEvalContext<'a> {
         }
 
         // 3. Compile inline boolean expression over the target machine's primitive tapes (cached).
+        if trimmed.len() > MAX_INLINE_QUERY_EXPR_BYTES {
+            return Err(TraceEngineError::QueryError(format!(
+                "inline KayoQuery expression length {} exceeds MAX_INLINE_QUERY_EXPR_BYTES ({MAX_INLINE_QUERY_EXPR_BYTES})",
+                trimmed.len()
+            )));
+        }
         if !self.compiled_inline.contains_key(trimmed) {
             let machine = self
                 .machine_name
@@ -2775,6 +3098,20 @@ impl<'a> QueryEvalContext<'a> {
                     "failed to compile inline KayoQuery `{trimmed}`: {e}"
                 ))
             })?;
+            if synth_core.fns.len() != 1
+                || synth_core.fns[0].name != "__kayo_trace_query"
+                || !synth_core.machines.is_empty()
+                || !synth_core.tests.is_empty()
+                || !synth_core.queries.is_empty()
+                || !synth_core.structs.is_empty()
+                || !synth_core.enums.is_empty()
+                || !synth_core.consts.is_empty()
+            {
+                return Err(TraceEngineError::QueryError(
+                    "inline KayoQuery expression attempted top-level declaration injection"
+                        .to_owned(),
+                ));
+            }
             self.compiled_inline
                 .insert(trimmed.to_owned(), (synth_core, params));
         }
@@ -3254,7 +3591,7 @@ mod tests {
             assert!(unchanged.contains(&"flag".to_owned()));
             assert!(unchanged.contains(&"kayo::state".to_owned()));
 
-            // watch: Backward and Forward.
+            // watch: Backward (both strictly after and AT the exact mutation step!) and Forward.
             let wb = engine
                 .watch("flag", 5, WatchDirection::Backward)
                 .expect("watch back");
@@ -3262,6 +3599,14 @@ mod tests {
             assert_eq!(wb.match_step, Some(3)); // x reached 11 at step 3!
             assert_eq!(wb.before_value, Some(json!(false)));
             assert_eq!(wb.after_value, Some(json!(true)));
+
+            let wb_exact = engine
+                .watch("flag", 3, WatchDirection::Backward)
+                .expect("watch back at exact step");
+            assert!(wb_exact.found);
+            assert_eq!(wb_exact.match_step, Some(3));
+            assert_eq!(wb_exact.before_value, Some(json!(false)));
+            assert_eq!(wb_exact.after_value, Some(json!(true)));
 
             let wf = engine
                 .watch("flag", 0, WatchDirection::Forward)
@@ -3623,5 +3968,156 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.changed.contains(&"machine::D".to_owned()))
         );
+    }
+
+    #[test]
+    fn indexed_itf_rejects_missing_states_and_inline_query_rejects_breakout_and_oversize() {
+        // [MEDIUM-2] IndexedItfFile must reject missing `"states"` key.
+        let tmp = tempfile::tempdir().expect("temp");
+        let missing_states_path = tmp.path().join("no_states.itf.json");
+        std::fs::write(
+            &missing_states_path,
+            r##"{"#meta":{"format":"ITF"},"vars":["x"]}"##,
+        )
+        .expect("write");
+        let err = TraceEngine::open_with_itf_threshold(&missing_states_path, 1)
+            .expect_err("must reject missing states");
+        assert!(matches!(err, TraceEngineError::Malformed(_)), "{err:?}");
+
+        // [MEDIUM-3] Inline KayoQuery rejects syntactic breakout and >4096-byte expr.
+        let (core, _, _, itf) = build_counter_trace();
+        let mut engine = TraceEngine::from_itf_json(itf).expect("engine");
+        let breakout = TracePredicate::KayoQuery {
+            expr: "true } fn evil() -> Bool { true".to_owned(),
+            max_fuel: Some(500),
+        };
+        let err_breakout = engine
+            .bisect_with_program(BisectMode::FirstMatch, &breakout, None, Some(&core))
+            .expect_err("must reject top-level declaration injection");
+        assert!(
+            matches!(err_breakout, TraceEngineError::QueryError(_)),
+            "{err_breakout:?}"
+        );
+
+        let oversized = TracePredicate::KayoQuery {
+            expr: "true && ".repeat(600) + "true",
+            max_fuel: Some(500),
+        };
+        let err_big = engine
+            .bisect_with_program(BisectMode::FirstMatch, &oversized, None, Some(&core))
+            .expect_err("must reject oversized expr");
+        assert!(
+            matches!(err_big, TraceEngineError::QueryError(_)),
+            "{err_big:?}"
+        );
+    }
+
+    #[cfg(feature = "wasm-hooks")]
+    #[test]
+    fn replay_probe_restores_wasm_hook_cassette_at_exact_fork_cursor() {
+        use kayo_hooks::tape::CallOutcome;
+        use kayo_hooks::{ComponentVal, GuestPoolConfig, TapeMode, WasmHookRuntime};
+
+        let spec = "
+            effect Sensor {
+                fn read(n: Int) -> Int;
+                law idempotent: forall n: Int. Sensor::read(n) == Sensor::read(n);
+            }
+            machine Reader [Sensor] {
+                tapes { last: Int, }
+                rule sample(k: Int) { last: _ => Sensor::read(k), }
+            }
+        ";
+        let custom = [1_u8, b'v', b'1'];
+        let sections: [(u8, &[u8]); 8] = [
+            (1, &[2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7e]),
+            (3, &[2, 0, 1]),
+            (5, &[1, 0, 1]),
+            (6, &[1, 0x7f, 1, 0x41, 0x80, 0x08, 0x0b]),
+            (
+                7,
+                b"\x03\x06memory\x02\x00\x0akayo_alloc\x00\x00\x0ekayo_hook_call\x00\x01",
+            ),
+            (
+                10,
+                &[
+                    2, 15, 1, 1, 0x7f, 0x23, 0, 0x22, 1, 0x20, 0, 0x6a, 0x24, 0, 0x20, 1, 0x0b,
+                    31, 0, 0x20, 0, 0x41, 1, 0x46, 0x04, 0x40, 0x00, 0x0b, 0x20, 0, 0x41, 2,
+                    0x46, 0x04, 0x40, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b, 0x42, 0x89, 0x80, 0x80,
+                    0x80, 0x80, 0x08, 0x0b,
+                ],
+            ),
+            (11, &[1, 0, 0x41, 0xc0, 0, 0x0b, 9, 1, 1, 1, 2, 0, 0, 0, b'4', b'2']),
+            (0, &custom),
+        ];
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        for (id, body) in sections {
+            wasm.push(id);
+            wasm.push(u8::try_from(body.len()).expect("short section"));
+            wasm.extend(body);
+        }
+
+        let core = elaborate_spec(spec).expect("spec");
+        let rt = WasmHookRuntime::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("wasm runtime")
+            .with_tape_mode(TapeMode::FullCassette);
+        let hooks: WasmHooks = BTreeMap::from([("Sensor".to_owned(), Arc::new(rt))]);
+        let init_tapes = BTreeMap::from([("last".to_owned(), Val::Z(0.into()))]);
+        let actions = vec![
+            ReplayAction::invoke("sample", vec![Val::Z(1.into())]),
+            ReplayAction::invoke("sample", vec![Val::Z(2.into())]),
+        ];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let recorded = MachineTraceRecorder::record(
+            &core,
+            "Reader",
+            init_tapes.clone(),
+            &trace_actions,
+            &hooks,
+            NormativeLimits::DEFAULT,
+        );
+        let mut cassettes = ReplayItfMeta::extract_hook_cassettes(&hooks);
+        assert_eq!(cassettes["Sensor"].calls.len(), 2);
+        // Customize call #1's recorded cassette outcome from "42" -> "99" so we prove
+        // replay_probe at fork_at=1 resumes at cursor 1 (not cursor 0)!
+        if let CallOutcome::Ok(ComponentVal::Bytes(ref mut payload)) =
+            cassettes.get_mut("Sensor").expect("sensor").calls[1].outcome
+        {
+            let len = payload.len();
+            payload[len - 2] = b'9';
+            payload[len - 1] = b'9';
+        }
+        let meta = ReplayItfMeta::from_run(
+            &core,
+            "Reader",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            cassettes,
+        )
+        .expect("meta");
+        let itf = export_replay_itf_json(&recorded, &meta);
+
+        let mut engine = TraceEngine::from_itf_json(itf).expect("engine");
+        let base_rt = WasmHookRuntime::from_wasm_bytes(&wasm, GuestPoolConfig::default())
+            .expect("base runtime");
+        let base_hooks: WasmHooks = BTreeMap::from([("Sensor".to_owned(), Arc::new(base_rt))]);
+
+        let probe = engine
+            .replay_probe(
+                &core,
+                &ReplayProbeOptions {
+                    fork_at: 1,
+                    guided_by_remaining_trace: true,
+                    ..ReplayProbeOptions::default()
+                },
+                Some(&base_hooks),
+            )
+            .expect("replay_probe with auto hook cursor restoration");
+        assert_eq!(probe.end_kind, "ok");
+        assert_eq!(probe.steps.len(), 2);
+        assert_eq!(probe.steps[1].state["last"], json!({ "#bigint": "99" }));
     }
 }

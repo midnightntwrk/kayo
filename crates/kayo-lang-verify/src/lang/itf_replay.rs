@@ -94,6 +94,9 @@ impl ReplayAction {
 /// Maximum serialized byte size of a [`ReplaySpecSnapshot`] accepted on CAS load or zstd decode.
 pub const MAX_SPEC_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
+/// Maximum number of source files permitted inside a single [`ReplaySpecSnapshot`].
+pub const MAX_SNAPSHOT_FILES: usize = 4_096;
+
 /// Summary of one crash/reboot incarnation epoch recorded alongside replay metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayCrashEpoch {
@@ -496,20 +499,41 @@ pub fn elaborate_from_snapshot(snapshot: &ReplaySpecSnapshot) -> Result<CoreProg
     elaborate_from_snapshot_for_machine(snapshot, None)
 }
 
+fn is_root_manifest_rel_path(rel: &str) -> bool {
+    let mut comps = Path::new(rel)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir));
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(name)), None) if name == "kayo.toml"
+    )
+}
+
 /// Same as [`elaborate_from_snapshot`], additionally pinning verification to a specific `machine`
 /// name when provided.
 ///
 /// # Errors
 ///
-/// Returns an error on unsafe paths, I/O/elaboration failure, unknown machine, or digest
-/// mismatch.
+/// Returns an error on unsafe paths, too many files, `kayo.toml` collision, I/O/elaboration
+/// failure, unknown machine, or digest mismatch.
 pub fn elaborate_from_snapshot_for_machine(
     snapshot: &ReplaySpecSnapshot,
     machine: Option<&str>,
 ) -> Result<CoreProgram, String> {
+    if snapshot.files.len() > MAX_SNAPSHOT_FILES {
+        return Err(format!(
+            "snapshot file count {} exceeds MAX_SNAPSHOT_FILES ({MAX_SNAPSHOT_FILES})",
+            snapshot.files.len()
+        ));
+    }
     validate_safe_rel_path(&snapshot.entry_rel)?;
     for rel in snapshot.files.keys() {
         validate_safe_rel_path(rel)?;
+        if snapshot.manifest_toml.is_some() && is_root_manifest_rel_path(rel) {
+            return Err(format!(
+                "snapshot files must not contain `{rel}` when `manifest_toml` is set"
+            ));
+        }
     }
     if !snapshot.files.contains_key(&snapshot.entry_rel) {
         return Err(format!(
@@ -2177,9 +2201,24 @@ mod tests {
         bad_digest_snap.machine_exec_digest = "0".repeat(64);
         assert!(elaborate_from_snapshot(&bad_digest_snap).is_err());
 
-        let mut traversal_snap = loaded;
+        let mut traversal_snap = loaded.clone();
         traversal_snap.entry_rel = "../escape.kayo".to_owned();
         assert!(elaborate_from_snapshot(&traversal_snap).is_err());
+
+        // Reject kayo.toml collision when manifest_toml is set.
+        let mut manifest_collision = loaded.clone();
+        manifest_collision.manifest_toml = Some("[package]\nname = \"x\"\n".to_owned());
+        manifest_collision
+            .files
+            .insert("kayo.toml".to_owned(), "evil".to_owned());
+        assert!(elaborate_from_snapshot(&manifest_collision).is_err());
+
+        // Reject > MAX_SNAPSHOT_FILES.
+        let mut too_many = loaded;
+        for i in 0..=MAX_SNAPSHOT_FILES {
+            too_many.files.insert(format!("f{i}.kayo"), String::new());
+        }
+        assert!(elaborate_from_snapshot(&too_many).is_err());
     }
 
     #[test]

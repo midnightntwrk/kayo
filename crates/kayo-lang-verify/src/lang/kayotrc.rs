@@ -3,6 +3,7 @@
 //! codec, 2-level `DimId` mutation index, fuel/step hybrid checkpoint LRU cache, and CAS tag-25
 //! pinning helpers.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -118,7 +119,9 @@ pub enum KayotrcError {
 // Bounded WireVal / WireSavedSession codec
 // ============================================================================
 
-/// Wire-serializable integer width mirroring [`IntWidth`].
+/// Wire-serializable fixed integer width for [`Val::Int`] (`U8 | U16 | U32 | U64 | I64`).
+///
+/// Unbounded `Int` and `U256` use [`WireVal::Z`] and [`WireVal::U256`] exclusively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum WireIntWidth {
     /// Unsigned 8-bit (`0..=255`).
@@ -131,22 +134,21 @@ pub enum WireIntWidth {
     U64,
     /// Signed 64-bit.
     I64,
-    /// Unsigned 256-bit.
-    U256,
-    /// Unbounded mathematical integer.
-    Int,
 }
 
-impl From<IntWidth> for WireIntWidth {
-    fn from(w: IntWidth) -> Self {
+impl TryFrom<IntWidth> for WireIntWidth {
+    type Error = KayotrcError;
+
+    fn try_from(w: IntWidth) -> Result<Self, Self::Error> {
         match w {
-            IntWidth::U8 => Self::U8,
-            IntWidth::U16 => Self::U16,
-            IntWidth::U32 => Self::U32,
-            IntWidth::U64 => Self::U64,
-            IntWidth::I64 => Self::I64,
-            IntWidth::U256 => Self::U256,
-            IntWidth::Int => Self::Int,
+            IntWidth::U8 => Ok(Self::U8),
+            IntWidth::U16 => Ok(Self::U16),
+            IntWidth::U32 => Ok(Self::U32),
+            IntWidth::U64 => Ok(Self::U64),
+            IntWidth::I64 => Ok(Self::I64),
+            IntWidth::U256 | IntWidth::Int => Err(KayotrcError::Malformed(format!(
+                "invalid fixed integer width {w:?} inside Val::Int"
+            ))),
         }
     }
 }
@@ -159,8 +161,6 @@ impl From<WireIntWidth> for IntWidth {
             WireIntWidth::U32 => Self::U32,
             WireIntWidth::U64 => Self::U64,
             WireIntWidth::I64 => Self::I64,
-            WireIntWidth::U256 => Self::U256,
-            WireIntWidth::Int => Self::Int,
         }
     }
 }
@@ -172,8 +172,6 @@ fn validate_fixed_int_bounds(width: WireIntWidth, n: i128) -> Result<IntWidth, K
         WireIntWidth::U32 => u32::try_from(n).is_ok(),
         WireIntWidth::U64 => u64::try_from(n).is_ok(),
         WireIntWidth::I64 => i64::try_from(n).is_ok(),
-        WireIntWidth::U256 => n >= 0,
-        WireIntWidth::Int => true,
     };
     if !ok {
         return Err(KayotrcError::Malformed(format!(
@@ -220,9 +218,9 @@ impl WireBigInt {
 
 /// Bounded serde/postcard wire representation of [`Val`].
 ///
-/// Enforces [`MAX_WIRE_VAL_DEPTH`], canonical IEEE-754 bit patterns for `F32`/`F64`, and
-/// strict integer width range validation on decode.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// Enforces [`MAX_WIRE_VAL_DEPTH`] during both conversion and [`Deserialize`], canonical IEEE-754
+/// bit patterns for `F32`/`F64`, and strict integer width range validation on decode.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum WireVal {
     /// `()`
     Unit,
@@ -296,6 +294,154 @@ pub enum WireVal {
     },
 }
 
+thread_local! {
+    static WIRE_VAL_DECODE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static WIRE_VAL_DEPTH_EXCEEDED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn decode_postcard_bounded<T: serde::de::DeserializeOwned>(
+    raw: &[u8],
+) -> Result<T, KayotrcError> {
+    WIRE_VAL_DEPTH_EXCEEDED.with(|flag| flag.set(false));
+    let res = kayo_par::with_worker_stack(|| postcard::from_bytes(raw));
+    match res {
+        Ok(val) => Ok(val),
+        Err(e) => {
+            if WIRE_VAL_DEPTH_EXCEEDED.with(|flag| flag.replace(false)) {
+                Err(KayotrcError::LimitExceeded(format!(
+                    "WireVal nesting depth exceeds MAX_WIRE_VAL_DEPTH ({MAX_WIRE_VAL_DEPTH})"
+                )))
+            } else {
+                Err(KayotrcError::Codec(e.to_string()))
+            }
+        }
+    }
+}
+
+struct WireValDepthGuard;
+
+impl WireValDepthGuard {
+    fn enter<E: serde::de::Error>() -> Result<Self, E> {
+        let prev = WIRE_VAL_DECODE_DEPTH.with(|d| {
+            let cur = d.get();
+            d.set(cur + 1);
+            cur
+        });
+        if prev > MAX_WIRE_VAL_DEPTH {
+            WIRE_VAL_DECODE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            WIRE_VAL_DEPTH_EXCEEDED.with(|flag| flag.set(true));
+            return Err(E::custom(format!(
+                "WireVal nesting depth exceeds MAX_WIRE_VAL_DEPTH ({MAX_WIRE_VAL_DEPTH})"
+            )));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for WireValDepthGuard {
+    fn drop(&mut self) {
+        WIRE_VAL_DECODE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "WireVal")]
+enum WireValDe {
+    Unit,
+    Bool(bool),
+    Z(WireBigInt),
+    Int(WireIntWidth, i128),
+    U256([u64; 4]),
+    F32(u32),
+    F64(u64),
+    Bytes(Vec<u8>),
+    Str(String),
+    Some(Box<WireVal>),
+    None,
+    Ok(Box<WireVal>),
+    Err(Box<WireVal>),
+    Tuple(Box<WireVal>, Box<WireVal>),
+    List(Vec<WireVal>),
+    Map(Vec<(WireVal, WireVal)>),
+    Set(Vec<WireVal>),
+    Struct {
+        name: String,
+        fields: BTreeMap<String, WireVal>,
+    },
+    Ctor {
+        enum_name: String,
+        variant: String,
+        args: Vec<WireVal>,
+    },
+    CtorStruct {
+        enum_name: String,
+        variant: String,
+        fields: BTreeMap<String, WireVal>,
+    },
+    Step {
+        machine: String,
+        tapes: BTreeMap<String, WireVal>,
+        state: Box<WireVal>,
+        event: Box<WireVal>,
+    },
+}
+
+impl<'de> Deserialize<'de> for WireVal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _guard = WireValDepthGuard::enter::<D::Error>()?;
+        let inner = kayo_par::with_stack(|| WireValDe::deserialize(deserializer))?;
+        Ok(match inner {
+            WireValDe::Unit => Self::Unit,
+            WireValDe::Bool(b) => Self::Bool(b),
+            WireValDe::Z(z) => Self::Z(z),
+            WireValDe::Int(w, n) => Self::Int(w, n),
+            WireValDe::U256(u) => Self::U256(u),
+            WireValDe::F32(f) => Self::F32(f),
+            WireValDe::F64(f) => Self::F64(f),
+            WireValDe::Bytes(b) => Self::Bytes(b),
+            WireValDe::Str(s) => Self::Str(s),
+            WireValDe::Some(v) => Self::Some(v),
+            WireValDe::None => Self::None,
+            WireValDe::Ok(v) => Self::Ok(v),
+            WireValDe::Err(e) => Self::Err(e),
+            WireValDe::Tuple(a, b) => Self::Tuple(a, b),
+            WireValDe::List(xs) => Self::List(xs),
+            WireValDe::Map(m) => Self::Map(m),
+            WireValDe::Set(s) => Self::Set(s),
+            WireValDe::Struct { name, fields } => Self::Struct { name, fields },
+            WireValDe::Ctor {
+                enum_name,
+                variant,
+                args,
+            } => Self::Ctor {
+                enum_name,
+                variant,
+                args,
+            },
+            WireValDe::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+            } => Self::CtorStruct {
+                enum_name,
+                variant,
+                fields,
+            },
+            WireValDe::Step {
+                machine,
+                tapes,
+                state,
+                event,
+            } => Self::Step {
+                machine,
+                tapes,
+                state,
+                event,
+            },
+        })
+    }
+}
+
 impl WireVal {
     /// Converts a runtime [`Val`] into a bounded [`WireVal`].
     ///
@@ -319,7 +465,7 @@ impl WireVal {
             Val::Bool(b) => Self::Bool(*b),
             Val::Z(n) => Self::Z(WireBigInt::from_kayo_int(n)),
             Val::Int(w, n) => {
-                let wire_w = WireIntWidth::from(*w);
+                let wire_w = WireIntWidth::try_from(*w)?;
                 let _ = validate_fixed_int_bounds(wire_w, *n)?;
                 Self::Int(wire_w, *n)
             }
@@ -744,7 +890,7 @@ impl WireSavedSession {
     pub fn decode_zstd_bounded(compressed: &[u8]) -> Result<Self, KayotrcError> {
         let raw = decode_bounded(compressed, MAX_CHECKPOINT_UNCOMPRESSED)
             .map_err(|e| KayotrcError::LimitExceeded(format!("checkpoint decode failed: {e}")))?;
-        postcard::from_bytes(&raw).map_err(|e| KayotrcError::Codec(e.to_string()))
+        decode_postcard_bounded(&raw)
     }
 }
 
@@ -1546,9 +1692,18 @@ pub fn write_kayotrc_bytes(input: &KayotrcWriteInput) -> Result<Vec<u8>, Kayotrc
         });
     }
 
-    // Emit optional checkpoint blobs.
-    let mut checkpoint_entries = Vec::with_capacity(input.checkpoints.len());
-    for (step, action_index, fuel_consumed, saved) in &input.checkpoints {
+    // Emit optional checkpoint blobs (sorted monotonically by step for binary search).
+    let mut sorted_checkpoints: Vec<&(u64, u64, u64, SavedSession)> =
+        input.checkpoints.iter().collect();
+    sorted_checkpoints.sort_by_key(|(step, action_idx, _, _)| (*step, *action_idx));
+    if sorted_checkpoints.len() > MAX_CHUNKS {
+        return Err(KayotrcError::LimitExceeded(format!(
+            "checkpoint count {} exceeds MAX_CHUNKS ({MAX_CHUNKS})",
+            sorted_checkpoints.len()
+        )));
+    }
+    let mut checkpoint_entries = Vec::with_capacity(sorted_checkpoints.len());
+    for (step, action_index, fuel_consumed, saved) in sorted_checkpoints {
         let wire = WireSavedSession::from_saved_session(saved)?;
         let raw = postcard::to_allocvec(&wire).map_err(|e| KayotrcError::Codec(e.to_string()))?;
         if raw.len() > MAX_CHECKPOINT_UNCOMPRESSED {
@@ -1802,8 +1957,7 @@ impl KayotrcReader {
             return Err(KayotrcError::Malformed("header overlaps footer".to_owned()));
         }
         let header_bytes = backing.read_slice(HEADER_PREFIX_LEN as u64, header_len as usize)?;
-        let header: KayotrcHeader =
-            postcard::from_bytes(&header_bytes).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        let header: KayotrcHeader = decode_postcard_bounded(&header_bytes)?;
 
         if header.dim_table.len() > MAX_DIMS {
             return Err(KayotrcError::LimitExceeded(format!(
@@ -1845,6 +1999,47 @@ impl KayotrcReader {
                 "chunk count {} exceeds MAX_CHUNKS ({MAX_CHUNKS})",
                 index.chunks.len()
             )));
+        }
+        if index.checkpoints.len() > MAX_CHUNKS {
+            return Err(KayotrcError::LimitExceeded(format!(
+                "checkpoint count {} exceeds MAX_CHUNKS ({MAX_CHUNKS})",
+                index.checkpoints.len()
+            )));
+        }
+        if !index.checkpoints.windows(2).all(|w| w[0].step <= w[1].step) {
+            return Err(KayotrcError::Malformed(
+                "checkpoint directory steps must be monotonically non-decreasing".to_owned(),
+            ));
+        }
+        if index.dim_index.entries.len() != header.dim_table.len() {
+            return Err(KayotrcError::Malformed(format!(
+                "dim_index entry count {} does not match dim_table length {}",
+                index.dim_index.entries.len(),
+                header.dim_table.len()
+            )));
+        }
+        if index.dim_index.total_steps != header.total_steps {
+            return Err(KayotrcError::Malformed(format!(
+                "dim_index total_steps {} does not match header total_steps {}",
+                index.dim_index.total_steps, header.total_steps
+            )));
+        }
+        for (dim_idx, dim_entry) in index.dim_index.entries.iter().enumerate() {
+            if let DimChangeList::Sparse(steps) = &dim_entry.changes {
+                if !steps.windows(2).all(|w| w[0] <= w[1]) {
+                    return Err(KayotrcError::Malformed(format!(
+                        "dim_index sparse step list for dim {dim_idx} is not sorted"
+                    )));
+                }
+                if let Some(&last) = steps.last()
+                    && u64::from(last) >= header.total_steps
+                {
+                    return Err(KayotrcError::Malformed(format!(
+                        "dim_index sparse step {last} for dim {dim_idx} out of range (total_steps={})",
+                        header.total_steps
+                    )));
+                }
+            }
         }
         for (i, chunk) in index.chunks.iter().enumerate() {
             if chunk.uncompressed_len as usize > MAX_CHUNK_UNCOMPRESSED {
@@ -1966,8 +2161,7 @@ impl KayotrcReader {
                 "chunk {chunk_idx} BLAKE3 mismatch"
             )));
         }
-        let chunk: KayotrcChunk =
-            postcard::from_bytes(&raw).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        let chunk: KayotrcChunk = decode_postcard_bounded(&raw)?;
         self.last_chunk = Some((chunk_idx, chunk.clone()));
         Ok(chunk)
     }
@@ -2002,14 +2196,24 @@ impl KayotrcReader {
     ///
     /// Returns [`KayotrcError`] if any chunk fails verification or value decoding.
     pub fn read_all_actions(&mut self) -> Result<Vec<ReplayAction>, KayotrcError> {
-        let mut actions = Vec::with_capacity(
-            usize::try_from(self.header.total_actions).unwrap_or(0),
-        );
+        let mut actions = Vec::new();
         for c in 0..self.index.chunks.len() {
             let chunk = self.read_chunk(c)?;
+            if actions.len().saturating_add(chunk.actions.len()) > MAX_ACTIONS {
+                return Err(KayotrcError::LimitExceeded(format!(
+                    "decoded action count exceeds MAX_ACTIONS ({MAX_ACTIONS})"
+                )));
+            }
             for wire_action in chunk.actions {
                 actions.push(wire_action.into_action()?);
             }
+        }
+        if actions.len() as u64 != self.header.total_actions {
+            return Err(KayotrcError::IntegrityMismatch(format!(
+                "decoded {} actions, header declared {}",
+                actions.len(),
+                self.header.total_actions
+            )));
         }
         Ok(actions)
     }
@@ -2051,8 +2255,7 @@ impl KayotrcReader {
                 "checkpoint {checkpoint_idx} BLAKE3 mismatch"
             )));
         }
-        let wire: WireSavedSession =
-            postcard::from_bytes(&raw).map_err(|e| KayotrcError::Codec(e.to_string()))?;
+        let wire: WireSavedSession = decode_postcard_bounded(&raw)?;
         let saved = wire.into_saved_session(expected_consts_len)?;
         Ok((entry, saved))
     }
@@ -2304,8 +2507,7 @@ pub fn restore_session_with_cassettes<'p>(
 /// reaching `target_step`.
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "explicit replay seek state machine across Invoke, Resume, and ResumeSteps"
+    reason = "explicit replay seek parameters"
 )]
 pub fn seek_session_at<'p>(
     prepared: &'p PreparedProgram<'p>,
@@ -2318,6 +2520,42 @@ pub fn seek_session_at<'p>(
     cache: &mut CheckpointCache,
     target_step: u64,
 ) -> Result<MachineSession<'p>, KayotrcError> {
+    seek_session_with_hooks_at(
+        prepared,
+        machine,
+        init_tapes,
+        actions,
+        base_hooks,
+        cassettes,
+        limits,
+        cache,
+        target_step,
+    )
+    .map(|(session, _)| session)
+}
+
+/// Same as [`seek_session_at`], also returning the active replaying [`WasmHooks`] positioned at
+/// `target_step` so callers can inspect [`capture_hook_cursors`].
+///
+/// # Errors
+///
+/// Same as [`seek_session_at`].
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "explicit replay seek state machine across Invoke, Resume, and ResumeSteps"
+)]
+pub fn seek_session_with_hooks_at<'p>(
+    prepared: &'p PreparedProgram<'p>,
+    machine: &str,
+    init_tapes: &BTreeMap<String, Val>,
+    actions: &[ReplayAction],
+    base_hooks: &WasmHooks,
+    cassettes: &BTreeMap<String, HookCassette>,
+    limits: NormativeLimits,
+    cache: &mut CheckpointCache,
+    target_step: u64,
+) -> Result<(MachineSession<'p>, WasmHooks), KayotrcError> {
     let (mut session, active_hooks, start_step, mut action_idx, mut resume_offset) =
         if let Some((cp_step, cp_action_idx, cp_action_steps, saved)) =
             cache.nearest_le_with_action(target_step)
@@ -2348,7 +2586,7 @@ pub fn seek_session_at<'p>(
         };
 
     if start_step >= target_step {
-        return Ok(session);
+        return Ok((session, active_hooks));
     }
 
     let mut last_cp_step = start_step;
@@ -2438,7 +2676,7 @@ pub fn seek_session_at<'p>(
         }
     }
 
-    Ok(session)
+    Ok((session, active_hooks))
 }
 
 fn maybe_cache_checkpoint(
@@ -2615,7 +2853,25 @@ mod tests {
         let bad_u8 = WireVal::Int(WireIntWidth::U8, 256);
         assert!(bad_u8.into_val().is_err());
 
-        // Depth > 1024 rejected on both encode and decode.
+        // Non-fixed widths inside Val::Int must be rejected on encode.
+        assert!(WireVal::from_val(&Val::Int(IntWidth::Int, 1)).is_err());
+        assert!(WireVal::from_val(&Val::Int(IntWidth::U256, 1)).is_err());
+
+        // Depth == MAX_WIRE_VAL_DEPTH roundtrips cleanly.
+        let mut at_limit = Val::Unit;
+        for _ in 0..MAX_WIRE_VAL_DEPTH {
+            at_limit = Val::Some(Box::new(at_limit));
+        }
+        let wire_at_limit = WireVal::from_val(&at_limit).expect("at depth limit");
+        let enc_limit = kayo_par::with_worker_stack(|| {
+            postcard::to_allocvec(&wire_at_limit).expect("encode at limit")
+        });
+        let dec_limit: WireVal = kayo_par::with_worker_stack(|| {
+            postcard::from_bytes(&enc_limit).expect("decode at limit")
+        });
+        assert_eq!(dec_limit.into_val().expect("to val"), at_limit);
+
+        // Depth > 1024 rejected on encode.
         let mut deep = Val::Unit;
         for _ in 0..=MAX_WIRE_VAL_DEPTH {
             deep = Val::Some(Box::new(deep));
@@ -2623,6 +2879,153 @@ mod tests {
         assert!(matches!(
             WireVal::from_val(&deep),
             Err(KayotrcError::LimitExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn wire_val_deserializer_rejects_10000_deep_postcard_stream_without_overflow() {
+        // WireSavedSession layout in postcard:
+        //   tapes: map len = 0 (0x00)
+        //   state: WireVal::Some (variant index 9 = 0x09) repeated 10_000 times, then Unit (0x00)
+        //   step_count: 0, run_steps: 0, call_fuel: 0, consts: len 0, end: None (0), hook_cursors: len 0
+        let mut raw = Vec::with_capacity(10_016);
+        raw.push(0x00); // tapes len = 0
+        raw.resize(1 + 10_000, 0x09); // 10_000 x WireVal::Some
+        raw.push(0x00); // WireVal::Unit
+        raw.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // remaining zero fields
+        let compressed = zstd::encode_all(raw.as_slice(), 3).expect("compress deep payload");
+
+        let err = WireSavedSession::decode_zstd_bounded(&compressed)
+            .expect_err("must reject 10_000-deep WireVal without stack overflow");
+        assert!(
+            matches!(err, KayotrcError::LimitExceeded(ref msg) if msg.contains("MAX_WIRE_VAL_DEPTH")),
+            "expected depth LimitExceeded error, got {err:?}"
+        );
+    }
+
+    fn build_crafted_kayotrc(header: &KayotrcHeader, index: &KayotrcIndex) -> Vec<u8> {
+        let header_bytes = postcard::to_allocvec(header).expect("header");
+        let index_raw = postcard::to_allocvec(index).expect("index");
+        let index_compressed = zstd::encode_all(index_raw.as_slice(), 3).expect("zstd index");
+        let mut out = Vec::new();
+        out.extend_from_slice(&KAYOTRC_MAGIC);
+        out.extend_from_slice(&KAYOTRC_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(header_bytes.len()).expect("len").to_le_bytes());
+        out.extend_from_slice(&header_bytes);
+        let index_offset = out.len() as u64;
+        out.extend_from_slice(&index_compressed);
+        out.extend_from_slice(&index_offset.to_le_bytes());
+        out.extend_from_slice(
+            &u32::try_from(index_compressed.len())
+                .expect("clen")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &u32::try_from(index_raw.len())
+                .expect("ulen")
+                .to_le_bytes(),
+        );
+        let total_blake3 = *blake3::hash(&out).as_bytes();
+        out.extend_from_slice(&total_blake3);
+        out.extend_from_slice(&KAYOTRC_FOOTER_MAGIC);
+        out
+    }
+
+    fn minimal_header(dim_table: Vec<String>, total_steps: u64, total_actions: u64) -> KayotrcHeader {
+        KayotrcHeader {
+            machine: "M".to_owned(),
+            spec_digest: "0".repeat(64),
+            schema: REPLAY_SCHEMA_V1.to_owned(),
+            spec_snapshot_digest: None,
+            hook_tape_digests: BTreeMap::new(),
+            dim_table,
+            init_tapes: BTreeMap::new(),
+            init_state: None,
+            limits: NormativeLimits::DEFAULT.into(),
+            total_steps,
+            total_actions,
+            end: WireTraceEnd::Ok,
+            incarnations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rejects_inflated_total_actions_and_malformed_index_invariants() {
+        // [HIGH-1] Header claims total_actions = MAX_ACTIONS with 0 chunks: must not OOM and must fail check.
+        let inflated_header = minimal_header(vec!["x".to_owned()], 0, MAX_ACTIONS as u64);
+        let ok_index = KayotrcIndex {
+            chunks: Vec::new(),
+            checkpoints: Vec::new(),
+            dim_index: DimIndex::build(0, KAYOTRC_SEGMENT_STEPS, &[Vec::new()]).expect("dim idx"),
+        };
+        let bytes = build_crafted_kayotrc(&inflated_header, &ok_index);
+        let mut reader = KayotrcReader::from_bytes(bytes).expect("header valid");
+        let err = reader
+            .read_all_actions()
+            .expect_err("must reject header/chunk action count mismatch");
+        assert!(matches!(err, KayotrcError::IntegrityMismatch(_)), "{err:?}");
+
+        // [HIGH-2a] dim_index.entries.len() != header.dim_table.len() rejected on open.
+        let hdr = minimal_header(vec!["x".to_owned(), "y".to_owned()], 5, 0);
+        let mismatch_dim_index = KayotrcIndex {
+            chunks: Vec::new(),
+            checkpoints: Vec::new(),
+            dim_index: DimIndex::build(5, KAYOTRC_SEGMENT_STEPS, &[vec![1]]).expect("dim idx"),
+        };
+        assert!(matches!(
+            KayotrcReader::from_bytes(build_crafted_kayotrc(&hdr, &mismatch_dim_index)),
+            Err(KayotrcError::Malformed(_))
+        ));
+
+        // [HIGH-2b] Unsorted sparse dim list rejected on open.
+        let hdr1 = minimal_header(vec!["x".to_owned()], 10, 0);
+        let unsorted_dim_index = KayotrcIndex {
+            chunks: Vec::new(),
+            checkpoints: Vec::new(),
+            dim_index: DimIndex {
+                segment_size: KAYOTRC_SEGMENT_STEPS,
+                total_steps: 10,
+                entries: vec![DimIndexEntry {
+                    dirty_segments: vec![1],
+                    changes: DimChangeList::Sparse(vec![5, 2]),
+                }],
+            },
+        };
+        assert!(matches!(
+            KayotrcReader::from_bytes(build_crafted_kayotrc(&hdr1, &unsorted_dim_index)),
+            Err(KayotrcError::Malformed(_))
+        ));
+
+        // [HIGH-2c] Unsorted checkpoints rejected on open.
+        let body_offset = (HEADER_PREFIX_LEN
+            + postcard::to_allocvec(&hdr1).expect("hdr").len()) as u64;
+        let unsorted_cp_index = KayotrcIndex {
+            chunks: Vec::new(),
+            checkpoints: vec![
+                CheckpointEntry {
+                    step: 5,
+                    action_index: 0,
+                    fuel_consumed: 0,
+                    offset: body_offset,
+                    compressed_len: 0,
+                    uncompressed_len: 0,
+                    blake3: [0; 32],
+                },
+                CheckpointEntry {
+                    step: 2,
+                    action_index: 0,
+                    fuel_consumed: 0,
+                    offset: body_offset,
+                    compressed_len: 0,
+                    uncompressed_len: 0,
+                    blake3: [0; 32],
+                },
+            ],
+            dim_index: DimIndex::build(10, KAYOTRC_SEGMENT_STEPS, &[Vec::new()]).expect("dim idx"),
+        };
+        assert!(matches!(
+            KayotrcReader::from_bytes(build_crafted_kayotrc(&hdr1, &unsorted_cp_index)),
+            Err(KayotrcError::Malformed(_))
         ));
     }
 
