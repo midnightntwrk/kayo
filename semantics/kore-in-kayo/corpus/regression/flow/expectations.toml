@@ -1114,8 +1114,8 @@
 "c3939-floatnan4-pow-nan-unit-pair" = { expect = "ok:finals:[Lblc{}(Lblpw{}(\\dv{SortF{}}(\"NaNp53x11\"),\\dv{SortF{}}(\"0.0p53x11\")))]" }
 "c3940-bytes1-t473-mint2bytes-total-unnamed" = { expect = "ok:finals:[Lbld{}()]" }
 "c3941-bytes1-t473-mint2bytes-rest-defined" = { expect = "ok:finals:[Lbld{}()]" }
-"c3942-bytes1-t180-int2bytes-negative-unnamed" = { expect = "ok:finals:[Lbld{}()]", gap = "ok:unsupported:silent" }
-"c3943-bytes1-t461-string2bytes-above-unnamed" = { expect = "ok:finals:[Lbld{}()]", gap = "ok:unsupported:silent" }
+"c3942-bytes1-t180-int2bytes-negative-unnamed" = { expect = "ok:finals:[Lbld{}()]" }
+"c3943-bytes1-t461-string2bytes-above-unnamed" = { expect = "ok:finals:[Lbld{}()]" }
 "c3950-hookeq2-t340-undecided-hook-equated" = { expect = "ok:nomodel:[kk:t340-hook-eq-values, kk:t836-written-facts-no-denotation]" }
 "c3951-hookeq3-t340-int-witness-past-samples" = { expect = "ok:nomodel:[kk:t340-hook-eq-values]" }
 "c3952-hookeqset-t35-set-ground-overlap" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
@@ -1127,7 +1127,7 @@
 "c3971-smalli2-t495-b2i-sign-agree" = { expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"97\"))]" }
 "c3972-smalli2-t495-i2b-order-agree" = { expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"5\"))]" }
 "c3973-bytesend-t835-escapes" = { expect = "ok:finals:[Lblk{}(\\dv{SortB{}}(\"a\\\"\\\\\\t\\n \\x7f\\xff\\x00\\x80\"))]" }
-"c3974-bytesend-t495-b2i-sign-part" = { expect = "ok:finals:[Lblc{}(Lblb2i{}(\\dv{SortB{}}(\"\\xff\"),LblbigEndianBytes{}(),Lblsg{}()))]", gap = "ok:unsupported:unnamed" }
+"c3974-bytesend-t495-b2i-sign-part" = { expect = "ok:finals:[Lblc{}(Lblb2i{}(\\dv{SortB{}}(\"\\xff\"),LblbigEndianBytes{}(),Lblsg{}()))]" }
 "c3980-condnfgaps-unread-apart-nomodel" = { expect = "ok:nomodel:[kk:t842-carrier-bound-nomodel]" }
 "c3981-condnfgaps-nojunk-exists-inst-nomodel" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c3982-condnfgaps-ng-nojunk-three-apart-nomodel" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
@@ -2305,7 +2305,7 @@
 "c795-resid-defined-kept-by-ite" = { expect = "ok:finals:[Lblr{}(Lbla{}())]" }
 "c796-kd790-t790-endian-swapped" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"\\x01\\x02\"))]" }
 "c797-kd790-t790-sign-swapped" = { expect = "ok:finals:[Lblc{}(\\dv{SortN{}}(\"-2\"))]" }
-"c798-kd790-t790-id-renamed" = { expect = "ok:finals:[Lblc{}(Lbli2b{}(\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"258\"),Lblle{}()))]", gap = "ok:unsupported:unnamed" }
+"c798-kd790-t790-id-renamed" = { expect = "ok:finals:[Lblc{}(Lbli2b{}(\\dv{SortN{}}(\"2\"),\\dv{SortN{}}(\"258\"),Lblle{}()))]" }
 "c799-kd790-t790-kywd-renamed" = { expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"\\x02\\x01\"))]" }
 "c8-t425-ends-agree" = { expect = "ok:finals:[Lble{}()]" }
 "c80-h1-unhooked-sortint" = { expect = "ok:finals:[\\dv{SortInt{}}(\"+007\")]" }
@@ -2731,7 +2731,7 @@
 "c970-cases4-t791-list-get-in-range" = { expect = "ok:finals:[Lblr{}(Lblk{}(\\dv{SortN{}}(\"1\")),Lblk{}(\\dv{SortN{}}(\"2\")),Lblk{}(\\dv{SortN{}}(\"3\")),Lblk{}(\\dv{SortN{}}(\"3\")),Lblk{}(\\dv{SortN{}}(\"2\")),Lblk{}(\\dv{SortN{}}(\"1\")),Lblk{}(\\dv{SortN{}}(\"5\")),Lblk{}(\\dv{SortN{}}(\"5\")),Lblk{}(\\dv{SortN{}}(\"7\")),Lblk{}(\\dv{SortN{}}(\"7\")))]" }
 "c9700-hook-eq-poly-three-variables-grid-read" = { expect = "ok:nomodel:[kk:t340-hook-eq-values]" }
 "c9701-hook-eq-poly-four-variables-past-read-cap" = { expect = "ok:nomodel:[kk:t340-hook-eq-values]" }
-"c9720-unwritable-element-at-other-argument-sort" = { expect = "ok:finals:[Lbld{}(Lblput{}(\\dv{SortN{}}(\"7\")))]", gap = "ok:unsupported:coll-unwritten" }
+"c9720-unwritable-element-at-other-argument-sort" = { expect = "ok:finals:[Lbld{}(Lblput{}(\\dv{SortN{}}(\"7\")))]" }
 "c9721-unit-common-lower-law-value" = { expect = "ok:finals:[Lblfound{}()]" }
 "c9722-unit-common-lower-law-value-equation" = { expect = "ok:finals:[Lblfound{}()]" }
 "c9723-getmint-byte-top-bit-unsigned" = { expect = "ok:finals:[Lblfound{}()]" }
@@ -2747,7 +2747,7 @@
 "c9766-hostsize3-length-pad" = { expect = "ok:finals:[\\dv{SortN{}}(\"2097153\")]" }
 "c9767-hostsize3-float-overflow-wide-format" = { expect = "ok:finals:[\\dv{SortF{}}(\"1.0e+1000000001p200x15\")]" }
 "c9768-hostsize3-float-overflow-thin-format" = { expect = "ok:finals:[\\dv{SortF{}}(\"1.0e+1000000001p1x5\")]" }
-"c9769-hostsize4-far-overflow-keq-infinity" = { expect = "ok:finals:[\\dv{SortBool{}}(\"true\")]", gap = "ok:unsupported:hook:KEQUAL.eq" }
+"c9769-hostsize4-far-overflow-keq-infinity" = { expect = "ok:finals:[\\dv{SortBool{}}(\"true\")]" }
 "c9770-hostsize4-far-overflow-mantissa-digits" = { expect = "ok:finals:[\\dv{SortF{}}(\"1.25e+1000000001p53x11\")]" }
 "c9771-hostsize4-far-overflow-read-back" = { expect = "ok:finals:[\\dv{SortF{}}(\"1.0e+1000000001p53x11\")]" }
 "c9772-hostsize4-concat-past-budget" = { expect = "ok:finals:[cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(cat{}(i2b{}(\\dv{SortN{}}(\"2097153\"),\\dv{SortN{}}(\"0\"),LblbigEndianBytes{}()),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\")),\\dv{SortB{}}(\"a\"))]" }

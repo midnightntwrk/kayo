@@ -455,7 +455,9 @@ fn dv_outside_sort(th: Theory, p: KorePattern) -> Bool {
 
 fn scalar_answer(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<KorePattern>) -> HookOut {
     let out = from_scalar(call_hook(th.syms, th.funcs, th.hooks, th.sort_hooks, th.readings, key, f, ss, args));
-    if out == HookOut::Stop(KoreEnd::Unsupported("hook")) && th.explicit && List::fold(args, false, |acc, a| acc || dv_outside_sort(th, a)) {
+    if (out == HookOut::Stop(KoreEnd::Unsupported("silent")) || out == HookOut::Stop(KoreEnd::Unsupported("unnamed"))) && Set::contains(th.total, f) {
+        HookOut::Value(KorePattern::App(KoreApp::App(f, ss, args)))
+    } else if out == HookOut::Stop(KoreEnd::Unsupported("hook")) && th.explicit && List::fold(args, false, |acc, a| acc || dv_outside_sort(th, a)) {
         HookOut::Unknown
     } else if out == HookOut::Unknown && no_literal_value(th, key, args) {
         HookOut::Undefined

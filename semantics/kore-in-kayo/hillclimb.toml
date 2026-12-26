@@ -4514,6 +4514,20 @@ tags = ["core"]
 expect = "ok:finals:[Lblscat{}(Lblsel{}(inj{SortRange{},SortKItem{}}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))))),Lblsel{}(inj{SortRange{},SortKItem{}}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"2\"))))))]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "open-carried-set-element-explicit"
+file = "corpus/smoke/open-carried-set-element-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t207-hook-result-sort, kk:t397-functional-attribute-alone, kk:t400-ctor-functional]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "open-float-inexact-neighbours-explicit"
+file = "corpus/smoke/open-float-inexact-neighbours-explicit.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t03-applied-rule-blocks]"
+budget = { call_fuel = 3_000_000 }
+
 [[group]]
 key = "malformed"
 label = "Malformed definitions"
@@ -7454,7 +7468,6 @@ name = "same-theory-reorder-c9479-search-level-split-successor-last--t03-applied
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9479-search-level-split-successor-last--t03-applied-rule-blocks.undefined-rhs-does-not-block--explicit", "c9478-search-level-split-successor-first--t03-applied-rule-blocks.undefined-rhs-does-not-block--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c9481-rewrite-result-ensures-last"

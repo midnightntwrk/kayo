@@ -541,7 +541,9 @@ pub fn json_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: List<Ko
                 JwOut::Unknown
             },
             [p] => if key == "JSON.json2string" && s == named_sort(JSON_SORT) && text_domain(th, r) && result_in(th.syms, p) == Option::Some(named_sort(JSON_SORT)) && single(th, p) {
-                if unextended(th, f, hs) {
+                if reading(th, "hook-constant-recognition") == Option::None && top_class(new Theory { ..th, readings: Map::insert(th.readings, "hook-constant-recognition", "by-id") }, p) != top_class(new Theory { ..th, readings: Map::insert(th.readings, "hook-constant-recognition", "by-kywd") }, p) {
+                    JwOut::Halt(KoreEnd::Unsupported("reading:hook-constant-recognition"))
+                } else if unextended(th, f, hs) {
                     match ruled(th, p) {
                         Ruled::Value => JwOut::Itself(true),
                         Ruled::Nothing => JwOut::NoVal,

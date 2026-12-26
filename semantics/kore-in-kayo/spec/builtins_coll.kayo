@@ -931,10 +931,43 @@ fn values_listing(th: Theory, r: KoreSort, app: KorePattern, vs: List<KorePatter
     }
 }
 
+fn carried_set_writer(th: Theory, r: KoreSort, xs: List<KorePattern>) -> Option<KorePattern> {
+    if reading(th, "hook-at-declared-sort") != Option::Some("hook-carries") {
+        Option::None
+    } else {
+        match (xs, dv_domain(th, item_sort())) {
+            ([KorePattern::Dv(s, raw)], Option::Some(dom)) => if s == item_sort() {
+                let writers = List::filter_map(Map::entries(th.hooks), |(n, h)| if h == "SET.element" {
+                    match Map::get(th.syms, n) {
+                        Option::Some(SymInfo::Sym([], [arg_s], res)) => if res == r && dv_domain(th, arg_s) == Option::Some(dom) {
+                            Option::Some((n, arg_s))
+                        } else {
+                            Option::None
+                        },
+                        _ => Option::None,
+                    }
+                } else {
+                    Option::None
+                });
+                match writers {
+                    [(n, arg_s)] => Option::Some(KorePattern::App(KoreApp::App(n, [], [KorePattern::Dv(arg_s, raw)]))),
+                    _ => Option::None,
+                }
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        }
+    }
+}
+
 fn into_coll(th: Theory, r: KoreSort, xs: List<KorePattern>) -> CollOut {
     match coll_or_partial(th, r) {
         Option::Some(c) => CollOut::Val(write_coll(c, List::map(xs, |x| elem_of(c, [x])))),
-        Option::None => CollOut::Halt(KoreEnd::Unsupported("coll-unwritten")),
+        Option::None => match carried_set_writer(th, r, xs) {
+            Option::Some(v) => CollOut::Val(v),
+            Option::None => CollOut::Halt(KoreEnd::Unsupported("coll-unwritten")),
+        },
     }
 }
 
