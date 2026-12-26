@@ -2023,7 +2023,7 @@
 "c6954-mintcensus3-t423-held-start-unrelated-subsort--explicit" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
 "c6960-defdrop-subst-unoccurring-residual--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation, kk:t476-substitution-capture-aware]" }
 "c6961-defdrop-ite-held-dv-not-taken--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks]" }
-"c6962-defdrop-map-choice-held-dv-value--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t815-dv-outside-domain]", gap = "ok:unsupported:held-dv" }
+"c6962-defdrop-map-choice-held-dv-value--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t815-dv-outside-domain]" }
 "c6963-defdrop2-subst-marked-nested--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t476-substitution-capture-aware]" }
 "c6964-defdrop2-ite-dv-reprint-one-ceil--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks]" }
 "c7-t425-disjoint--explicit" = { expect = "ok:finals:[Lblb{}()]" }

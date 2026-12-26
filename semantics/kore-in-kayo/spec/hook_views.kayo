@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import signature::{bare, has_attr, simplification_attr};
+import signature::{bare, has, has_attr, lit_body, simplification_attr};
 import domain::{has_domain_values, hook_name, hook_strings};
 import pretty::{lit_codes, print_sort};
 
@@ -76,7 +76,7 @@ pub fn named_sort(n: Str) -> KoreSort {
     KoreSort::App(n, [])
 }
 
-fn decls(ss: List<KoreSentence>) -> List<Decl> {
+pub fn decls(ss: List<KoreSentence>) -> List<Decl> {
     List::filter_map(ss, |s| match s {
         KoreSentence::SymbolDecl(KoreHead::Head(n, ps), args, r, attrs) => Option::Some(Decl::Decl(n, ps, args, r, attrs, false)),
         KoreSentence::HookedSymbolDecl(KoreHead::Head(n, ps), args, r, attrs) => Option::Some(Decl::Decl(n, ps, args, r, attrs, true)),
@@ -84,59 +84,119 @@ fn decls(ss: List<KoreSentence>) -> List<Decl> {
     })
 }
 
-fn quoted_codes(t: Str) -> List<Int> {
-    lit_codes("\"" ++ t ++ "\"")
+pub fn sort_decl_parts(s: KoreSentence) -> Option<(Str, List<Str>, List<KoreApp>)> {
+    match s {
+        KoreSentence::SortDecl(n, ps, attrs) => Option::Some((n, ps, attrs)),
+        KoreSentence::HookedSortDecl(n, ps, attrs) => Option::Some((n, ps, attrs)),
+        _ => Option::None,
+    }
+}
+
+pub fn attr_strings(attrs: List<KoreApp>, name: Str) -> List<Str> {
+    List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::StrLit(t)]) => if n == name {
+            Option::Some(lit_body(t))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    })
+}
+
+pub fn attr_symbol(attrs: List<KoreApp>, name: Str) -> Option<Str> {
+    match List::filter_map(attrs, |a| match a {
+        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(h, [], []))]) => if n == name {
+            Option::Some(h)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }) {
+        [h] => Option::Some(h),
+        _ => Option::None,
+    }
+}
+
+pub fn has_unit(attrs: List<KoreApp>) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || match a {
+        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(_, [], []))]) => n == "unit",
+        _ => false,
+    })
+}
+
+pub fn law_form(attrs: List<KoreApp>) -> Bool {
+    bare(attrs, "assoc") || bare(attrs, "comm") || bare(attrs, "idem") || has_unit(attrs) || has_attr(attrs, "overload")
+}
+
+pub fn cast_pair(params: List<Str>, p: KorePattern, attrs: List<KoreApp>) -> Option<(KoreSort, KoreSort)> {
+    match (params, p) {
+        ([r], KorePattern::Exists(KoreSort::Var(t), KoreElemVar::ElemVar(xn, xt), KorePattern::Equals(
+            s,
+            KoreSort::Var(u),
+            KorePattern::ElemVar(KoreElemVar::ElemVar(vn, vt)),
+            KorePattern::App(KoreApp::App(h, [a, b], [KorePattern::ElemVar(KoreElemVar::ElemVar(yn, yt))])),
+        ))) => if !simplification_attr(attrs) && r == t && r == u && xn == vn && xt == vt && (xn != yn || xt != yt) && xt == b && yt == a && s == b && h == "inj" && ground(a) && ground(b) {
+            Option::Some((a, b))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+pub fn written_one_value_in(ss: List<KoreSentence>, f: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(g, _, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
+        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(g, _, _)), KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
+        _ => false,
+    })
+}
+
+pub fn decl_has_attr_in(ss: List<KoreSentence>, f: Str, attr: Str) -> Bool {
+    List::fold(ss, false, |acc, s| acc || match s {
+        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, attr),
+        KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, attr),
+        _ => false,
+    })
 }
 
 pub fn label_codes(tag: Str) -> List<Int> {
     if tag == "nil" {
-        List::concat(List::concat(quoted_codes(".List{"), [34]), List::concat(quoted_codes("JSONs"), List::concat([34], quoted_codes("}"))))
+        List::concat(List::concat(lit_codes("\".List{\""), [34]), List::concat(lit_codes("\"JSONs\""), List::concat([34], lit_codes("\"}\""))))
     } else {
-        quoted_codes(prod_label(tag))
+        lit_codes("\"" ++ prod_label(tag) ++ "\"")
     }
 }
 
 pub fn prod_label(tag: Str) -> Str {
-    if tag == "null" {
-        "JSONnull"
-    } else if tag == "entry" {
-        "JSONEntry"
-    } else if tag == "object" {
-        "JSONObject"
-    } else if tag == "array" {
-        "JSONList"
-    } else {
-        "JSONs"
+    match tag {
+        "null" => "JSONnull",
+        "entry" => "JSONEntry",
+        "object" => "JSONObject",
+        "array" => "JSONList",
+        _ => "JSONs",
     }
 }
 
 fn prod_of_id(n: Str) -> Option<Str> {
-    if n == "LblJSONnull" {
-        Option::Some("null")
-    } else if n == "LblJSONEntry" {
-        Option::Some("entry")
-    } else if n == "LblJSONObject" {
-        Option::Some("object")
-    } else if n == "LblJSONList" {
-        Option::Some("array")
-    } else if n == "LblJSONs" {
-        Option::Some("cons")
-    } else if n == "Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'" {
-        Option::Some("nil")
-    } else {
-        Option::None
+    match n {
+        "LblJSONnull" => Option::Some("null"),
+        "LblJSONEntry" => Option::Some("entry"),
+        "LblJSONObject" => Option::Some("object"),
+        "LblJSONList" => Option::Some("array"),
+        "LblJSONs" => Option::Some("cons"),
+        "Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'" => Option::Some("nil"),
+        _ => Option::None,
     }
 }
 
 fn prod_args(tag: Str) -> List<KoreSort> {
-    if tag == "entry" {
-        [named_sort(JKEY_SORT), named_sort(JSON_SORT)]
-    } else if tag == "object" || tag == "array" {
-        [named_sort(JSONS_SORT)]
-    } else if tag == "cons" {
-        [named_sort(JSON_SORT), named_sort(JSONS_SORT)]
-    } else {
-        []
+    match tag {
+        "entry" => [named_sort(JKEY_SORT), named_sort(JSON_SORT)],
+        "object" => [named_sort(JSONS_SORT)],
+        "array" => [named_sort(JSONS_SORT)],
+        "cons" => [named_sort(JSON_SORT), named_sort(JSONS_SORT)],
+        _ => [],
     }
 }
 
@@ -177,11 +237,9 @@ fn at_json(r: KoreSort) -> Bool {
 }
 
 fn productions(by_id: Bool, ds: List<Decl>) -> Map<Str, Str> {
-    List::fold(ds, Map::empty(), |acc, d| match production(by_id, d) {
-        Option::Some(tag) => match d {
-            Decl::Decl(n, _, _, _, _, _) => Map::insert(acc, n, tag),
-        },
-        Option::None => acc,
+    List::fold(ds, Map::empty(), |acc, d| match (production(by_id, d), d) {
+        (Option::Some(tag), Decl::Decl(n, _, _, _, _, _)) => Map::insert(acc, n, tag),
+        _ => acc,
     })
 }
 
@@ -194,22 +252,14 @@ fn extended(by_id: Bool, ds: List<Decl>, ss: List<KoreSentence>) -> Bool {
     })
 }
 
-fn sort_decl_attrs(s: KoreSentence) -> Option<(Str, List<KoreApp>)> {
-    match s {
-        KoreSentence::SortDecl(n, [], attrs) => Option::Some((n, attrs)),
-        KoreSentence::HookedSortDecl(n, [], attrs) => Option::Some((n, attrs)),
-        _ => Option::None,
-    }
-}
-
 fn sort_names_of(ss: List<KoreSentence>, strict: Bool) -> Set<Str> {
-    List::fold(ss, Set::empty(), |acc, s| match sort_decl_attrs(s) {
-        Option::Some((n, attrs)) => if List::len(hook_strings(attrs)) == 0 && (!strict || !has_domain_values(attrs)) {
+    List::fold(ss, Set::empty(), |acc, s| match sort_decl_parts(s) {
+        Option::Some((n, [], attrs)) => if hook_strings(attrs) == [] && (!strict || !has_domain_values(attrs)) {
             Set::insert(acc, n)
         } else {
             acc
         },
-        Option::None => acc,
+        _ => acc,
     })
 }
 
@@ -217,45 +267,6 @@ fn injects_decl(ds: List<Decl>) -> Bool {
     List::fold(ds, false, |acc, d| acc || match d {
         Decl::Decl(n, [x, y], [KoreSort::Var(u)], KoreSort::Var(v), attrs, _) => n == "inj" && bare(attrs, "sortInjection") && x == u && y == v && x != y,
         _ => false,
-    })
-}
-
-pub fn has_unit(attrs: List<KoreApp>) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || match a {
-        KoreApp::App(n, [], [KorePattern::App(KoreApp::App(_, [], []))]) => n == "unit",
-        _ => false,
-    })
-}
-
-fn law_form(attrs: List<KoreApp>) -> Bool {
-    bare(attrs, "assoc") || bare(attrs, "comm") || bare(attrs, "idem") || has_unit(attrs) || has_attr(attrs, "overload")
-}
-
-fn cast_of(params: List<Str>, p: KorePattern, attrs: List<KoreApp>) -> Option<Str> {
-    match (params, p) {
-        ([r], KorePattern::Exists(KoreSort::Var(t), KoreElemVar::ElemVar(xn, xt), KorePattern::Equals(
-            s,
-            KoreSort::Var(u),
-            KorePattern::ElemVar(KoreElemVar::ElemVar(vn, vt)),
-            KorePattern::App(KoreApp::App(h, [a, b], [KorePattern::ElemVar(KoreElemVar::ElemVar(yn, yt))])),
-        ))) => if !simplification_attr(attrs) && r == t && r == u && xn == vn && xt == vt && (xn != yn || xt != yt) && xt == b && yt == a && s == b && h == "inj" && ground(a) && ground(b) {
-            Option::Some(print_sort(a) ++ "|" ++ print_sort(b))
-        } else {
-            Option::None
-        },
-        _ => Option::None,
-    }
-}
-
-fn free_decl(d: Decl) -> Bool {
-    match d {
-        Decl::Decl(_, ps, args, r, attrs, _) => r == named_sort("SortK") && List::len(ps) == 0 && List::len(args) == 1 && hook_name(attrs) == Option::Some("FFI.free") && bare(attrs, "function"),
-    }
-}
-
-fn hooks_in(ds: List<Decl>) -> List<Str> {
-    List::filter_map(ds, |d| match d {
-        Decl::Decl(_, _, _, _, attrs, _) => hook_name(attrs),
     })
 }
 
@@ -309,17 +320,17 @@ fn json_part(v: JwView, ds: List<Decl>, ss: List<KoreSentence>) -> JwView {
     }
 }
 
-fn hooked_sorts(ss: List<KoreSentence>) -> Bool {
-    List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::SortDecl(_, _, attrs) => List::len(hook_strings(attrs)) > 0,
-        KoreSentence::HookedSortDecl(_, _, attrs) => List::len(hook_strings(attrs)) > 0,
-        _ => false,
-    })
-}
-
 fn world_part(v: JwView, ds: List<Decl>, ss: List<KoreSentence>) -> JwView {
     let ctors = List::filter(ds, |d| match d {
         Decl::Decl(_, _, _, _, attrs, _) => bare(attrs, "constructor"),
+    });
+    let has_hook_sort = List::fold(ss, false, |acc, s| acc || match sort_decl_parts(s) {
+        Option::Some((_, _, attrs)) => hook_strings(attrs) != [],
+        Option::None => false,
+    });
+    let has_free = List::fold(ds, false, |acc, d| acc || match d {
+        Decl::Decl(_, [], [_], r, attrs, _) => r == named_sort("SortK") && hook_name(attrs) == Option::Some("FFI.free") && bare(attrs, "function"),
+        _ => false,
     });
     new JwView {
         ..v,
@@ -333,7 +344,7 @@ fn world_part(v: JwView, ds: List<Decl>, ss: List<KoreSentence>) -> JwView {
         ctor_poly: List::fold(ctors, false, |acc, d| acc || match d {
             Decl::Decl(_, _, _, r, _, _) => !ground(r),
         }),
-        has_domain: hooked_sorts(ss) || List::fold(ds, false, |acc, d| acc || free_decl(d)),
+        has_domain: has_hook_sort || has_free,
     }
 }
 
@@ -350,8 +361,8 @@ fn subst_part(v: JwView, ds: List<Decl>, ss: List<KoreSentence>) -> JwView {
     new JwView {
         ..v,
         casts: List::fold(ss, Set::empty(), |acc, s| match s {
-            KoreSentence::Axiom(params, p, attrs) => match cast_of(params, p, attrs) {
-                Option::Some(k) => Set::insert(acc, k),
+            KoreSentence::Axiom(params, p, attrs) => match cast_pair(params, p, attrs) {
+                Option::Some((a, b)) => Set::insert(acc, print_sort(a) ++ "|" ++ print_sort(b)),
                 Option::None => acc,
             },
             _ => acc,
@@ -377,14 +388,21 @@ fn subst_part(v: JwView, ds: List<Decl>, ss: List<KoreSentence>) -> JwView {
 }
 
 pub fn build_view(ss: List<KoreSentence>) -> JwView {
-    let ds = decls(ss);
-    let keys = hooks_in(ds);
-    let json = List::fold(keys, false, |acc, k| acc || json_key(k));
-    let world = List::fold(keys, false, |acc, k| acc || world_key(k));
-    let subst = List::fold(keys, false, |acc, k| acc || subst_key(k));
+    let (json, world, subst) = List::fold(ss, (false, false, false), |(j, w, su), s| match s {
+        KoreSentence::SymbolDecl(_, _, _, attrs) => match hook_name(attrs) {
+            Option::Some(k) => (j || json_key(k), w || world_key(k), su || subst_key(k)),
+            Option::None => (j, w, su),
+        },
+        KoreSentence::HookedSymbolDecl(_, _, _, attrs) => match hook_name(attrs) {
+            Option::Some(k) => (j || json_key(k), w || world_key(k), su || subst_key(k)),
+            Option::None => (j, w, su),
+        },
+        _ => (j, w, su),
+    });
     if !json && !world && !subst {
         empty_view()
     } else {
+        let ds = decls(ss);
         let base = new JwView {
             ..empty_view(),
             json: json,

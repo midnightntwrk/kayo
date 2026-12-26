@@ -253,8 +253,8 @@ id = "mint-umax-signed"
 misunderstanding = "`MINT.umax` compares its operands as signed words"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "    } else if key == \"MINT.umax\" {\n        Option::Some(if x < y {"
-  replace = "    } else if key == \"MINT.umax\" {\n        Option::Some(if mint_signed(w, x) < mint_signed(w, y) {"
+  find = "        \"MINT.umax\" => Option::Some(if x < y {"
+  replace = "        \"MINT.umax\" => Option::Some(if mint_signed(w, x) < mint_signed(w, y) {"
 
 [[mutation]]
 id = "mint-t427-residue-unreduced"
@@ -269,8 +269,8 @@ id = "mint-t441-zero-divisor-yields-dividend"
 misunderstanding = "an MInt division by zero (`t441`) yields its dividend instead of no value"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "    if choice == Option::Some(\"no-value\") {\n        CollOut::NoVal"
-  replace = "    if choice == Option::Some(\"no-value\") {\n        word_out(r, w, x)"
+  find = "    match reading(th, DIVISION) {\n        Option::Some(\"no-value\") => CollOut::NoVal,"
+  replace = "    match reading(th, DIVISION) {\n        Option::Some(\"no-value\") => word_out(r, w, x),"
 
 [[mutation]]
 id = "t778-free-unwritable-written-as-dotk"
@@ -349,8 +349,8 @@ id = "list-make-size-off-by-one"
 misunderstanding = "`LIST.size` of `LIST.make(n, v)` counts one more than `n`"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "                Option::Some((k, _)) => if int_domain(th, r) {\n                    Option::Some(CollOut::Val(encode(r, HVal::I(k))))"
-  replace = "                Option::Some((k, _)) => if int_domain(th, r) {\n                    Option::Some(CollOut::Val(encode(r, HVal::I(k + 1))))"
+  find = "            Option::Some((k, _)) => if domain_is(th.sort_hooks, r, INT) {\n                Option::Some(CollOut::Val(encode(r, HVal::I(k))))"
+  replace = "            Option::Some((k, _)) => if domain_is(th.sort_hooks, r, INT) {\n                Option::Some(CollOut::Val(encode(r, HVal::I(k + 1))))"
 
 [[mutation]]
 id = "t840-void-axiom-reported-as-t836"
@@ -417,7 +417,7 @@ id = "t405-bool-odd-cycle-has-model"
 misunderstanding = "an odd cycle of pairwise-apart `BOOL.Bool` terms leaves the theory with a model (`t405` never refutes it)"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "    if !List::fold(Map::entries(th.sort_hooks), false, |acc, (_, h)| acc || h == \"BOOL.Bool\") {\n        []"
+  find = "    if !List::fold(Map::entries(th.sort_hooks), false, |acc, (_, h)| acc || h == BOOL) {\n        []"
   replace = "    if true {\n        []"
 
 [[mutation]]
@@ -441,8 +441,8 @@ id = "t356-kept-free-root-writable"
 misunderstanding = "a kept free macro root of an off-range `LIST.make` has a writable end (`t356` (1) never makes it unwritable)"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "            Option::Some(q) => if hk_fp_checks(th, ss, ds, q, start, rhs) {\n                Option::Some(KoreEnd::Unwritable(s, HK_OFF_RANGE_ENTRY))"
-  replace = "            Option::Some(q) => if false {\n                Option::Some(KoreEnd::Unwritable(s, HK_OFF_RANGE_ENTRY))"
+  find = "                    [s] => if has_empty_make(th, w) && list_unwritable_sort(th, ss, s) {\n                        Option::Some(KoreEnd::Unwritable(s, HK_OFF_RANGE_ENTRY))"
+  replace = "                    [s] => if false {\n                        Option::Some(KoreEnd::Unwritable(s, HK_OFF_RANGE_ENTRY))"
 
 [[mutation]]
 id = "t356-explicit-off-range-no-value"
@@ -485,16 +485,16 @@ id = "list-fill-index-length-swapped"
 misunderstanding = "`LIST.fill(L, I, N, V)` reads its index and its length the other way round"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "(Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, i, m, v),"
-  replace = "(Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, m, i, v),"
+  find = "(Option::Some((c, xs)), Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, i, m, v),"
+  replace = "(Option::Some((c, xs)), Option::Some(i), Option::Some(m)) => list_fill(th, c, xs, m, i, v),"
 
 [[mutation]]
 id = "set-difference-operands-swapped"
 misunderstanding = "`SET.difference(S1, S2)` keeps the items of `S2` not in `S1`"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "    } else if key == \"SET.difference\" {\n        kept_out(c, keep_where(th, xs, ys, false))"
-  replace = "    } else if key == \"SET.difference\" {\n        kept_out(c, keep_where(th, ys, xs, false))"
+  find = "    } else if key == \"SET.difference\" || key == \"MAP.removeAll\" {\n        kept_out(c, keep_where(th, xs, ys, false))"
+  replace = "    } else if key == \"SET.difference\" || key == \"MAP.removeAll\" {\n        kept_out(c, keep_where(th, if key == \"SET.difference\" { ys } else { xs }, if key == \"SET.difference\" { xs } else { ys }, false))"
 
 [[mutation]]
 id = "set-intersection-as-difference"
@@ -517,8 +517,8 @@ id = "list2set-keeps-repeats"
 misunderstanding = "`SET.list2set` keeps a repeated list item twice"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "        match dedup(th, List::map(xs, |x| item_of(x))) {"
-  replace = "        match Option::Some(List::map(xs, |x| item_of(x))) {"
+  find = "        \"SET.list2set\" => match dedup(th, List::map(xs, |x| item_of(x))) {"
+  replace = "        \"SET.list2set\" => match Option::Some(List::map(xs, |x| item_of(x))) {"
 
 [[mutation]]
 id = "map-lookup-default-ignored"
@@ -597,16 +597,16 @@ id = "mint-ashr-logical"
 misunderstanding = "`MINT.ashr` shifts in zero bits instead of copies of the sign bit"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "        Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(int_min(w, y))))"
-  replace = "        Option::Some(x / pow2(int_min(w, y)))"
+  find = "        \"MINT.ashr\" => Option::Some(mint_wrap(w, mint_signed(w, x) / pow2(int_min(w, y)))),"
+  replace = "        \"MINT.ashr\" => Option::Some(x / pow2(int_min(w, y))),"
 
 [[mutation]]
 id = "mint-not-as-neg"
 misunderstanding = "`MINT.not` is the two's-complement negation rather than the bitwise complement"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "        Option::Some(pow2(w) - 1 - x)"
-  replace = "        Option::Some(mint_wrap(w, 0 - x))"
+  find = "        \"MINT.not\" => Option::Some(pow2(w) - 1 - x),"
+  replace = "        \"MINT.not\" => Option::Some(mint_wrap(w, 0 - x)),"
 
 [[mutation]]
 id = "rangemap-upper-bound-inclusive"
@@ -621,8 +621,8 @@ id = "rangemap-lookup-or-default-prefers-default"
 misunderstanding = "`RANGEMAP.lookupOrDefault` answers the default even at a key in the map"
   [[mutation.edit]]
   file = "builtins_rangemap.kayo"
-  find = "                Option::Some(x) => RangeOut::Val(rm_payload(x)),\n                Option::None => RangeOut::Val(d),"
-  replace = "                Option::Some(_) => RangeOut::Val(d),\n                Option::None => RangeOut::Val(d),"
+  find = "                (Option::Some(x), _) => CollOut::Val(rm_payload(x)),\n                (Option::None, Option::Some(d)) => CollOut::Val(d),"
+  replace = "                (Option::Some(_), Option::Some(d)) => CollOut::Val(d),\n                (Option::Some(x), Option::None) => CollOut::Val(rm_payload(x)),\n                (Option::None, Option::Some(d)) => CollOut::Val(d),"
 
 [[mutation]]
 id = "float-lt-includes-equal"
@@ -749,8 +749,8 @@ id = "json-leading-zero-accepted"
 misunderstanding = "a JSON number may begin with a redundant zero"
   [[mutation.edit]]
   file = "builtins_json.kayo"
-  find = "        fraction(cs, i + 1)\n"
-  replace = "        fraction(cs, digits(cs, i + 1))\n"
+  find = "        fraction(cs, j + 1)\n"
+  replace = "        fraction(cs, digits(cs, j + 1))\n"
 
 [[mutation]]
 id = "json-trailing-text-accepted"
@@ -833,8 +833,8 @@ id = "map-update-all-left-wins"
 misunderstanding = "`updateMap` keeps the first map's value at a shared key"
   [[mutation.edit]]
   file = "builtins_coll.kayo"
-  find = "    match keep_where(th, xs, ys, false) {\n        Option::Some(rest) => CollOut::Val(write_coll(c, List::concat(rest, ys))),"
-  replace = "    match keep_where(th, ys, xs, false) {\n        Option::Some(rest) => CollOut::Val(write_coll(c, List::concat(xs, rest))),"
+  find = "    } else if key == \"MAP.updateAll\" {\n        match keep_where(th, xs, ys, false) {\n            Option::Some(rest) => CollOut::Val(write_coll(c, List::concat(rest, ys))),"
+  replace = "    } else if key == \"MAP.updateAll\" {\n        match keep_where(th, ys, xs, false) {\n            Option::Some(rest) => CollOut::Val(write_coll(c, List::concat(xs, rest))),"
 
 [[mutation]]
 id = "list-get-negative-size-off-range"
@@ -873,8 +873,8 @@ id = "ite-branches-swapped"
 misunderstanding = "`#if true #then A #else B #fi` is B"
   [[mutation.edit]]
   file = "hooks.kayo"
-  find = "if t {\n                        HookOut::Value(a)"
-  replace = "if !t {\n                        HookOut::Value(a)"
+  find = "                Option::Some(t) => HookOut::Value(if t {\n                    a"
+  replace = "                Option::Some(t) => HookOut::Value(if !t {\n                    a"
 
 [[mutation]]
 id = "t423-final-cut-not-negated"
@@ -933,8 +933,8 @@ id = "hook-clash-reads-last-priority"
 misunderstanding = "the equations tried last, not first, state a hooked symbol's value"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
-  find = "if m < 0 || k < m {\n                k\n            } else {\n                m\n            }"
-  replace = "if m < 0 || k > m {\n                k\n            } else {\n                m\n            }"
+  find = "if m < 0 || k < m {\n            k\n        } else {\n            m\n        }"
+  replace = "if m < 0 || k > m {\n            k\n        } else {\n            m\n        }"
 
 [[mutation]]
 id = "bool-even-cycle-reported"
@@ -1141,8 +1141,8 @@ id = "signed-bytes-keyword-read-unsigned"
 misunderstanding = "the constructor `signedBytes` names the unsigned reading of bytes"
   [[mutation.edit]]
   file = "builtins_scalar.kayo"
-  find = "    } else if f == \"LblsignedBytes\" {\n        \"signedBytes\""
-  replace = "    } else if f == \"LblsignedBytes\" {\n        \"unsignedBytes\""
+  find = "        \"LblsignedBytes\" => \"signedBytes\","
+  replace = "        \"LblsignedBytes\" => \"unsignedBytes\","
 
 [[mutation]]
 id = "t415-later-module-importable"
@@ -1281,8 +1281,8 @@ id = "utf16be-read-little-endian"
 misunderstanding = "`UTF-16BE` text is read and written in little-endian order"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "if name == \"UTF-16BE\" || name == \"UTF-32BE\" {"
-  replace = "if name == \"UTF-32BE\" {"
+  find = "        \"UTF-16BE\" => Option::Some((2, WIDE_BE)),"
+  replace = "        \"UTF-16BE\" => Option::Some((2, WIDE_LE)),"
 
 [[mutation]]
 id = "utf8-trail-byte-unmarked"
@@ -1361,16 +1361,16 @@ id = "string2token-integer-unread"
 misunderstanding = "`string2token` at a hooked integer sort is not computed"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "Option::Some(d) => if d == \"INT.Int\" {"
-  replace = "Option::Some(d) => if false {"
+  find = "        Option::Some(\"INT.Int\") => match int_literal(text) {\n            Option::Some(n) => HookResult::Value(encode(r, HVal::I(n))),"
+  replace = "        Option::Some(\"INT.Int\") => match int_literal(text) {\n            Option::Some(_) => HookResult::Past,"
 
 [[mutation]]
 id = "string2token-any-variable-name"
 misunderstanding = "`string2token` accepts any text as a `KVar` token"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "d == \"KVAR.KVar\" && variable_name(lit_codes(raw))"
-  replace = "d == \"KVAR.KVar\""
+  find = "        Option::Some(\"KVAR.KVar\") => match codes {\n            [c, more @ ..] => if word_letter(c) && List::fold(more, true, |acc, d| acc && (word_letter(d) || (d >= 48 && d <= 57) || d == 39)) {\n                HookResult::Value(KorePattern::Dv(r, codes_lit(codes)))\n            } else {\n                HookResult::Past\n            },\n            [] => HookResult::Past,\n        },"
+  replace = "        Option::Some(\"KVAR.KVar\") => HookResult::Value(KorePattern::Dv(r, codes_lit(codes))),"
 
 [[mutation]]
 id = "unwritten-empty-list-kept"
@@ -1641,8 +1641,8 @@ id = "mint-svalue-unsigned"
 misunderstanding = "`MINT.svalue` reads the word as unsigned"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "        Option::Some(mint_signed(w, x))\n    } else if key == \"MINT.uvalue\""
-  replace = "        Option::Some(x)\n    } else if key == \"MINT.uvalue\""
+  find = "        \"MINT.svalue\" => Option::Some(mint_signed(w, x)),\n        \"MINT.uvalue\" => Option::Some(x),"
+  replace = "        \"MINT.svalue\" => Option::Some(x),\n        \"MINT.uvalue\" => Option::Some(x),"
 
 [[mutation]]
 id = "mint-sge-strict"
@@ -1785,8 +1785,8 @@ id = "nested-mint-width-unread"
 misunderstanding = "a machine-integer sort applied to a compound width has no width"
   [[mutation.edit]]
   file = "mint_width.kayo"
-  find = "Set::contains(fams, f) && compound(y)"
-  replace = "false && compound(y)"
+  find = "                if Set::contains(fams, f) && ground(y) && !List::fold(ys, false, |b, q| b || q == y) {"
+  replace = "                if false && ground(y) && !List::fold(ys, false, |b, q| b || q == y) {"
 
 [[mutation]]
 id = "foreign-unit-held-under-reading"
@@ -1833,8 +1833,8 @@ id = "unlisted-encoding-decodes"
 misunderstanding = "`BYTES.decodeBytes` at an unlisted encoding is past the specification"
   [[mutation.edit]]
   file = "builtins_token.kayo"
-  find = "    if !listed_codec(name) {\n        Answer::NoValue\n    } else if size(bs) % codec_width(name) != 0 {"
-  replace = "    if !listed_codec(name) {\n        Answer::Past\n    } else if size(bs) % codec_width(name) != 0 {"
+  find = "fn codec_read(name: Str, bs: List<Int>) -> Answer {\n    match codec_info(name) {\n        Option::None => Answer::NoValue,"
+  replace = "fn codec_read(name: Str, bs: List<Int>) -> Answer {\n    match codec_info(name) {\n        Option::None => Answer::Past,"
 
 [[mutation]]
 id = "equal-text-at-another-sort-equal"
@@ -2092,7 +2092,7 @@ misunderstanding = "a width that two attribute readings leave open is the one of
   [[mutation.edit]]
   file = "mint_width.kayo"
   find = """
-    if mode == "by-name" {
+    let marks = if mode == "by-name" {
         named
     } else if mode == "by-nat" {
         counted
@@ -2100,8 +2100,8 @@ misunderstanding = "a width that two attribute readings leave open is the one of
         named
     } else {
         Option::None
-    }"""
-  replace = "    named"
+    };"""
+  replace = "    let marks = named;"
 
 [[mutation]]
 id = "mint-width-undecided-in-explicit-mode"
@@ -2430,12 +2430,11 @@ misunderstanding = "a declaration of `KEQUAL.ite` that claims a value leaves `t2
   [[mutation.edit]]
   file = "refute_hooks.kayo"
   find = """
-                hk_union_ids(acc, if decided {
-                    hk_choice_ids(th, attrs, hk_valued_head(ss, f))
-                } else {
-                    hk_claims_value(attrs, hk_valued_head(ss, f))
-                })"""
-  replace = "                hk_union_ids(acc, [])"
+        let ite_decls = List::filter(ds, |d| match d {
+            Decl::Decl(_, _, [_, KoreSort::Var(x), KoreSort::Var(y)], KoreSort::Var(r), attrs, true) => x != y && (r == x || r == y) && hook_name(attrs) == Option::Some("KEQUAL.ite"),
+            _ => false,
+        });"""
+  replace = "        let ite_decls = [];"
 
 [[mutation]]
 id = "declared-conversion-sorts-unread"
@@ -2463,12 +2462,12 @@ misunderstanding = "a hook point bears on no end where an axiom claims the value
   [[mutation.edit]]
   file = "refute_hooks.kayo"
   find = """
-            Option::Some(f) => if hook_of(th, f) != Option::None {
-                Set::insert(acc, f)
-            } else {
-                acc
-            },"""
-  replace = "            Option::Some(_) => acc,"
+                    claim: if hook_of(th, f) != Option::None {
+                        Set::insert(m.claim, f)
+                    } else {
+                        m.claim
+                    },"""
+  replace = "                    claim: m.claim,"
   [[mutation.edit]]
   file = "hooks.kayo"
   find = """
@@ -2667,8 +2666,8 @@ id = "json-syntax-reading-names-value"
 misunderstanding = "the reading `syntax` gives `JSON2String` a value at an object that holds an item that is no entry (`t834`)"
   [[mutation.edit]]
   file = "builtins_json.kayo"
-  find = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Nothing"
-  replace = "    } else if reading_is(th, key, \"syntax\") {\n        Ruled::Value"
+  find = "        } else if reading_is(th, key, \"syntax\") {\n            JwOut::NoVal"
+  replace = "        } else if reading_is(th, key, \"syntax\") {\n            JwOut::Itself(true)"
 
 [[mutation]]
 id = "json-object-item-rank-carries"
@@ -3027,8 +3026,8 @@ id = "mint-t441-modulus-dividend-div-yields-dividend"
 misunderstanding = "under `t441`'s `modulus-dividend` reading, `MINT.udiv` by zero returns the dividend instead of no value"
   [[mutation.edit]]
   file = "builtins_mint.kayo"
-  find = "    } else if choice == Option::Some(\"modulus-dividend\") {\n        if mint_modulus(key) {\n            word_out(r, w, x)\n        } else {\n            CollOut::NoVal\n        }"
-  replace = "    } else if choice == Option::Some(\"modulus-dividend\") {\n        word_out(r, w, x)"
+  find = "        Option::Some(\"modulus-dividend\") => if mint_modulus(key) {\n            word_out(r, w, x)\n        } else {\n            CollOut::NoVal\n        },"
+  replace = "        Option::Some(\"modulus-dividend\") => word_out(r, w, x),"
 
 [[mutation]]
 id = "bytes-lengthmint-t538-signed-wraps"
@@ -3051,8 +3050,8 @@ id = "ite-cond-sort-unsubstituted"
 misunderstanding = "`KEQUAL.ite` does not substitute sort parameters into its condition sort"
   [[mutation.edit]]
   file = "hooks.kayo"
-  find = "let ok = Map::get(th.sort_hooks, match subst_sort(ps, ss, c) {"
-  replace = "let ok = Map::get(th.sort_hooks, match c {"
+  find = "        (Option::Some(SymInfo::Sym(ps, [c, x, y], r)), [k, a, b]) => if !domain_is(th.sort_hooks, subst_sort(ps, ss, c), BOOL)"
+  replace = "        (Option::Some(SymInfo::Sym(ps, [c, x, y], r)), [k, a, b]) => if !domain_is(th.sort_hooks, c, BOOL)"
 
 [[mutation]]
 id = "keq-nan-spelling-unread"
@@ -3111,8 +3110,8 @@ id = "rangemap-foreign-range-ignored"
 misunderstanding = "`RANGEMAP.elementRng` ignores `rangemap-foreign-range-results` on non-pair range constructors"
   [[mutation.edit]]
   file = "builtins_rangemap.kayo"
-  find = "            Option::Some(\"closure-none\") => RangeOut::NoVal,"
-  replace = "            Option::Some(\"closure-none\") => RangeOut::Stuck,"
+  find = "            Option::Some(\"closure-none\") => CollOut::NoVal,"
+  replace = "            Option::Some(\"closure-none\") => CollOut::Stuck,"
 
 [[mutation]]
 id = "rangemap-as-written-keys-stuck"
@@ -3413,7 +3412,12 @@ misunderstanding = "`BYTES.bytes2hex` stays unimplemented in `#explicit` mode (`
   file = "builtins_token.kayo"
   find = """
                     } else if key == "BYTES.bytes2hex" && dv_domain(th, s) == Option::Some(BYTES) {
-                        answer_result(r, hex_answer(lit_codes(raw)))"""
+                        let bs = lit_codes(raw);
+                        answer_result(r, if List::fold(bs, true, |acc, b| acc && b / 16 <= 9 && b % 16 <= 9) {
+                            Answer::Val(HVal::S(List::fold(bs, [], |acc, b| List::concat(acc, [48 + b / 16, 48 + b % 16]))))
+                        } else {
+                            Answer::Past
+                        })"""
   replace = """
                     } else if key == "BYTES.bytes2hex" && dv_domain(th, s) == Option::Some(BYTES) {
                         HookResult::Unimplemented"""
@@ -3479,8 +3483,8 @@ id = "json-inherited-constructors-unprobed"
 misunderstanding = "`JSON.json2string` under `json-subsort-extension = inherited-constructors` ignores `function-application-without-equation` (`t803`, `t13`)"
   [[mutation.edit]]
   file = "builtins_json.kayo"
-  find = "                } else if library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
-  replace = "                } else if false && library(th, f, hs) && !loose_subsort(th) && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {\n                    unruled_json(th)"
+  find = "                    } else if inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {"
+  replace = "                    } else if false && inherits(th) && reading_is(th, \"json-subsort-extension\", \"inherited-constructors\") {"
 
 [[mutation]]
 id = "overload-family-extra-t493-dropped"

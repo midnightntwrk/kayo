@@ -2023,7 +2023,7 @@
 "c6954-mintcensus3-t423-held-start-unrelated-subsort" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
 "c6960-defdrop-subst-unoccurring-residual" = { expect = "ok:finals:[\\and{SortS{}}(Lblc{}(inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"z\")),inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"z\")),inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"z\")),inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"z\"))),\\ceil{SortKItem{},SortS{}}(f{}()))]" }
 "c6961-defdrop-ite-held-dv-not-taken" = { expect = "ok:finals:[\\and{SortS{}}(Lblr{}(\\dv{SortI{}}(\"1\")),\\ceil{SortI{},SortS{}}(\\dv{SortI{}}(\"x\")))]" }
-"c6962-defdrop-map-choice-held-dv-value" = { expect = "ok:finals:[\\and{SortS{}}(Lblq{}(Lbla{}()),\\ceil{SortKItem{},SortS{}}(\\dv{SortKItem{}}(\"x\")))]", gap = "ok:unsupported:held-dv" }
+"c6962-defdrop-map-choice-held-dv-value" = { expect = "ok:finals:[\\and{SortS{}}(Lblq{}(Lbla{}()),\\ceil{SortKItem{},SortS{}}(\\dv{SortKItem{}}(\"x\")))]" }
 "c6963-defdrop2-subst-marked-nested" = { expect = "ok:finals:[\\and{SortS{}}(Lblc{}(inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"y\"))),\\ceil{SortN{},SortS{}}(\\dv{SortN{}}(\"7.0\"))), \\and{SortS{}}(Lblc{}(inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"z\"))),\\ceil{SortN{},SortS{}}(\\dv{SortN{}}(\"7.0\")))]" }
 "c6964-defdrop2-ite-dv-reprint-one-ceil" = { expect = "ok:finals:[\\and{SortS{}}(Lblr{}(Lbla{}()),\\ceil{SortN{},SortS{}}(\\dv{SortN{}}(\"7.0\")))]" }
 "c7-t425-disjoint" = { expect = "ok:finals:[Lblb{}()]" }
