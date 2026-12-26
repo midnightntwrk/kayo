@@ -1,5 +1,5 @@
 import ast::{KoreApp, KorePattern, KoreSort};
-import signature::{Sig, SortInfo, all_digits, has, lit_body};
+import signature::{Sig, SortInfo, all_digits, bare, has, lit_body};
 
 pub fn library_hooks() -> List<Str> {
     [
@@ -283,10 +283,7 @@ pub fn hook_name(attrs: List<KoreApp>) -> Option<Str> {
 }
 
 pub fn has_domain_values(attrs: List<KoreApp>) -> Bool {
-    List::fold(attrs, false, |acc, a| acc || match a {
-        KoreApp::App(n, [], []) => n == "hasDomainValues",
-        _ => false,
-    })
+    bare(attrs, "hasDomainValues")
 }
 
 pub fn domain_marked(hooked: Bool, attrs: List<KoreApp>) -> Bool {

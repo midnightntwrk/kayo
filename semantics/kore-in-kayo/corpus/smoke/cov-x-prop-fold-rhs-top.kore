@@ -1,0 +1,56 @@
+#run M #default () {
+  Lbls{}()
+}
+[]
+module M
+  sort S{} []
+  symbol Lbls{}() : S{} [function{}()]
+  symbol Lblb{}() : S{} [constructor{}(), functional{}()]
+  symbol Lbla{}() : S{} [constructor{}(), functional{}()]
+  symbol Lblf1{}(S{}) : S{} [function{}()]
+  symbol Lblf2{}(S{}) : S{} [function{}()]
+  symbol Lblf3{}(S{}) : S{} [function{}()]
+  symbol Lblf4{}(S{}) : S{} [function{}()]
+  symbol Lblf5{}(S{}) : S{} [function{}()]
+  symbol Lblf6{}(S{}) : S{} [function{}()]
+  symbol Lblf7{}(S{}) : S{} [function{}()]
+  symbol Lblf8{}(S{}) : S{} [function{}()]
+  symbol Lblp{}(S{}) : S{} [function{}()]
+  axiom{R} \implies{R}(
+    \and{R}(
+      \not{R}(\bottom{R}()),
+      \and{R}(
+        \not{R}(\not{R}(\top{R}())),
+        \and{R}(
+          \implies{R}(\bottom{R}(), \ceil{S{}, R}(Lbla{}())),
+          \and{R}(
+            \implies{R}(\ceil{S{}, R}(Lbla{}()), \top{R}()),
+            \and{R}(
+              \implies{R}(\top{R}(), \top{R}()),
+              \and{R}(
+                \or{R}(\top{R}(), \ceil{S{}, R}(Lbla{}())),
+                \and{R}(
+                  \exists{R}(X:S{}, \top{R}()),
+                  \forall{R}(Y:S{}, \top{R}())
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    \equals{S{}, R}(Lbls{}(), Lblb{}())
+  ) []
+  axiom{R} \implies{R}(\and{R}(\bottom{R}(), \not{R}(\top{R}())), \equals{S{}, R}(Lblp{}(X:S{}), Lbla{}())) []
+  axiom{R} \implies{R}(\exists{R}(Y:S{}, \bottom{R}()), \equals{S{}, R}(Lblp{}(X:S{}), Lbla{}())) []
+  axiom{R} \implies{R}(\forall{R}(Y:S{}, \bottom{R}()), \equals{S{}, R}(Lblp{}(X:S{}), Lbla{}())) []
+  axiom{R} \implies{R}(\implies{R}(\ceil{S{}, R}(X:S{}), \ceil{S{}, R}(Lbla{}())), \equals{S{}, R}(Lblp{}(X:S{}), Lbla{}())) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf1{}(X:S{}), \not{S{}}(Lbla{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf2{}(X:S{}), \equals{S{}, S{}}(Lbla{}(), Lbla{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf3{}(X:S{}), \ceil{S{}, S{}}(Lbla{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf4{}(X:S{}), \floor{S{}, S{}}(Lbla{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf5{}(X:S{}), \in{S{}, S{}}(Lbla{}(), Lbla{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf6{}(X:S{}), \or{S{}}(Lbla{}(), Lblb{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf7{}(X:S{}), \implies{S{}}(Lbla{}(), Lblb{}()))) []
+  axiom{R} \implies{R}(\top{R}(), \equals{S{}, R}(Lblf8{}(X:S{}), \iff{S{}}(Lbla{}(), Lblb{}()))) []
+endmodule []

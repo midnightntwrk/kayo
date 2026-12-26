@@ -1,0 +1,34 @@
+#run M #default () {
+  Lblp{SortS{}}(Lbla{}())
+}
+[]
+module M
+  sort SortS{} []
+  symbol Lbla{}() : SortS{} [constructor{}(), functional{}()]
+  symbol Lblp{T}(T) : T [constructor{}(), functional{}()]
+  axiom{T} \rewrites{T}(
+    \and{T}(
+      Lblp{T}(X:T),
+      \and{T}(
+        \not{T}(\next{T}(\or{T}(X:T, X:T))),
+        \implies{T}(
+          \iff{T}(\rewrites{T}(X:T, X:T), \ceil{T, T}(X:T)),
+          \and{T}(
+            \floor{T, T}(X:T),
+            \and{T}(
+              \equals{T, T}(X:T, X:T),
+              \and{T}(
+                \in{T, T}(X:T, X:T),
+                \and{T}(
+                  \exists{T}(U:T, \forall{T}(V:T, \and{T}(U:T, V:T))),
+                  \mu{}(@A:T, \nu{}(@B:T, \and{T}(@A:T, @B:T)))
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    Lblp{T}(X:T)
+  ) []
+endmodule []

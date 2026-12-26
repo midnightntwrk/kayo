@@ -1,0 +1,33 @@
+[]
+module M
+  sort S{} []
+  hooked-sort I{} [hook{}("INT.Int")]
+  symbol a{}() : S{} []
+  symbol b{}() : S{} []
+  symbol u{}(S{}) : S{} []
+  axiom{} \and{S{}}(
+    \left-assoc{}(u{}(a{}(), b{}())),
+    \and{S{}}(
+      \not{S{}}(\next{S{}}(\or{S{}}(a{}(), b{}()))),
+      \implies{S{}}(
+        \iff{S{}}(\rewrites{S{}}(a{}(), b{}()), \ceil{S{}, S{}}(a{}())),
+        \and{S{}}(
+          \floor{S{}, S{}}(a{}()),
+          \and{S{}}(
+            \equals{S{}, S{}}(a{}(), b{}()),
+            \and{S{}}(
+              \in{S{}, S{}}(a{}(), b{}()),
+              \and{S{}}(
+                \exists{S{}}(X:S{}, \forall{S{}}(Y:S{}, \and{S{}}(X:S{}, Y:S{}))),
+                \and{S{}}(
+                  \mu{}(@A:S{}, \nu{}(@B:S{}, \and{S{}}(@A:S{}, @B:S{}))),
+                  \and{S{}}(\top{S{}}(), \and{S{}}(\bottom{S{}}(), \ceil{I{}, S{}}(\dv{I{}}("0"))))
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  ) []
+endmodule []

@@ -49,11 +49,7 @@ pub fn marks(attrs: List<KoreApp>) -> List<KoreApp> {
 
 fn mark_text(a: KoreApp) -> Option<Str> {
     match a {
-        KoreApp::App(n, [], [KorePattern::StrLit(t)]) => if n == "priority" {
-            Option::Some(lit_body(t))
-        } else {
-            Option::None
-        },
+        KoreApp::App("priority", [], [KorePattern::StrLit(t)]) => Option::Some(lit_body(t)),
         _ => Option::None,
     }
 }
@@ -130,10 +126,8 @@ pub fn choose(multiple: Option<Str>, owise_reading: Option<Str>, owise: Bool, ns
                     Option::Some(least_candidate(n))
                 } else if v == "priority-attribute" {
                     Option::Some(n)
-                } else if v == "priority-owise" {
-                    Option::Some(OWISE_PRIORITY)
                 } else {
-                    Option::None
+                    Option::Some(OWISE_PRIORITY)
                 },
                 Option::None => Option::None,
             }
@@ -151,10 +145,8 @@ pub fn choose(multiple: Option<Str>, owise_reading: Option<Str>, owise: Bool, ns
             match multiple {
                 Option::Some(v) => if v == "priority-smaller" {
                     Option::Some(min_of(n, candidates))
-                } else if v == "priority-larger" {
-                    Option::Some(max_of(n, candidates))
                 } else {
-                    Option::None
+                    Option::Some(max_of(n, candidates))
                 },
                 Option::None => Option::None,
             }
