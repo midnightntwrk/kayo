@@ -328,6 +328,11 @@ theorem uncoveredMember_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
   rw [hw.2.2.1.of_selected resolved]
   exact test
 
+private theorem comparison_sound (hw : w.Realizes std x)
+    (check : ((make x host).info.rigid || (make x host).info.uncontested) = true) :
+    rigidAt x.signature w.choice ∨ uncontested x.signature = true :=
+  (Bool.or_eq_true_iff.mp check).imp (rigid_sound hw) id
+
 theorem injectiveEvidence_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
     (typed : Written.Profiled w.sig op)
     (check : (make x host).injectiveEvidence op.head = true) : w.M.Injective op := by
@@ -339,7 +344,7 @@ theorem injectiveEvidence_sound (valid : P1.Answerable x) (hw : w.Realizes std x
   · obtain ⟨both,free⟩ := Bool.and_eq_true_iff.mp rigid
     obtain ⟨mode,mark⟩ := Bool.and_eq_true_iff.mp both
     exact (laws hw).monoAt op (constructorHead_sound valid hw typed mark)
-      (.inl (.inl (.inr ⟨rigid_sound hw mode,free⟩)))
+      (.inl (.inl (.inr ⟨comparison_sound hw mode,free⟩)))
   · obtain ⟨ctor,localLaw⟩ := freeConstructor_cases valid hw typed localDecl
     exact (laws hw).monoAt op ctor (.inl (.inr localLaw))
   · obtain ⟨d, decl, ok⟩ := declaredWith_declared (host := host) valid typed marked
@@ -391,8 +396,8 @@ theorem constructors_disjoint (valid : P1.Answerable x) (hw : w.Realizes std x)
   rw [hw.2.1] at left right
   simp only [rigidMono, Bool.and_eq_true] at check
   obtain ⟨⟨⟨modeA,l⟩,freeA⟩,⟨⟨modeB,r⟩,freeB⟩⟩ := check
-  exact (laws hw).separation a b (.inr ⟨rigid_sound hw modeA,freeA⟩)
-    (.inr ⟨rigid_sound hw modeB,freeB⟩) (constructorHead_sound valid hw left l)
+  exact (laws hw).separation a b (.inr ⟨comparison_sound hw modeA,freeA⟩)
+    (.inr ⟨comparison_sound hw modeB,freeB⟩) (constructorHead_sound valid hw left l)
     (constructorHead_sound valid hw right r) ne same
 
 end KoreLean.Exec.Context

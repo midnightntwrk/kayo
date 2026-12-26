@@ -363,8 +363,60 @@ def PlainCast (sig : Signature) (f g : Operation) : Prop :=
 def outsideFamily (edges : List (String × String)) (name : String) :=
   edges.all fun e => e.1 != name && e.2 != name
 
+namespace Exec
+
+def simpleVars? (ps : List Pat) : Option (List Var) := do
+  let xs ← ps.mapM fun
+    | .var x => if x.isSet then none else some x
+    | _ => none
+  guard (xs.eraseDups.length == xs.length)
+  return xs
+
+def writtenFunction? (p : Pat) : Option Head := do
+  let .bind .ex _ x (.cmp .eq _ _ (.var y) (.app h args)) := p | none
+  guard (x == y && !x.isSet && h.sorts.all KSort.ground)
+  let xs ← simpleVars? args
+  guard (!xs.contains x && xs.all fun v => v.ty.ground)
+  return h
+
+def writtenApart? (p : Pat) : Option (Head × Head) := do
+  let .un .neg _ (.bin .conj _ (.app h xs) (.app g ys)) := p | none
+  guard (h.sorts.all KSort.ground && g.sorts.all KSort.ground)
+  let vs ← simpleVars? (xs ++ ys)
+  guard (vs.all fun v => v.ty.ground)
+  return (h, g)
+
+end Exec
+
+/-- t396 (4), a sufficient whole-closure test for no confusion under
+    every reading. One-value witnesses and negative intersections assert
+    no constructor equality. An unconditional equation defining a function
+    has a non-constructor head on one side. Keep the term fragment small,
+    and reject aliases, overloads, injections and implicit algebraic laws.
+    This test supplies neither totality nor a no-junk assumption. -/
+def uncontested (sig : Signature) : Bool :=
+  sig.sentences.all fun
+    | .aliasDecl .. => false
+    | .symbol d => !lawForm d && !hasAttr d.attrs "sortInjection" &&
+      !hasAttr d.attrs "anywhere" && !hasAttr d.attrs "unit" &&
+      (if hasAttr d.attrs "constructor" then stableConstructor d && constructorTerm d
+       else bare d.attrs "function")
+    | .ax f =>
+      !hasAttr f.conventions "subsort" && !hasAttr f.conventions "overload" &&
+      !hasOverload f.conventions &&
+      (plainRule f || (Exec.writtenFunction? f.body).isSome || (Exec.writtenApart? f.body).isSome ||
+        match f.body with
+        | .bin .imp _ (.top _) (.cmp .eq _ _ (.app h xs) (.app _ ys)) =>
+          (sig.symbols[h.name]?).any (fun d =>
+            bare d.attrs "function" && !hasAttr d.attrs "constructor") &&
+          (xs ++ ys).all fun p => p.every fun
+            | .var .. | .app .. => true
+            | _ => false
+        | _ => false)
+    | _ => true
+
 def RigidConstructor (sig : Signature) (c : Choice) (f : Operation) : Prop :=
-  unopposed sig = true ∨ (rigidAt sig c ∧ outsideFamily (OverloadPolicy.edges sig) f.head.name = true)
+  unopposed sig = true ∨ ((rigidAt sig c ∨ uncontested sig = true) ∧ outsideFamily (OverloadPolicy.edges sig) f.head.name = true)
 
 /-- No confusion is separate from existence, the upper bound on value
     count, no junk and finite generation. A default reading must be

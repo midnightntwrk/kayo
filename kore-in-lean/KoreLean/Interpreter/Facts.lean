@@ -6,27 +6,6 @@ import KoreLean.Builtins.MInt.Width
 
 namespace KoreLean.Exec
 
-def simpleVars? (ps : List Pat) : Option (List Var) := do
-  let xs ← ps.mapM fun
-    | .var x => if x.isSet then none else some x
-    | _ => none
-  guard (xs.eraseDups.length == xs.length)
-  return xs
-
-def writtenFunction? (p : Pat) : Option Head := do
-  let .bind .ex _ x (.cmp .eq _ _ (.var y) (.app h args)) := p | none
-  guard (x == y && !x.isSet && h.sorts.all KSort.ground)
-  let xs ← simpleVars? args
-  guard (!xs.contains x && xs.all fun v => v.ty.ground)
-  return h
-
-def writtenApart? (p : Pat) : Option (Head × Head) := do
-  let .un .neg _ (.bin .conj _ (.app h xs) (.app g ys)) := p | none
-  guard (h.sorts.all KSort.ground && g.sorts.all KSort.ground)
-  let vs ← simpleVars? (xs ++ ys)
-  guard (vs.all fun v => v.ty.ground)
-  return (h, g)
-
 def writtenInjection? (p : Pat) : Option Head := do
   let .bin .imp _ (.bin .conj _ (.app a xs) (.app b ys)) (.app c zs) := p | none
   guard (a == b && b == c && a.sorts.all KSort.ground)
@@ -221,6 +200,7 @@ structure Facts where
   uniqueCast : Bool
   overloads : List (String × String)
   rigid : Bool
+  uncontested : Bool
   clean : Bool
   plain : Std.HashMap String SymbolDecl
   equationTable : Thunk Equation.Index
@@ -292,6 +272,7 @@ def facts (sig : Signature) (readings : Readings) : Facts :=
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
     uniqueCast := uniqueInjection sig
     overloads := familyIndex sig
+    uncontested := uncontested sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := equations
@@ -470,7 +451,7 @@ def injectiveMark (ctx : Context) (h : Head) : Bool :=
     (selected ctx.readings (injectivePoint d)).any (statesInjectivity ctx.sig ctx.info.clean d)
 
 def rigidMono (ctx : Context) (h : Head) :=
-  ctx.info.rigid && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
+  (ctx.info.rigid || ctx.info.uncontested) && ctx.constructorHead h && outsideFamily ctx.info.overloads h.name
 
 def identityMono (ctx : Context) (h : Head) :=
   ctx.marked h "anywhere" && selected ctx.readings Point.anywhereApart == some "congruence-apart" &&

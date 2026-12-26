@@ -663,7 +663,12 @@ def reproduces (ctx : Context) : Cause → Bool
 /-- The route is lost without the convention, and the convention's own
     law carries it where the text also writes that law. -/
 def restsOn (compile : HostCompiler) (x : Request) (r : Cause) (c : Convention) : Bool :=
-  c.entry.bears x.signature && c.reads r && !reproduces (contextFor compile (c.without x)) r &&
+  c.entry.bears x.signature && c.reads r &&
+    (let ctx := contextFor compile (c.without x)
+     -- Removing a reading alone leaves t396 (4)'s unconditional law.
+     let stripped := if c == .constructorApart then
+       { ctx with info := { ctx.info with uncontested := false } } else ctx
+     !reproduces stripped r) &&
     (c.marks.isEmpty || !x.signature.axioms.any (c.dropped x.signature) ||
       reproduces (contextFor compile (c.unwritten x)) r)
 

@@ -22,6 +22,7 @@ private def comparisons (sig : Signature) (rs : Readings) : Facts :=
     groundEdges := edges.all fun e => e.1.ground && e.2.ground
     uniqueCast := uniqueInjection sig
     overloads := familyIndex sig
+    uncontested := uncontested sig
     rigid := clean || mode == some "no-confusion" || mode == some "constructors-for-sort"
     clean := clean
     equationTable := .mk fun _ => {}
