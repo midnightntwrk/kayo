@@ -26,7 +26,7 @@ pub use refine::{
     raw_refine_comparator, six_tuple_from_export, verify_refine_challenge,
 };
 #[cfg(test)]
-pub(crate) use refine::tests::{lake_lock, live_package as live_toy_package};
+pub(crate) use refine::tests::lake_lock;
 
 use super::layout::GENERATED;
 use super::{SpecRoot, TOOLCHAIN};

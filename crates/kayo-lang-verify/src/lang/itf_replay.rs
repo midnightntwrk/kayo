@@ -9,8 +9,10 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use kayo_cas_core::fs::decode_bounded;
+#[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::store::CasStore;
 use kayo_cas_core::v2::EdgeSet;
+#[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest};
 use kayo_hooks::tape::{HookCassette, TapeMismatch};
 use kayo_hooks::{SharedHookTape, WasmHookRuntime};
@@ -433,6 +435,7 @@ impl ReplaySpecSnapshot {
     ///
     /// Returns an error if serialization fails, exceeds [`MAX_SPEC_SNAPSHOT_BYTES`], or CAS
     /// persistence fails.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn store_in_cas(&self, store: &CasStore) -> Result<ContentDigest, String> {
         let payload = postcard::to_allocvec(self)
             .map_err(|e| format!("failed to serialize ReplaySpecSnapshot: {e}"))?;
@@ -459,6 +462,7 @@ impl ReplaySpecSnapshot {
     ///
     /// Returns an error on CAS I/O failure, unexpected [`ArtifactKind`], oversized payload, or
     /// postcard deserialization error.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_from_cas(
         store: &CasStore,
         digest: &ContentDigest,

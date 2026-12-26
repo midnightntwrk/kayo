@@ -551,6 +551,30 @@ mod tests {
     use super::*;
     use crate::lang::core_ir::{CoreProgram, IntWidth};
     use crate::lang::coverage::{CoverageSchema, RichCaseCoverage, RichCoverageCollector};
+
+    struct RunSuffix {
+        steps: Vec<Val>,
+        end: SessionStep,
+        step_count: u64,
+    }
+
+    impl MachineSession<'_> {
+        fn run_to_end(mut self) -> RunSuffix {
+            let mut steps = Vec::new();
+            loop {
+                match self.step() {
+                    SessionStep::Stepped(step) => steps.push(step),
+                    end => {
+                        return RunSuffix {
+                            steps,
+                            end,
+                            step_count: self.step_count,
+                        };
+                    }
+                }
+            }
+        }
+    }
     use std::sync::Arc;
 
     fn core(source: &str) -> CoreProgram {

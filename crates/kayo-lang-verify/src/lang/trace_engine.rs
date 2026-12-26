@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kayo_budget::{Budget, HostBudgetLimits, NormativeLimits};
-use kayo_cas_core::store::CasStore;
-use kayo_cas_core::{ArtifactKind, ContentDigest};
+#[cfg(not(target_arch = "wasm32"))]
+use kayo_cas_core::{ArtifactKind, ContentDigest, store::CasStore};
 use kayo_hooks::tape::HookCassette;
 use kayo_native_rt::KayoInt;
 use serde::{Deserialize, Serialize};
@@ -20,10 +20,9 @@ use thiserror::Error;
 use super::core_eval::{EvalOutcome, MachineSession, PreparedProgram, SessionStep};
 use super::core_ir::{CoreMachine, CoreProgram, RuleDecl, TypeExpr};
 use super::itf_export::itf_value;
-use super::itf_replay::{
-    DeclDigestDiff, ReplayAction, ReplaySpecSnapshot, decode_itf_value, decode_itf_variant,
-    elaborate_from_snapshot,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use super::itf_replay::{ReplaySpecSnapshot, elaborate_from_snapshot};
+use super::itf_replay::{DeclDigestDiff, ReplayAction, decode_itf_value, decode_itf_variant};
 use super::kayotrc::{
     CheckpointCache, KAYOTRC_MAGIC, KayotrcError, KayotrcReader, MAX_ACTIONS, MAX_FILE_BYTES,
     WireTraceEnd, build_replaying_hooks_at, capture_hook_cursors, seek_session_with_hooks_at,
@@ -2055,6 +2054,15 @@ impl TraceEngine {
                 let Some(cas_path) = cas_store_path else {
                     return Ok(BTreeMap::new());
                 };
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = cas_path;
+                    return Err(TraceEngineError::CasSnapshot(
+                        "CAS store is unavailable on wasm32".to_owned(),
+                    ));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
                 let store = CasStore::open(cas_path)
                     .map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
                 let mut out = BTreeMap::new();
@@ -2081,6 +2089,7 @@ impl TraceEngine {
                     out.insert(hook.clone(), cassette);
                 }
                 Ok(out)
+                }
             }
         }
     }
@@ -2334,6 +2343,15 @@ fn load_cas_v1_snapshot(
     let (Some(cas_path), Some(snap_hex)) = (cas_store_path, snapshot_digest_hex) else {
         return Ok((None, None));
     };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (cas_path, snap_hex, base_core, patched_core);
+        Err(TraceEngineError::CasSnapshot(
+            "CAS store is unavailable on wasm32".to_owned(),
+        ))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     let digest = parse_content_digest_hex(snap_hex)?;
     let store =
         CasStore::open(cas_path).map_err(|e| TraceEngineError::CasSnapshot(e.to_string()))?;
@@ -2352,8 +2370,10 @@ fn load_cas_v1_snapshot(
         None
     };
     Ok((v1_core, diff))
+    }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_content_digest_hex(hex: &str) -> Result<ContentDigest, TraceEngineError> {
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(TraceEngineError::CasSnapshot(format!(

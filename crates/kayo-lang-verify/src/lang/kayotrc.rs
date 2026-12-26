@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use kayo_budget::NormativeLimits;
 use kayo_cas_core::fs::decode_bounded;
+#[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::store::CasStore;
+#[cfg(not(target_arch = "wasm32"))]
 use kayo_cas_core::{ArtifactKind, CAS_BLOB_SCHEMA_VERSION, ContentDigest};
 use kayo_hooks::tape::HookCassette;
 use kayo_hooks::{SharedHookTape, WasmHookRuntime};
@@ -2718,6 +2720,7 @@ fn maybe_cache_checkpoint(
 ///
 /// Returns [`KayotrcError::LimitExceeded`] if `ktrc_bytes.len() > MAX_FILE_BYTES`, or
 /// [`KayotrcError::Cas`] if CAS storage or pinning fails.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn pin_trace_in_cas(
     store: &CasStore,
     root_name: &str,
@@ -2750,6 +2753,7 @@ pub fn pin_trace_in_cas(
 ///
 /// Returns [`KayotrcError::Cas`] on store error or kind mismatch, or
 /// [`KayotrcError::LimitExceeded`] if the blob exceeds [`MAX_FILE_BYTES`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_trace_from_cas(
     store: &CasStore,
     digest: &ContentDigest,
