@@ -24,8 +24,8 @@ fn kayo(args: &[&str]) -> Vec<u8> {
 #[test]
 fn cli_dump_is_canonical() {
     let dump = kayo(&[
-        "core",
-        "dump",
+        "internal",
+        "core-dump",
         "semantics/kayo-lang-ir/examples/shadow.kayo",
     ]);
     assert_eq!(

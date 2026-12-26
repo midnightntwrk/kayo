@@ -158,13 +158,13 @@ fn decode_var_ref(var_ref: i64, total_steps: usize) -> Option<(usize, usize, Dap
     Some((step_idx, frame_idx, scope))
 }
 
-/// Command-line arguments for `kayo dap`.
+/// Command-line arguments for `kayo serve dap`.
 #[derive(Debug, Clone, Args)]
 pub struct DapArgs {
     /// Path to a `kayo.toml` manifest or project directory containing a `DebugView` tool handler.
     #[arg(long)]
     pub spec: PathBuf,
-    /// Path to an ADR-015 `.itf.json` or Tier-2 `.ktrc` trace file to step through.
+    /// Path to an `.itf.json` or `.ktrc` trace file to step through.
     #[arg(long)]
     pub trace: PathBuf,
     /// Optional `[tools]` entry key to restrict `DebugView` handler discovery to.
@@ -1878,7 +1878,12 @@ fn load_spec_with_hooks(spec: &Path) -> Result<(CoreProgram, WasmHooks), CliErro
 }
 
 fn render_json<T: Serialize>(value: &T) -> Result<String, CliError> {
-    let mut text = serde_json::to_string_pretty(value)?;
+    let mut val = serde_json::to_value(value)?;
+    if let Value::Object(ref mut map) = val {
+        map.entry("schema".to_owned())
+            .or_insert_with(|| Value::String("kayo-dap/1".to_owned()));
+    }
+    let mut text = serde_json::to_string_pretty(&val)?;
     text.push('\n');
     Ok(text)
 }
@@ -4431,6 +4436,7 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
 
         let cli = Cli::try_parse_from([
             "kayo",
+            "serve",
             "dap",
             "--spec",
             proj.to_str().expect("proj"),
@@ -4441,9 +4447,9 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             "--replay",
             "--json",
         ])
-        .expect("parse dap --at");
-        let Command::Dap(args) = cli.command else {
-            panic!("expected Command::Dap");
+        .expect("parse serve dap --at");
+        let Command::Serve(crate::ServeCommand::Dap(args)) = cli.command else {
+            panic!("expected Command::Serve(Dap)");
         };
         let (ok, rendered) = run(&args, cli.json).expect("run dap --at 2 --replay --json");
         assert!(ok, "{rendered}");
@@ -4488,6 +4494,7 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
 
         let cli_steps = Cli::try_parse_from([
             "kayo",
+            "serve",
             "dap",
             "--spec",
             proj.to_str().expect("proj"),
@@ -4497,9 +4504,9 @@ pub query logged_keys(t: Trace<CachedTool>) -> List<Str> {
             "next,next,back,frames",
             "--json",
         ])
-        .expect("parse dap --steps");
-        let Command::Dap(steps_args) = cli_steps.command else {
-            panic!("expected Command::Dap");
+        .expect("parse serve dap --steps");
+        let Command::Serve(crate::ServeCommand::Dap(steps_args)) = cli_steps.command else {
+            panic!("expected Command::Serve(Dap)");
         };
         let (ok_steps, rendered_steps) =
             run(&steps_args, cli_steps.json).expect("run dap --steps");

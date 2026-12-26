@@ -177,7 +177,7 @@ fn workspace(root: &Path, m: &MathSrc<'_>) -> PathBuf {
 
 fn resolve(new: &Path, old: &Path) -> Value {
     kayo_ok(
-        &["resolve", "--explain", s(new), "--against", s(old), "--json"],
+        &["prove", "resolve", "--explain", s(new), "--against", s(old), "--json"],
         false,
     )
 }
@@ -193,7 +193,7 @@ fn symbol<'a>(report: &'a Value, decl_path: &str) -> &'a Value {
 
 #[test]
 fn selftest_prims_json_has_zero_divergences() {
-    let report = kayo_ok(&["selftest", "prims", "--json"], true);
+    let report = kayo_ok(&["internal", "selftest", "prims", "--json"], true);
     assert_eq!(report["passed"], true, "{report:#}");
     assert_eq!(report["divergence_count"], 0, "{report:#}");
     let legs: Vec<&str> = report["legs"]
@@ -226,7 +226,7 @@ fn resolve_explain_classifies_drop_in_recheck_and_breaking() {
     let tmp = TempDir::new().expect("tempdir");
     let old = workspace(&tmp.path().join("old"), &DEFAULT_MATH);
 
-    let plain = kayo_ok(&["resolve", s(&old), "--json"], false);
+    let plain = kayo_ok(&["prove", "resolve", s(&old), "--json"], false);
     let paths: Vec<&str> = plain["symbols"]
         .as_array()
         .expect("symbols")
@@ -297,7 +297,7 @@ fn resolve_explain_classifies_drop_in_recheck_and_breaking() {
         },
     );
     let (clean, r, _) = kayo_json(
-        &["resolve", "--explain", s(&signature), "--against", s(&old), "--json"],
+        &["prove", "resolve", "--explain", s(&signature), "--against", s(&old), "--json"],
         false,
     );
     assert!(!clean, "a Breaking resolution exits non-zero");
@@ -384,7 +384,7 @@ fn resolve_explain_abi_provider_breakage_is_asymmetric() {
         &STEP_ABI.replace("EXTRA", "    fn mode() -> U8;\n"),
     );
     let out = kayo_raw(
-        &["resolve", "--explain", s(&added), "--against", s(&old), "--json"],
+        &["prove", "resolve", "--explain", s(&added), "--against", s(&old), "--json"],
         false,
     );
     assert!(!out.success(), "an unimplemented abi row must fail");
@@ -399,7 +399,7 @@ fn resolve_explain_abi_provider_breakage_is_asymmetric() {
 }
 
 fn stage_pin(pkg: &Path, stage: &str) -> String {
-    let (_, report, _) = kayo_json(&["refine", s(pkg), "--json"], false);
+    let (_, report, _) = kayo_json(&["prove", "refine", s(pkg), "--json"], false);
     report["package"]["stage_pins"][stage]
         .as_str()
         .unwrap_or_else(|| panic!("no stage pin {stage}: {report:#}"))
@@ -424,7 +424,7 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
     );
     let head = workspace(&tmp.path().join("head"), &DEFAULT_MATH);
 
-    let (clean, refine, _) = kayo_json(&["refine", s(&head), "--json"], false);
+    let (clean, refine, _) = kayo_json(&["prove", "refine", s(&head), "--json"], false);
     assert!(
         !clean && refine["verdict"] == "rejected" && refine["law_q1"]["complete"] == false,
         "Z3 law_q1 refutation of overflowing bump_spec must surface in refine: {refine:#}"
@@ -458,6 +458,7 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
     let sign = |out: &Path| {
         kayo_ok(
             &[
+                "certify",
                 "sign-off",
                 s(&head),
                 "--out-dir",
@@ -602,6 +603,7 @@ fn sign_off_is_deterministic_with_exact_ledger_anchors_and_contract_diff() {
         let escaped = write(&anchors, "escape.toml", &original.replacen(from, to, 1));
         let (clean, _, stderr) = kayo_json(
             &[
+                "certify",
                 "sign-off",
                 s(&head),
                 "--out-dir",
@@ -629,7 +631,7 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     }
     let copy = target_tmp();
     let gate = showcase_copy(&copy);
-    let refine = kayo_ok(&["refine", s(&gate), "--paranoid", "--json"], true);
+    let refine = kayo_ok(&["prove", "refine", s(&gate), "--paranoid", "--json"], true);
     assert_eq!(refine["verdict"], "accepted", "{refine:#}");
     assert_eq!(refine["mode"], "gate");
     let cmp = &refine["comparator"];
@@ -671,6 +673,7 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     let log_file = log_dir.join("transparency-log.ndjson");
     let sign_with = |out: &Path, extra: &[&str], env: &[(&str, &str)]| {
         let mut args = vec![
+            "certify",
             "sign-off",
             s(&gate),
             "--paranoid",
@@ -782,6 +785,7 @@ fn refine_and_sign_off_against_the_v2_showcase_comparator() {
     let revoke = |digest: &str, scope: &str| {
         kayo_ok(
             &[
+                "certify",
                 "revoke",
                 digest,
                 "--log",
@@ -896,6 +900,7 @@ fn package_refuses_unrelated_gates_and_mismatched_discharges() {
     let showcase = showcase();
     let (clean, _, stderr) = kayo_json(
         &[
+            "certify",
             "sign-off",
             s(&app),
             "--comparator",
@@ -914,6 +919,7 @@ fn package_refuses_unrelated_gates_and_mismatched_discharges() {
 
     let (clean, _, stderr) = kayo_json(
         &[
+            "prove",
             "refine",
             s(&app),
             "--discharge",
@@ -928,6 +934,7 @@ fn package_refuses_unrelated_gates_and_mismatched_discharges() {
     let lean = tmp.path().join("lean");
     let (_, emitted, _) = kayo_json(
         &[
+            "prove",
             "refine",
             s(&app),
             "--emit-lean",
@@ -962,6 +969,7 @@ fn package_refuses_unrelated_gates_and_mismatched_discharges() {
     ] {
         let (clean, _, stderr) = kayo_json(
             &[
+                "prove",
                 "refine",
                 s(&app),
                 "--comparator",
@@ -980,7 +988,7 @@ fn package_refuses_unrelated_gates_and_mismatched_discharges() {
     let edited = fs::read_to_string(&math).expect("math").replace("x + x", "x * 2");
     fs::write(&math, edited).expect("edit");
     let (clean, _, stderr) = kayo_json(
-        &["refine", s(&app), "--comparator", s(&own_gate), "--json"],
+        &["prove", "refine", s(&app), "--comparator", s(&own_gate), "--json"],
         false,
     );
     assert!(!clean, "a stale gate must not attach");
@@ -1031,7 +1039,7 @@ fn forged_offline_receipts_are_never_accepted() {
             .to_string(),
     );
 
-    let (clean, refine, _) = kayo_json(&["refine", s(&receipt), "--paranoid", "--json"], false);
+    let (clean, refine, _) = kayo_json(&["prove", "refine", s(&receipt), "--paranoid", "--json"], false);
     assert!(!clean, "a receipt never exits clean: {refine:#}");
     assert_eq!(refine["verdict"], "unverified-receipt", "{refine:#}");
     let cmp = &refine["comparator"];
@@ -1051,6 +1059,7 @@ fn forged_offline_receipts_are_never_accepted() {
     let out = tmp.path().join("out");
     let (clean, _, stderr) = kayo_json(
         &[
+            "certify",
             "sign-off",
             s(&receipt),
             "--out-dir",
@@ -1076,6 +1085,7 @@ fn revoke_requires_a_logged_digest_or_an_explicit_scope() {
     let digest = format!("blake3:{}", "ab".repeat(32));
     let args = |scope: &str| {
         [
+            "certify".to_owned(),
             "revoke".to_owned(),
             digest.clone(),
             "--log".to_owned(),
@@ -1169,6 +1179,7 @@ fn refine_emits_and_live_verifies_an_abi_refinement_package() {
     let lean = tmp.path().join("lean");
     let (clean, report, stderr) = kayo_json(
         &[
+            "prove",
             "refine",
             s(&src),
             "--emit-lean",
@@ -1252,7 +1263,7 @@ fn package_gate_with_a_hostile_lakefile_or_gen_is_refused_before_lake_runs() {
     let src = write(tmp.path(), "counter.kayo", NEG_COUNTER);
     let lean = tmp.path().join("L");
     let emitted = kayo_ok(
-        &["refine", s(&src), "--emit-lean", s(&lean), "--json"],
+        &["prove", "refine", s(&src), "--emit-lean", s(&lean), "--json"],
         false,
     );
     assert_eq!(emitted["verdict"], "elaborated", "{emitted:#}");
@@ -1270,6 +1281,7 @@ fn package_gate_with_a_hostile_lakefile_or_gen_is_refused_before_lake_runs() {
     .expect("plant #eval");
     let (clean, _, stderr) = kayo_json(
         &[
+            "prove",
             "refine",
             s(&src),
             "--comparator",
@@ -1291,7 +1303,7 @@ fn package_gate_with_a_hostile_lakefile_or_gen_is_refused_before_lake_runs() {
     if let Ok(gen_src) = fs::read_to_string(&gen_path) {
         fs::write(&gen_path, format!("{gen_src}\n-- tampered\n")).expect("tamper Gen");
         let (clean, _, stderr) = kayo_json(
-            &["refine", s(&src), "--comparator", s(&gate), "--json"],
+            &["prove", "refine", s(&src), "--comparator", s(&gate), "--json"],
             true,
         );
         assert!(!clean, "a tampered Gen.lean must be refused");
@@ -1303,7 +1315,7 @@ fn package_gate_with_a_hostile_lakefile_or_gen_is_refused_before_lake_runs() {
     } else {
         fs::write(&gen_path, "module\n").expect("plant Gen");
         let (clean, _, stderr) = kayo_json(
-            &["refine", s(&src), "--comparator", s(&gate), "--json"],
+            &["prove", "refine", s(&src), "--comparator", s(&gate), "--json"],
             true,
         );
         assert!(!clean, "a Gen.lean outside the emission must be refused");
@@ -1324,6 +1336,7 @@ fn logged_sign_off_refuses_unanchored_fresh_and_truncated_logs() {
     let sign = |log_arg: &Path, extra: &[&str]| {
         let out = tmp.path().join("out");
         let mut args = vec![
+            "certify",
             "sign-off",
             s(&app),
             "--out-dir",
@@ -1352,6 +1365,7 @@ fn logged_sign_off_refuses_unanchored_fresh_and_truncated_logs() {
     let revoke = |digest: &str| {
         kayo_ok(
             &[
+                "certify",
                 "revoke",
                 digest,
                 "--log",
@@ -1387,6 +1401,7 @@ fn logged_sign_off_refuses_unanchored_fresh_and_truncated_logs() {
     // Pin the checkpoint in kayo.lock via `kayo resolve --write-lock --log`!
     let resolved = kayo_ok(
         &[
+            "prove",
             "resolve",
             s(&app),
             "--write-lock",
@@ -1592,7 +1607,7 @@ fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
     let src = write(tmp.path(), "counter.kayo", NEG_COUNTER);
     let lean = tmp.path().join("L");
     let emitted = kayo_ok(
-        &["refine", s(&src), "--emit-lean", s(&lean), "--json"],
+        &["prove", "refine", s(&src), "--emit-lean", s(&lean), "--json"],
         false,
     );
     assert_eq!(emitted["lean"]["package"], "Counter", "{emitted:#}");
@@ -1613,6 +1628,7 @@ fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
 
     let refine = kayo_ok(
         &[
+            "prove",
             "refine",
             s(&src),
             "--comparator",
@@ -1655,6 +1671,7 @@ fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
     let out = tmp.path().join("out");
     let report = kayo_ok(
         &[
+            "certify",
             "sign-off",
             s(&src),
             "--comparator",
@@ -1718,7 +1735,7 @@ fn kayo_refinement_is_accepted_live_and_signed_off_with_full_q0_q7() {
 /// (the default name of `src` when `None`), writes the closed proof into it, and returns the
 /// gate JSON.
 fn proved_counter_gate(src: &Path, lean: &Path, lean_name: Option<&str>) -> PathBuf {
-    let mut args = vec!["refine", s(src), "--emit-lean", s(lean), "--json"];
+    let mut args = vec!["prove", "refine", s(src), "--emit-lean", s(lean), "--json"];
     if let Some(name) = lean_name {
         args.extend(["--lean-name", name]);
     }
@@ -1761,6 +1778,7 @@ fn a_revoked_verdict_cannot_be_re_signed_under_another_lean_package_name() {
     let sign = |src: &Path, gate: &Path, out: &str, log_opt: Option<&Path>| {
         let out = tmp.path().join(out);
         let mut args = vec![
+            "certify".to_owned(),
             "sign-off".to_owned(),
             s(src).to_owned(),
             "--comparator".to_owned(),
@@ -1802,6 +1820,7 @@ fn a_revoked_verdict_cannot_be_re_signed_under_another_lean_package_name() {
 
     let revoke = kayo_ok(
         &[
+            "certify",
             "revoke",
             &verdict,
             "--scope",
@@ -1854,7 +1873,7 @@ fn dsl_prove_succeeds_on_loaded_abi_and_implication_packages() {
         "law honest: forall x: U64. (x > 5) ==> (x > 4);\n",
     );
     for path in [&corpus, &honest] {
-        let out = kayo_raw(&["dsl", "prove", s(path), "--json"], false);
+        let out = kayo_raw(&["prove", "laws", s(path), "--json"], false);
         let text = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
         assert!(out.success(), "dsl prove {}: {text}", s(path));
         assert!(!text.contains("owned by no loaded module"), "{text}");
@@ -1863,7 +1882,7 @@ fn dsl_prove_succeeds_on_loaded_abi_and_implication_packages() {
         assert_eq!(report["unknown"], 0, "{report:#}");
         assert_eq!(report["refuted"], 0, "{report:#}");
     }
-    let out = kayo_raw(&["dsl", "prove", s(&honest), "--json"], false);
+    let out = kayo_raw(&["prove", "laws", s(&honest), "--json"], false);
     let report: Value = serde_json::from_slice(&out.stdout).expect("prove JSON");
     assert_eq!(report["laws"][0]["status"], "proved", "{report:#}");
     assert_eq!(report["non_vacuous"]["honest"], true, "{report:#}");
@@ -1884,7 +1903,7 @@ law r3_not: forall x: U64. !((x > 5 && x < 3) && !(x == 99));
 law r3_let: forall x: U64. { let v = ((x > 5 && x < 3) ==> x == 99); v };
 ",
     );
-    let (_, report, stderr) = kayo_json(&["dsl", "prove", s(&src), "--json"], false);
+    let (_, report, stderr) = kayo_json(&["prove", "laws", s(&src), "--json"], false);
     for law in ["r3_or", "r3_not", "r3_let"] {
         let entry = report["laws"]
             .as_array()
@@ -1920,6 +1939,7 @@ fn law_only_packages_need_law_only_and_a_non_vacuous_z3_law_q1() {
         let out = tmp.path().join(format!("out-{tag}"));
         let log_file = tmp.path().join(format!("tlog-{tag}/transparency-log.ndjson"));
         let mut args = vec![
+            "certify",
             "sign-off",
             s(src),
             "--out-dir",
@@ -1964,7 +1984,7 @@ fn refine_surfaces_law_q1_and_revoke_blocks_refine_and_hillclimb() {
         "bad_law.kayo",
         "law impossible: forall x: U64. (x > 5 && x < 3) ==> x == 99;\n",
     );
-    let (clean, report, stderr) = kayo_json(&["refine", s(&bad_law), "--json"], false);
+    let (clean, report, stderr) = kayo_json(&["prove", "refine", s(&bad_law), "--json"], false);
     assert!(!clean, "vacuous law must reject `kayo refine`: {report:#}\n{stderr}");
     assert_eq!(report["verdict"], "rejected", "{report:#}");
     assert_eq!(report["law_q1"]["complete"], false, "{report:#}");
@@ -1976,13 +1996,14 @@ fn refine_surfaces_law_q1_and_revoke_blocks_refine_and_hillclimb() {
     );
     let log_file = tmp.path().join("tlog/transparency-log.ndjson");
     let (clean, report, stderr) =
-        kayo_json(&["refine", s(&good), "--log", s(&log_file), "--json"], false);
+        kayo_json(&["prove", "refine", s(&good), "--log", s(&log_file), "--json"], false);
     assert!(clean, "clean package before revocation: {report:#}\n{stderr}");
     assert_eq!(report["law_q1"]["complete"], true, "{report:#}");
 
     let digest = format!("blake3:{}", "de".repeat(32));
     kayo_ok(
         &[
+            "certify",
             "revoke",
             &digest,
             "--log",
@@ -1997,7 +2018,7 @@ fn refine_surfaces_law_q1_and_revoke_blocks_refine_and_hillclimb() {
     );
 
     let (clean, report, _) =
-        kayo_json(&["refine", s(&good), "--log", s(&log_file), "--json"], false);
+        kayo_json(&["prove", "refine", s(&good), "--log", s(&log_file), "--json"], false);
     assert!(!clean, "revocation must block `kayo refine`: {report:#}");
     assert_eq!(report["verdict"], "rejected", "{report:#}");
     assert!(report["revoked"].as_str().is_some(), "{report:#}");

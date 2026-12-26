@@ -170,7 +170,7 @@ fn check_package(kayo: &Path, package: &Path, specs: usize) {
     );
     let replay = build();
     assert!(!replay.contains("Built "), "{replay}");
-    let mut audit_args = vec!["lean", "audit", "."];
+    let mut audit_args = vec!["prove", "lean", "audit", "."];
     if package.ends_with(KORE_EQUIVALENCE_PACKAGE) {
         audit_args.extend(["--allow-kore-lean-root", "Equiv"]);
         let theorems = discover_package_theorems(package).expect("package theorems");

@@ -89,6 +89,7 @@ struct CacheUnpinReport {
 
 #[derive(Debug, Serialize)]
 struct CacheCommandReport {
+    schema: &'static str,
     dir: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     prune: Option<RefPruneReport>,
@@ -134,6 +135,7 @@ pub fn run_cache(args: &CacheArgs, json: bool) -> Result<(bool, String), CliErro
     }
     let store = CasStore::open(&dir)?;
     let mut report = CacheCommandReport {
+        schema: "kayo-cache/1",
         dir: dir.clone(),
         prune: None,
         gc: None,

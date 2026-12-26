@@ -143,7 +143,7 @@ impl Project {
     fn verify(&self, input: &Path, name: &str, steps: usize, probe: &str) {
         let out = kayo_process::run(
             &ProcessSpec::new(cli())
-                .args(["lean", "certify"])
+                .args(["certify", "trace"])
                 .arg(input)
                 .args(["--machine", name, "--out"])
                 .arg(&self.0)
@@ -599,7 +599,7 @@ fn strict_certification_rejects_missing_effect_composition() {
     );
     let out = kayo_process::run(
         &ProcessSpec::new(cli())
-            .args(["lean", "certify"])
+            .args(["certify", "trace"])
             .arg(input)
             .args(["--machine", "Input", "--require-effect-composition", "--out"])
             .arg(project.0.join("out")),

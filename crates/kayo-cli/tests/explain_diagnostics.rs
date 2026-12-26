@@ -19,10 +19,11 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn explain_single_code_text_and_json() {
-    let out = run_kayo(&["explain", "readonly-tape-mutation"]);
+    let out = run_kayo(&["inspect", "explain", "readonly-tape-mutation"]);
     assert!(out.success(), "stderr: {}", out.stderr_lossy());
     for phase in ["static", "runtime"] {
         let phased = run_kayo(&[
+            "inspect",
             "explain",
             &format!("refused:{phase}:readonly-tape-mutation"),
         ]);
@@ -34,10 +35,11 @@ fn explain_single_code_text_and_json() {
     assert!(stdout.contains("Explanation:"));
     assert!(stdout.contains("How to fix:"));
 
-    let json_out = run_kayo(&["--json", "explain", "readonly-tape-mutation"]);
+    let json_out = run_kayo(&["--json", "inspect", "explain", "readonly-tape-mutation"]);
     assert!(json_out.success());
     let parsed: serde_json::Value =
         serde_json::from_slice(&json_out.stdout).expect("valid explain json");
+    assert_eq!(parsed["schema"], "kayo-inspect-explain/1");
     assert_eq!(parsed["code"], "readonly-tape-mutation");
     assert_eq!(parsed["phase"], "static");
     assert!(parsed["explanation"].as_str().is_some_and(|s| !s.is_empty()));
@@ -45,15 +47,17 @@ fn explain_single_code_text_and_json() {
 
 #[test]
 fn explain_list_and_manifest_examples() {
-    let list_out = run_kayo(&["--json", "explain", "--list", "--phase", "static"]);
+    let list_out = run_kayo(&["--json", "inspect", "explain", "--list", "--phase", "static"]);
     assert!(list_out.success());
     let parsed: serde_json::Value =
         serde_json::from_slice(&list_out.stdout).expect("valid list json");
+    assert_eq!(parsed["schema"], "kayo-inspect-explain/1");
     let count = parsed["count"].as_u64().expect("count");
     assert!(count >= 50, "expected >= 50 static codes, got {count}");
 
     let manifest_dir = repo_root().join("semantics/kayo-lang");
     let ex_out = run_kayo(&[
+        "inspect",
         "explain",
         "readonly-tape-mutation",
         "--manifest",
@@ -73,7 +77,7 @@ fn explain_list_and_manifest_examples() {
 
 #[test]
 fn explain_unknown_code_suggests_close_match() {
-    let out = run_kayo(&["explain", "readonly-tape-mutaton"]);
+    let out = run_kayo(&["inspect", "explain", "readonly-tape-mutaton"]);
     assert!(!out.success());
     let stderr = out.stderr_lossy();
     assert!(
@@ -86,7 +90,7 @@ fn explain_unknown_code_suggests_close_match() {
 fn dsl_check_renders_snippet_and_json_diagnostic_on_refusal() {
     let refusal_file = repo_root().join("semantics/kayo-lang/corpus/22-refuse-readonly-mutation.kayo");
 
-    let text_out = run_kayo(&["dsl", "check", refusal_file.to_str().expect("utf8 path")]);
+    let text_out = run_kayo(&["check", refusal_file.to_str().expect("utf8 path")]);
     assert!(!text_out.success());
     let stderr = text_out.stderr_lossy();
     assert!(
@@ -104,7 +108,6 @@ fn dsl_check_renders_snippet_and_json_diagnostic_on_refusal() {
 
     let json_out = run_kayo(&[
         "--json",
-        "dsl",
         "check",
         refusal_file.to_str().expect("utf8 path"),
     ]);
@@ -124,17 +127,20 @@ fn world2_cycles_refused_before_emission() {
     let file = dir.path().join("cycle.kayo");
     std::fs::write(&file, "query q() -> Bool { base() } law base: q();").expect("cycle");
     let file_str = file.to_string_lossy().into_owned();
-    for command in ["check", "emit"] {
-        let out = run_kayo(&["dsl", command, &file_str]);
+    for argv in [
+        vec!["check", &file_str],
+        vec!["build", "emit", &file_str],
+    ] {
+        let out = run_kayo(&argv);
         assert!(!out.success());
         let stderr = out.stderr_lossy();
-        assert!(stderr.contains("world2-cycle"), "{command}: {stderr}");
+        assert!(stderr.contains("world2-cycle"), "{argv:?}: {stderr}");
     }
 }
 
 #[test]
 fn json_flag_emits_structured_error_envelope_for_non_lang_errors_and_core_dump() {
-    let err_out = run_kayo(&["--json", "explain", "no-such-refusal-code"]);
+    let err_out = run_kayo(&["--json", "inspect", "explain", "no-such-refusal-code"]);
     assert!(!err_out.success());
     let envelope: serde_json::Value =
         serde_json::from_slice(&err_out.stderr).expect("valid JSON error envelope on stderr");
@@ -147,7 +153,7 @@ fn json_flag_emits_structured_error_envelope_for_non_lang_errors_and_core_dump()
         "{envelope}"
     );
 
-    let tool_code = run_kayo(&["--json", "explain", "tool-eval-refused"]);
+    let tool_code = run_kayo(&["--json", "inspect", "explain", "tool-eval-refused"]);
     assert!(tool_code.success(), "stderr: {}", tool_code.stderr_lossy());
     let explained: serde_json::Value =
         serde_json::from_slice(&tool_code.stdout).expect("valid explain json");
@@ -155,8 +161,8 @@ fn json_flag_emits_structured_error_envelope_for_non_lang_errors_and_core_dump()
 
     let dump_out = run_kayo(&[
         "--json",
-        "core",
-        "dump",
+        "internal",
+        "core-dump",
         repo_root()
             .join("semantics/kayo-lang-ir/examples/shadow.kayo")
             .to_str()

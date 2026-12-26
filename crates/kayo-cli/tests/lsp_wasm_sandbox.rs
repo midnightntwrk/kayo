@@ -198,6 +198,7 @@ mod wasm_enabled {
         let manifest = toy_isa_manifest();
         let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "lsp",
                 "--stdio",
                 "--spec",
@@ -359,6 +360,7 @@ mod wasm_enabled {
     fn assert_lsp_fuel_exhaustion(manifest: &Path) {
         let lsp_spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "lsp",
                 "--stdio",
                 "--spec",
@@ -501,6 +503,7 @@ mod wasm_disabled {
 
         let lsp_out = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "lsp",
                 "--stdio",
                 "--spec",

@@ -33,7 +33,7 @@ use crate::inspect_cmd::{
     self, InspectArgs, LoadedSpecEngine, check_path_confined, collect_dep_manifest_bytes_confined,
     collect_tool_sources_confined, load_spec_engine_with_options_confined, read_bounded_bytes,
 };
-use crate::lsp_cmd::{IdeSandbox, validate_ide_sandbox};
+use crate::lsp_cmd::{IdeSandbox, validate_ide_sandbox, warn_non_wasm_default_sandbox};
 
 const BUILTIN_IDE_EFFECTS: &[&str] = &[
     "IdeCore",
@@ -98,7 +98,7 @@ const MAX_MCP_SLICE_DEPTH: usize = 32;
 /// Maximum backward thin-slice nodes in `kayo_trace_step`.
 const MAX_MCP_SLICE_NODES: usize = 128;
 
-/// Command-line arguments for `kayo mcp`.
+/// Command-line arguments for `kayo serve mcp`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct McpArgs {
     /// Run MCP over standard input/output (default transport).
@@ -113,8 +113,8 @@ pub struct McpArgs {
     /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
     #[arg(long)]
     pub handler: Option<String>,
-    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
-    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    /// Semantic provider sandbox backend (`wasm` by default when `wasm-hooks` is enabled, else `core`; `native` requires explicit opt-in).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::default())]
     pub sandbox: IdeSandbox,
     /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
     #[arg(long)]
@@ -127,14 +127,14 @@ pub struct McpArgs {
     pub workspace_root: Option<PathBuf>,
 }
 
-/// Runs `kayo mcp --stdio` until stdin closes.
+/// Runs `kayo serve mcp --stdio` until stdin closes.
 ///
 /// # Errors
 /// Returns [`CliError`] when CLI arguments are invalid or stdio I/O fails.
 pub fn run_mcp(args: &McpArgs) -> Result<(), CliError> {
     if !args.stdio {
         return Err(CliError::InvalidArgument(
-            "`kayo mcp` only supports `--stdio` transport".to_owned(),
+            "`kayo serve mcp` only supports `--stdio` transport".to_owned(),
         ));
     }
     if args.spec.is_none() && args.grammar.is_some() {
@@ -148,6 +148,7 @@ pub fn run_mcp(args: &McpArgs) -> Result<(), CliError> {
         ));
     }
     validate_ide_sandbox(args.sandbox)?;
+    warn_non_wasm_default_sandbox("kayo serve mcp", args.spec.is_some(), args.sandbox);
     if let Some(root) = args.workspace_root.as_deref()
         && !root.is_dir()
     {

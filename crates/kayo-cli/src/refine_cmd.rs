@@ -84,10 +84,10 @@ pub const DEFAULT_MAX_SPEC_EXPANSIONS: usize = 128;
 /// Default maximum exploration depth (implementation transitions from a start pair).
 pub const DEFAULT_MAX_DEPTH: usize = 32;
 
-/// Subject selection shared by `kayo refine` and `kayo sign-off`.
+/// Subject selection shared by `kayo prove refine` and `kayo certify sign-off`.
 #[derive(Debug, Clone, Args)]
 pub struct SubjectArgs {
-    /// `.kayo` file, package directory, `kayo.toml`, or Lean v2 comparator JSON.
+    /// `.kayo` file, package directory, `kayo.toml`, or Lean comparator JSON.
     pub path: PathBuf,
     /// Restrict the slice roots to one refinement.
     #[arg(long, conflicts_with = "law")]
@@ -95,20 +95,20 @@ pub struct SubjectArgs {
     /// Restrict the slice roots to one standalone `law` or `law_group` by name.
     #[arg(long, conflicts_with = "refinement")]
     pub law: Option<String>,
-    /// The package's own `kayo2lean v2` gate (`comparator.json` beside `kayo-v2.toml`), or a
+    /// The package's own Lean comparator manifest (`comparator.json` beside `kayo-v2.toml`), or a
     /// saved `--json` receipt (never accepted).
     #[arg(long)]
     pub comparator: Option<PathBuf>,
-    /// Require all 6 kernels (`--paranoid=false` opts out; `kayo sign-off` defaults to `true`,
-    /// `kayo refine` to `false`).
+    /// Require all 6 kernels (`--paranoid=false` opts out; `sign-off` defaults to `true`,
+    /// `refine` to `false`).
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub paranoid: Option<bool>,
     /// Upgrade package premise PREMISE when THEOREM is its frozen sidecar theorem in the
-    /// package's own gate and is accepted in the same run.
+    /// package's own comparator manifest and is accepted in the same run.
     #[arg(long = "discharge", value_name = "PREMISE=THEOREM")]
     pub discharge: Vec<String>,
-    /// Secret tape or field of the implementation machine of every root refinement, checked by
-    /// `Q6` in addition to `secret_tapes` of the `hillclimb.toml` beside the package.
+    /// Secret tape or field of the implementation machine of every root refinement, checked for
+    /// constant-time noninterference in addition to `secret_tapes` in `hillclimb.toml`.
     #[arg(long = "secret", value_name = "NAME")]
     pub secret: Vec<String>,
     /// `pub transparent fn` that states what the secrets may disclose (defaults to the only one).
@@ -120,13 +120,13 @@ pub struct SubjectArgs {
     pub max_stutter: usize,
 }
 
-/// Command-line arguments for `kayo refine`.
+/// Command-line arguments for `kayo prove refine`.
 #[derive(Debug, Args)]
 pub struct RefineArgs {
     /// Subject.
     #[command(flatten)]
     pub subject: SubjectArgs,
-    /// Emit the `kayo2lean v2` package of the Lean slice into this directory.
+    /// Emit the Lean refinement package into this directory.
     #[arg(long)]
     pub emit_lean: Option<PathBuf>,
     /// Lean package name for `--emit-lean` (defaults to the CamelCase package name).
@@ -143,21 +143,21 @@ pub struct RefineArgs {
     /// `--comparator` or `--verify-lean` runs. A pass is evidence, not a proof.
     #[arg(long, value_name = "TRIALS", num_args = 0..=1, require_equals = true, default_missing_value = "100")]
     pub plausible_tactic: Option<std::num::NonZeroU32>,
-    /// Maximum abstract/spec steps (`0..=N`) used to explain one implementation step in `D0`.
+    /// Maximum abstract/spec steps (`0..=N`) used to explain one implementation step during stutter refinement.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_SPEC_STEPS)]
     pub max_spec_steps: usize,
-    /// Write the ADR-015 ITF+Replay JSON for the first `D0` refinement divergence to this path.
+    /// Write the ITF+Replay JSON for the first refinement divergence to this path.
     #[arg(long, value_name = "PATH")]
     pub write_divergence_itf: Option<PathBuf>,
     /// Print a detailed lockstep post-mortem (last good spec states, failing `map` conjuncts,
-    /// thin-slice blame on diverging impl dims, and `why_not_rule` hints) for `D0` divergences.
+    /// thin-slice blame on diverging impl dims, and `why_not_rule` hints) for refinement divergences.
     #[arg(long)]
     pub debug_divergence: bool,
     /// Transparency log file (or directory) to check for revoked certificates or verdicts; also
     /// auto-discovers `<package-dir>/transparency-log.ndjson` when present.
     #[arg(long, value_name = "PATH")]
     pub log: Option<PathBuf>,
-    /// Reference date (`YYYY-MM-DD`, UTC) for `Q4` waiver checks; defaults to today UTC.
+    /// Reference date (`YYYY-MM-DD`, UTC) for waiver expiry checks; defaults to today UTC.
     #[arg(long, value_name = "YYYY-MM-DD")]
     pub as_of: Option<String>,
 }

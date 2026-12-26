@@ -253,6 +253,7 @@ fn lsp_watch_spec_survives_broken_edit_and_hot_reloads_on_fix() {
 
     let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
         .args([
+            "serve",
             "lsp",
             "--spec",
             manifest_path.to_str().expect("utf8 manifest path"),
@@ -319,7 +320,7 @@ fn lsp_watch_spec_survives_broken_edit_and_hot_reloads_on_fix() {
 #[test]
 fn lsp_exit_without_shutdown_exits_nonzero() {
     let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-        .args(["lsp", "--stdio"])
+        .args(["serve", "lsp", "--stdio"])
         .stderr_mode(StderrMode::default())
         .timeout(Duration::from_secs(30));
     let mut client = LspClient::spawn(&spec);
@@ -345,7 +346,7 @@ fn lsp_exit_without_shutdown_exits_nonzero() {
 #[test]
 fn lsp_watch_spec_requires_spec_flag() {
     let out = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-        .args(["lsp", "--watch-spec"])
+        .args(["serve", "lsp", "--watch-spec"])
         .run()
         .expect("run kayo lsp --watch-spec");
     assert!(!out.success());
@@ -365,7 +366,7 @@ fn lsp_default_standalone_kayo_file_outside_repo_subprocess() {
     let uri = format!("file://{}", file.display());
 
     let spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-        .args(["lsp", "--stdio"])
+        .args(["serve", "lsp", "--stdio"])
         .current_dir(tmp.path())
         .stderr_mode(StderrMode::default())
         .timeout(Duration::from_secs(30));

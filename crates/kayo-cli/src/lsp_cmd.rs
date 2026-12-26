@@ -52,11 +52,10 @@ const MAX_LSP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// Advertised `workspace/executeCommand` command identifiers.
 const LSP_EXECUTE_COMMANDS: &[&str] = &["kayo.proveLaw", "kayo.showProof", "kayo.showMutants"];
 
-/// Semantic provider sandbox backend for `kayo lsp` and `kayo inspect`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+/// Semantic provider sandbox backend for `kayo serve lsp`, `kayo serve mcp`, and `kayo inspect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum IdeSandbox {
-    /// Persistent `-O2` native runner with automatic `CoreEval` fallback.
-    #[default]
+    /// Persistent `-O2` native runner with automatic `CoreEval` fallback (explicit opt-in).
     Native,
     /// Direct `CoreEval` interpreter without native or Wasm compilation.
     Core,
@@ -64,7 +63,20 @@ pub enum IdeSandbox {
     Wasm,
 }
 
-/// Command-line arguments for `kayo lsp`.
+impl Default for IdeSandbox {
+    fn default() -> Self {
+        #[cfg(feature = "wasm-hooks")]
+        {
+            Self::Wasm
+        }
+        #[cfg(not(feature = "wasm-hooks"))]
+        {
+            Self::Core
+        }
+    }
+}
+
+/// Command-line arguments for `kayo serve lsp`.
 #[derive(Debug, Args)]
 pub struct LspArgs {
     /// Run LSP over standard input/output (default transport).
@@ -73,7 +85,7 @@ pub struct LspArgs {
     /// Optional `.kayo` specification or `kayo.toml` defining a DSL to launch a generic LSP.
     #[arg(long)]
     pub spec: Option<PathBuf>,
-    /// Grammar name to select when `--spec` defines multiple `grammar` declarations (`FMT-28a`).
+    /// Grammar name to select when `--spec` defines multiple `grammar` declarations.
     #[arg(long)]
     pub grammar: Option<String>,
     /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
@@ -82,8 +94,8 @@ pub struct LspArgs {
     /// Watch `--spec` files and hot-reload the generic DSL engine on changes.
     #[arg(long)]
     pub watch_spec: bool,
-    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
-    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    /// Semantic provider sandbox backend (`wasm` by default when `wasm-hooks` is enabled, else `core`; `native` requires explicit opt-in).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::default())]
     pub sandbox: IdeSandbox,
     /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
     #[arg(long)]
@@ -91,6 +103,16 @@ pub struct LspArgs {
     /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
     #[arg(long)]
     pub wasm_max_memory_bytes: Option<usize>,
+}
+
+/// Emits a concise stderr notice when a protocol server falls back to `core` because `wasm-hooks`
+/// is not compiled into this binary.
+pub(crate) fn warn_non_wasm_default_sandbox(server_name: &str, has_spec: bool, sandbox: IdeSandbox) {
+    if cfg!(not(feature = "wasm-hooks")) && has_spec && sandbox == IdeSandbox::Core {
+        eprintln!(
+            "kayo warning: `{server_name}` built without `wasm-hooks`; running `--spec` in `core` sandbox (rebuild with `--features wasm-hooks` for Wasm isolation, or pass `--sandbox native` to opt in to native execution)"
+        );
+    }
 }
 
 /// Validates that the selected [`IdeSandbox`] is supported by the current build.
@@ -262,6 +284,7 @@ pub fn run_lsp(args: &LspArgs) -> Result<bool, CliError> {
         ));
     }
     validate_ide_sandbox(args.sandbox)?;
+    warn_non_wasm_default_sandbox("kayo serve lsp", args.spec.is_some(), args.sandbox);
     kayo_dsl::lang::prove::register_ide_law_prover();
 
     // Construct SpecWatcher BEFORE loading the initial engine so edits arriving during startup

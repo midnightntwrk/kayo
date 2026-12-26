@@ -88,7 +88,7 @@ impl SpecWatcher {
             extra_watch_files,
             grammar,
             handler: None,
-            sandbox: IdeSandbox::Native,
+            sandbox: IdeSandbox::default(),
             wasm_fuel: None,
             wasm_max_memory_bytes: None,
             poll_interval: DEFAULT_WATCH_POLL_INTERVAL,

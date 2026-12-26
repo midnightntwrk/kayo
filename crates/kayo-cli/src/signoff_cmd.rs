@@ -63,14 +63,14 @@ pub struct SignOffArgs {
     #[arg(long, requires = "log")]
     pub allow_unanchored_log: bool,
     /// Allow a logged sign-off of a comparator JSON subject, which has no `.kayo` source and so
-    /// no `Q0`–`Q7` adequacy evidence; the sign-off record says so.
+    /// no refinement adequacy evidence; the sign-off record says so.
     #[arg(long, requires = "log")]
     pub raw_lean_gate: bool,
     /// Allow a logged sign-off of a `.kayo` package whose certified slice has no refinement, so
-    /// no `Q0`–`Q7` refinement adequacy applies; its laws still need the Z3 law `Q1`.
+    /// no refinement adequacy applies; its laws still need Z3 law non-vacuity checks.
     #[arg(long, requires = "log")]
     pub law_only: bool,
-    /// Reference date (`YYYY-MM-DD`, UTC) for `Q4` waiver checks; defaults to today UTC.
+    /// Reference date (`YYYY-MM-DD`, UTC) for waiver expiry checks; defaults to today UTC.
     #[arg(long, value_name = "YYYY-MM-DD")]
     pub as_of: Option<String>,
 }

@@ -9,7 +9,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use kayo_dsl::lang::ast::TopItem;
 use kayo_dsl::lang::cache::ArtifactCache;
 use kayo_dsl::lang::core_eval::NormativeLimits;
@@ -112,6 +112,17 @@ pub(crate) fn open_default_artifact_cache() -> Option<Arc<dyn ArtifactCache>> {
         .map(|store| Arc::new(store) as Arc<dyn ArtifactCache>)
 }
 
+/// Subcommands under `kayo inspect`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum InspectSubcommand {
+    /// Explain a canonical Kayo diagnostic refusal code (or `--list` all registered codes).
+    Explain(crate::explain_cmd::ExplainArgs),
+    /// Inspect, query, slice, bisect, fork, pin, or replay `.itf.json` and `.ktrc` traces.
+    Trace(Box<crate::trace_cmd::TraceArgs>),
+    /// Discover, invoke, and verify `[tools]` effect handler machines.
+    Tools(crate::tools_cmd::ToolsArgs),
+}
+
 /// Command-line arguments for `kayo inspect` (dual human/agent query CLI).
 #[derive(Debug, Clone, Default, Args)]
 #[expect(
@@ -119,6 +130,9 @@ pub(crate) fn open_default_artifact_cache() -> Option<Arc<dyn ArtifactCache>> {
     reason = "CLI argument struct exposes independent boolean flags for `kayo inspect`"
 )]
 pub struct InspectArgs {
+    /// Optional subcommand (`explain`, `trace`, or `tools`).
+    #[command(subcommand)]
+    pub subcommand: Option<InspectSubcommand>,
     /// Target `.kayo` (or user-DSL with `--spec`) source file.
     pub file: Option<PathBuf>,
     /// Optional 1-based cursor position `LINE:COL` for hover and go-to-definition queries.
@@ -139,11 +153,11 @@ pub struct InspectArgs {
     /// Return static `IdeCapabilities` JSON for `--spec` (or the built-in `.kayo` engine).
     #[arg(long)]
     pub capabilities: bool,
-    /// Baseline specification path to compare against `--spec` across every file in `--corpus`.
-    #[arg(long)]
+    /// Internal baseline specification path populated by `kayo mcp` (`kayo_diff_spec`).
+    #[arg(skip)]
     pub diff_spec: Option<PathBuf>,
-    /// Corpus file or directory inspected by `--diff-spec`.
-    #[arg(long)]
+    /// Internal corpus path populated by `kayo mcp` (`kayo_diff_spec`).
+    #[arg(skip)]
     pub corpus: Option<PathBuf>,
     /// Include CST outline symbols.
     #[arg(long)]
@@ -166,8 +180,8 @@ pub struct InspectArgs {
     /// Explicit `[tools]` `IdeCore` handler name (`<Handler>` or `<tool>::<Handler>`) when `--spec` exports multiple `IdeCore` handlers.
     #[arg(long)]
     pub handler: Option<String>,
-    /// Semantic provider sandbox backend (`native`, `core`, or `wasm`).
-    #[arg(long, value_enum, default_value_t = IdeSandbox::Native)]
+    /// Semantic provider sandbox backend (`wasm` by default when `wasm-hooks` is enabled, else `core`; `native` requires explicit opt-in).
+    #[arg(long, value_enum, default_value_t = IdeSandbox::default())]
     pub sandbox: IdeSandbox,
     /// Optional per-call Wasmtime fuel ceiling when `--sandbox wasm` is active.
     #[arg(long)]
@@ -175,7 +189,7 @@ pub struct InspectArgs {
     /// Optional per-call Wasmtime linear-memory cap in bytes when `--sandbox wasm` is active.
     #[arg(long)]
     pub wasm_max_memory_bytes: Option<usize>,
-    /// Internal confinement root propagated by `kayo mcp --workspace-root`.
+    /// Internal confinement root propagated by `kayo serve mcp --workspace-root`.
     #[arg(skip)]
     pub(crate) workspace_root: Option<PathBuf>,
 }
@@ -199,6 +213,7 @@ pub struct IdeSymbolLookup {
 
 #[derive(Debug, Serialize)]
 struct InspectReport {
+    schema: &'static str,
     file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     capabilities: Option<IdeCapabilities>,
@@ -462,6 +477,15 @@ pub(crate) fn inspect_report_json_with_loaded(
 /// # Errors
 /// Returns [`CliError`] on invalid arguments, I/O errors, or JSON serialization failure.
 pub fn run_inspect(args: &InspectArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    if let Some(sub) = &args.subcommand {
+        return match sub {
+            InspectSubcommand::Explain(explain_args) => {
+                crate::explain_cmd::run(explain_args, json_output)
+            }
+            InspectSubcommand::Trace(trace_args) => crate::trace_cmd::run(trace_args, json_output),
+            InspectSubcommand::Tools(tools_args) => crate::tools_cmd::run(tools_args, json_output),
+        };
+    }
     let (clean, outcome) = execute_inspect_with_loaded(args, None)?;
     match outcome {
         InspectOutcome::Capabilities(caps) => {
@@ -777,6 +801,7 @@ fn execute_spec_inspect(
     let clean = no_diag_errors && try_law_clean && laws_clean;
 
     let report = InspectReport {
+        schema: "kayo-inspect/1",
         file: file_label,
         capabilities: args.capabilities.then(|| loaded.engine.capabilities()),
         diagnostics: (args.diagnostics || show_all).then_some(diags).flatten(),
@@ -896,6 +921,7 @@ fn execute_kayo_inspect(args: &InspectArgs, file: &Path) -> Result<(bool, Inspec
     let clean = no_diag_errors && try_law_clean && laws_clean;
 
     let report = InspectReport {
+        schema: "kayo-inspect/1",
         file: file.display().to_string(),
         capabilities,
         diagnostics: (args.diagnostics || show_all).then_some(diags),
@@ -2642,10 +2668,20 @@ fn parse_line_col(spec: &str) -> Result<(u32, u32), CliError> {
     Ok((line, col))
 }
 
+#[derive(Serialize)]
+struct CapabilitiesJsonReport<'a> {
+    schema: &'static str,
+    #[serde(flatten)]
+    caps: &'a IdeCapabilities,
+}
+
 fn render_capabilities(caps: &IdeCapabilities, json_output: bool) -> Result<String, CliError> {
     if json_output {
-        let mut out = serde_json::to_string_pretty(caps)
-            .map_err(|e| CliError::InvalidArgument(format!("capabilities JSON: {e}")))?;
+        let mut out = serde_json::to_string_pretty(&CapabilitiesJsonReport {
+            schema: "kayo-inspect-capabilities/1",
+            caps,
+        })
+        .map_err(|e| CliError::InvalidArgument(format!("capabilities JSON: {e}")))?;
         out.push('\n');
         return Ok(out);
     }

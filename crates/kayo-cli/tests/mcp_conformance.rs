@@ -40,7 +40,7 @@ impl McpClient {
     }
 
     fn spawn_with_args(spec_path: Option<&Path>, workspace_root: Option<&Path>) -> Self {
-        let mut args = vec!["mcp".to_owned(), "--stdio".to_owned()];
+        let mut args = vec!["serve".to_owned(), "mcp".to_owned(), "--stdio".to_owned()];
         if let Some(path) = spec_path {
             args.push("--spec".to_owned());
             args.push(path.to_str().expect("utf8 spec path").to_owned());

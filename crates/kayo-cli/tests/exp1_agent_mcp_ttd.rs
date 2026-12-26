@@ -48,6 +48,7 @@ impl McpAgentClient {
     fn spawn(workspace_root: &Path) -> Self {
         let proc_spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "mcp",
                 "--stdio",
                 "--workspace-root",

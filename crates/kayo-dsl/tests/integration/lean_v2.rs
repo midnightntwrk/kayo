@@ -87,7 +87,7 @@ impl Project {
         kayo_process::run(
             &ProcessSpec::new(cli())
                 .current_dir(&self.0)
-                .args(["lean", op, "."])
+                .args(["prove", "lean", op, "."])
                 .args(args)
                 // An audit builds the package from its sources.
                 .timeout(std::time::Duration::from_secs(300)),
