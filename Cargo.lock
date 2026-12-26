@@ -1101,11 +1101,14 @@ dependencies = [
  "kayo-telemetry",
  "kayo-verify",
  "postcard",
+ "rustc-hash",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "thiserror",
  "toml",
+ "zstd",
 ]
 
 [[package]]
