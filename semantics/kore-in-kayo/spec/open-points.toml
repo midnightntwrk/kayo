@@ -3,36 +3,42 @@ name = "rule-blocks-with-undefined-result"
 entry = "kk:t03-applied-rule-blocks"
 alternatives = ["applied-blocks", "undefined-rhs-does-not-block"]
 default = "applied-blocks"
+weak = "undefined-rhs-does-not-block"
 
 [[parameter]]
 name = "hook-at-declared-sort"
 entry = "kk:t207-hook-result-sort"
 alternatives = ["hook-carries", "dedup", "rest"]
 default = "hook-carries"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "constructor-attribute-meaning"
 entry = "kk:t396-ctor-attribute-alone"
 alternatives = ["stated-laws-only", "no-confusion", "constructors-for-sort", "constructors-unless-equated"]
 default = "constructors-unless-equated"
+weak = "stated-laws-only"
 
 [[parameter]]
 name = "functional-attribute-meaning"
 entry = "kk:t397-functional-attribute-alone"
 alternatives = ["stated-laws-only", "functional-axiom"]
 default = "functional-axiom"
+weak = "stated-laws-only"
 
 [[parameter]]
 name = "function-attribute-with-arguments"
 entry = "kk:t811-function-attribute-arguments"
 alternatives = ["by-name", "exact-pattern"]
 default = "by-name"
+weak = "exact-pattern"
 
 [[parameter]]
 name = "constructor-term-value-count"
 entry = "kk:t400-ctor-functional"
 alternatives = ["one-value", "at-least-one"]
 default = "one-value"
+weak = "at-least-one"
 
 [[parameter]]
 name = "rule-with-two-priorities"
@@ -59,6 +65,8 @@ name = "mint-literal-out-of-range"
 entry = "kk:t427-mint-literal-width"
 alternatives = ["residue", "no-value", "rest"]
 default = "residue"
+hooks = ["SORT:MINT.MInt", "MINT."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "overload-uncovered-arguments"
@@ -66,6 +74,7 @@ entry = "kk:t407-overload-uncovered"
 alternatives = ["overload-equal", "overload-equal-covered-only", "distinct", "as-written"]
 policy = "meet-closed-family"
 picks = ["overload-equal", "overload-equal-covered-only"]
+weak = "as-written"
 
 [[parameter]]
 name = "priority-not-a-numeral"
@@ -79,6 +88,7 @@ name = "rewrite-free-set-variable"
 entry = "kk:t411-rewrite-free-set-variable"
 alternatives = ["model-condition", "outside-step"]
 default = "model-condition"
+weak = "outside-step"
 
 [[parameter]]
 name = "cell-below-its-collection"
@@ -97,6 +107,8 @@ name = "function-application-without-equation"
 entry = "kk:t13-fn-no-equation"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+weak = "rest"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "start-counter"
@@ -110,6 +122,8 @@ entry = "kk:t202-int-pow-negative"
 alternatives = ["rest", "integer-power", "no-value"]
 policy = "stated-value-else-none"
 picks = ["integer-power", "no-value"]
+hooks = ["INT.pow"]
+naming_alt = ["rest", "integer-power"]
 
 [[parameter]]
 name = "int-powmod-negative"
@@ -117,48 +131,64 @@ entry = "kk:t208-int-powmod-negative"
 alternatives = ["rest", "integer-power", "no-value"]
 policy = "stated-value-else-none"
 picks = ["integer-power", "no-value"]
+hooks = ["INT.powmod"]
+naming_alt = ["rest", "integer-power"]
 
 [[parameter]]
 name = "replace-negative-count"
 entry = "kk:t175-replace-negative-count"
 alternatives = ["no-value", "some-value", "rest"]
 default = "no-value"
+hooks = ["STRING.replace", "STRING.replaceAll", "STRING.replaceFirst"]
+naming_alt = ["some-value", "rest"]
 
 [[parameter]]
 name = "memset-bounds"
 entry = "kk:t179-memset-bounds"
 alternatives = ["no-value", "rest"]
 default = "no-value"
+hooks = ["BYTES.memset"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "memset-value-range"
 entry = "kk:t450-memset-value-range"
 alternatives = ["letter", "description", "rest"]
 default = "letter"
+hooks = ["BYTES.memset"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "bytes-negative-start"
 entry = "kk:t447-replaceat-memset-negative-start"
 alternatives = ["no-value", "rest"]
 default = "no-value"
+hooks = ["BYTES.memset", "BYTES.replaceAt", "BYTES.replaceAtMInt"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "replaceat-empty-off-range"
 entry = "kk:t448-replaceat-empty-off-range"
 alternatives = ["letter", "description", "rest"]
 default = "description"
+hooks = ["BYTES.replaceAt", "BYTES.replaceAtMInt"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-off-domain"
 entry = "kk:t355-rangemap-off-domain"
 alternatives = ["no-value", "rest"]
 default = "no-value"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "list-off-range"
 entry = "kk:t356-list-off-range"
 alternatives = ["no-value", "from-back-update", "rest"]
 default = "no-value"
+hooks = ["LIST.get", "LIST.range", "LIST.update", "LIST.updateAll", "LIST.make", "LIST.fill"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "base2string-letter-case"
@@ -166,48 +196,60 @@ entry = "kk:t466-string-int-conversions-off-syntax"
 point = "base2string-letter-case"
 alternatives = ["lowercase", "uppercase"]
 default = "lowercase"
+hooks = ["STRING.base2string"]
 
 [[parameter]]
 name = "collection-order-and-choice"
 entry = "kk:t206-collection-order-choice"
 alternatives = ["empty-no-value", "empty-some-value", "rest"]
 default = "empty-no-value"
+hooks = ["SET.choice", "MAP.choice", "MAP.keys_list", "SET.set2list"]
+naming_alt = ["empty-some-value", "rest"]
 
 [[parameter]]
 name = "collection-member-order"
 entry = "kk:t451-collection-member-order"
 alternatives = ["value-order", "least-first", "greatest-first", "rest"]
 default = "value-order"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "mint-division-by-zero"
 entry = "kk:t441-mint-division-by-zero"
 alternatives = ["no-value", "modulus-dividend", "some-value", "rest"]
 default = "no-value"
+hooks = ["MINT.sdiv", "MINT.srem", "MINT.udiv", "MINT.urem"]
+naming_alt = ["some-value", "rest"]
 
 [[parameter]]
 name = "float-format-nonpositive-field"
 entry = "kk:t442-float-nonpositive-format-field"
 alternatives = ["productions", "prose-form", "no-value", "some-value", "rest"]
 default = "no-value"
+hooks = ["FLOAT.round", "FLOAT.int2float", "FLOAT.rat2float", "FLOAT.minValue", "FLOAT.maxValue"]
+naming_alt = ["productions", "prose-form", "some-value", "rest"]
 
 [[parameter]]
 name = "int-to-bytes-unsigned-negative"
 entry = "kk:t444-int2bytes-nolen-unsigned-negative"
 alternatives = ["length-bound", "rest"]
 default = "length-bound"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "bytes-to-int-empty"
 entry = "kk:t445-bytes2int-empty"
 alternatives = ["zero", "rest"]
 default = "zero"
+hooks = ["BYTES.bytes2int"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "hookless-token-literal"
 entry = "kk:t440-hookless-token-dv"
 alternatives = ["unconstrained", "distinct-texts", "every-string-one-element", "distinct-elements"]
 default = "distinct-elements"
+weak = "unconstrained"
 
 [[parameter]]
 name = "dv-outside-domain"
@@ -220,18 +262,22 @@ name = "replaceat-end-bound"
 entry = "kk:t178-replaceat-end-bound"
 alternatives = ["letter", "description", "rest"]
 default = "description"
+hooks = ["BYTES.replaceAt", "BYTES.replaceAtMInt"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "total-attribute-meaning"
 entry = "kk:t464-total-attribute-alone"
 alternatives = ["at-least-one", "states-nothing"]
 default = "at-least-one"
+weak = "states-nothing"
 
 [[parameter]]
 name = "injective-attribute-meaning"
 entry = "kk:t493-injective-attribute-alone"
 alternatives = ["attribute-only", "injectivity-axiom", "unique-output", "injectivity-unless-equated"]
 default = "injectivity-unless-equated"
+weak = "attribute-only"
 
 [[parameter]]
 name = "anywhere-production-value"
@@ -244,6 +290,7 @@ name = "kore-anywhere-apart"
 entry = "kk:t818-kore-anywhere-apart"
 alternatives = ["congruence-apart", "written-only"]
 default = "congruence-apart"
+weak = "written-only"
 
 [[parameter]]
 name = "float-abs-zero"
@@ -251,6 +298,8 @@ entry = "kk:t143-float-special-operands"
 point = "abs-zero"
 alternatives = ["rest", "abs-positive-zero", "keeps-zero"]
 default = "abs-positive-zero"
+hooks = ["FLOAT.abs"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-abs-infinity"
@@ -258,6 +307,8 @@ entry = "kk:t143-float-special-operands"
 point = "abs-infinity"
 alternatives = ["rest", "abs-infinity"]
 default = "abs-infinity"
+hooks = ["FLOAT.abs"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-abs-nan"
@@ -265,6 +316,8 @@ entry = "kk:t143-float-special-operands"
 point = "abs-nan"
 alternatives = ["rest", "abs-nan"]
 default = "abs-nan"
+hooks = ["FLOAT.abs"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-neg-zero"
@@ -272,6 +325,8 @@ entry = "kk:t143-float-special-operands"
 point = "neg-zero"
 alternatives = ["rest", "neg-flip-zero", "neg-keeps-zero"]
 default = "neg-flip-zero"
+hooks = ["FLOAT.neg"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-neg-infinity"
@@ -279,6 +334,8 @@ entry = "kk:t143-float-special-operands"
 point = "neg-infinity"
 alternatives = ["rest", "neg-infinity"]
 default = "neg-infinity"
+hooks = ["FLOAT.neg"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-neg-nan"
@@ -286,6 +343,8 @@ entry = "kk:t143-float-special-operands"
 point = "neg-nan"
 alternatives = ["rest", "neg-nan"]
 default = "neg-nan"
+hooks = ["FLOAT.neg"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-zero-result-sign"
@@ -294,6 +353,8 @@ point = "zero-result-sign"
 alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
 policy = "per-case"
 picks = ["signed-limits", "nan-and-negative-zero"]
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.div"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-zero-divisor"
@@ -302,6 +363,8 @@ point = "zero-divisor"
 alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
 policy = "per-case"
 picks = ["signed-limits", "nan-and-negative-zero"]
+hooks = ["FLOAT.div"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-floor-infinity"
@@ -309,6 +372,8 @@ entry = "kk:t143-float-special-operands"
 point = "floor-infinity"
 alternatives = ["signed-limits", "nan-and-negative-zero", "rest"]
 default = "signed-limits"
+hooks = ["FLOAT.floor", "FLOAT.ceil"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-zero-product-sign"
@@ -316,6 +381,7 @@ entry = "kk:t143-float-special-operands"
 point = "zero-product-sign"
 alternatives = ["exact-value-sign", "operand-signs"]
 default = "operand-signs"
+hooks = ["FLOAT.mul"]
 
 [[parameter]]
 name = "float-round-zero-sign"
@@ -323,6 +389,7 @@ entry = "kk:t143-float-special-operands"
 point = "round-zero"
 alternatives = ["exact-value-sign", "round-keeps-zero"]
 default = "round-keeps-zero"
+hooks = ["FLOAT.round"]
 
 [[parameter]]
 name = "float-round-nan-operand"
@@ -330,6 +397,7 @@ entry = "kk:t847-float-round-special-operands"
 point = "nan-operand"
 alternatives = ["nan-propagates", "nan-no-value"]
 default = "nan-propagates"
+hooks = ["FLOAT.round"]
 
 [[parameter]]
 name = "float-round-infinite-operand"
@@ -337,48 +405,62 @@ entry = "kk:t847-float-round-special-operands"
 point = "infinite-operand"
 alternatives = ["infinity-kept", "unnamed-or-none"]
 default = "infinity-kept"
+hooks = ["FLOAT.round"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-root-zero-sign"
 entry = "kk:t819-float-root-off-domain"
 alternatives = ["operand-sign", "exact-value-sign"]
 default = "operand-sign"
+hooks = ["FLOAT.root"]
 
 [[parameter]]
 name = "substr-start-after-end"
 entry = "kk:t170-substr-invalid-indices"
 alternatives = ["empty-string", "rest"]
 default = "empty-string"
+hooks = ["STRING.substr"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "substr-empty-range-inside"
 entry = "kk:t171-substr-empty-range"
 alternatives = ["empty-range", "prose-holds", "rest"]
 default = "empty-range"
+hooks = ["STRING.substr"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "substr-end-past-length"
 entry = "kk:t182-substr-past-length"
 alternatives = ["characters-in-range", "rest"]
 default = "characters-in-range"
+hooks = ["STRING.substr"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "substr-negative-start"
 entry = "kk:t183-substr-negative-start"
 alternatives = ["characters-in-range", "rest"]
 default = "characters-in-range"
+hooks = ["STRING.substr"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "count-empty-needle"
 entry = "kk:t176-count-empty-needle"
 alternatives = ["description", "1898-holds", "rest"]
 default = "description"
+hooks = ["STRING.countAllOccurrences", "STRING.replaceAll"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "replace-empty-needle"
 entry = "kk:t186-replace-empty-needle"
 alternatives = ["description", "equation"]
 default = "description"
+hooks = ["STRING.replace", "STRING.replaceAll", "STRING.replaceFirst"]
 
 [[parameter]]
 name = "rfind-direction"
@@ -386,6 +468,7 @@ entry = "kk:t245-rfind-direction"
 point = "direction"
 alternatives = ["at-or-before", "at-or-after"]
 default = "at-or-before"
+hooks = ["STRING.rfind", "STRING.rfindChar"]
 
 [[parameter]]
 name = "search-at-length"
@@ -393,6 +476,7 @@ entry = "kk:t245-rfind-direction"
 point = "length"
 alternatives = ["occurs-at-length"]
 default = "occurs-at-length"
+hooks = ["STRING.find", "STRING.rfind", "STRING.findChar", "STRING.rfindChar"]
 
 [[parameter]]
 name = "rfind-below-zero"
@@ -400,6 +484,7 @@ entry = "kk:t494-rfind-out-of-range"
 point = "below-zero"
 alternatives = ["bound-at-or-before", "bound-at-or-after"]
 default = "bound-at-or-before"
+hooks = ["STRING.rfind", "STRING.rfindChar"]
 
 [[parameter]]
 name = "literal-equal-prec-regex"
@@ -412,12 +497,17 @@ name = "float-infinity-token-order"
 entry = "kk:t144-float-comparisons"
 alternatives = ["ends", "rest"]
 default = "ends"
+hooks = ["SORT:FLOAT.Float", "FLOAT.", "STRING.string2float", "STRING.float2string", "STRING.floatFormat", "KEQUAL.eq", "KEQUAL.ne"]
+naming_alt = ["rest"]
+spelling_sensitive = true
 
 [[parameter]]
 name = "float-arith-mixed-formats"
 entry = "kk:t145-float-arith-two-formats"
 alternatives = ["some-value", "no-value", "rest"]
 default = "some-value"
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.mul", "FLOAT.div", "FLOAT.rem", "FLOAT.pow", "FLOAT.max", "FLOAT.min", "FLOAT.atan2"]
+naming_alt = ["some-value", "rest"]
 
 [[parameter]]
 name = "float-rem-zero-result-sign"
@@ -425,6 +515,7 @@ entry = "kk:t809-float-rem-special-operands"
 point = "zero-result-sign"
 alternatives = ["positive-zero", "dividend-sign"]
 default = "dividend-sign"
+hooks = ["FLOAT.rem"]
 
 [[parameter]]
 name = "float-rem-zero-divisor"
@@ -432,6 +523,7 @@ entry = "kk:t809-float-rem-special-operands"
 point = "zero-divisor"
 alternatives = ["zero-divisor-no-value", "zero-divisor-nan"]
 default = "zero-divisor-nan"
+hooks = ["FLOAT.rem"]
 
 [[parameter]]
 name = "float-rem-infinite-dividend"
@@ -439,6 +531,7 @@ entry = "kk:t809-float-rem-special-operands"
 point = "infinite-dividend"
 alternatives = ["infinite-dividend-no-value", "infinite-dividend-nan"]
 default = "infinite-dividend-nan"
+hooks = ["FLOAT.rem"]
 
 [[parameter]]
 name = "float-rem-infinite-divisor"
@@ -446,6 +539,7 @@ entry = "kk:t809-float-rem-special-operands"
 point = "infinite-divisor"
 alternatives = ["infinite-divisor-no-value", "infinite-divisor-dividend"]
 default = "infinite-divisor-dividend"
+hooks = ["FLOAT.rem"]
 
 [[parameter]]
 name = "float-rem-nan-operand"
@@ -453,12 +547,14 @@ entry = "kk:t809-float-rem-special-operands"
 point = "nan-operand"
 alternatives = ["nan-operand-no-value", "nan-operand-nan"]
 default = "nan-operand-nan"
+hooks = ["FLOAT.rem"]
 
 [[parameter]]
 name = "float-arith-nan-operand"
 entry = "kk:t837-float-arith-nan-operand"
 alternatives = ["nan-propagates", "nan-no-value", "unit-power-one"]
 default = "nan-propagates"
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.mul", "FLOAT.div", "FLOAT.pow"]
 
 [[parameter]]
 name = "float-arith-infinite-operand"
@@ -466,6 +562,8 @@ entry = "kk:t849-float-arith-infinite-operand"
 point = "infinite-operand"
 alternatives = ["infinity-limit", "unnamed-or-none"]
 default = "infinity-limit"
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.mul", "FLOAT.div"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-arith-infinite-divisor"
@@ -473,6 +571,8 @@ entry = "kk:t849-float-arith-infinite-operand"
 point = "infinite-divisor"
 alternatives = ["limit-signed-zero", "limit-positive-zero", "unnamed-or-none"]
 default = "limit-signed-zero"
+hooks = ["FLOAT.div"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-zero-times-infinity"
@@ -480,6 +580,8 @@ entry = "kk:t849-float-arith-infinite-operand"
 point = "zero-times-infinity"
 alternatives = ["held-signed-zero", "held-positive-zero", "indeterminate-nan", "unnamed-or-none"]
 default = "indeterminate-nan"
+hooks = ["FLOAT.mul"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-arith-indeterminate"
@@ -487,6 +589,8 @@ entry = "kk:t849-float-arith-infinite-operand"
 point = "indeterminate"
 alternatives = ["indeterminate-nan", "unnamed-or-none"]
 default = "indeterminate-nan"
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.div"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-root-nan-operand"
@@ -494,6 +598,7 @@ entry = "kk:t844-float-root-special-operands"
 point = "nan-operand"
 alternatives = ["nan-propagates", "nan-no-value"]
 default = "nan-propagates"
+hooks = ["FLOAT.root"]
 
 [[parameter]]
 name = "float-root-infinite-operand"
@@ -501,6 +606,8 @@ entry = "kk:t844-float-root-special-operands"
 point = "infinite-operand"
 alternatives = ["infinity-limit", "unnamed-or-none"]
 default = "infinity-limit"
+hooks = ["FLOAT.root"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-max-min-nan-operand"
@@ -508,6 +615,7 @@ entry = "kk:t846-float-max-min-special-operands"
 point = "nan-operand"
 alternatives = ["nan-propagates", "nan-no-value", "number-operand"]
 default = "nan-propagates"
+hooks = ["FLOAT.max", "FLOAT.min"]
 
 [[parameter]]
 name = "float-max-min-infinite-operand"
@@ -515,18 +623,24 @@ entry = "kk:t846-float-max-min-special-operands"
 point = "infinite-operand"
 alternatives = ["order-extends", "unnamed-or-none"]
 default = "order-extends"
+hooks = ["FLOAT.max", "FLOAT.min"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-isinfinite-at-infinity-tokens"
 entry = "kk:t147-float-defined-ops"
 alternatives = ["ends", "rest"]
 default = "ends"
+hooks = ["FLOAT.isInfinite", "FLOAT.gt", "FLOAT.lt", "FLOAT.ge", "FLOAT.le", "FLOAT.eq", "FLOAT.ne"]
 
 [[parameter]]
 name = "float-zero-literal-sign"
 entry = "kk:t290-float-literal-neg-zero"
 alternatives = ["written-sign", "rest"]
 default = "written-sign"
+hooks = ["SORT:FLOAT.Float", "FLOAT.", "STRING.string2float", "STRING.float2string", "STRING.floatFormat", "KEQUAL.eq", "KEQUAL.ne"]
+naming_alt = ["rest"]
+spelling_sensitive = true
 
 [[parameter]]
 name = "list-mint-variants-off-range"
@@ -534,66 +648,81 @@ entry = "kk:t456-list-mint-variants-off-range"
 alternatives = ["no-value", "unsigned-index", "rest"]
 policy = "unsigned-index-else-none"
 picks = ["unsigned-index", "no-value"]
+hooks = ["LIST.getMInt", "LIST.sizeMInt", "LIST.updateMInt", "LIST.setMInt"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "memset-empty-off-range"
 entry = "kk:t459-memset-empty-off-range"
 alternatives = ["description", "no-value", "rest"]
 default = "description"
+hooks = ["BYTES.memset"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "memset-negative-count"
 entry = "kk:t460-memset-negative-count"
 alternatives = ["no-value", "rest"]
 default = "no-value"
+hooks = ["BYTES.memset"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "memset-empty-value-range"
 entry = "kk:t478-memset-empty-in-range"
 alternatives = ["letter", "description", "rest"]
 default = "letter"
+hooks = ["BYTES.memset"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "k-sequence-freeness"
 entry = "kk:t104-kseq-attributes"
 alternatives = ["free-sequences", "stated-laws-only"]
 default = "free-sequences"
+weak = "stated-laws-only"
 
 [[parameter]]
 name = "literal-two-token-productions"
 entry = "kk:t430-literal-two-prec"
 alternatives = ["per-production", "one-terminal", "rest"]
 default = "per-production"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "literal-keyword-and-token-production"
 entry = "kk:t431-literal-keyword-and-token"
 alternatives = ["per-production-keyword", "per-production-token", "per-production-arbitrary", "one-terminal", "rest"]
 default = "per-production-token"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "literal-own-prec-below-regex"
 entry = "kk:t433-literal-own-prec-before-regex"
 alternatives = ["literal-first", "prec-order", "rest"]
 default = "literal-first"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "literal-own-prec-in-rule-view"
 entry = "kk:t435-literal-rule-view"
 alternatives = ["literal-first", "prec-order", "rest"]
 default = "literal-first"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "hookless-token-beyond-regex"
 entry = "kk:t443-hookless-token-beyond-regex"
 alternatives = ["element", "no-value", "rest"]
 default = "element"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "overload-covered-arguments"
 entry = "kk:t197-overload-ctor"
 alternatives = ["overload-equal", "distinct", "as-written"]
 default = "overload-equal"
+weak = "as-written"
 
 [[parameter]]
 name = "constructor-overloading-function"
@@ -606,18 +735,23 @@ name = "overloading-constructor-in-left-side"
 entry = "kk:t332-ovl-fun-lhs-int"
 alternatives = ["terms-only", "rest"]
 default = "terms-only"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "bytes-pad-added-length"
 entry = "kk:t181-pad-at-least"
 alternatives = ["fewest", "at-least", "rest"]
 default = "fewest"
+hooks = ["BYTES.padLeft", "BYTES.padRight", "BYTES.padLeftMInt", "BYTES.padRightMInt"]
+naming_alt = ["at-least", "rest"]
 
 [[parameter]]
 name = "bytes-conversion-added-enum-constructor"
 entry = "kk:t495-bytes-foreign-enum-value"
 alternatives = ["rest", "closed-sort", "described"]
 default = "described"
+hooks = ["BYTES.bytes2int", "BYTES.int2bytes"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "floatformat-input-precision"
@@ -625,6 +759,8 @@ entry = "kk:t472-floatformat-mpfr-precision"
 point = "input-precision"
 alternatives = ["own-precision", "rest"]
 default = "own-precision"
+hooks = ["STRING.floatFormat"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "floatformat-exponent-digits"
@@ -632,6 +768,7 @@ entry = "kk:t472-floatformat-mpfr-precision"
 point = "exponent-digits"
 alternatives = ["two-digit", "minimal"]
 default = "two-digit"
+hooks = ["STRING.floatFormat"]
 
 [[parameter]]
 name = "floatformat-negative-zero-sign"
@@ -639,6 +776,7 @@ entry = "kk:t472-floatformat-mpfr-precision"
 point = "zero-sign"
 alternatives = ["negative-sign", "negative-value"]
 default = "negative-sign"
+hooks = ["STRING.floatFormat"]
 
 [[parameter]]
 name = "substitution-variable-position"
@@ -646,6 +784,7 @@ entry = "kk:t476-substitution-capture-aware"
 point = "kvar-position"
 alternatives = ["variable-last", "variable-first", "position-rest"]
 default = "variable-last"
+hooks = ["SUBSTITUTION."]
 
 [[parameter]]
 name = "substitution-uncovered-argument"
@@ -653,6 +792,7 @@ entry = "kk:t476-substitution-capture-aware"
 point = "uncovered-argument"
 alternatives = ["uncovered-no-value", "uncovered-rest"]
 default = "uncovered-no-value"
+hooks = ["SUBSTITUTION."]
 
 [[parameter]]
 name = "claim-without-path-attribute"
@@ -685,18 +825,23 @@ name = "float-inexact-conversion"
 entry = "kk:t142-float-inexact-rounding"
 alternatives = ["nearest-even", "down", "up", "rest"]
 default = "nearest-even"
+hooks = ["FLOAT.round", "FLOAT.int2float", "FLOAT.rat2float"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "requires-predicate-at-bool"
 entry = "kk:t307-req-predicate-at-bool"
 alternatives = ["evaluates-to-true", "can-evaluate-to-true"]
 default = "can-evaluate-to-true"
+weak = "evaluates-to-true"
 
 [[parameter]]
 name = "random-and-uuid-results"
 entry = "kk:t468-rand-uuid-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["IO.time", "KREFLECTION."]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "rangemap-empty-range-element"
@@ -704,6 +849,8 @@ entry = "kk:t469-rangemap-element-choice-writings"
 point = "empty-range-element"
 alternatives = ["empty-range-unit", "empty-range-no-value", "rest"]
 default = "empty-range-no-value"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-element-injective"
@@ -711,6 +858,8 @@ entry = "kk:t469-rangemap-element-choice-writings"
 point = "injective-attribute"
 alternatives = ["injective-word", "injective-gloss", "injectivity-unless-equated", "rest"]
 default = "injectivity-unless-equated"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-choice-key-or-range"
@@ -718,6 +867,8 @@ entry = "kk:t469-rangemap-element-choice-writings"
 point = "choice-key-or-range"
 alternatives = ["choice-range", "choice-key", "rest"]
 default = "choice-key"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-choice-empty"
@@ -725,6 +876,8 @@ entry = "kk:t469-rangemap-element-choice-writings"
 point = "choice-empty"
 alternatives = ["empty-no-value", "empty-some-value", "rest"]
 default = "empty-no-value"
+hooks = ["RANGEMAP."]
+naming_alt = ["empty-some-value", "rest"]
 
 [[parameter]]
 name = "rangemap-contiguous-split-writing"
@@ -732,18 +885,24 @@ entry = "kk:t469-rangemap-element-choice-writings"
 point = "contiguous-split-writing"
 alternatives = ["merged", "as-written", "rest"]
 default = "merged"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-foreign-range-results"
 entry = "kk:t850-rangemap-foreign-range-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["RANGEMAP."]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "log-string-not-total-results"
 entry = "kk:t851-io-log-string-not-total"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["IO.logString"]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "float-literal-forms"
@@ -752,6 +911,8 @@ point = "literal-forms"
 alternatives = ["productions", "prose-form"]
 policy = "either-form-value"
 picks = ["productions", "prose-form"]
+hooks = ["SORT:FLOAT.Float", "FLOAT.", "STRING.string2float", "STRING.float2string", "STRING.floatFormat", "KEQUAL.eq", "KEQUAL.ne"]
+spelling_sensitive = true
 
 [[parameter]]
 name = "float-literal-above-range"
@@ -759,6 +920,9 @@ entry = "kk:t90-float-literal-forms"
 point = "out-of-range-literal"
 alternatives = ["rest", "overflow-to-infinity"]
 default = "overflow-to-infinity"
+hooks = ["SORT:FLOAT.Float", "FLOAT.", "STRING.string2float", "STRING.float2string", "STRING.floatFormat", "KEQUAL.eq", "KEQUAL.ne"]
+naming_alt = ["rest"]
+spelling_sensitive = true
 
 [[parameter]]
 name = "rat2float-above-range"
@@ -766,18 +930,23 @@ entry = "kk:t537-rat2float-nearest"
 point = "above-range"
 alternatives = ["overflow-to-infinity", "nearest-finite"]
 default = "overflow-to-infinity"
+hooks = ["FLOAT.rat2float", "FLOAT.int2float", "FLOAT.ceil", "FLOAT.floor"]
 
 [[parameter]]
 name = "float-inexact-arithmetic-rounding"
 entry = "kk:t804-float-inexact-arithmetic"
 alternatives = ["nearest-even", "rest"]
 default = "nearest-even"
+hooks = ["FLOAT.add", "FLOAT.sub", "FLOAT.mul", "FLOAT.div"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-transcendental-rounding"
 entry = "kk:t824-float-log-tan-asin-acos-operands"
 alternatives = ["nearest-even", "unnamed-or-none"]
 default = "nearest-even"
+hooks = ["FLOAT.log", "FLOAT.tan", "FLOAT.asin", "FLOAT.acos"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-transcendental-nan-operand"
@@ -785,6 +954,7 @@ entry = "kk:t848-float-log-tan-asin-acos-special-operands"
 point = "nan-operand"
 alternatives = ["nan-propagates", "nan-no-value"]
 default = "nan-propagates"
+hooks = ["FLOAT.exp", "FLOAT.log", "FLOAT.sin", "FLOAT.cos", "FLOAT.tan", "FLOAT.asin", "FLOAT.acos", "FLOAT.atan", "FLOAT.atan2"]
 
 [[parameter]]
 name = "float-log-infinity"
@@ -792,24 +962,32 @@ entry = "kk:t848-float-log-tan-asin-acos-special-operands"
 point = "log-infinity"
 alternatives = ["infinity-limit", "unnamed-or-none"]
 default = "infinity-limit"
+hooks = ["FLOAT.log"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-exp-sin-cos-atan-rounding"
 entry = "kk:t725-float-exp-sin-cos-atan"
 alternatives = ["nearest-even", "unnamed"]
 default = "nearest-even"
+hooks = ["FLOAT.exp", "FLOAT.sin", "FLOAT.cos", "FLOAT.atan"]
+naming_alt = ["unnamed"]
 
 [[parameter]]
 name = "float-root-inexact-rounding"
 entry = "kk:t843-float-root-inexact"
 alternatives = ["nearest-even", "unnamed-or-none"]
 default = "nearest-even"
+hooks = ["FLOAT.root"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-pow-inexact-rounding"
 entry = "kk:t845-float-pow-inexact"
 alternatives = ["nearest-even", "unnamed-or-none"]
 default = "nearest-even"
+hooks = ["FLOAT.pow"]
+naming_alt = ["unnamed-or-none"]
 
 [[parameter]]
 name = "float-to-int-non-finite"
@@ -817,6 +995,7 @@ entry = "kk:t143-float-special-operands"
 point = "float2int-non-finite"
 alternatives = ["rest"]
 default = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-min-value-off-domain"
@@ -824,6 +1003,8 @@ entry = "kk:t525-float-bounds-no-positive-datum"
 point = "min-no-positive-datum"
 alternatives = ["no-value", "some-value", "rest"]
 default = "no-value"
+hooks = ["FLOAT.minValue"]
+naming_alt = ["some-value", "rest"]
 
 [[parameter]]
 name = "float-thin-format-finite-data"
@@ -831,6 +1012,7 @@ entry = "kk:t525-float-bounds-no-positive-datum"
 point = "thin-format-finite-data"
 alternatives = ["ieee-encoding", "rest"]
 default = "ieee-encoding"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "atan2-argument-order"
@@ -838,6 +1020,7 @@ entry = "kk:t532-float-atan2"
 point = "argument-order"
 alternatives = ["ordinate-first", "abscissa-first"]
 default = "ordinate-first"
+hooks = ["FLOAT.atan2"]
 
 [[parameter]]
 name = "float-atan2-irrational-rounding"
@@ -845,36 +1028,45 @@ entry = "kk:t532-float-atan2"
 point = "irrational-angle"
 alternatives = ["nearest-even", "rest"]
 default = "nearest-even"
+hooks = ["FLOAT.atan2"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "constructor-terms-finite"
 entry = "kk:t710-ctor-terms-finite"
 alternatives = ["one-step", "generated"]
 default = "generated"
+weak = "one-step"
 
 [[parameter]]
 name = "bytes-mint-argument-signedness"
 entry = "kk:t538-bytes-mint-signedness"
 alternatives = ["unsigned", "signed"]
 default = "unsigned"
+hooks = ["BYTES.getMInt", "BYTES.lengthMInt", "BYTES.updateMInt", "BYTES.substrMInt", "BYTES.padLeftMInt", "BYTES.padRightMInt", "BYTES.replaceAtMInt", "MINT.MInt2bytes", "MINT.bytes2MInt"]
 
 [[parameter]]
 name = "decodebytes-ill-formed-input"
 entry = "kk:t541-decodebytes-ill-formed"
 alternatives = ["no-value", "maximal-subparts", "rest"]
 default = "no-value"
+hooks = ["BYTES.decodeBytes"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "string-surrogate-code-points"
 entry = "kk:t802-string-surrogate-characters"
 alternatives = ["scalar-values-only", "surrogates-are-characters", "rest"]
 default = "scalar-values-only"
+hooks = ["STRING.chr"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "constructor-cycle-through-injection"
 entry = "kk:t711-ctor-cycle-through-inj"
 alternatives = ["injection-leaf", "injection-inclusion"]
 default = "injection-inclusion"
+weak = "injection-leaf"
 
 [[parameter]]
 name = "float-nan-literal-identity"
@@ -882,6 +1074,9 @@ entry = "kk:t90-float-literal-forms"
 point = "nan-literal-sign"
 alternatives = ["rest", "one-positive-nan"]
 default = "one-positive-nan"
+hooks = ["SORT:FLOAT.Float", "FLOAT.", "STRING.string2float", "STRING.float2string", "STRING.floatFormat", "KEQUAL.eq", "KEQUAL.ne"]
+naming_alt = ["rest"]
+spelling_sensitive = true
 
 [[parameter]]
 name = "float-nan-sign-after-negation"
@@ -889,12 +1084,15 @@ entry = "kk:t143-float-special-operands"
 point = "nan-sign-after-negation"
 alternatives = ["rest"]
 default = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-choice-which-key"
 entry = "kk:t716-rangemap-choice-which-key"
 alternatives = ["value-order", "least-first", "rest"]
 default = "rest"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "rangemap-update-improper-range"
@@ -902,36 +1100,45 @@ entry = "kk:t717-rangemap-update-improper-range"
 point = "update-improper-range"
 alternatives = ["update-unchanged", "update-no-value", "rest"]
 default = "update-no-value"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "float-exponent-value"
 entry = "kk:t728-float-exponent"
 alternatives = ["field", "exponent"]
 default = "exponent"
+hooks = ["FLOAT.exponent"]
 
 [[parameter]]
 name = "float-exponent-subnormal"
 entry = "kk:t825-float-exponent-subnormal"
 alternatives = ["field", "exponent-emin", "exponent-leading-bit"]
 default = "exponent-emin"
+hooks = ["FLOAT.exponent"]
 
 [[parameter]]
 name = "string-count-overlapping-occurrences"
 entry = "kk:t733-string-count-overlap"
 alternatives = ["every-index", "left-to-right"]
 default = "left-to-right"
+hooks = ["STRING.countAllOccurrences"]
 
 [[parameter]]
 name = "rangemap-adjacent-keys-and-size"
 entry = "kk:t736-rangemap-keys-size"
 alternatives = ["merged", "as-written", "rest"]
 default = "merged"
+hooks = ["RANGEMAP."]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "array-value-identity"
 entry = "kk:t764-array-sort"
 alternatives = ["maps", "representations", "rest"]
 default = "rest"
+weak = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "hookless-token-sort-inhabitants"
@@ -944,6 +1151,7 @@ name = "string-to-token-no-element"
 entry = "kk:t529-string2token-hooked-sort"
 alternatives = ["unnamed-element", "no-model", "rest"]
 default = "unnamed-element"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "io-result-sort-membership"
@@ -956,18 +1164,23 @@ name = "hook-constant-recognition"
 entry = "kk:t790-hook-constant-recognition"
 alternatives = ["by-kywd", "by-id", "rest"]
 default = "by-id"
+weak = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "json2string-non-json-term"
 entry = "kk:t795-json2string-non-json-term"
 alternatives = ["converted", "syntax", "rest"]
 default = "converted"
+hooks = ["JSON.json2string"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "floatformat-hex-leading-digit"
 entry = "kk:t797-floatformat-hex-binary"
 alternatives = ["digit-1", "digit-2", "digit-4", "digit-8", "rest"]
 default = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "binder-middle-variable-position"
@@ -975,87 +1188,109 @@ entry = "kk:t796-binder-middle-nonterminals"
 point = "kvar-position"
 alternatives = ["variable-last", "variable-first", "position-rest"]
 default = "variable-last"
+hooks = ["SUBSTITUTION."]
 
 [[parameter]]
 name = "unparsekore-results"
 entry = "kk:t741-kreflection-unparsekore"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "any-member"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "kreflection-world-results"
 entry = "kk:t775-kreflection-world"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "timer-results"
 entry = "kk:t781-timer-world"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "io-world-results"
 entry = "kk:t787-io-world-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["IO."]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "ffi-world-results"
 entry = "kk:t788-ffi-world-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["FFI."]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "unification-world-results"
 entry = "kk:t789-unification-world-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "kreflection-sort-getsymbol-results"
 entry = "kk:t792-kreflection-sort-getsymbol"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "string-category-results"
 entry = "kk:t793-string-category-results"
 alternatives = ["closure-none", "any-member", "rest"]
 default = "rest"
+hooks = ["STRING.category"]
+naming_alt = ["any-member", "rest"]
 
 [[parameter]]
 name = "injective-function-symbol-meaning"
 entry = "kk:t801-injective-function-symbol"
 alternatives = ["injective-word", "injective-gloss", "unique-output", "injectivity-unless-equated", "rest"]
 default = "injectivity-unless-equated"
+weak = "rest"
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "list-fill-negative-length"
 entry = "kk:t799-list-fill-negative-length"
 alternatives = ["no-value", "rest"]
 default = "no-value"
+hooks = ["LIST.fill"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "mint-kore-width"
 entry = "kk:t800-mint-kore-width"
 alternatives = ["by-name", "by-nat", "rest"]
 default = "by-name"
+hooks = ["SORT:MINT.MInt", "MINT.", "LIST.getMInt", "LIST.sizeMInt", "LIST.updateMInt", "LIST.setMInt", "BYTES.getMInt", "BYTES.lengthMInt", "BYTES.updateMInt", "BYTES.substrMInt", "BYTES.padLeftMInt", "BYTES.padRightMInt", "BYTES.replaceAtMInt"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "mint-literal-suffix-against-marks"
 entry = "kk:t829-mint-literal-suffix-against-marks"
 alternatives = ["marks-width", "literal-width"]
 default = "marks-width"
+hooks = ["SORT:MINT.MInt", "MINT."]
 
 [[parameter]]
 name = "json-subsort-extension"
 entry = "kk:t803-json-sort-subsort-only"
 alternatives = ["own-sort-productions", "inherited-constructors", "rest"]
 default = "own-sort-productions"
+hooks = ["JSON.json2string", "JSON.string2json"]
+naming_alt = ["rest"]
 
 [[parameter]]
 name = "json2string-object-non-entry"
 entry = "kk:t834-json2string-object-non-entry"
 alternatives = ["converted", "syntax"]
 default = "converted"
+hooks = ["JSON.json2string"]

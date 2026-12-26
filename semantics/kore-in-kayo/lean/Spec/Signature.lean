@@ -15,33 +15,6 @@ namespace KayoSpec
 @[expose] def __kayo_fn_lit_body (raw : String) : KayoRes String :=
   (let n := (UInt64.ofNat (raw).utf8ByteSize); (if (decide (n < (2 : UInt64))) then (pure "") else (do let __k_b_1 ← (KayoLift.kLift (KayoInt.kSub n (1 : UInt64))); pure (kayoStrSlice raw (1 : UInt64) __k_b_1))))
 @[expose] section
-inductive kayo_all_digits_fromIn where
-  | call_all_digits_from (s : String) (i : UInt64) (__prev : Option Int)
-inductive kayo_all_digits_fromOut where
-  | ret_all_digits_from : Bool → kayo_all_digits_fromOut
-abbrev __kayo_req_all_digits_from {ε : Type} (s : String) (i : UInt64) (__prev : Option Int) : KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_all_digits_from s i __prev)) fun
-    | .ret_all_digits_from v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_all_digits_from (s : String) (i : UInt64) (__prev : Option Int) : KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut Empty Bool :=
-  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure true) | (Option.some b) => (do let __k_if_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_all_digits_from s __k_arg_2 (Option.some __dec))) else (pure false))))))
-def kayo_all_digits_from_body : kayo_all_digits_fromIn → KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut Empty kayo_all_digits_fromOut
-  | .call_all_digits_from s i __prev => do let v ← __kayo_body_all_digits_from s i __prev; pure (.ret_all_digits_from v)
-def kayo_all_digits_from_step (r : kayo_all_digits_fromIn → Outcome kayo_all_digits_fromOut) (s : kayo_all_digits_fromIn) := (kayo_all_digits_from_body s).run r
-theorem kayo_all_digits_from_fuel_mono : FuelMono (runFuel kayo_all_digits_from_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_all_digits_from_body)
-def __kayo_worker_all_digits_from (fuel : Nat) (s : String) (i : UInt64) (__prev : Option Int) : Outcome Bool := do
-  match ← runFuel kayo_all_digits_from_step fuel (.call_all_digits_from s i __prev) with
-  | .ret_all_digits_from v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_fn_all_digits_from_fuel (fuel : Nat) (s : String) (i : UInt64) : Outcome Bool := __kayo_worker_all_digits_from fuel s i Option.none
-def __kayo_fn_all_digits_from (s : String) (i : UInt64) : Outcome Bool := __kayo_fn_all_digits_from_fuel defaultFuel s i
-end
-@[expose] def __kayo_fn_all_digits (s : String) : Outcome Bool :=
-  ((KayoBody.lift (__kayo_fn_all_digits_from s (0 : UInt64))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_simplification_attr (attrs : (List KoreApp)) : Outcome Bool :=
-  ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == "simplification")) | (KoreApp.App n [] [(KorePattern.StrLit t)]) => (if (n == "simplification") then (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_lit_body t)); KayoBody.lift (__kayo_fn_all_digits __k_arg_2)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
 inductive kayo_lookup_sortIn where
   | call_lookup_sort (ps : (List String)) (xs : (List KoreSort)) (n : String) (fallback : KoreSort)
 inductive kayo_lookup_sortOut where
@@ -91,6 +64,33 @@ end
   Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n _ _) => (pure (n == key))))) __k_fi_1) : Id Bool)
 @[expose] def __kayo_fn_has (xs : (List String)) (x : String) : Bool :=
   Id.run ((do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc y => (if acc then pure true else (pure (y == x)))) __k_fi_1) : Id Bool)
+@[expose] section
+inductive kayo_all_digits_fromIn where
+  | call_all_digits_from (s : String) (i : UInt64) (__prev : Option Int)
+inductive kayo_all_digits_fromOut where
+  | ret_all_digits_from : Bool → kayo_all_digits_fromOut
+abbrev __kayo_req_all_digits_from {ε : Type} (s : String) (i : UInt64) (__prev : Option Int) : KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_all_digits_from s i __prev)) fun
+    | .ret_all_digits_from v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_all_digits_from (s : String) (i : UInt64) (__prev : Option Int) : KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut Empty Bool :=
+  (do let __raw ← (KayoLift.kLift (KayoInt.kSub (UInt64.ofNat (s).utf8ByteSize) i)); let __dec := KayoMeasure.kMeasure __raw; if __dec < 0 then KayoLift.kRefuse "decreases-negative" else (if __prev.any (fun n => decide (__dec ≥ n)) then KayoLift.kRefuse "decreases-not-decreasing" else (let __k_scrut_0 := (kayoStrByteAt s i); (match __k_scrut_0 with | Option.none => (pure true) | (Option.some b) => (do let __k_if_1 ← (if (decide (b >= (48 : UInt8))) then (pure (decide (b <= (57 : UInt8)))) else pure false); if __k_if_1 then (do let __k_arg_2 ← (KayoLift.kLift (KayoInt.kAdd i (1 : UInt64))); (__kayo_req_all_digits_from s __k_arg_2 (Option.some __dec))) else (pure false))))))
+def kayo_all_digits_from_body : kayo_all_digits_fromIn → KayoBody kayo_all_digits_fromIn kayo_all_digits_fromOut Empty kayo_all_digits_fromOut
+  | .call_all_digits_from s i __prev => do let v ← __kayo_body_all_digits_from s i __prev; pure (.ret_all_digits_from v)
+def kayo_all_digits_from_step (r : kayo_all_digits_fromIn → Outcome kayo_all_digits_fromOut) (s : kayo_all_digits_fromIn) := (kayo_all_digits_from_body s).run r
+theorem kayo_all_digits_from_fuel_mono : FuelMono (runFuel kayo_all_digits_from_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_all_digits_from_body)
+def __kayo_worker_all_digits_from (fuel : Nat) (s : String) (i : UInt64) (__prev : Option Int) : Outcome Bool := do
+  match ← runFuel kayo_all_digits_from_step fuel (.call_all_digits_from s i __prev) with
+  | .ret_all_digits_from v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_fn_all_digits_from_fuel (fuel : Nat) (s : String) (i : UInt64) : Outcome Bool := __kayo_worker_all_digits_from fuel s i Option.none
+def __kayo_fn_all_digits_from (s : String) (i : UInt64) : Outcome Bool := __kayo_fn_all_digits_from_fuel defaultFuel s i
+end
+@[expose] def __kayo_fn_all_digits (s : String) : Outcome Bool :=
+  ((KayoBody.lift (__kayo_fn_all_digits_from s (0 : UInt64))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_simplification_attr (attrs : (List KoreApp)) : Outcome Bool :=
+  ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == "simplification")) | (KoreApp.App n [] [(KorePattern.StrLit t)]) => (if (n == "simplification") then (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_lit_body t)); KayoBody.lift (__kayo_fn_all_digits __k_arg_2)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_bare (attrs : (List KoreApp)) (name : String) : Bool :=
   Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == name)) | _ => (pure false)))) __k_fi_1) : Id Bool)
 @[expose] def __kayo_fn_with_children (p : KorePattern) (kids : (List KorePattern)) : KorePattern :=
@@ -192,6 +192,8 @@ def __kayo_fn_references (p : KorePattern) : Outcome (List String) := __kayo_fn_
 end
 @[expose] def __kayo_fn_sentence_patterns (s : KoreSentence) : (List KorePattern) :=
   (match s with | (KoreSentence.AliasDecl _ _ _ _ r _) => [r] | (KoreSentence.Axiom _ p _) => [p] | (KoreSentence.Claim _ p _) => [p] | _ => [])
+@[expose] def __kayo_fn_axioms (ss : (List KoreSentence)) : (List (KorePattern × (List KoreApp))) :=
+  Id.run ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := (KorePattern × (List KoreApp))) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.Axiom _ p attrs) => (pure (Option.some (p, attrs))) | _ => (pure Option.none))))) : Id (List (KorePattern × (List KoreApp))))
 @[expose] def __kayo_fn_module_name (m : KoreModule) : String :=
   (match m with | (KoreModule.Module n _ _) => n)
 @[expose] def __kayo_fn_module_sentences (m : KoreModule) : (List KoreSentence) :=
@@ -216,8 +218,6 @@ def __kayo_fn_stated (s : KoreSentence) : KayoRes KoreSentence :=
   Id.run ((do let __k_fl_0 ← (pure mods); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String Sig)); __k_fl_0.foldlM (fun table m => (match m with | (KoreModule.Module n ss _) => (do let __k_lv_5 ← (do let __k_fl_2 ← (pure (__kayo_fn_imports_of ss)); let __k_fi_3 ← (pure (__kayo_fn_empty_sig )); __k_fl_2.foldlM (fun acc i => (let __k_scrut_4 := (KayoMap.get table i); (match __k_scrut_4 with | (Option.some isig) => (pure (__kayo_fn_merge_sig acc isig)) | Option.none => (pure acc)))) __k_fi_3); (let imported := __k_lv_5; (do let __k_v_8 ← (do let __k_fl_6 ← (pure ss); let __k_fi_7 ← (pure imported); __k_fl_6.foldlM (fun acc s => (pure (__kayo_fn_declare acc s))) __k_fi_7); pure (KayoMap.insert table n __k_v_8)))))) __k_fi_1) : Id (KayoMap String Sig))
 @[expose] def __kayo_fn_sig_of_module (mods : (List KoreModule)) (root : String) : Sig :=
   Id.run ((pure (KayoMap.getOr (__kayo_fn_sig_table mods) root (__kayo_fn_empty_sig ))) : Id Sig)
-@[expose] def __kayo_fn_axioms (ss : (List KoreSentence)) : (List (KorePattern × (List KoreApp))) :=
-  Id.run ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := (KorePattern × (List KoreApp))) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.Axiom _ p attrs) => (pure (Option.some (p, attrs))) | _ => (pure Option.none))))) : Id (List (KorePattern × (List KoreApp))))
 @[expose] def __kayo_fn_theory_axioms (ss : (List KoreSentence)) : Outcome (List (KorePattern × (List KoreApp))) :=
   ((do let __k_fl_0 ← (pure (__kayo_fn_axioms ss)); kayoFilterMapGather (β := (KorePattern × (List KoreApp))) __k_fl_0 (fun __fold_el_1 => (do let __k_lv_2 ← (pure __fold_el_1); (let __k_p1_5 := (__k_lv_2).1; let __k_p2_6 := (__k_lv_2).2; (let attrs := __k_p2_6; (do let __k_keep_4 ← (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_3)); pure (if __k_keep_4 then Option.some __fold_el_1 else Option.none))))))) : KayoBody Unit Unit Empty (List (KorePattern × (List KoreApp)))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_symbol_arity (sig : Sig) (f : String) : KayoRes (Option UInt64) :=

@@ -1,0 +1,14 @@
+#run M #default ("float-floor-infinity" = "nan-and-negative-zero", "function-application-without-equation" = "closure-none") {
+Lblc{}(Lblfl{}(\dv{SortF{}}("Infinity")), Lblf2i{}(\dv{SortF{}}("NaN")), Lblf2i{}(\dv{SortF{}}("Infinity")), Lblsign{}(\dv{SortF{}}("-0.1p2x2")))
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblc{}(SortF{}, SortN{}, SortN{}, SortB{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblfl{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.floor")]
+  hooked-symbol Lblf2i{}(SortF{}) : SortN{} [function{}(), total{}(), hook{}("FLOAT.float2int")]
+  hooked-symbol Lblsign{}(SortF{}) : SortB{} [function{}(), total{}(), hook{}("FLOAT.sign")]
+endmodule []

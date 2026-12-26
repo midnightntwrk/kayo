@@ -136,8 +136,6 @@ def __kayo_fn_outside_segs (b : Basis) (xs : (List Seg)) (p : KorePattern) : Out
   ((do let __k_scrut_1 ← (do let __k_t2_0 ← (KayoBody.lift (__kayo_fn_int_of b p)); pure (xs, __k_t2_0)); (match __k_scrut_1 with | ((_ :: _), (Option.some n)) => (do let __k_if_4 ← (do let __k_fl_2 ← (pure xs); let __k_fi_3 ← (pure true); __k_fl_2.foldlM (fun acc x => (if acc then (match x with | (Seg.Seg lo hi _) => (if (decide (n < lo)) then pure true else (pure (decide (n >= hi))))) else pure false)) __k_fi_3); if __k_if_4 then (pure (Option.some false)) else (pure Option.none)) | _ => (pure Option.none))) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_choice_equal (th : Theory) (x : KorePattern) (y : KorePattern) : Outcome (Option Bool) :=
   ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_basis th)); (let b := __k_lv_0; (do let __k_if_1 ← (if (!(th).range_on) then pure true else (pure (!(__kayo_fn_one_injection b)))); if __k_if_1 then (pure Option.none) else (do let __k_scrut_4 ← (do let __k_t1_2 ← (KayoBody.lift (__kayo_fn_chosen_from b x)); let __k_t2_3 ← (KayoBody.lift (__kayo_fn_chosen_from b y)); pure (__k_t1_2, __k_t2_3)); (match __k_scrut_4 with | ([], []) => (pure Option.none) | (xs, []) => (KayoBody.lift (__kayo_fn_outside_segs b xs y)) | ([], ys) => (KayoBody.lift (__kayo_fn_outside_segs b ys x)) | (xs, ys) => (do let __k_if_7 ← (if ((UInt64.ofNat (xs).length) == (UInt64.ofNat (ys).length)) then (do let __k_fl_5 ← (pure xs); let __k_fi_6 ← (pure true); __k_fl_5.foldlM (fun acc x => (if acc then (pure (__kayo_fn_has_seg ys x)) else pure false)) __k_fi_6) else pure false); if __k_if_7 then (pure (Option.some true)) else (pure Option.none))))))) : KayoBody Unit Unit Empty (Option Bool)).run (fun _ => .timeout)
-def __kayo_fn_parted_head_silent (b : Basis) (th : Theory) : KayoRes Bool :=
-  (do let __k_sc_2 ← (do let __k_sc_1 ← (do let __k_sc_0 ← (if (th).explicit then (pure ((th).rules == ([] : List Rule))) else pure false); if __k_sc_0 then (pure ((__kayo_fn_reading th "hook-constant-recognition") == Option.none)) else pure false); if __k_sc_1 then (pure ((b).heads == ([] : List String))) else pure false); if __k_sc_2 then (do let __k_cmp_3 ← (KayoLift.kLift (__kayo_fn_head_table ({ th with readings := (KayoMap.insert (th).readings "hook-constant-recognition" "by-id") } : Theory) (th).range_decls)); pure (__k_cmp_3 != ([] : List String))) else pure false)
 def __kayo_fn_rm_written (f : String) (args : (List KorePattern)) : KorePattern :=
   (KorePattern.App (KoreApp.App f [] args))
 def __kayo_fn_clearing (b : Basis) (f : String) (res : KoreSort) (s : KoreSort) (p : KorePattern) (q : KorePattern) : Outcome RangeOut :=
@@ -261,8 +259,6 @@ def __kayo_fn_range_out_fuel (fuel : Nat) (b : Basis) (th : Theory) (key : Strin
 abbrev __kayo_worker_range_out := @__kayo_fn_range_out_fuel
 def __kayo_fn_range_out (b : Basis) (th : Theory) (key : String) (f : String) (args : (List KorePattern)) : Outcome RangeOut := __kayo_fn_range_out_fuel defaultFuel b th key f args
 end
-def __kayo_fn_written_total_elem (th : Theory) (f : String) : Outcome Bool :=
-  ((do let __k_sc_4 ← (if (KayoSet.contains (th).total f) then (do let __k_fl_0 ← (pure (th).sentences); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.Axiom _ (KorePattern.Exists _ (KoreElemVar.ElemVar x _) (KorePattern.Equals _ _ (KorePattern.ElemVar (KoreElemVar.ElemVar y _)) (KorePattern.App (KoreApp.App g _ _)))) attrs) => (do let __k_sc_2 ← (if (x == y) then (pure (g == f)) else pure false); if __k_sc_2 then (do let __k_nb_3 ← (KayoBody.lift (__kayo_fn_simplification_attr attrs)); pure (!__k_nb_3)) else pure false) | _ => (pure false)))) __k_fi_1) else pure false); if __k_sc_4 then (do let __k_nb_7 ← (do let __k_fl_5 ← (pure (th).sentences); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc s => (if acc then pure true else (match s with | (KoreSentence.HookedSymbolDecl (KoreHead.Head g _) _ _ attrs) => (if (g == f) then (pure (__kayo_fn_bare attrs "injective")) else pure false) | _ => (pure false)))) __k_fi_6); pure (!__k_nb_7)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_range_hookIn where
   | call_range_hook (th : Theory) (key : String) (f : String) (args : (List KorePattern))
@@ -273,7 +269,7 @@ abbrev __kayo_req_range_hook {ε : Type} (th : Theory) (key : String) (f : Strin
     | .ret_range_hook v => pure v
     | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
 def __kayo_body_range_hook (th : Theory) (key : String) (f : String) (args : (List KorePattern)) : KayoBody kayo_range_hookIn kayo_range_hookOut Empty RangeOut :=
-  (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_basis th)); (let b := __k_lv_0; (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_range_out b th key f args)); (match __k_scrut_1 with | (RangeOut.Stuck ) => (let __k_scrut_2 := (KayoMap.get (th).syms f); (match __k_scrut_2 with | (Option.some (SymInfo.Sym [] sorts res)) => (do let __k_if_12 ← (do let __k_sc_3 ← (if (__kayo_fn_one_injection b) then (pure (!(KayoMap.contains (th).eqns f))) else pure false); if __k_sc_3 then (do let __k_sc_8 ← (do let __k_sc_4 ← (if (!(th).explicit) then pure true else (KayoLift.kLift (__kayo_fn_parted_head_silent b th))); if __k_sc_4 then (do let __k_fl_5 ← (pure (sorts ++ [res])); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc s => (if acc then pure true else (do let __k_cmp_7 ← (KayoLift.kLift (__kayo_fn_roles b s)); pure (__k_cmp_7 != Option.none)))) __k_fi_6) else pure false); if __k_sc_8 then pure true else (do let __k_sc_11 ← (do let __k_sc_9 ← (if (th).explicit then (pure (key == "RANGEMAP.elementRng")) else pure false); if __k_sc_9 then (do let __k_cmp_10 ← (KayoLift.kLift (__kayo_fn_roles b res)); pure (__k_cmp_10 == Option.none)) else pure false); if __k_sc_11 then (KayoBody.lift (__kayo_fn_written_total_elem th f)) else pure false)) else pure false); if __k_if_12 then (pure (RangeOut.Val (__kayo_fn_rm_written f args))) else (pure RangeOut.Stuck)) | _ => (pure RangeOut.Stuck))) | out => (pure out)))))
+  (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_basis th)); (let b := __k_lv_0; (do let __k_scrut_1 ← (KayoBody.lift (__kayo_fn_range_out b th key f args)); (match __k_scrut_1 with | (RangeOut.Stuck ) => (let __k_scrut_2 := (KayoMap.get (th).syms f); (match __k_scrut_2 with | (Option.some (SymInfo.Sym [] sorts res)) => (do let __k_if_7 ← (do let __k_sc_3 ← (if (__kayo_fn_one_injection b) then (pure (!(KayoMap.contains (th).eqns f))) else pure false); if __k_sc_3 then (do let __k_fl_4 ← (pure (sorts ++ [res])); let __k_fi_5 ← (pure false); __k_fl_4.foldlM (fun acc s => (if acc then pure true else (do let __k_cmp_6 ← (KayoLift.kLift (__kayo_fn_roles b s)); pure (__k_cmp_6 != Option.none)))) __k_fi_5) else pure false); if __k_if_7 then (pure (RangeOut.Val (__kayo_fn_rm_written f args))) else (pure RangeOut.Stuck)) | _ => (pure RangeOut.Stuck))) | out => (pure out)))))
 def kayo_range_hook_body : kayo_range_hookIn → KayoBody kayo_range_hookIn kayo_range_hookOut Empty kayo_range_hookOut
   | .call_range_hook th key f args => do let v ← __kayo_body_range_hook th key f args; pure (.ret_range_hook v)
 def kayo_range_hook_step (r : kayo_range_hookIn → Outcome kayo_range_hookOut) (s : kayo_range_hookIn) := (kayo_range_hook_body s).run r
@@ -347,54 +343,8 @@ end
   ((if (th).range_on then (do let __k_sc_0 ← (KayoBody.lift (__kayo_fn_has_range th x)); if __k_sc_0 then pure true else (KayoBody.lift (__kayo_fn_has_range th y))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_range_step_open (th : Theory) (p : KorePattern) : Outcome Bool :=
   ((do let __k_sc_1 ← (do let __k_sc_0 ← (if (th).range_on then (pure ((th).range_decls != ([] : List KoreSentence))) else pure false); if __k_sc_0 then (pure (!(__kayo_fn_facts_read th))) else pure false); if __k_sc_1 then (KayoBody.lift (__kayo_fn_has_range th p)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_has_typed_rangeIn where
-  | call_has_typed_range (b : Basis) (t : KorePattern)
-inductive kayo_has_typed_rangeOut where
-  | ret_has_typed_range : Bool → kayo_has_typed_rangeOut
-abbrev __kayo_req_has_typed_range {ε : Type} (b : Basis) (t : KorePattern) : KayoBody kayo_has_typed_rangeIn kayo_has_typed_rangeOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_has_typed_range b t)) fun
-    | .ret_has_typed_range v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_has_typed_range (b : Basis) (t : KorePattern) : KayoBody kayo_has_typed_rangeIn kayo_has_typed_rangeOut Empty Bool :=
-  (match t with | (KorePattern.App (KoreApp.App f _ qs)) => (do let __k_sc_4 ← (if (__kayo_fn_range_app (b).th t) then (let __k_scrut_0 := (KayoMap.get ((b).th).syms f); (match __k_scrut_0 with | (Option.some (SymInfo.Sym [] _ res)) => (do let __k_nb_3 ← (do let __k_sc_2 ← (if ((KayoMap.get ((b).th).hooks f) == (Option.some "RANGEMAP.elementRng")) then (do let __k_cmp_1 ← (KayoLift.kLift (__kayo_fn_roles b res)); pure (__k_cmp_1 == Option.none)) else pure false); if __k_sc_2 then (KayoBody.lift (__kayo_fn_written_total_elem (b).th f)) else pure false); pure (!__k_nb_3)) | _ => (pure true))) else pure false); if __k_sc_4 then pure true else (do let __k_fl_5 ← (pure qs); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun acc q => (if acc then pure true else ((__kayo_req_has_typed_range b q)))) __k_fi_6)) | _ => (pure false))
-def kayo_has_typed_range_body : kayo_has_typed_rangeIn → KayoBody kayo_has_typed_rangeIn kayo_has_typed_rangeOut Empty kayo_has_typed_rangeOut
-  | .call_has_typed_range b t => do let v ← __kayo_body_has_typed_range b t; pure (.ret_has_typed_range v)
-def kayo_has_typed_range_step (r : kayo_has_typed_rangeIn → Outcome kayo_has_typed_rangeOut) (s : kayo_has_typed_rangeIn) := (kayo_has_typed_range_body s).run r
-theorem kayo_has_typed_range_fuel_mono : FuelMono (runFuel kayo_has_typed_range_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_has_typed_range_body)
-def __kayo_fn_has_typed_range_fuel (fuel : Nat) (b : Basis) (t : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_has_typed_range_step fuel (.call_has_typed_range b t) with
-  | .ret_has_typed_range v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_has_typed_range := @__kayo_fn_has_typed_range_fuel
-def __kayo_fn_has_typed_range (b : Basis) (t : KorePattern) : Outcome Bool := __kayo_fn_has_typed_range_fuel defaultFuel b t
-end
-@[expose] section
-inductive kayo_holds_keyIn where
-  | call_holds_key (b : Basis) (p : KorePattern)
-inductive kayo_holds_keyOut where
-  | ret_holds_key : Bool → kayo_holds_keyOut
-abbrev __kayo_req_holds_key {ε : Type} (b : Basis) (p : KorePattern) : KayoBody kayo_holds_keyIn kayo_holds_keyOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_holds_key b p)) fun
-    | .ret_holds_key v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_holds_key (b : Basis) (p : KorePattern) : KayoBody kayo_holds_keyIn kayo_holds_keyOut Empty Bool :=
-  (do let __k_sc_1 ← (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_int_of b p)); pure (__k_cmp_0 != Option.none)); if __k_sc_1 then pure true else (match p with | (KorePattern.App (KoreApp.App _ _ ps)) => (do let __k_fl_2 ← (pure ps); let __k_fi_3 ← (pure false); __k_fl_2.foldlM (fun acc x => (if acc then pure true else ((__kayo_req_holds_key b x)))) __k_fi_3) | _ => (pure false)))
-def kayo_holds_key_body : kayo_holds_keyIn → KayoBody kayo_holds_keyIn kayo_holds_keyOut Empty kayo_holds_keyOut
-  | .call_holds_key b p => do let v ← __kayo_body_holds_key b p; pure (.ret_holds_key v)
-def kayo_holds_key_step (r : kayo_holds_keyIn → Outcome kayo_holds_keyOut) (s : kayo_holds_keyIn) := (kayo_holds_key_body s).run r
-theorem kayo_holds_key_fuel_mono : FuelMono (runFuel kayo_holds_key_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_holds_key_body)
-def __kayo_fn_holds_key_fuel (fuel : Nat) (b : Basis) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_holds_key_step fuel (.call_holds_key b p) with
-  | .ret_holds_key v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_holds_key := @__kayo_fn_holds_key_fuel
-def __kayo_fn_holds_key (b : Basis) (p : KorePattern) : Outcome Bool := __kayo_fn_holds_key_fuel defaultFuel b p
-end
 @[expose] def __kayo_fn_split_unread (th : Theory) (l : KorePattern) (t : KorePattern) : Outcome Bool :=
-  ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_basis th)); (let b := __k_lv_0; (do let __k_sc_3 ← (do let __k_sc_1 ← (KayoBody.lift (__kayo_fn_range_step_open th t)); if __k_sc_1 then pure true else (do let __k_sc_2 ← (if (th).explicit then (KayoBody.lift (__kayo_fn_ranged th l t)) else pure false); if __k_sc_2 then (if ((__kayo_fn_reading th "injective-attribute-meaning") == Option.none) then pure true else (if ((__kayo_fn_reading th "rangemap-choice-which-key") == Option.none) then (KayoBody.lift (__kayo_fn_holds_key b l)) else pure false)) else pure false)); if __k_sc_3 then (do let __k_sc_4 ← (KayoBody.lift (__kayo_fn_has_typed_range b l)); if __k_sc_4 then pure true else (KayoBody.lift (__kayo_fn_has_typed_range b t))) else pure false))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+  ((KayoBody.lift (__kayo_fn_range_step_open th t)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 def __kayo_law_apart_is_symmetric (__kayo_hooks : __KayoHooks) (a : Int) (b : Int) (c : Int) (d : Int) : Outcome Bool :=
   (pure ((__kayo_fn_span_apart a b c d) == (__kayo_fn_span_apart c d a b)))
 

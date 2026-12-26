@@ -42,18 +42,30 @@ def lit(text: str) -> str:
     return f'"{text}"'
 
 
+OPTIONAL_FIELDS = {"point", "weak", "hooks", "naming_alt", "spelling_sensitive"}
+
+
 def table(registry: Path) -> list:
     rows = []
     for p in tomllib.loads(registry.read_text(encoding="utf-8"))["parameter"]:
-        fields = set(p) - {"point"}
+        fields = set(p) - OPTIONAL_FIELDS
         if fields == {"name", "entry", "alternatives", "policy", "picks"}:
             decision = {"kind": "policy", "name": p["policy"], "picks": p["picks"]}
         elif fields == {"name", "entry", "alternatives", "default"}:
             decision = {"kind": "fixed", "name": p["default"], "picks": []}
         else:
             raise ValueError(f"{p.get('name')}: unexpected or missing fields {sorted(p)}")
-        rows.append({"key": p["name"], "entry": p["entry"], "point": p.get("point", ""),
-                     "alternatives": p["alternatives"], "decision": decision})
+        rows.append({
+            "key": p["name"],
+            "entry": p["entry"],
+            "point": p.get("point", ""),
+            "alternatives": p["alternatives"],
+            "decision": decision,
+            "weak": p.get("weak", ""),
+            "hooks": p.get("hooks", []),
+            "naming_alt": p.get("naming_alt", []),
+            "spelling_sensitive": p.get("spelling_sensitive", False),
+        })
     check(rows)
     return rows
 
@@ -79,6 +91,14 @@ def check(rows: list) -> None:
                 raise ValueError(f"{r['key']}: unrecognized policy {d['name']}")
             if not d["picks"] or any(v not in alts for v in d["picks"]):
                 raise ValueError(f"{r['key']}: policy picks {d['picks']} are not alternatives")
+        if r["weak"] and r["weak"] not in alts:
+            raise ValueError(f"{r['key']}: weak {r['weak']} is not an alternative")
+        if any(v not in alts for v in r["naming_alt"]):
+            raise ValueError(f"{r['key']}: naming_alt {r['naming_alt']} has non-alternative")
+        if not isinstance(r["spelling_sensitive"], bool):
+            raise ValueError(f"{r['key']}: spelling_sensitive must be bool")
+        if not isinstance(r["hooks"], list) or any(not isinstance(h, str) or not h for h in r["hooks"]):
+            raise ValueError(f"{r['key']}: malformed hooks {r['hooks']}")
 
 
 def strs(xs: list) -> str:
@@ -116,7 +136,41 @@ def render(rows: list) -> str:
         out += ["    ]", "}"]
     out += ["", "pub fn registry() -> List<KoreParam> {", "    List::fold(", "        ["]
     out += [f"            part{n}()," for n in range(1, len(chunks) + 1)]
-    out += ["        ],", "        [],", "        |acc, xs| List::concat(acc, xs),", "    )", "}", ""]
+    out += ["        ],", "        [],", "        |acc, xs| List::concat(acc, xs),", "    )", "}"]
+
+    hook_map: dict[str, list[str]] = {}
+    for r in rows:
+        for h in r["hooks"]:
+            hook_map.setdefault(h, []).append(r["key"])
+    out += ["", "pub fn hook_param_table() -> List<(Str, List<Str>)> {", "    ["]
+    for h in sorted(hook_map):
+        ps = hook_map[h]
+        line = f"        ({lit(h)}, {strs(ps)}),"
+        if len(ps) >= 5 or len(line) > 120:
+            out += [f"        ({lit(h)}, ["]
+            out += [f"            {lit(k)}," for k in ps]
+            out += ["        ]),"]
+        else:
+            out += [line]
+    out += ["    ]", "}"]
+
+    out += ["", "pub fn weak_reading_table() -> List<(Str, Str)> {", "    ["]
+    for r in rows:
+        if r["weak"]:
+            out += [f"        ({lit(r['key'])}, {lit(r['weak'])}),"]
+    out += ["    ]", "}"]
+
+    out += ["", "pub fn naming_alt_table() -> List<(Str, List<Str>)> {", "    ["]
+    for r in rows:
+        if r["naming_alt"]:
+            out += [f"        ({lit(r['key'])}, {strs(r['naming_alt'])}),"]
+    out += ["    ]", "}"]
+
+    out += ["", "pub fn spelling_sensitive_params() -> List<Str> {", "    ["]
+    for r in rows:
+        if r["spelling_sensitive"]:
+            out += [f"        {lit(r['key'])},"]
+    out += ["    ]", "}", ""]
     return "\n".join(out)
 
 

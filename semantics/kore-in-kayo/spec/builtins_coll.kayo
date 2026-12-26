@@ -104,7 +104,7 @@ fn partial_in(th: Theory, ss: List<KoreSort>) -> Bool {
 }
 
 pub fn facts_read(th: Theory) -> Bool {
-    !th.explicit || (reading(th, "constructor-term-value-count") != Option::None && reading(th, "functional-attribute-meaning") != Option::None)
+    !Map::contains(th.readings, "#partial-size") && (!th.explicit || (reading(th, "constructor-term-value-count") != Option::None && reading(th, "functional-attribute-meaning") != Option::None))
 }
 
 pub partial fn certain(th: Theory, p: KorePattern) -> Bool {
@@ -287,7 +287,7 @@ fn decided(th: Theory, param: Str, entry: Str, want: Str) -> Option<CollOut> {
 }
 
 fn off_range(th: Theory) -> CollOut {
-    match decided(th, "list-off-range", T356, "") {
+    match decided(th, "list-off-range", T356, "from-back-update") {
         Option::Some(o) => o,
         Option::None => CollOut::NoVal,
     }
@@ -757,10 +757,6 @@ fn keys_apart(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Optio
     }))
 }
 
-fn comm_overlap(th: Theory, xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
-    List::fold(xs, false, |acc, x| acc || List::fold(ys, false, |hit, y| hit || comm_same(th, item_of(x), item_of(y))))
-}
-
 fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePattern>) -> CollOut {
     let verdict = List::fold(xs, Seek::Miss, |acc, x| match acc {
         Seek::Hit(_) => acc,
@@ -772,13 +768,9 @@ fn disjoint_join(th: Theory, c: Coll, xs: List<KorePattern>, ys: List<KorePatter
     });
     match verdict {
         Seek::Hit(_) => CollOut::NoVal,
-        Seek::Unsure => if th.explicit && reading(th, "constructor-attribute-meaning") == Option::None && comm_overlap(th, xs, ys) {
-            CollOut::Halt(KoreEnd::Open(["kk:t396-ctor-attribute-alone"]))
-        } else {
-            match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {
-                (true, Option::Some(ns)) => CollOut::Val(needing(write_coll(c, List::concat(xs, ys)), ns)),
-                _ => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
-            }
+        Seek::Unsure => match (Map::contains(th.readings, KEYS_ASKED), keys_apart(th, xs, ys)) {
+            (true, Option::Some(ns)) => CollOut::Val(needing(write_coll(c, List::concat(xs, ys)), ns)),
+            _ => CollOut::Halt(KoreEnd::Unsupported("coll-key")),
         },
         Seek::Miss => CollOut::Val(write_coll(c, List::concat(xs, ys))),
     }
@@ -1237,7 +1229,7 @@ partial fn coll_raw(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> Co
 }
 
 fn shares_by_reading(th: Theory, c: Coll, key: Str) -> Bool {
-    key == "SET.concat" && reading(th, "hook-at-declared-sort") == Option::None && match c {
+    key == "SET.concat" && (reading(th, "hook-at-declared-sort") == Option::None || reading(th, "hook-at-declared-sort") == Option::Some("rest")) && match c {
         Coll::Coll(_, _, e, _) => match sym_sorts(th, e) {
             Option::Some(([i], _)) => i != item_sort(),
             _ => false,
@@ -1256,7 +1248,7 @@ fn made_list_valued(th: Theory, p: KorePattern) -> Bool {
 }
 
 partial fn partial_size_kept(th: Theory, s: KoreSort, p: KorePattern) -> Bool {
-    th.explicit && is_partial(th, s) && !facts_read(th) && match p {
+    ((th.explicit && !facts_read(th)) || Map::contains(th.readings, "#partial-size")) && is_partial(th, s) && match p {
         KorePattern::App(KoreApp::App(g, [], gargs)) => match Map::get(th.hooks, g) {
             Option::Some(hk) => is_coll_key(hk) && !is_coll_ctor(hk) && match coll_raw(th, hk, g, gargs) {
                 CollOut::Val(v) => match coll_or_partial(th, s) {

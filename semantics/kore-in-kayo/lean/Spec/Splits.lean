@@ -9,8 +9,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-def __kayo_fn_add_told (p : KorePattern) (ps : (List KorePattern)) : Outcome (List KorePattern) :=
-  ((if (__kayo_fn_has_pat ps p) then (pure ps) else (KayoBody.lift (__kayo_fn_sort_pats (ps ++ [p])))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
 def __kayo_fn_tested (th : Theory) (s : KoreSort) (raw : String) (t : KorePattern) : (Option (KorePattern × String)) :=
   (if (__kayo_fn_sort_hooked th s "BOOL.Bool") then (Option.some (t, raw)) else Option.none)
 @[expose] def __kayo_fn_test_side (th : Theory) (q : KorePattern) : (Option (KorePattern × String)) :=
@@ -161,6 +159,8 @@ def __kayo_fn_two_way_calls (th : Theory) (p : KorePattern) (acc : (List KorePat
 end
 @[expose] def __kayo_fn_holding_tests (th : Theory) (p : KorePattern) : Outcome Theory :=
   ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_two_way_calls th p ([] : List KorePattern))); (let calls := __k_lv_0; (if (decide ((UInt64.ofNat (calls).length) < (2 : UInt64))) then (pure th) else (pure ({ th with residuals := ((th).residuals ++ calls) } : Theory))))) : KayoBody Unit Unit Empty Theory).run (fun _ => .timeout)
+def __kayo_fn_add_told (p : KorePattern) (ps : (List KorePattern)) : Outcome (List KorePattern) :=
+  ((if (__kayo_fn_has_pat ps p) then (pure ps) else (KayoBody.lift (__kayo_fn_sort_pats (ps ++ [p])))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_parted (ps : (List KorePattern)) (s : KoreSort) (q : KorePattern) : Outcome ((List KorePattern) × (List KorePattern)) :=
   ((do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_placed s q)); (let here := __k_lv_0; (do let __k_t1_1 ← (KayoBody.lift (__kayo_fn_add_told (KorePattern.Not s here) ps)); let __k_t2_4 ← (do let __k_fl_2 ← (KayoBody.lift (__kayo_fn_flatten_and here)); let __k_fi_3 ← (pure ps); __k_fl_2.foldlM (fun acc x => (KayoBody.lift (__kayo_fn_add_told x acc))) __k_fi_3); pure (__k_t1_1, __k_t2_4)))) : KayoBody Unit Unit Empty ((List KorePattern) × (List KorePattern))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_stuck_premise (th : Theory) (p : KorePattern) : Outcome (Option KorePattern) :=

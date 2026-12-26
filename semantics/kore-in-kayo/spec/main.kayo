@@ -7,7 +7,7 @@ import normalize::{norm_pat};
 import endform::{end_list};
 import signature::{bare, has_attr};
 import rulings::{priority_off_form};
-import probe::{end_at, probed};
+import probe::{default_end, explicit_end};
 import priority::{default_priority, least_candidate, parse_signed};
 import domain::{float_literal};
 import readings::{SOURCE_ABSENT, SOURCE_GIVEN, accepts_readings, allows, is_default_mode, reading_of, reading_source, resolve_readings};
@@ -72,11 +72,10 @@ fn unhooked_constructors(m: KoreModule) -> KoreModule {
 
 pub fn run_request(given: List<KoreModule>, root: Str, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> KoreEnd {
     let nmods = List::map(given, |m| unhooked_constructors(m));
-    let e = end_at(nmods, root, mode, rs, start);
     if is_default_mode(mode) {
-        e
+        default_end(nmods, root, rs, start)
     } else {
-        probed(nmods, root, rs, start, e)
+        explicit_end(nmods, root, rs, start)
     }
 }
 

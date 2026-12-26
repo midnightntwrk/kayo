@@ -13,6 +13,29 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec
 @[expose] section
+inductive kayo_chain_junctionIn where
+  | call_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern))
+inductive kayo_chain_junctionOut where
+  | ret_chain_junction : KorePattern → kayo_chain_junctionOut
+abbrev __kayo_req_chain_junction {ε : Type} (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : KayoBody kayo_chain_junctionIn kayo_chain_junctionOut ε KorePattern :=
+  KayoBody.bind (KayoBody.request (.call_chain_junction conj s ps)) fun
+    | .ret_chain_junction v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : KayoBody kayo_chain_junctionIn kayo_chain_junctionOut Empty KorePattern :=
+  (match ps with | [] => (if conj then (pure (KorePattern.Top s)) else (pure (KorePattern.Bottom s))) | [p] => (pure p) | (p :: rest) => (if conj then (do let __k_ca_1 ← (do let __k_el_0 ← ((__kayo_req_chain_junction conj s rest)); pure [p, __k_el_0]); pure (KorePattern.And s __k_ca_1)) else (do let __k_ca_3 ← (do let __k_el_2 ← ((__kayo_req_chain_junction conj s rest)); pure [p, __k_el_2]); pure (KorePattern.Or s __k_ca_3))))
+def kayo_chain_junction_body : kayo_chain_junctionIn → KayoBody kayo_chain_junctionIn kayo_chain_junctionOut Empty kayo_chain_junctionOut
+  | .call_chain_junction conj s ps => do let v ← __kayo_body_chain_junction conj s ps; pure (.ret_chain_junction v)
+def kayo_chain_junction_step (r : kayo_chain_junctionIn → Outcome kayo_chain_junctionOut) (s : kayo_chain_junctionIn) := (kayo_chain_junction_body s).run r
+theorem kayo_chain_junction_fuel_mono : FuelMono (runFuel kayo_chain_junction_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_chain_junction_body)
+def __kayo_fn_chain_junction_fuel (fuel : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern := do
+  match ← runFuel kayo_chain_junction_step fuel (.call_chain_junction conj s ps) with
+  | .ret_chain_junction v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_chain_junction := @__kayo_fn_chain_junction_fuel
+def __kayo_fn_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern := __kayo_fn_chain_junction_fuel defaultFuel conj s ps
+end
+@[expose] section
 inductive kayo_empty_chainIn where
   | call_empty_chain (p : KorePattern)
 inductive kayo_empty_chainOut where
@@ -66,29 +89,6 @@ def __kayo_fn_chain_right (f : String) (ss : (List KoreSort)) (ps : (List KorePa
 end
 @[expose] def __kayo_fn_assoc (leftward : Bool) (f : String) (ss : (List KoreSort)) (ps : (List KorePattern)) : Outcome KorePattern :=
   ((match ps with | [] => (pure (KorePattern.App (KoreApp.App f ss ([] : List KorePattern)))) | (x :: xs) => (if leftward then (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure x); __k_fl_0.foldlM (fun acc y => (pure (KorePattern.App (KoreApp.App f ss [acc, y])))) __k_fi_1) else (KayoBody.lift (__kayo_fn_chain_right f ss ps)))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_chain_junctionIn where
-  | call_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern))
-inductive kayo_chain_junctionOut where
-  | ret_chain_junction : KorePattern → kayo_chain_junctionOut
-abbrev __kayo_req_chain_junction {ε : Type} (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : KayoBody kayo_chain_junctionIn kayo_chain_junctionOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_chain_junction conj s ps)) fun
-    | .ret_chain_junction v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : KayoBody kayo_chain_junctionIn kayo_chain_junctionOut Empty KorePattern :=
-  (match ps with | [] => (if conj then (pure (KorePattern.Top s)) else (pure (KorePattern.Bottom s))) | [p] => (pure p) | (p :: rest) => (if conj then (do let __k_ca_1 ← (do let __k_el_0 ← ((__kayo_req_chain_junction conj s rest)); pure [p, __k_el_0]); pure (KorePattern.And s __k_ca_1)) else (do let __k_ca_3 ← (do let __k_el_2 ← ((__kayo_req_chain_junction conj s rest)); pure [p, __k_el_2]); pure (KorePattern.Or s __k_ca_3))))
-def kayo_chain_junction_body : kayo_chain_junctionIn → KayoBody kayo_chain_junctionIn kayo_chain_junctionOut Empty kayo_chain_junctionOut
-  | .call_chain_junction conj s ps => do let v ← __kayo_body_chain_junction conj s ps; pure (.ret_chain_junction v)
-def kayo_chain_junction_step (r : kayo_chain_junctionIn → Outcome kayo_chain_junctionOut) (s : kayo_chain_junctionIn) := (kayo_chain_junction_body s).run r
-theorem kayo_chain_junction_fuel_mono : FuelMono (runFuel kayo_chain_junction_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_chain_junction_body)
-def __kayo_fn_chain_junction_fuel (fuel : Nat) (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern := do
-  match ← runFuel kayo_chain_junction_step fuel (.call_chain_junction conj s ps) with
-  | .ret_chain_junction v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_chain_junction := @__kayo_fn_chain_junction_fuel
-def __kayo_fn_chain_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern := __kayo_fn_chain_junction_fuel defaultFuel conj s ps
-end
 @[expose] def __kayo_fn_junction (conj : Bool) (s : KoreSort) (ps : (List KorePattern)) : Outcome KorePattern :=
   ((do let __k_lv_0 ← (if conj then (pure (KorePattern.Top s)) else (pure (KorePattern.Bottom s))); (let unit := __k_lv_0; (match ps with | [] => (pure unit) | [p] => (if conj then (pure (KorePattern.And s [p, unit])) else (pure (KorePattern.Or s [p, unit]))) | _ => (KayoBody.lift (__kayo_fn_chain_junction conj s ps))))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 @[expose] section

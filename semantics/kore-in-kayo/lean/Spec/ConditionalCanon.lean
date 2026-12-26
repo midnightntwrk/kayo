@@ -50,12 +50,5 @@ def __kayo_canon_Fired (x : Fired) : String :=
   | .mk a0 a1 => "struct(Fired{masks: " ++ (KayoCanon.kCanon a0) ++ ", unsure: " ++ (KayoCanon.kCanon a1) ++ "})"
 instance : KayoCanon Fired := ⟨__kayo_canon_Fired⟩
 instance : Repr Fired where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_Varied (x : Varied) : String :=
-  match x with
-  | .Same => "ctor(Varied::Same)"
-  | .Parts a0 => "ctor(Varied::Parts(" ++ (KayoCanon.kCanon a0) ++ "))"
-  | .Unsettled => "ctor(Varied::Unsettled)"
-instance : KayoCanon Varied := ⟨__kayo_canon_Varied⟩
-instance : Repr Varied where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
 end KayoSpec

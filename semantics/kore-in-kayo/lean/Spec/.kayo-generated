@@ -88,10 +88,6 @@ Spec/Overload.lean
 Spec/OverloadCanon.lean
 Spec/OverloadCmp.lean
 Spec/OverloadDecls.lean
-Spec/Points.lean
-Spec/PointsCanon.lean
-Spec/PointsCmp.lean
-Spec/PointsDecls.lean
 Spec/Premises.lean
 Spec/Pretty.lean
 Spec/Priority.lean

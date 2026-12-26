@@ -1,5 +1,5 @@
 import ast::{KoreDecision, KoreMode, KoreParam, KoreReading};
-import readings_data::{executable_policies, registry};
+import readings_data::{executable_policies, hook_param_table, naming_alt_table, registry, spelling_sensitive_params, weak_reading_table};
 import signature::{has};
 
 pub const READINGS_INADMISSIBLE: Str = "unsupported:readings-inadmissible";
@@ -49,17 +49,6 @@ pub fn param_default(p: KoreParam) -> Option<Str> {
 pub fn find_param(key: Str) -> Option<KoreParam> {
     List::fold(registry(), Option::None, |acc, p| match (acc, p) {
         (Option::None, KoreParam::Param(k, _, _, _, _)) => if k == key {
-            Option::Some(p)
-        } else {
-            Option::None
-        },
-        _ => acc,
-    })
-}
-
-pub fn find_entry(id: Str) -> Option<KoreParam> {
-    List::fold(registry(), Option::None, |acc, p| match (acc, p) {
-        (Option::None, KoreParam::Param(_, e, _, _, _)) => if e == id {
             Option::Some(p)
         } else {
             Option::None
@@ -180,6 +169,37 @@ pub fn resolve_readings(mode: KoreMode, rs: List<KoreReading>) -> Result<Map<Str
 
 pub fn reading_of(rs: Map<Str, Str>, key: Str) -> Option<Str> {
     Map::get(rs, key)
+}
+
+pub fn params_for_hooks(hooks: List<Str>) -> List<Str> {
+    List::fold(hook_param_table(), [], |acc, (pat, ps)| if has(hooks, pat) || (Str::ends_with(pat, ".") && List::fold(hooks, false, |hit, h| hit || Str::starts_with(h, pat))) {
+        List::fold(ps, acc, |a, k| if has(a, k) {
+            a
+        } else {
+            List::push(a, k)
+        })
+    } else {
+        acc
+    })
+}
+
+pub fn weak_reading(key: Str) -> Option<Str> {
+    List::fold(weak_reading_table(), Option::None, |acc, (k, v)| match acc {
+        Option::Some(_) => acc,
+        Option::None => if k == key {
+            Option::Some(v)
+        } else {
+            Option::None
+        },
+    })
+}
+
+pub fn is_naming_alt(key: Str, v: Str) -> Bool {
+    List::fold(naming_alt_table(), false, |acc, (k, vs)| acc || (k == key && has(vs, v)))
+}
+
+pub fn is_spelling_sensitive(key: Str) -> Bool {
+    has(spelling_sensitive_params(), key)
 }
 
 law value_allowed_is_exact: forall a: Bool, p: Bool, n: Bool. value_allowed(a, p, n) == (a || (p && n));

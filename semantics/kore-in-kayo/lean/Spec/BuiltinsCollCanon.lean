@@ -1,7 +1,6 @@
 module
 public import Spec.BuiltinsCollDecls
 public import Spec.BuiltinsFloatCanon
-public import Spec.BuiltinsScalarCanon
 
 @[expose] public section
 set_option autoImplicit false

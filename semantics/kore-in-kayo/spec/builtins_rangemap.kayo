@@ -905,16 +905,6 @@ fn foreign_element(b: Basis, f: Str, bounds: KorePattern, v: KorePattern) -> Ran
     }
 }
 
-fn written_total_elem(th: Theory, f: Str) -> Bool {
-    Set::contains(th.total, f) && List::fold(th.sentences, false, |acc, s| acc || match s {
-        KoreSentence::Axiom(_, KorePattern::Exists(_, KoreElemVar::ElemVar(x, _), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(y, _)), KorePattern::App(KoreApp::App(g, _, _)))), attrs) => x == y && g == f && !simplification_attr(attrs),
-        _ => false,
-    }) && !List::fold(th.sentences, false, |acc, s| acc || match s {
-        KoreSentence::HookedSymbolDecl(KoreHead::Head(g, _), _, _, attrs) => g == f && bare(attrs, "injective"),
-        _ => false,
-    })
-}
-
 fn set_chain(u: Str, e: Str, c: Str, items: List<KorePattern>) -> KorePattern {
     match List::reverse(items) {
         [] => rm_written(u, []),
@@ -1092,15 +1082,11 @@ pub fn choice_equal(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> 
     }
 }
 
-fn parted_head_silent(b: Basis, th: Theory) -> Bool {
-    th.explicit && th.rules == [] && reading(th, "hook-constant-recognition") == Option::None && b.heads == [] && head_table(new Theory { ..th, readings: Map::insert(th.readings, "hook-constant-recognition", "by-id") }, th.range_decls) != []
-}
-
 pub partial fn range_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>) -> RangeOut {
     let b = basis(th);
     match range_out(b, th, key, f, args) {
         RangeOut::Stuck => match Map::get(th.syms, f) {
-            Option::Some(SymInfo::Sym([], sorts, res)) => if one_injection(b) && !Map::contains(th.eqns, f) && (((!th.explicit || parted_head_silent(b, th)) && List::fold(List::push(sorts, res), false, |acc, s| acc || roles(b, s) != Option::None)) || (th.explicit && key == "RANGEMAP.elementRng" && roles(b, res) == Option::None && written_total_elem(th, f))) {
+            Option::Some(SymInfo::Sym([], sorts, res)) => if one_injection(b) && !Map::contains(th.eqns, f) && List::fold(List::push(sorts, res), false, |acc, s| acc || roles(b, s) != Option::None) {
                 RangeOut::Val(rm_written(f, args))
             } else {
                 RangeOut::Stuck
@@ -1315,24 +1301,6 @@ pub fn range_equal(th: Theory, x: KorePattern, y: KorePattern) -> Option<Bool> {
     }
 }
 
-partial fn holds_key(b: Basis, p: KorePattern) -> Bool {
-    int_of(b, p) != Option::None || match p {
-        KorePattern::App(KoreApp::App(_, _, ps)) => List::fold(ps, false, |acc, x| acc || holds_key(b, x)),
-        _ => false,
-    }
-}
-
-partial fn has_typed_range(b: Basis, t: KorePattern) -> Bool {
-    match t {
-        KorePattern::App(KoreApp::App(f, _, qs)) => (range_app(b.th, t) && match Map::get(b.th.syms, f) {
-            Option::Some(SymInfo::Sym([], _, res)) => !(Map::get(b.th.hooks, f) == Option::Some("RANGEMAP.elementRng") && roles(b, res) == Option::None && written_total_elem(b.th, f)),
-            _ => true,
-        }) || List::fold(qs, false, |acc, q| acc || has_typed_range(b, q)),
-        _ => false,
-    }
-}
-
 pub fn split_unread(th: Theory, l: KorePattern, t: KorePattern) -> Bool {
-    let b = basis(th);
-    (range_step_open(th, t) || (th.explicit && ranged(th, l, t) && (reading(th, "injective-attribute-meaning") == Option::None || (reading(th, "rangemap-choice-which-key") == Option::None && holds_key(b, l))))) && (has_typed_range(b, l) || has_typed_range(b, t))
+    range_step_open(th, t)
 }

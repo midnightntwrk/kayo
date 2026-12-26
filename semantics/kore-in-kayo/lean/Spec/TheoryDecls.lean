@@ -14,6 +14,35 @@ inductive AliasDef where
   | Alias : (List String) → (List KorePattern) → KorePattern → AliasDef
 inductive Coll where
   | Coll : String → String → String → String → Coll
+structure BaseTheory where
+  nmods : (List KoreModule)
+  root : String
+  written : (List KoreSentence)
+  sig : Sig
+  raw_start : KorePattern
+  start : KorePattern
+  has_mint : Bool
+  respelt0 : (List KoreSentence)
+  aliases0 : (KayoMap String AliasDef)
+  closed_al0 : (KayoMap String AliasDef)
+  pre_unmet0 : (List KoreSentence)
+  units0 : (KayoMap String String)
+  low_units0 : (KayoMap String String)
+  unit_read0 : Bool
+  hooks0 : (KayoMap String String)
+  sort_hooks0 : (KayoMap String String)
+  colls0 : (KayoMap String Coll)
+  coll_syms0 : (KayoMap String Coll)
+  jw0 : JwView
+  range_decls0 : (List KoreSentence)
+  subsorts0 : (List (KoreSort × KoreSort))
+  float_on0 : Bool
+  jw_on0 : Bool
+  range_on0 : Bool
+  make_on0 : Bool
+  partial_on0 : Bool
+  cast0 : (Option String)
+  marks_part0 : Bool
 inductive Prio where
   | Known : Int → Prio
   | Unknown : String → Prio

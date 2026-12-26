@@ -33,6 +33,12 @@ theorem __kayo_cmp_Coll.beq_eq (x y : Coll) : __kayo_cmp_Coll.beq x y = (__kayo_
   cases compare a2 b2 <;> rfl
 instance : BEq Coll := ⟨__kayo_cmp_Coll.beq⟩
 instance : KayoKeyOrd Coll := ⟨fun x y => __kayo_cmp_Coll x y == .lt⟩
+def __kayo_cmp_BaseTheory (x y : BaseTheory) : Ordering :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 => match y with | .mk b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (match (KayoCmp.kCmp a3 b3) with | .eq => (match (KayoCmp.kCmp a4 b4) with | .eq => (match (KayoCmp.kCmp a5 b5) with | .eq => (match (KayoCmp.kCmp a6 b6) with | .eq => (match (KayoCmp.kCmp a7 b7) with | .eq => (match (KayoCmp.kCmp a8 b8) with | .eq => (match (KayoCmp.kCmp a9 b9) with | .eq => (match (KayoCmp.kCmp a10 b10) with | .eq => (match (KayoCmp.kCmp a11 b11) with | .eq => (match (KayoCmp.kCmp a12 b12) with | .eq => (match (KayoCmp.kCmp a13 b13) with | .eq => (match (KayoCmp.kCmp a14 b14) with | .eq => (match (KayoCmp.kCmp a15 b15) with | .eq => (match (KayoCmp.kCmp a16 b16) with | .eq => (match (KayoCmp.kCmp a17 b17) with | .eq => (match (KayoCmp.kCmp a18 b18) with | .eq => (match (KayoCmp.kCmp a19 b19) with | .eq => (match (KayoCmp.kCmp a20 b20) with | .eq => (match (KayoCmp.kCmp a21 b21) with | .eq => (match (KayoCmp.kCmp a22 b22) with | .eq => (match (KayoCmp.kCmp a23 b23) with | .eq => (match (KayoCmp.kCmp a24 b24) with | .eq => (match (KayoCmp.kCmp a25 b25) with | .eq => (match (KayoCmp.kCmp a26 b26) with | .eq => (KayoCmp.kCmp a27 b27) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o) | o => o)
+instance : KayoCmp BaseTheory := ⟨__kayo_cmp_BaseTheory⟩
+instance : BEq BaseTheory := ⟨fun x y => __kayo_cmp_BaseTheory x y == .eq⟩
+instance : KayoKeyOrd BaseTheory := ⟨fun x y => __kayo_cmp_BaseTheory x y == .lt⟩
 def __kayo_tag_Prio : Prio → Nat
   | .Known _ => 0
   | .Unknown _ => 1

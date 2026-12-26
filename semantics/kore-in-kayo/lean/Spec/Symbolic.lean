@@ -82,6 +82,29 @@ def __kayo_fn_open_vars_m8symbolic (p : KorePattern) (bound : (List String)) (ac
 end
 @[expose] def __kayo_fn_loose_elems (p : KorePattern) : Outcome (List KoreElemVar) :=
   ((KayoBody.lift (__kayo_fn_open_vars_m8symbolic p ([] : List String) ([] : List KoreElemVar))) : KayoBody Unit Unit Empty (List KoreElemVar)).run (fun _ => .timeout)
+@[expose] section
+inductive kayo_only_markedIn where
+  | call_only_marked (p : KorePattern)
+inductive kayo_only_markedOut where
+  | ret_only_marked : Bool → kayo_only_markedOut
+abbrev __kayo_req_only_marked {ε : Type} (p : KorePattern) : KayoBody kayo_only_markedIn kayo_only_markedOut ε Bool :=
+  KayoBody.bind (KayoBody.request (.call_only_marked p)) fun
+    | .ret_only_marked v => pure v
+    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+def __kayo_body_only_marked (p : KorePattern) : KayoBody kayo_only_markedIn kayo_only_markedOut Empty Bool :=
+  (match p with | (KorePattern.SetVar _) => (pure false) | (KorePattern.ElemVar (KoreElemVar.ElemVar n _)) => (pure (__kayo_fn_marked_name n)) | (KorePattern.App (KoreApp.App _ _ ps)) => (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc x => (if acc then ((__kayo_req_only_marked x)) else pure false)) __k_fi_1) | (KorePattern.Dv _ _) => (pure true) | _ => (do let __k_sc_3 ← (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_has_marked p)); pure (!__k_nb_2)); if __k_sc_3 then (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_loose_elems p)); pure (__k_cmp_4 == ([] : List KoreElemVar))) else pure false))
+def kayo_only_marked_body : kayo_only_markedIn → KayoBody kayo_only_markedIn kayo_only_markedOut Empty kayo_only_markedOut
+  | .call_only_marked p => do let v ← __kayo_body_only_marked p; pure (.ret_only_marked v)
+def kayo_only_marked_step (r : kayo_only_markedIn → Outcome kayo_only_markedOut) (s : kayo_only_markedIn) := (kayo_only_marked_body s).run r
+theorem kayo_only_marked_fuel_mono : FuelMono (runFuel kayo_only_marked_step) :=
+  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_only_marked_body)
+def __kayo_fn_only_marked_fuel (fuel : Nat) (p : KorePattern) : Outcome Bool := do
+  match ← runFuel kayo_only_marked_step fuel (.call_only_marked p) with
+  | .ret_only_marked v => pure v
+  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
+abbrev __kayo_worker_only_marked := @__kayo_fn_only_marked_fuel
+def __kayo_fn_only_marked (p : KorePattern) : Outcome Bool := __kayo_fn_only_marked_fuel defaultFuel p
+end
 def __kayo_fn_elem_named (v : KoreElemVar) : String :=
   (match v with | (KoreElemVar.ElemVar n _) => n)
 @[expose] section
@@ -109,29 +132,6 @@ def __kayo_fn_unused_mark (p : KorePattern) (k : Int) : Outcome Int := __kayo_fn
 end
 @[expose] def __kayo_fn_with_fresh (p : KorePattern) (tied : (List KorePattern)) : Outcome KorePattern :=
   ((do let __k_lv_2 ← (do let __k_fl_0 ← (pure tied); let __k_fi_1 ← (pure ([] : List KoreElemVar)); __k_fl_0.foldlM (fun acc c => (KayoBody.lift (__kayo_fn_open_vars_m8symbolic c ([] : List String) acc))) __k_fi_1); (let held := __k_lv_2; (do let __k_fl_3 ← (KayoBody.lift (__kayo_fn_loose_elems p)); let __k_fi_4 ← (pure p); __k_fl_3.foldlM (fun acc v => (match v with | (KoreElemVar.ElemVar n s) => (do let __k_if_7 ← (if (__kayo_fn_marked_name n) then pure true else (do let __k_fl_5 ← (pure held); let __k_fi_6 ← (pure false); __k_fl_5.foldlM (fun b w => (if b then pure true else (pure (w == v)))) __k_fi_6)); if __k_if_7 then (pure acc) else (do let __k_arg_14 ← (do let __k_k_8 ← (KayoBody.lift (__kayo_fn_var_key n s)); let __k_v_13 ← (do let __k_ca_12 ← (do let __k_ca_11 ← (do let __k_b_10 ← (do let __k_iv_9 ← (KayoBody.lift (__kayo_fn_unused_mark acc (0 : Int))); pure (toString (__k_iv_9 : Int))); pure (KayoConcat.kConcat FRESH_MARK __k_b_10)); pure (KoreElemVar.ElemVar __k_ca_11 s)); pure (KorePattern.ElemVar __k_ca_12)); pure (KayoMap.insert (KayoMap.empty : KayoMap String KorePattern) __k_k_8 __k_v_13)); KayoBody.lift (__kayo_fn_replace_vars __k_arg_14 acc))))) __k_fi_4))) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_only_markedIn where
-  | call_only_marked (p : KorePattern)
-inductive kayo_only_markedOut where
-  | ret_only_marked : Bool → kayo_only_markedOut
-abbrev __kayo_req_only_marked {ε : Type} (p : KorePattern) : KayoBody kayo_only_markedIn kayo_only_markedOut ε Bool :=
-  KayoBody.bind (KayoBody.request (.call_only_marked p)) fun
-    | .ret_only_marked v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_only_marked (p : KorePattern) : KayoBody kayo_only_markedIn kayo_only_markedOut Empty Bool :=
-  (match p with | (KorePattern.SetVar _) => (pure false) | (KorePattern.ElemVar (KoreElemVar.ElemVar n _)) => (pure (__kayo_fn_marked_name n)) | (KorePattern.App (KoreApp.App _ _ ps)) => (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure true); __k_fl_0.foldlM (fun acc x => (if acc then ((__kayo_req_only_marked x)) else pure false)) __k_fi_1) | (KorePattern.Dv _ _) => (pure true) | _ => (do let __k_sc_3 ← (do let __k_nb_2 ← (KayoBody.lift (__kayo_fn_has_marked p)); pure (!__k_nb_2)); if __k_sc_3 then (do let __k_cmp_4 ← (KayoBody.lift (__kayo_fn_loose_elems p)); pure (__k_cmp_4 == ([] : List KoreElemVar))) else pure false))
-def kayo_only_marked_body : kayo_only_markedIn → KayoBody kayo_only_markedIn kayo_only_markedOut Empty kayo_only_markedOut
-  | .call_only_marked p => do let v ← __kayo_body_only_marked p; pure (.ret_only_marked v)
-def kayo_only_marked_step (r : kayo_only_markedIn → Outcome kayo_only_markedOut) (s : kayo_only_markedIn) := (kayo_only_marked_body s).run r
-theorem kayo_only_marked_fuel_mono : FuelMono (runFuel kayo_only_marked_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_only_marked_body)
-def __kayo_fn_only_marked_fuel (fuel : Nat) (p : KorePattern) : Outcome Bool := do
-  match ← runFuel kayo_only_marked_step fuel (.call_only_marked p) with
-  | .ret_only_marked v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_only_marked := @__kayo_fn_only_marked_fuel
-def __kayo_fn_only_marked (p : KorePattern) : Outcome Bool := __kayo_fn_only_marked_fuel defaultFuel p
-end
 @[expose] def __kayo_fn_fresh_elems (p : KorePattern) : Outcome (List KoreElemVar) :=
   ((do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_loose_elems p)); kayoFilterMapGather (β := KoreElemVar) __k_fl_0 (fun __fold_el_1 => (let v := __fold_el_1; (pure (if (kayoStrStartsWith (__kayo_fn_elem_named v) FRESH_MARK) then Option.some __fold_el_1 else Option.none))))) : KayoBody Unit Unit Empty (List KoreElemVar)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_closed_final (s : KoreSort) (p : KorePattern) : Outcome KorePattern :=

@@ -1,5 +1,5 @@
 module
-public import Spec.TheoryDecls
+public import Spec.BuiltinsScalarDecls
 
 @[expose] public section
 set_option autoImplicit false
@@ -9,16 +9,21 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
-inductive Q where
-  | Q : Int → Int → Q
-inductive Encl where
-  | Encl : Q → Q → Bool → Encl
+structure Q where
+  n : Int
+  d : Int
+structure Encl where
+  lo : Q
+  hi : Q
+  bnd : Bool
 inductive FV where
   | Nan : FV
   | Inf : Bool → FV
   | Fin : Bool → Int → Int → FV
-inductive FP where
-  | FP : Int → Int → FV → FP
+structure FP where
+  p : Int
+  e : Int
+  v : FV
 inductive Spread where
   | NoVal : Spread
   | One : Spread
@@ -37,19 +42,15 @@ inductive FloatOut where
   | NoVal : FloatOut
   | Unknown : FloatOut
   | Halt : KoreEnd → FloatOut
-inductive Iv where
-  | Iv : Int → Int → Iv
+structure Iv where
+  lo : Int
+  hi : Int
 inductive LitClass where
   | Below : LitClass
   | Near : Int → Int → LitClass
   | Midway : Int → Int → LitClass
   | Above : Bool → LitClass
   | Unread : LitClass
-inductive Num where
-  | NNan : Num
-  | NNegInf : Num
-  | NPosInf : Num
-  | NFin : Q → Num
 inductive Raw where
   | Dec : Int → Bool → Q → Raw
   | Scaled : Int → Bool → Int → Int → Raw

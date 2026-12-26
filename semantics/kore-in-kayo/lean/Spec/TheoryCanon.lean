@@ -21,6 +21,11 @@ def __kayo_canon_Coll (x : Coll) : String :=
   | .Coll a0 a1 a2 a3 => "ctor(Coll::Coll(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ ", " ++ (KayoCanon.kCanon a2) ++ ", " ++ (KayoCanon.kCanon a3) ++ "))"
 instance : KayoCanon Coll := ⟨__kayo_canon_Coll⟩
 instance : Repr Coll where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_BaseTheory (x : BaseTheory) : String :=
+  match x with
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 => "struct(BaseTheory{aliases0: " ++ (KayoCanon.kCanon a8) ++ ", cast0: " ++ (KayoCanon.kCanon a26) ++ ", closed_al0: " ++ (KayoCanon.kCanon a9) ++ ", coll_syms0: " ++ (KayoCanon.kCanon a17) ++ ", colls0: " ++ (KayoCanon.kCanon a16) ++ ", float_on0: " ++ (KayoCanon.kCanon a21) ++ ", has_mint: " ++ (KayoCanon.kCanon a6) ++ ", hooks0: " ++ (KayoCanon.kCanon a14) ++ ", jw0: " ++ (KayoCanon.kCanon a18) ++ ", jw_on0: " ++ (KayoCanon.kCanon a22) ++ ", low_units0: " ++ (KayoCanon.kCanon a12) ++ ", make_on0: " ++ (KayoCanon.kCanon a24) ++ ", marks_part0: " ++ (KayoCanon.kCanon a27) ++ ", nmods: " ++ (KayoCanon.kCanon a0) ++ ", partial_on0: " ++ (KayoCanon.kCanon a25) ++ ", pre_unmet0: " ++ (KayoCanon.kCanon a10) ++ ", range_decls0: " ++ (KayoCanon.kCanon a19) ++ ", range_on0: " ++ (KayoCanon.kCanon a23) ++ ", raw_start: " ++ (KayoCanon.kCanon a4) ++ ", respelt0: " ++ (KayoCanon.kCanon a7) ++ ", root: " ++ (KayoCanon.kCanon a1) ++ ", sig: " ++ (KayoCanon.kCanon a3) ++ ", sort_hooks0: " ++ (KayoCanon.kCanon a15) ++ ", start: " ++ (KayoCanon.kCanon a5) ++ ", subsorts0: " ++ (KayoCanon.kCanon a20) ++ ", unit_read0: " ++ (KayoCanon.kCanon a13) ++ ", units0: " ++ (KayoCanon.kCanon a11) ++ ", written: " ++ (KayoCanon.kCanon a2) ++ "})"
+instance : KayoCanon BaseTheory := ⟨__kayo_canon_BaseTheory⟩
+instance : Repr BaseTheory where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Prio (x : Prio) : String :=
   match x with
   | .Known a0 => "ctor(Prio::Known(" ++ (KayoCanon.kCanon a0) ++ "))"

@@ -1,7 +1,6 @@
 module
 public import Spec.BuiltinsCollDecls
 public import Spec.BuiltinsFloatCmp
-public import Spec.BuiltinsScalarCmp
 
 @[expose] public section
 set_option autoImplicit false
