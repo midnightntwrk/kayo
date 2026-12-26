@@ -261,6 +261,39 @@ def derivedBodies (sig : Signature) (q : Priority.Consult) (f : Formula) : List 
   else if (equation? q f).isSome && !reversed sig f.body then []
   else readings sig f.body
 
+private def eqShape : Pat → Bool
+  | .cmp .eq a _ (.app ..) _ => a.ground
+  | _ => false
+
+private theorem shape_iff (p : Option Pat) (c : Pat) (r : Option Int) :
+    (fromConclusion? p c r).isSome = eqShape c := by
+  unfold fromConclusion?
+  split
+  · rename_i a t h ps rhs
+    cases hg : a.ground <;> simp [guard, eqShape, hg]
+  · unfold eqShape
+    split <;> grind
+
+private def present : Pat → Bool
+  | .bin .imp _ _ q => eqShape q
+  | b => eqShape b
+
+private theorem isSome_eq (q : Priority.Consult) (f : Formula) :
+    (equation? q f).isSome = (asserted f && present f.body) := by
+  unfold equation? present
+  cases a : asserted f <;> simp [guard]
+  split <;> simp only [shape_iff] <;> split <;> grind
+
+private def bodiesFast (sig : Signature) (_q : Priority.Consult) (f : Formula) : List Pat :=
+  if !asserted f then []
+  else if flipped sig f.body then [swapEq f.body]
+  else if present f.body && !reversed sig f.body then []
+  else readings sig f.body
+
+@[csimp] theorem bodies_eq : @derivedBodies = @bodiesFast := by
+  funext sig q f
+  cases h : asserted f <;> simp [derivedBodies, bodiesFast, isSome_eq, h]
+
 /-- A held equation's key, read from its own right side: variables covered
     by the left side first, then built only from constructors, then fewer
     nodes. -/

@@ -23,6 +23,37 @@ mutual
     | p :: ps => keys p ++ keysList ps
 end
 
+mutual
+  private def keysInto (p : Pat) (tail : Slots) : Slots :=
+    match p with
+    | .var x => x :: tail
+    | .app _ ps => keysListInto ps tail
+    | .bind _ _ x a => x :: keysInto a tail
+    | .un _ _ a | .test _ _ _ a => keysInto a tail
+    | .bin _ _ a b | .cmp _ _ _ a b => keysInto a (keysInto b tail)
+    | _ => tail
+
+  private def keysListInto : List Pat → Slots → Slots
+    | [], tail => tail
+    | p :: ps, tail => keysInto p (keysListInto ps tail)
+end
+
+mutual
+  private theorem keysInto_eq (p : Pat) (tail : Slots) :
+      keysInto p tail = keys p ++ tail := by
+    cases p <;> simp [keysInto, keys, keysInto_eq, keysListInto_eq, List.append_assoc]
+
+  private theorem keysListInto_eq (ps : List Pat) (tail : Slots) :
+      keysListInto ps tail = keysList ps ++ tail := by
+    cases ps <;> simp [keysListInto, keysList, keysInto_eq, keysListInto_eq, List.append_assoc]
+end
+
+private def keysFast (p : Pat) := keysInto p []
+
+@[csimp] private theorem keys_eq : @keys = @keysFast := by
+  funext p
+  simp [keysFast, keysInto_eq]
+
 def slots (r : Rule) : Slots := keys r.lhs ++ keys r.rhs ++ keys (beforeEnsures r.post r.rhs)
 
 def slot (vs : Slots) (σ : SortEnv) (x : Var) : Var :=
