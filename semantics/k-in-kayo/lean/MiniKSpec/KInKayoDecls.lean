@@ -1,5 +1,4 @@
 module
-public import KayoPrelude
 public import MiniKSpec.TypesDecls
 
 @[expose] public section

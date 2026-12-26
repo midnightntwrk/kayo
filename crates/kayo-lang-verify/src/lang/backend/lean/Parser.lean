@@ -134,13 +134,13 @@ inductive TokenPrefixDecoder where
   | bool
   | int (positiveLimit negativeLimit : Option Nat)
 
-private inductive IntPrefixState where
+inductive IntPrefixState where
   | start
   | signed (negative : Bool)
   | leadingZero (limit : Option Nat)
   | digits (base : Nat) (limit : Option Nat) (magnitude : Nat) (seen : Bool)
 
-private def intPrefixDigit (base : Nat) (limit : Option Nat) (magnitude : Nat) (seen : Bool)
+def intPrefixDigit (base : Nat) (limit : Option Nat) (magnitude : Nat) (seen : Bool)
     (b : UInt8) : Option (IntPrefixState × Bool) := do
   if b == 95 then return (.digits base limit magnitude seen, seen)
   let digit ←
@@ -155,11 +155,11 @@ private def intPrefixDigit (base : Nat) (limit : Option Nat) (magnitude : Nat) (
       if next ≤ max then some next else none
   return (.digits base limit next true, true)
 
-private def intPrefixFirst (limit : Option Nat) (b : UInt8) : Option (IntPrefixState × Bool) :=
+def intPrefixFirst (limit : Option Nat) (b : UInt8) : Option (IntPrefixState × Bool) :=
   if b == 48 then some (.leadingZero limit, true)
   else intPrefixDigit 10 limit 0 false b
 
-private def intPrefixStep (positiveLimit negativeLimit : Option Nat)
+def intPrefixStep (positiveLimit negativeLimit : Option Nat)
     (state : IntPrefixState) (b : UInt8) : Option (IntPrefixState × Bool) :=
   match state with
   | .start =>
@@ -172,12 +172,12 @@ private def intPrefixStep (positiveLimit negativeLimit : Option Nat)
     else intPrefixDigit 10 limit 0 true b
   | .digits base limit magnitude seen => intPrefixDigit base limit magnitude seen b
 
-private inductive PrefixDecoderState where
+inductive PrefixDecoderState where
   | text
   | bool (len : Nat)
   | int (positiveLimit negativeLimit : Option Nat) (state : IntPrefixState)
 
-private def TokenPrefixDecoder.start (decoder : TokenPrefixDecoder) (bs : ByteArray) :
+def TokenPrefixDecoder.start (decoder : TokenPrefixDecoder) (bs : ByteArray) :
     Option PrefixDecoderState :=
   match decoder with
   | .text => some .text
@@ -187,7 +187,7 @@ private def TokenPrefixDecoder.start (decoder : TokenPrefixDecoder) (bs : ByteAr
     else none
   | .int pos neg => some (.int pos neg .start)
 
-private def PrefixDecoderState.step (decoder : PrefixDecoderState) (b : UInt8) (len : Nat)
+def PrefixDecoderState.step (decoder : PrefixDecoderState) (b : UInt8) (len : Nat)
     (boundary : Bool) : Option (PrefixDecoderState × Bool) :=
   match decoder with
   | .text => some (.text, boundary)
@@ -239,14 +239,14 @@ def lookaheadSpec (s : Nat) (ts : List String) : Option (Nat × Value × List St
           return (a, v, pre :: String.ofList (cs.drop n) :: rest)
     none
 
-private structure ActiveToken where
+structure ActiveToken where
   action : Nat
   read : String → Option Value
   matcher : TokenMatcher
   state : Nat
   decoder : PrefixDecoderState
 
-private def scanLookahead (bs : ByteArray) : Nat → Nat → List ActiveToken →
+def scanLookahead (bs : ByteArray) : Nat → Nat → List ActiveToken →
     Option (Nat × Nat × (String → Option Value)) → Option (Nat × Nat × (String → Option Value))
   | 0, _, _, best | _, _, [], best => best
   | fuel + 1, i, active, best => Id.run do

@@ -10,40 +10,41 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec.RegexSpec
 mutual
-def __kayo_canon_Re (x : Re) : String :=
+def __kayo_canon_Re.build (x : Re) : KayoCanon.Builder :=
   match x with
-  | .Empty => "ctor(Re::Empty" ++ String.intercalate ", " [] ++ ")"
-  | .Eps => "ctor(Re::Eps" ++ String.intercalate ", " [] ++ ")"
-  | .Byte a0 => "ctor(Re::Byte(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Class a0 a1 => "ctor(Re::Class(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Utf8Mb => "ctor(Re::Utf8Mb" ++ String.intercalate ", " [] ++ ")"
-  | .Utf8MbExcept a0 => "ctor(Re::Utf8MbExcept(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Utf8Ws a0 => "ctor(Re::Utf8Ws(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Utf8Tail a0 a1 a2 => "ctor(Re::Utf8Tail(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
-  | .Utf8TailExcept a0 a1 a2 a3 => "ctor(Re::Utf8TailExcept(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2), (KayoCanon.kCanon a3)] ++ "))"
-  | .StartAnchor => "ctor(Re::StartAnchor" ++ String.intercalate ", " [] ++ ")"
-  | .EndAnchor => "ctor(Re::EndAnchor" ++ String.intercalate ", " [] ++ ")"
-  | .WordBoundary a0 => "ctor(Re::WordBoundary(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Seq a0 a1 => "ctor(Re::Seq(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
-  | .Alt a0 a1 => "ctor(Re::Alt(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (__kayo_canon_Re a1)] ++ "))"
-  | .Star a0 => "ctor(Re::Star(" ++ String.intercalate ", " [(__kayo_canon_Re a0)] ++ "))"
-  | .Plus a0 => "ctor(Re::Plus(" ++ String.intercalate ", " [(__kayo_canon_Re a0)] ++ "))"
-  | .Rep a0 a1 a2 => "ctor(Re::Rep(" ++ String.intercalate ", " [(__kayo_canon_Re a0), (KayoCanon.kCanon a1), (KayoCanon.kCanon a2)] ++ "))"
+  | .Empty => kayoChunk "ctor(Re::Empty)"
+  | .Eps => kayoChunk "ctor(Re::Eps)"
+  | .Byte a0 => kayoChunk "ctor(Re::Byte(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Class a0 a1 => kayoChunk "ctor(Re::Class(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk "))"
+  | .Utf8Mb => kayoChunk "ctor(Re::Utf8Mb)"
+  | .Utf8MbExcept a0 => kayoChunk "ctor(Re::Utf8MbExcept(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Utf8Ws a0 => kayoChunk "ctor(Re::Utf8Ws(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Utf8Tail a0 a1 a2 => kayoChunk "ctor(Re::Utf8Tail(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a2) ++ kayoChunk "))"
+  | .Utf8TailExcept a0 a1 a2 a3 => kayoChunk "ctor(Re::Utf8TailExcept(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a2) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a3) ++ kayoChunk "))"
+  | .StartAnchor => kayoChunk "ctor(Re::StartAnchor)"
+  | .EndAnchor => kayoChunk "ctor(Re::EndAnchor)"
+  | .WordBoundary a0 => kayoChunk "ctor(Re::WordBoundary(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Seq a0 a1 => kayoChunk "ctor(Re::Seq(" ++ (__kayo_canon_Re.build a0) ++ kayoChunk ", " ++ (__kayo_canon_Re.build a1) ++ kayoChunk "))"
+  | .Alt a0 a1 => kayoChunk "ctor(Re::Alt(" ++ (__kayo_canon_Re.build a0) ++ kayoChunk ", " ++ (__kayo_canon_Re.build a1) ++ kayoChunk "))"
+  | .Star a0 => kayoChunk "ctor(Re::Star(" ++ (__kayo_canon_Re.build a0) ++ kayoChunk "))"
+  | .Plus a0 => kayoChunk "ctor(Re::Plus(" ++ (__kayo_canon_Re.build a0) ++ kayoChunk "))"
+  | .Rep a0 a1 a2 => kayoChunk "ctor(Re::Rep(" ++ (__kayo_canon_Re.build a0) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a1) ++ kayoChunk ", " ++ kayoChunk (KayoCanon.kCanon a2) ++ kayoChunk "))"
 termination_by structural x
 end
+def __kayo_canon_Re (x : Re) : String := (__kayo_canon_Re.build x).render
 instance : KayoCanon Re := ⟨__kayo_canon_Re⟩
 instance : Repr Re where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RegexStmt (x : RegexStmt) : String :=
   match x with
-  | .Check a0 a1 => "ctor(RegexStmt::Check(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Prefix a0 a1 => "ctor(RegexStmt::Prefix(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
-  | .Valid a0 => "ctor(RegexStmt::Valid(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Exact a0 a1 => "ctor(RegexStmt::Exact(" ++ String.intercalate ", " [(KayoCanon.kCanon a0), (KayoCanon.kCanon a1)] ++ "))"
+  | .Check a0 a1 => "ctor(RegexStmt::Check(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ "))"
+  | .Prefix a0 a1 => "ctor(RegexStmt::Prefix(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ "))"
+  | .Valid a0 => "ctor(RegexStmt::Valid(" ++ (KayoCanon.kCanon a0) ++ "))"
+  | .Exact a0 a1 => "ctor(RegexStmt::Exact(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ "))"
 instance : KayoCanon RegexStmt := ⟨__kayo_canon_RegexStmt⟩
 instance : Repr RegexStmt where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_RegexDoc (x : RegexDoc) : String :=
   match x with
-  | .Doc a0 => "ctor(RegexDoc::Doc(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Doc a0 => "ctor(RegexDoc::Doc(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon RegexDoc := ⟨__kayo_canon_RegexDoc⟩
 instance : Repr RegexDoc where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

@@ -1,5 +1,4 @@
 module
-public import Sm83Spec.Source33FlagshipMiniSm83Decls
 public import Sm83Spec.Source33FlagshipMiniSm83Cmp
 public import Sm83Spec.Source33FlagshipMiniSm83Canon
 public import Sm83Spec.Types
@@ -12,51 +11,6 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec.Sm83Spec
-def __kayo_fn_add_tick (acc : UInt64) (ev : (Option CpuEvent)) : KayoRes UInt64 :=
-  (match ev with | (Option.some (CpuEvent.Tick (cycles := cycles) ..)) => (KayoLift.kLift (KayoInt.kAdd acc cycles)) | _ => (pure acc))
-def __kayo_fn_read_reg (r : UInt8) (a : UInt8) (b : UInt8) : UInt8 :=
-  (if (r == (0 : UInt8)) then a else b)
-def __kayo_fn_sm83_op_decode (raw : UInt8) : (Option Op) :=
-  Id.run ((match raw with | 0 => (pure (Option.some Op.Nop)) | _ => (let __k_next_4 : Unit → Id _ := fun _ => (let __k_next_0 : Unit → Id _ := fun _ => (match raw with | _ => (pure Option.none)); (let __k_bf_1 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 6) (2^2 - 1)); (let __k_bf_2 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 3) (2^3 - 1)); (let __k_bf_3 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 0) (2^3 - 1))); (if __k_bf_1 == 2 then (if __k_bf_2 == 0 then (let src := __k_bf_3; (pure (Option.some (Op.Add src)))) else (__k_next_0 ())) else (__k_next_0 ())))))); (let __k_bf_5 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 6) (2^2 - 1)); (let __k_bf_6 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 3) (2^3 - 1))); (let __k_bf_7 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 0) (2^3 - 1))); (if __k_bf_5 == 1 then (let dst := __k_bf_6; (let src := __k_bf_7; (pure (Option.some (Op.Ld dst src))))) else (__k_next_4 ()))))))) : Id (Option Op))
-def __kayo_fn_sm83_op_encode (val : Op) : UInt8 :=
-  Id.run ((match val with | (Op.Nop ) => (pure (0 : UInt8)) | (Op.Ld (dst := dst) (src := src) ..) => (pure (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (1 : UInt8) (3 : UInt8)) (KayoInt.kToNat (6 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd dst (7 : UInt8)) (KayoInt.kToNat (3 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd src (7 : UInt8)) (KayoInt.kToNat (0 : UInt8))) (0 : UInt8))))) | (Op.Add (src := src) ..) => (pure (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (2 : UInt8) (3 : UInt8)) (KayoInt.kToNat (6 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (0 : UInt8) (7 : UInt8)) (KayoInt.kToNat (3 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd src (7 : UInt8)) (KayoInt.kToNat (0 : UInt8))) (0 : UInt8)))))) : Id UInt8)
-
-theorem sm83_op_encode_decode_canonical (raw : UInt8) (val : Op) (h : __kayo_fn_sm83_op_decode raw = some val) :
-    __kayo_fn_sm83_op_encode val = raw := by
-  have allBytes : ∀ i : Fin 256,
-      (match __kayo_fn_sm83_op_decode (UInt8.ofFin i) with
-       | some v => __kayo_fn_sm83_op_encode v == UInt8.ofFin i
-       | none => true) = true := by decide +kernel
-  have ok := allBytes raw.toFin
-  change (match __kayo_fn_sm83_op_decode raw with
-    | some v => __kayo_fn_sm83_op_encode v == raw
-    | none => true) = true at ok
-  rw [h] at ok
-  exact eq_of_beq ok
-
-namespace sm83_op
-deriving instance DecidableEq for Op
-end sm83_op
-
-def sm83_op_well_formed (val : Op) : Prop :=
-  match val with
-  | (Op.Nop) => True
-  | (Op.Ld (dst := v0) (src := v1)) => v0.toNat < 8 ∧ v1.toNat < 8
-  | (Op.Add (src := v0)) => v0.toNat < 8
-
-theorem sm83_op_decode_encode_roundtrip (val : Op) (fits : sm83_op_well_formed val) :
-    __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode val) = some val := by
-  match val with
-  | (Op.Nop) => rfl
-  | (Op.Ld (dst := v0) (src := v1)) =>
-    have check : ∀ (i0 : Fin 8) (i1 : Fin 8), let x : Op := (Op.Ld (dst := (UInt8.ofNat i0.val)) (src := (UInt8.ofNat i1.val)));
-      __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode x) = some x := by decide +kernel
-    simpa using check ⟨v0.toNat, fits.1⟩ ⟨v1.toNat, fits.2⟩
-  | (Op.Add (src := v0)) =>
-    have check : ∀ (i0 : Fin 8), let x : Op := (Op.Add (src := (UInt8.ofNat i0.val)));
-      __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode x) = some x := by decide +kernel
-    simpa using check ⟨v0.toNat, fits⟩
-
 structure Sm83Tapes where
   a : UInt8
   b : UInt8
@@ -106,6 +60,101 @@ instance : KayoCmp Sm83StepRec where
 
 instance : KayoKeyOrd Sm83StepRec where
   kLt a b := KayoCmp.kCmp a b == .lt
+
+structure ZkSm83Tapes where
+  a : UInt8
+  b : UInt8
+  pc : UInt16
+  rom : (List UInt8)
+  deriving Repr, BEq
+
+instance : KayoCanon ZkSm83Tapes where
+  kCanon x := s!"struct(Tapes\{{String.intercalate ", " [s!"a: {KayoCanon.kCanon x.a}", s!"b: {KayoCanon.kCanon x.b}", s!"pc: {KayoCanon.kCanon x.pc}", s!"rom: {KayoCanon.kCanon x.rom}"]}})"
+
+instance : KayoCmp ZkSm83Tapes where
+  kCmp a b := (match (KayoCmp.kCmp a.a b.a) with | .eq => (match (KayoCmp.kCmp a.b b.b) with | .eq => (match (KayoCmp.kCmp a.pc b.pc) with | .eq => (KayoCmp.kCmp a.rom b.rom) | o => o) | o => o) | o => o)
+
+instance : KayoKeyOrd ZkSm83Tapes where
+  kLt a b := KayoCmp.kCmp a b == .lt
+
+instance : HasSm83Regs ZkSm83Tapes where
+  get s := { a := s.a, b := s.b, pc := s.pc }
+  set s g := { s with a := g.a, b := g.b, pc := g.pc }
+
+abbrev ZkSm83State := Unit
+
+structure ZkSm83Cfg where
+  tapes : ZkSm83Tapes
+  state : ZkSm83State
+  deriving Repr, BEq
+
+instance : KayoCmp ZkSm83Cfg where
+  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => KayoCmp.kCmp a.state b.state | o => o
+
+instance : KayoKeyOrd ZkSm83Cfg where
+  kLt a b := KayoCmp.kCmp a b == .lt
+
+structure ZkSm83StepRec where
+  tapes : ZkSm83Tapes
+  state : ZkSm83State
+  event : Option CpuEvent
+  deriving Repr, BEq
+
+instance : KayoCanon ZkSm83StepRec where
+  kCanon s :=
+    let x := s.tapes
+    s!"step(ZkSm83, state={KayoCanon.kCanon s.state}, tapes=\{{String.intercalate ", " [s!"a: {KayoCanon.kCanon x.a}", s!"b: {KayoCanon.kCanon x.b}", s!"pc: {KayoCanon.kCanon x.pc}", s!"rom: {KayoCanon.kCanon x.rom}"]}}, event={KayoCanon.kCanon s.event})"
+
+instance : KayoCmp ZkSm83StepRec where
+  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => (match KayoCmp.kCmp a.state b.state with | .eq => KayoCmp.kCmp a.event b.event | o => o) | o => o
+
+instance : KayoKeyOrd ZkSm83StepRec where
+  kLt a b := KayoCmp.kCmp a b == .lt
+
+def __kayo_fn_add_tick (acc : UInt64) (ev : (Option CpuEvent)) : KayoRes UInt64 :=
+  (match ev with | (Option.some (CpuEvent.Tick (cycles := cycles) ..)) => (KayoLift.kLift (KayoInt.kAdd acc cycles)) | _ => (pure acc))
+def __kayo_fn_read_reg (r : UInt8) (a : UInt8) (b : UInt8) : UInt8 :=
+  (if (r == (0 : UInt8)) then a else b)
+def __kayo_fn_sm83_op_decode (raw : UInt8) : (Option Op) :=
+  Id.run ((match raw with | 0 => (pure (Option.some Op.Nop)) | _ => (let __k_next_4 : Unit → Id _ := fun _ => (let __k_next_0 : Unit → Id _ := fun _ => (match raw with | _ => (pure Option.none)); (let __k_bf_1 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 6) (2^2 - 1)); (let __k_bf_2 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 3) (2^3 - 1)); (let __k_bf_3 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 0) (2^3 - 1))); (if __k_bf_1 == 2 then (if __k_bf_2 == 0 then (let src := __k_bf_3; (pure (Option.some (Op.Add src)))) else (__k_next_0 ())) else (__k_next_0 ())))))); (let __k_bf_5 := (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 6) (2^2 - 1)); (let __k_bf_6 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 3) (2^3 - 1))); (let __k_bf_7 := (UInt8.ofNat (Nat.land (Nat.shiftRight (KayoBitPattern.bitsNat raw) 0) (2^3 - 1))); (if __k_bf_5 == 1 then (let dst := __k_bf_6; (let src := __k_bf_7; (pure (Option.some (Op.Ld dst src))))) else (__k_next_4 ()))))))) : Id (Option Op))
+def __kayo_fn_sm83_op_encode (val : Op) : UInt8 :=
+  Id.run ((match val with | (Op.Nop ) => (pure (0 : UInt8)) | (Op.Ld (dst := dst) (src := src) ..) => (pure (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (1 : UInt8) (3 : UInt8)) (KayoInt.kToNat (6 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd dst (7 : UInt8)) (KayoInt.kToNat (3 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd src (7 : UInt8)) (KayoInt.kToNat (0 : UInt8))) (0 : UInt8))))) | (Op.Add (src := src) ..) => (pure (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (2 : UInt8) (3 : UInt8)) (KayoInt.kToNat (6 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd (0 : UInt8) (7 : UInt8)) (KayoInt.kToNat (3 : UInt8))) (KayoInt.kBitOr (KayoInt.kShl (KayoInt.kBitAnd src (7 : UInt8)) (KayoInt.kToNat (0 : UInt8))) (0 : UInt8)))))) : Id UInt8)
+
+theorem sm83_op_encode_decode_canonical (raw : UInt8) (val : Op) (h : __kayo_fn_sm83_op_decode raw = some val) :
+    __kayo_fn_sm83_op_encode val = raw := by
+  have allBytes : ∀ i : Fin 256,
+      (match __kayo_fn_sm83_op_decode (UInt8.ofFin i) with
+       | some v => __kayo_fn_sm83_op_encode v == UInt8.ofFin i
+       | none => true) = true := by decide +kernel
+  have ok := allBytes raw.toFin
+  change (match __kayo_fn_sm83_op_decode raw with
+    | some v => __kayo_fn_sm83_op_encode v == raw
+    | none => true) = true at ok
+  rw [h] at ok
+  exact eq_of_beq ok
+
+namespace sm83_op
+deriving instance DecidableEq for Op
+end sm83_op
+
+def sm83_op_well_formed (val : Op) : Prop :=
+  match val with
+  | (Op.Nop) => True
+  | (Op.Ld (dst := v0) (src := v1)) => v0.toNat < 8 ∧ v1.toNat < 8
+  | (Op.Add (src := v0)) => v0.toNat < 8
+
+theorem sm83_op_decode_encode_roundtrip (val : Op) (fits : sm83_op_well_formed val) :
+    __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode val) = some val := by
+  match val with
+  | (Op.Nop) => rfl
+  | (Op.Ld (dst := v0) (src := v1)) =>
+    have check : ∀ (i0 : Fin 8) (i1 : Fin 8), let x : Op := (Op.Ld (dst := (UInt8.ofNat i0.val)) (src := (UInt8.ofNat i1.val)));
+      __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode x) = some x := by decide +kernel
+    simpa using check ⟨v0.toNat, fits.1⟩ ⟨v1.toNat, fits.2⟩
+  | (Op.Add (src := v0)) =>
+    have check : ∀ (i0 : Fin 8), let x : Op := (Op.Add (src := (UInt8.ofNat i0.val)));
+      __kayo_fn_sm83_op_decode (__kayo_fn_sm83_op_encode x) = some x := by decide +kernel
+    simpa using check ⟨v0.toNat, fits⟩
 
 def Sm83_rule_exec_step_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : Sm83Cfg) : KayoRule (Sm83Cfg × Option CpuEvent) :=
   (let a := __kayo_cfg.tapes.a; let b := __kayo_cfg.tapes.b; let pc := __kayo_cfg.tapes.pc; let rom := __kayo_cfg.tapes.rom; (match __kayo_cfg.tapes.rom with | __k_lh_12 :: __k_lt_13 => (let raw := __k_lh_12; (let rest := __k_lt_13; (let p := __kayo_cfg.tapes.pc; (let av := __kayo_cfg.tapes.a; (let bv := __kayo_cfg.tapes.b; (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_1); (let op := __k_wl_0; (do let __k_wev_2 ← (do let __k_cf_3 ← (match op with | (Op.Nop ) => (pure (4 : UInt64)) | (Op.Ld ..) => (pure (4 : UInt64)) | (Op.Add ..) => (pure (8 : UInt64))); pure (CpuEvent.Tick __k_cf_3)); (do let __k_nt_4 ← (pure rest); let __k_nt_5 ← (KayoLift.kLift (KayoInt.kAdd p (1 : UInt16))); let __k_nt_6 ← (do let __k_scrut_8 ← (do let __k_tr_7 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_7); (match __k_scrut_8 with | (Op.Nop ) => (pure av) | (Op.Ld (dst := 0) (src := src) ..) => (pure (__kayo_fn_read_reg src av bv)) | (Op.Ld (dst := _) (src := _) ..) => (pure av) | (Op.Add (src := src) ..) => (pure (kayoWrapAddU8 av (__kayo_fn_read_reg src av bv))))); let __k_nt_9 ← (do let __k_scrut_11 ← (do let __k_tr_10 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_10); (match __k_scrut_11 with | (Op.Ld (dst := 1) (src := src) ..) => (pure (__kayo_fn_read_reg src av bv)) | _ => (pure bv))); pure ({ tapes := { __kayo_cfg.tapes with a := __k_nt_6, b := __k_nt_9, pc := __k_nt_5, rom := __k_nt_4 }, state := __kayo_cfg.state }, (Option.some __k_wev_2))))))))))) | [] => KayoRule.propNone))
@@ -280,56 +329,6 @@ theorem Sm83_run_with_sound (hooks : __KayoHooks) (tapes : Sm83Tapes)
     (fun _ _ => rfl) (fun _ _ => rfl)
     (Sm83_step_exec_sound hooks) h_handler
     200000 (Sm83_init_trace tapes) tr (KayoRun.single ⟨rfl, rfl⟩) h_run
-
-structure ZkSm83Tapes where
-  a : UInt8
-  b : UInt8
-  pc : UInt16
-  rom : (List UInt8)
-  deriving Repr, BEq
-
-instance : KayoCanon ZkSm83Tapes where
-  kCanon x := s!"struct(Tapes\{{String.intercalate ", " [s!"a: {KayoCanon.kCanon x.a}", s!"b: {KayoCanon.kCanon x.b}", s!"pc: {KayoCanon.kCanon x.pc}", s!"rom: {KayoCanon.kCanon x.rom}"]}})"
-
-instance : KayoCmp ZkSm83Tapes where
-  kCmp a b := (match (KayoCmp.kCmp a.a b.a) with | .eq => (match (KayoCmp.kCmp a.b b.b) with | .eq => (match (KayoCmp.kCmp a.pc b.pc) with | .eq => (KayoCmp.kCmp a.rom b.rom) | o => o) | o => o) | o => o)
-
-instance : KayoKeyOrd ZkSm83Tapes where
-  kLt a b := KayoCmp.kCmp a b == .lt
-
-instance : HasSm83Regs ZkSm83Tapes where
-  get s := { a := s.a, b := s.b, pc := s.pc }
-  set s g := { s with a := g.a, b := g.b, pc := g.pc }
-
-abbrev ZkSm83State := Unit
-
-structure ZkSm83Cfg where
-  tapes : ZkSm83Tapes
-  state : ZkSm83State
-  deriving Repr, BEq
-
-instance : KayoCmp ZkSm83Cfg where
-  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => KayoCmp.kCmp a.state b.state | o => o
-
-instance : KayoKeyOrd ZkSm83Cfg where
-  kLt a b := KayoCmp.kCmp a b == .lt
-
-structure ZkSm83StepRec where
-  tapes : ZkSm83Tapes
-  state : ZkSm83State
-  event : Option CpuEvent
-  deriving Repr, BEq
-
-instance : KayoCanon ZkSm83StepRec where
-  kCanon s :=
-    let x := s.tapes
-    s!"step(ZkSm83, state={KayoCanon.kCanon s.state}, tapes=\{{String.intercalate ", " [s!"a: {KayoCanon.kCanon x.a}", s!"b: {KayoCanon.kCanon x.b}", s!"pc: {KayoCanon.kCanon x.pc}", s!"rom: {KayoCanon.kCanon x.rom}"]}}, event={KayoCanon.kCanon s.event})"
-
-instance : KayoCmp ZkSm83StepRec where
-  kCmp a b := match KayoCmp.kCmp a.tapes b.tapes with | .eq => (match KayoCmp.kCmp a.state b.state with | .eq => KayoCmp.kCmp a.event b.event | o => o) | o => o
-
-instance : KayoKeyOrd ZkSm83StepRec where
-  kLt a b := KayoCmp.kCmp a b == .lt
 
 def ZkSm83_rule_exec_step_0 (__kayo_hooks : __KayoHooks) (__kayo_cfg : ZkSm83Cfg) : KayoRule (ZkSm83Cfg × Option CpuEvent) :=
   (let a := __kayo_cfg.tapes.a; let b := __kayo_cfg.tapes.b; let pc := __kayo_cfg.tapes.pc; let rom := __kayo_cfg.tapes.rom; (match __kayo_cfg.tapes.rom with | __k_lh_12 :: __k_lt_13 => (let raw := __k_lh_12; (let rest := __k_lt_13; (let p := __kayo_cfg.tapes.pc; (let av := __kayo_cfg.tapes.a; (let bv := __kayo_cfg.tapes.b; (do let __k_wl_0 ← (do let __k_tr_1 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_1); (let op := __k_wl_0; (do let __k_wev_2 ← (do let __k_cf_3 ← (match op with | (Op.Nop ) => (pure (1 : UInt64)) | (Op.Ld ..) => (pure (2 : UInt64)) | (Op.Add ..) => (pure (2 : UInt64))); pure (CpuEvent.Tick __k_cf_3)); (do let __k_nt_4 ← (pure rest); let __k_nt_5 ← (KayoLift.kLift (KayoInt.kAdd p (1 : UInt16))); let __k_nt_6 ← (do let __k_scrut_8 ← (do let __k_tr_7 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_7); (match __k_scrut_8 with | (Op.Nop ) => (pure av) | (Op.Ld (dst := 0) (src := src) ..) => (pure (__kayo_fn_read_reg src av bv)) | (Op.Ld (dst := _) (src := _) ..) => (pure av) | (Op.Add (src := src) ..) => (pure (kayoWrapAddU8 av (__kayo_fn_read_reg src av bv))))); let __k_nt_9 ← (do let __k_scrut_11 ← (do let __k_tr_10 ← (pure (__kayo_fn_sm83_op_decode raw)); KayoRule.unwrap __k_tr_10); (match __k_scrut_11 with | (Op.Ld (dst := 1) (src := src) ..) => (pure (__kayo_fn_read_reg src av bv)) | _ => (pure bv))); pure ({ tapes := { __kayo_cfg.tapes with a := __k_nt_6, b := __k_nt_9, pc := __k_nt_5, rom := __k_nt_4 }, state := __kayo_cfg.state }, (Option.some __k_wev_2))))))))))) | [] => KayoRule.propNone))

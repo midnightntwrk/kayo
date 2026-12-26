@@ -1,6 +1,5 @@
 module
 public import Spec.EvalBaseDecls
-public import Spec.AstCmp
 public import Spec.HelpersCmp
 public import RegexSpec.AstCmp
 public import RegexSpec.RegexCmp

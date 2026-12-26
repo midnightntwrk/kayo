@@ -1,5 +1,4 @@
 module
-public import EvmSpec.Source34FlagshipMiniEvmDecls
 public import EvmSpec.Source34FlagshipMiniEvmCmp
 public import EvmSpec.Source34FlagshipMiniEvmCanon
 public import EvmSpec.Types

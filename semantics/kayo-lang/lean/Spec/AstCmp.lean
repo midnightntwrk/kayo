@@ -228,7 +228,15 @@ def __kayo_cmp_KEffectBind (x y : KEffectBind) : Ordering :=
   match x with
   | .Bind a0 a1 => match y with | .Bind b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp KEffectBind := ⟨__kayo_cmp_KEffectBind⟩
-instance : BEq KEffectBind := ⟨fun x y => __kayo_cmp_KEffectBind x y == .eq⟩
+def __kayo_cmp_KEffectBind.beq (x y : KEffectBind) : Bool :=
+  match x, y with
+  | .Bind a0 a1, .Bind b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_KEffectBind.beq_eq (x y : KEffectBind) : __kayo_cmp_KEffectBind.beq x y = (__kayo_cmp_KEffectBind x y == .eq) := by
+  cases x with | Bind a0 a1 =>
+  cases y with | Bind b0 b1 =>
+  simp only [__kayo_cmp_KEffectBind.beq, __kayo_cmp_KEffectBind, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq KEffectBind := ⟨__kayo_cmp_KEffectBind.beq⟩
 instance : KayoKeyOrd KEffectBind := ⟨fun x y => __kayo_cmp_KEffectBind x y == .lt⟩
 def __kayo_tag_KEffectBinds : KEffectBinds → Nat
   | .One _ => 0
@@ -963,7 +971,15 @@ def __kayo_cmp_KQualCtor (x y : KQualCtor) : Ordering :=
   match x with
   | .Ctor a0 a1 => match y with | .Ctor b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp KQualCtor := ⟨__kayo_cmp_KQualCtor⟩
-instance : BEq KQualCtor := ⟨fun x y => __kayo_cmp_KQualCtor x y == .eq⟩
+def __kayo_cmp_KQualCtor.beq (x y : KQualCtor) : Bool :=
+  match x, y with
+  | .Ctor a0 a1, .Ctor b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_KQualCtor.beq_eq (x y : KQualCtor) : __kayo_cmp_KQualCtor.beq x y = (__kayo_cmp_KQualCtor x y == .eq) := by
+  cases x with | Ctor a0 a1 =>
+  cases y with | Ctor b0 b1 =>
+  simp only [__kayo_cmp_KQualCtor.beq, __kayo_cmp_KQualCtor, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq KQualCtor := ⟨__kayo_cmp_KQualCtor.beq⟩
 instance : KayoKeyOrd KQualCtor := ⟨fun x y => __kayo_cmp_KQualCtor x y == .lt⟩
 def __kayo_tag_KPrecLevel : KPrecLevel → Nat
   | .Left _ => 0
@@ -1066,7 +1082,15 @@ def __kayo_cmp_KCrashRef (x y : KCrashRef) : Ordering :=
   match x with
   | .Ref a0 a1 => match y with | .Ref b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o)
 instance : KayoCmp KCrashRef := ⟨__kayo_cmp_KCrashRef⟩
-instance : BEq KCrashRef := ⟨fun x y => __kayo_cmp_KCrashRef x y == .eq⟩
+def __kayo_cmp_KCrashRef.beq (x y : KCrashRef) : Bool :=
+  match x, y with
+  | .Ref a0 a1, .Ref b0 b1 => a0 == b0 && a1 == b1
+theorem __kayo_cmp_KCrashRef.beq_eq (x y : KCrashRef) : __kayo_cmp_KCrashRef.beq x y = (__kayo_cmp_KCrashRef x y == .eq) := by
+  cases x with | Ref a0 a1 =>
+  cases y with | Ref b0 b1 =>
+  simp only [__kayo_cmp_KCrashRef.beq, __kayo_cmp_KCrashRef, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> rfl
+instance : BEq KCrashRef := ⟨__kayo_cmp_KCrashRef.beq⟩
 instance : KayoKeyOrd KCrashRef := ⟨fun x y => __kayo_cmp_KCrashRef x y == .lt⟩
 def __kayo_tag_KCrashRefs : KCrashRefs → Nat
   | .One _ => 0

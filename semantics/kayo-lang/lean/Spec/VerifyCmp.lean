@@ -1,6 +1,5 @@
 module
 public import Spec.VerifyDecls
-public import Spec.AstCmp
 public import Spec.HelpersCmp
 public import Spec.TyformsCmp
 

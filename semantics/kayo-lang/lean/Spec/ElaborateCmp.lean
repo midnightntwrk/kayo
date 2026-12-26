@@ -1,10 +1,6 @@
 module
 public import Spec.ElaborateDecls
-public import Spec.AstCmp
-public import Spec.HelpersCmp
-public import Spec.TyformsCmp
 public import Spec.UsefulnessCmp
-public import Spec.VerifyCmp
 
 @[expose] public section
 set_option autoImplicit false
@@ -51,7 +47,9 @@ def __kayo_tag_VarKind : VarKind → Nat
 def __kayo_cmp_VarKind (x y : VarKind) : Ordering :=
   compare (__kayo_tag_VarKind x) (__kayo_tag_VarKind y)
 instance : KayoCmp VarKind := ⟨__kayo_cmp_VarKind⟩
-instance : BEq VarKind := ⟨fun x y => __kayo_cmp_VarKind x y == .eq⟩
+def __kayo_cmp_VarKind.beq (x y : VarKind) : Bool := __kayo_tag_VarKind x == __kayo_tag_VarKind y
+theorem __kayo_cmp_VarKind.beq_eq (x y : VarKind) : __kayo_cmp_VarKind.beq x y = (__kayo_cmp_VarKind x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq VarKind := ⟨__kayo_cmp_VarKind.beq⟩
 instance : KayoKeyOrd VarKind := ⟨fun x y => __kayo_cmp_VarKind x y == .lt⟩
 def __kayo_cmp_Elab (x y : Elab) : Ordering :=
   match x with

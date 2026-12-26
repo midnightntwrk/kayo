@@ -10,14 +10,15 @@ set_option maxRecDepth 16384
 
 namespace KayoSpec.MiniKSpec
 mutual
-def __kayo_canon_KAst (x : KAst) : String :=
+def __kayo_canon_KAst.build (x : KAst) : KayoCanon.Builder :=
   match x with
-  | .Rule a0 a1 => "ctor(KAst::Rule(" ++ String.intercalate ", " [(__kayo_canon_KAst a0), (__kayo_canon_KAst a1)] ++ "))"
-  | .Add a0 a1 => "ctor(KAst::Add(" ++ String.intercalate ", " [(__kayo_canon_KAst a0), (__kayo_canon_KAst a1)] ++ "))"
-  | .Lit a0 => "ctor(KAst::Lit(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
-  | .Var a0 => "ctor(KAst::Var(" ++ String.intercalate ", " [(KayoCanon.kCanon a0)] ++ "))"
+  | .Rule a0 a1 => kayoChunk "ctor(KAst::Rule(" ++ (__kayo_canon_KAst.build a0) ++ kayoChunk ", " ++ (__kayo_canon_KAst.build a1) ++ kayoChunk "))"
+  | .Add a0 a1 => kayoChunk "ctor(KAst::Add(" ++ (__kayo_canon_KAst.build a0) ++ kayoChunk ", " ++ (__kayo_canon_KAst.build a1) ++ kayoChunk "))"
+  | .Lit a0 => kayoChunk "ctor(KAst::Lit(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
+  | .Var a0 => kayoChunk "ctor(KAst::Var(" ++ kayoChunk (KayoCanon.kCanon a0) ++ kayoChunk "))"
 termination_by structural x
 end
+def __kayo_canon_KAst (x : KAst) : String := (__kayo_canon_KAst.build x).render
 instance : KayoCanon KAst := ⟨__kayo_canon_KAst⟩
 instance : Repr KAst where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
