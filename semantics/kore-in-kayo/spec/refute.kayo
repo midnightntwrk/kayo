@@ -1922,9 +1922,9 @@ fn rf_cb_eq(p: KorePattern, x: Str, y: Str, s: KoreSort) -> Bool {
 
 fn rf_cb_triple(p: KorePattern) -> Option<KoreSort> {
     match p {
-        KorePattern::Forall(s, KoreElemVar::ElemVar(x, t), KorePattern::Forall(_, KoreElemVar::ElemVar(y, u), KorePattern::Forall(_, KoreElemVar::ElemVar(z, w), body))) => match rf_parts(body) {
-            [e1, e2, e3] => if rf_is_or(body) && s == t && t == u && u == w && x != y && y != z && x != z && rf_cb_eq(e1, x, y, s) && rf_cb_eq(e2, y, z, s) && rf_cb_eq(e3, x, z, s) {
-                Option::Some(s)
+        KorePattern::Forall(_, KoreElemVar::ElemVar(x, t), KorePattern::Forall(_, KoreElemVar::ElemVar(y, u), KorePattern::Forall(_, KoreElemVar::ElemVar(z, w), body))) => match rf_parts(body) {
+            [e1, e2, e3] => if rf_is_or(body) && t == u && u == w && x != y && y != z && x != z && rf_cb_eq(e1, x, y, t) && rf_cb_eq(e2, y, z, t) && rf_cb_eq(e3, x, z, t) {
+                Option::Some(t)
             } else {
                 Option::None
             },
@@ -1948,8 +1948,39 @@ fn rf_cb_odd(edges: List<(KorePattern, KorePattern)>, p: KorePattern) -> Bool {
     List::fold(List::concat(w3, w5), false, |acc, x| acc || x == p)
 }
 
-fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
+fn rf_cb_or_apart(ss: List<KoreSentence>) -> List<(KorePattern, KorePattern)> {
+    List::fold(ss, [], |acc, s| match s {
+        KoreSentence::Axiom(_, KorePattern::Or(_, [KorePattern::Not(_, a), KorePattern::Not(_, b)]), attrs) => if rf_asserted(KorePattern::Or(KoreSort::Var(""), [a, b]), attrs) {
+            List::push(List::push(acc, (a, b)), (b, a))
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn rf_cb_eq_facts(ss: List<KoreSentence>) -> List<(KorePattern, KorePattern)> {
+    List::fold(ss, [], |acc, s| match s {
+        KoreSentence::Axiom(_, KorePattern::Equals(_, _, a, b), attrs) => if rf_asserted(KorePattern::Equals(KoreSort::Var(""), KoreSort::Var(""), a, b), attrs) && rf_closed(a) && rf_closed(b) {
+            List::push(acc, (a, b))
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn rf_cb_apart(kb: RfKb, extra: List<(KorePattern, KorePattern)>, a: KorePattern, b: KorePattern) -> Bool {
     let flat = new RfKb { ..kb, same: [] };
+    let as_ = rf_class(kb, a);
+    let bs = rf_class(kb, b);
+    rf_sep(kb, a, b) || rf_sep(kb, b, a) || List::fold(as_, false, |acc, x| acc || List::fold(bs, false, |c, y| c || rf_sep(flat, x, y) || List::fold(extra, false, |d, (u, v)| d || (u == x && v == y))))
+}
+
+fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
+    let same = rf_same_of(rf_cb_eq_facts(ss));
+    let kbs = new RfKb { ..kb, same: same };
+    let extra = rf_cb_or_apart(ss);
     let pool = List::filter_map(ss, |x| match x {
         KoreSentence::SymbolDecl(KoreHead::Head(n, []), [], r, _) => if r == s && rf_cb_const(kb, ss, s, KorePattern::App(KoreApp::App(n, [], []))) {
             Option::Some(KorePattern::App(KoreApp::App(n, [], [])))
@@ -1961,7 +1992,7 @@ fn rf_cb_cycle(kb: RfKb, ss: List<KoreSentence>, s: KoreSort) -> Bool {
     if List::len(pool) > 16 {
         false
     } else {
-        let edges = List::fold(pool, [], |es, a| List::fold(pool, es, |e2, b| if rf_sep(flat, a, b) || rf_sep(flat, b, a) {
+        let edges = List::fold(pool, [], |es, a| List::fold(pool, es, |e2, b| if rf_cb_apart(kbs, extra, a, b) {
             List::push(e2, (a, b))
         } else {
             e2
@@ -1982,7 +2013,7 @@ fn rf_cb_plain_sort(ss: List<KoreSentence>, s: KoreSort) -> Bool {
 
 fn rf_carrier_claims(ss: List<KoreSentence>) -> List<KorePattern> {
     let axs = List::filter_map(ss, |x| match x {
-        KoreSentence::Axiom([], body, attrs) => if rf_asserted(body, attrs) {
+        KoreSentence::Axiom(ps, body, attrs) => if List::len(ps) <= 1 && rf_asserted(body, attrs) {
             Option::Some(body)
         } else {
             Option::None

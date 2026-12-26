@@ -1331,7 +1331,7 @@
 "c4502-listhole-nojunk-list-in-nomodel--explicit" = { expect = "ok:nomodel:[kk:t34-collection-values, kk:t405-hook-attribute, kk:t836-written-facts-no-denotation]" }
 "c4503-listhole-nojunk-list-commute-nomodel--explicit" = { expect = "ok:nomodel:[kk:t34-collection-values, kk:t836-written-facts-no-denotation]" }
 "c4504-listhole2-nojunk-list-inj-nomodel--explicit" = { expect = "ok:nomodel:[kk:t34-collection-values, kk:t836-written-facts-no-denotation]" }
-"c4505-listhole2-nojunk-list-exists-nomodel--explicit" = { expect = "ok:nomodel:[kk:t34-collection-values, kk:t836-written-facts-no-denotation]", gap = "ok:unsupported:unread-axiom" }
+"c4505-listhole2-nojunk-list-exists-nomodel--explicit" = { expect = "ok:nomodel:[kk:t34-collection-values, kk:t836-written-facts-no-denotation]" }
 "c4506-set-concat-equal-items-no-step--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks]" }
 "c451-lhsand-operand-apart--explicit" = { expect = "ok:finals:[Lble{}(Lbld{}(Lbla{}(),Lbla{}()))]" }
 "c4510-c1810end-t330-written-overload-decides--explicit" = { expect = "ok:finals:[Lblinf{}()]" }
@@ -1366,8 +1366,8 @@
 "c4562-gateread2-t413-inj-no-basis--explicit" = { expect = "ok:finals:[Lbla{}()]" }
 "c4563-gateread2-t421-next-implied-priority--explicit" = { expect = "ok:finals:[Lblb{}()]" }
 "c4564-gateread2-t421-next-into-empty-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
-"c4565-gateread2-t421-next-no-rule-nomodel--explicit" = { expect = "ok:nomodel:[kk:t02-step-successors, kk:t421-next-control]", gap = "ok:unsupported:unread-axiom" }
-"c4570-multisort-h2-related-nomodel--explicit" = { expect = "ok:nomodel:[kk:t405-hook-attribute, kk:t836-written-facts-no-denotation]", gap = "ok:unsupported:nojunk-bears" }
+"c4565-gateread2-t421-next-no-rule-nomodel--explicit" = { expect = "ok:nomodel:[kk:t02-step-successors, kk:t421-next-control]" }
+"c4570-multisort-h2-related-nomodel--explicit" = { expect = "ok:nomodel:[kk:t405-hook-attribute, kk:t836-written-facts-no-denotation]" }
 "c4571-multisort-json-cycle-value--explicit" = { expect = "ok:finals:[Lbld{}()]" }
 "c4572-multisort-list-push-value--explicit" = { expect = "ok:finals:[Lblq{}(Lblcat{}(Lblel{}(Lblk{}(\\dv{SortN{}}(\"1\"))),Lblel{}(Lblk{}(\\dv{SortN{}}(\"2\")))))]" }
 "c4580-njcount-world-list-unapplied-consistent--explicit" = { expect = "ok:finals:[Lbld{}()]" }
@@ -1473,7 +1473,7 @@
 "c4926-cycwrit-member-open-family-cycle-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t407-overload-uncovered, kk:t710-ctor-terms-finite]", gap = "ok:unsupported:undecided-match" }
 "c4927-cycwrit-unmarked-member-ctor-cycle-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t407-overload-uncovered, kk:t710-ctor-terms-finite]", gap = "ok:unsupported:undecided-match" }
 "c4930-wholeinjae-rhs-noconf-covered-value--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
-"c4931-wholeinjae-rhs-noconf-binder-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]", gap = "ok:unsupported:unread-axiom" }
+"c4931-wholeinjae-rhs-noconf-binder-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c4932-wholeinjae2-rhs-noconf-unit-nomodel--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-points" }
 "c4940-ovlfix-unstated-least-members-written--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
 "c4941-ovlfix-unstated-least-injection--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
@@ -1551,7 +1551,7 @@
 "c5080-soundprobe-onto-one-inj-apart--explicit" = { expect = "ok:nomodel:[kk:t401-inj-ctor-distinct, kk:t836-written-facts-no-denotation]" }
 "c509-floatslice-zero-difference-stated--explicit" = { expect = "ok:open:[kk:t290-float-literal-neg-zero]", gap = "ok:unsupported:hook:FLOAT.sub" }
 "c5090-ovlfix8-projection-left-inverse-clean--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
-"c5091-ovlfix8-projection-lookalike-function-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-points" }
+"c5091-ovlfix8-projection-lookalike-function-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c5092-ovlfix8-projection-narrower-domain-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:unread-axiom" }
 "c5093-ovlfix8-projection-initkcell-use-clean--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c51-h2-int-hook-lit--explicit" = { expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)" }
@@ -1586,7 +1586,7 @@
 "c5146-topsidefix2-function-equals-not-function-constant-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c5147-topsidefix2-function-equals-constructor-application-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c5148-topsidefix3-function-equals-unreached-sort-application-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
-"c5149-topsidefix3-function-equals-sort-variable-position-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-points" }
+"c5149-topsidefix3-function-equals-sort-variable-position-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c5150-cycunit-right-unit-found--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone]" }
 "c5151-cycunit-left-unit-found--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone]" }
 "c5152-cycunit-hartsres-no-operand-sort-acyclic--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]" }
@@ -1640,8 +1640,8 @@
 "c5235-unitsub-t100-inj-shape-rewrite-lhs-ticket--explicit" = { expect = "ok:finals:[\\and{SortP{}}(Lblcheck{}(Lbla{}()),\\not{SortP{}}(Lblcheck{}(Lblc{}(inj{SortT{},SortU{}}(Lbla{}()),inj{SortT{},SortU{}}(Lble{}()))))), \\and{SortP{}}(Lblfound{}(),\\ceil{SortP{},SortP{}}(\\and{SortP{}}(Lblcheck{}(Lbla{}()),Lblcheck{}(Lblc{}(inj{SortT{},SortU{}}(Lbla{}()),inj{SortT{},SortU{}}(Lble{}()))))))]" }
 "c5236-unitsub-t100-inj-shape-start-ticket--explicit" = { expect = "ok:finals:[\\and{SortP{}}(Lblcheck{}(Lblc{}(inj{SortT{},SortU{}}(Lbla{}()),inj{SortT{},SortU{}}(Lble{}()))),\\not{SortP{}}(Lblcheck{}(Lbla{}()))), \\and{SortP{}}(Lblfound{}(),\\ceil{SortP{},SortP{}}(\\and{SortP{}}(Lblcheck{}(Lbla{}()),Lblcheck{}(Lblc{}(inj{SortT{},SortU{}}(Lbla{}()),inj{SortT{},SortU{}}(Lble{}()))))))]" }
 "c5240-survkill-lawfix2-written-var-eq-written-apart-rule-off-c-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
-"c5260-owiseuse-owise-sibling-member-pattern-claim-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-points" }
-"c5261-owiseuse-owise-sibling-unreached-sort-claim--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-points" }
+"c5260-owiseuse-owise-sibling-member-pattern-claim-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
+"c5261-owiseuse-owise-sibling-unreached-sort-claim--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c5270-tieprobe-and-axiom-via-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c5271-tieprobe-ceil-and-via-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c5272-tieprobe-in-via-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
@@ -1649,7 +1649,7 @@
 "c5274-tieprobe-implies-in-via-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c5275-tieprobe-implies-ceil-via-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
 "c5276-tieprobe-klop-nonlinear-tie-rewrite-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
-"c5290-fcticket-unread-apart-pigeonhole-nomodel--explicit" = { expect = "ok:nomodel:[kk:t842-carrier-bound-nomodel]", gap = "ok:unsupported:unread-axiom" }
+"c5290-fcticket-unread-apart-pigeonhole-nomodel--explicit" = { expect = "ok:nomodel:[kk:t842-carrier-bound-nomodel]" }
 "c5295-reach-injective-attribute-sort-variables-nomodel--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]", gap = "ok:unsupported:overload-unclean" }
 "c5296-reach-constructor-attribute-sort-variables-nomodel--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-unclean" }
 "c5297-reach-non-injective-map-value--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
@@ -1770,7 +1770,7 @@
 "c5620-bindrefine-req-holds-after-empty--t03-applied-rule-blocks.undefined-rhs-does-not-block--explicit" = { expect = "ok:finals:[Lblc{}()]" }
 "c5621-bindrefine-req-fails-not-one-way--explicit" = { expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\ceil{SortS{},SortS{}}(\\exists{SortS{}}(VarAlpha0:SortN{},\\and{SortS{}}(Lblgo{}(VarAlpha0:SortN{}),\\and{SortS{}}(Lblgo{}(\\dv{SortN{}}(\"1\")),\\equals{SortB{},SortS{}}(Lblgt{}(VarAlpha0:SortN{},\\dv{SortN{}}(\"5\")),\\dv{SortB{}}(\"true\"))))))), \\and{SortS{}}(Lbld{}(),\\not{SortS{}}(\\ceil{SortS{},SortS{}}(\\exists{SortS{}}(VarAlpha0:SortN{},\\and{SortS{}}(Lblgo{}(VarAlpha0:SortN{}),\\and{SortS{}}(Lblgo{}(\\dv{SortN{}}(\"1\")),\\equals{SortB{},SortS{}}(Lblgt{}(VarAlpha0:SortN{},\\dv{SortN{}}(\"5\")),\\dv{SortB{}}(\"true\"))))))))]", gap = "ok:unsupported:undecided-match" }
 "c5622-bindrefine-req-holds-not-one-way--explicit" = { expect = "ok:finals:[Lblc{}()]" }
-"c5623-q31-wholeinje-injective-shared-value-nomodel--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]", gap = "ok:unsupported:overload-points" }
+"c5623-q31-wholeinje-injective-shared-value-nomodel--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered, kk:t493-injective-attribute-alone]", gap = "ok:unsupported:overload-unclean" }
 "c5624-c95tie-kseq-premise-disjoint-value--explicit" = { expect = "ok:open:[kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t493-injective-attribute-alone]", budget = { call_fuel = 40_000_000 } }
 "c5625-c12fnmeet-kseq-append-undef-start-value--explicit" = { expect = "ok:finals:[]", budget = { call_fuel = 40_000_000 } }
 "c563-strslice-t186-replace-empty-rest--explicit" = { expect = "ok:open:[kk:t186-replace-empty-needle]" }
@@ -2365,7 +2365,7 @@
 "c8055-ctlland-unstg7-meet-pair-whole-unnamed--explicit" = { expect = "ok:finals:[\\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"false\")),\\not{SortS{}}(\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lblk{}(Lblu{}(),Lblv{}()),Lblk{}(Lblx{}(),Lbly{}()))))), \\and{SortS{}}(Lblc{}(\\dv{SortB{}}(\"true\")),\\ceil{SortKItem{},SortS{}}(\\and{SortKItem{}}(Lblk{}(Lblu{}(),Lblv{}()),Lblk{}(Lblx{}(),Lbly{}()))))]" }
 "c8056-ctlland-forcedeq-written-dropped--explicit" = { expect = "ok:finals:[Lblr{}(Lbla{}())]", gap = "ok:unsupported:undecided-match" }
 "c8057-ctlland-hookkept-library-lemma-kept--explicit" = { expect = "ok:finals:[Lblc{}(Lblit{}(Lblk{}()))]" }
-"c8058-ctlland-k175-top-family-same-signature-unread--explicit" = { expect = "ok:open:[kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-uncovered" }
+"c8058-ctlland-k175-top-family-same-signature-unread--explicit" = { expect = "ok:open:[kk:t407-overload-uncovered]" }
 "c8059-ctlland-linvprem-premise-counted--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
 "c806-minthooks-t538-substrmint-top-bit--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t538-bytes-mint-signedness]" }
 "c8060-ctlland-ovlfix2-no-meet-unread--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
