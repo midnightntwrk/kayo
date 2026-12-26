@@ -1555,6 +1555,23 @@ impl CoreProgram {
             |cached| cached.world1_digest.to_string(),
         )
     }
+
+    /// Resolves a machine by exact name, falling back to a unique monomorphized instance whose
+    /// [`CoreMachine::source_name`] equals `name` (returning `None` if zero or multiple instances
+    /// match).
+    #[must_use]
+    pub fn resolve_machine(&self, name: &str) -> Option<&CoreMachine> {
+        if let Some(exact) = self.data.machines.iter().find(|m| m.name == name) {
+            return Some(exact);
+        }
+        let mut by_source = self
+            .data
+            .machines
+            .iter()
+            .filter(|m| m.source_name() == name);
+        let first = by_source.next()?;
+        by_source.next().is_none().then_some(first)
+    }
 }
 
 impl CoreMachine {
@@ -2035,5 +2052,67 @@ test t { swap::<1, 2>(3) + plain(1) }
                 .refusal_code(),
             Some("non-terminating-recursion")
         );
+    }
+
+    #[test]
+    fn resolve_machine_handles_exact_unique_and_ambiguous_names() {
+        let src = r"
+machine Plain {
+    tapes { x: Int, }
+    rule bump(d: Int) { x: v => v + d, }
+}
+machine Single<const K: Nat> {
+    tapes { x: Int, }
+    rule bump { x: v => v + K, }
+}
+machine Multi<const K: Nat> {
+    tapes { x: Int, }
+    rule bump { x: v => v + K, }
+}
+test t {
+    let p = Plain::init({ x: 0 });
+    let s = Single::<1>::init({ x: 0 });
+    let a = Multi::<1>::init({ x: 0 });
+    let b = Multi::<2>::init({ x: 0 });
+    p.last.tapes.x + s.last.tapes.x + a.last.tapes.x + b.last.tapes.x
+}
+";
+        let core = elaborate_spec(src).expect("elaborate");
+        let exe = core.executable().expect("closes");
+
+        // Exact match on non-generic machine.
+        let plain = exe.resolve_machine("Plain").expect("exact match");
+        assert_eq!(plain.name, "Plain");
+        assert_eq!(plain.source_name(), "Plain");
+
+        // Missing machine name returns None.
+        assert!(exe.resolve_machine("DoesNotExist").is_none());
+
+        // Single monomorphized instance resolves by both source name and exact instance name.
+        let single_by_source = exe
+            .resolve_machine("Single")
+            .expect("unique source_name fallback");
+        assert_eq!(single_by_source.source_name(), "Single");
+        assert_ne!(single_by_source.name, "Single");
+        let single_by_exact = exe
+            .resolve_machine(&single_by_source.name)
+            .expect("exact monomorphized name");
+        assert_eq!(single_by_exact.name, single_by_source.name);
+
+        // Multiple monomorphized instances of the same template return None for source name,
+        // while each individual instance still resolves by exact name.
+        assert!(exe.resolve_machine("Multi").is_none());
+        let multi_instances: Vec<&super::CoreMachine> = exe
+            .machines
+            .iter()
+            .filter(|m| m.source_name() == "Multi")
+            .collect();
+        assert_eq!(multi_instances.len(), 2);
+        for inst in multi_instances {
+            let resolved = exe
+                .resolve_machine(&inst.name)
+                .expect("exact instance resolves");
+            assert_eq!(resolved.name, inst.name);
+        }
     }
 }
