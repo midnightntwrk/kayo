@@ -61,9 +61,8 @@ kayo kore coherence semantics/kore
 kayo kore rulings semantics/kore
 kayo kore expect --check semantics/kore
 
-# Build or compose WebAssembly Components from a spec
+# Build a WebAssembly Component from a spec
 kayo dsl build-component path/to/kayo.toml --out dist/spec.component.wasm
-kayo dsl compose-components dist/spec.component.wasm dist/hook.component.wasm --out dist/composed.component.wasm
 
 # Generate VS Code & Neovim editor bundles for any language with a `grammar` block
 kayo dsl editor-bundle semantics/kayo-lang/spec/kayo.toml --out editors --ext .kayo

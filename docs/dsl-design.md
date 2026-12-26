@@ -169,7 +169,7 @@ One-shot (tail-resumptive) `effect` interfaces unify **internal sub-machine comp
 - A machine declares required effects in brackets (`machine Sm83 [BusMem]`, `machine Evm [EvmCrypto]`) and invokes them cleanly inside `where` blocks (`let op = BusMem::read(p);`).
 - A parent `machine` can **handle** an effect inline against another sub-machine (`let (c', b') = handle c.step_instr() with BusMem => b;`) — zero `WaitingOp`/`WaitingImm` boilerplate states and zero scratch tapes!
 - Any **unhandled** effect bubbles automatically to the module boundary as a content-addressed BLAKE3 foreign capability — binding Rust `trait EvmCryptoHooks`, **WebAssembly Components** (`[hooks.<Name>]` in `kayo.toml`, WIT-typed via `wasmtime 51` with `cranelift_nan_canonicalization(true)` on native and `pulley32` on `wasm32-unknown-unknown`), KORE `hooked-symbol`, and Lean hook records. Thus `Bus` can swap seamlessly between a pure Kayo `machine` and an external Wasm Component without touching `Sm83`!
-- Specs themselves also compile to standalone or composed Wasm Components (`kayo dsl build-component`, `kayo dsl compose-components`).
+- Specs themselves also compile to standalone Wasm Components (`kayo dsl build-component`, `kayo dsl run-component`).
 
 ### E. Downstream Trace Queries (`query f(trace: Trace<M>) -> T`)
 Cache-isolated observers taking explicit `Trace<M>` (`List<Step<M::Tapes, M::Event>>`) parameters — never callable inside World-1 `where` blocks, with zero special `fold`/`final`/`on` keywords:

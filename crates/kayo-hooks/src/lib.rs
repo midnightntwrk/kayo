@@ -142,5 +142,25 @@ pub enum HookError {
     GuestResourceExhausted(String),
     /// A pure hook returned different results for the same arguments on the hook tape.
     #[error("pure hook tape Ackermann violation: {0}")]
-    AckermannViolation(Box<AckermannViolation>),
+    AckermannViolation(#[source] Box<AckermannViolation>),
+}
+
+#[cfg(test)]
+mod error_source_tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn ackermann_violation_exposes_error_source() {
+        let inner = AckermannViolation {
+            fn_id: 1,
+            args_hash: [0u8; 32],
+            first_ret_hash: [1u8; 32],
+            conflicting_ret_hash: [2u8; 32],
+            first_index: 0,
+            conflicting_index: 1,
+        };
+        let err = HookError::AckermannViolation(Box::new(inner));
+        assert!(err.source().is_some(), "HookError::AckermannViolation must expose Error::source");
+    }
 }

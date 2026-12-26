@@ -26,7 +26,7 @@ use crate::inspect_cmd::{
     self, InspectArgs, LoadedSpecEngine, check_path_confined, collect_dep_manifest_bytes_confined,
     collect_tool_sources_confined, load_spec_engine_with_options_confined, read_bounded_bytes,
 };
-use crate::lsp_cmd::{IdeSandbox, read_bounded_line, validate_ide_sandbox};
+use crate::lsp_cmd::{IdeSandbox, validate_ide_sandbox};
 
 const BUILTIN_IDE_EFFECTS: &[&str] = &["IdeCore", "IdeHoverProvider", "IdeFormatProvider"];
 const MAX_MCP_TOOL_NAME_LEN: usize = 64;
@@ -1402,119 +1402,18 @@ enum ReadOutcome {
 }
 
 fn read_mcp_message<R: BufRead>(reader: &mut R) -> Result<ReadOutcome, CliError> {
-    let mut line_bytes = Vec::new();
-    let line = loop {
-        match read_bounded_line(reader, &mut line_bytes, MAX_MCP_FRAME_BYTES)? {
-            None => return Ok(ReadOutcome::Eof),
-            Some(false) => {
-                return Ok(ReadOutcome::OversizedFrame(format!(
-                    "MCP line exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
-                )));
+    Ok(
+        match crate::jsonrpc_frame::read_mcp_frame(reader, MAX_MCP_FRAME_BYTES)? {
+            crate::jsonrpc_frame::FrameReadOutcome::Eof
+            | crate::jsonrpc_frame::FrameReadOutcome::TruncatedBody => ReadOutcome::Eof,
+            crate::jsonrpc_frame::FrameReadOutcome::Message(val) => ReadOutcome::Message(val),
+            crate::jsonrpc_frame::FrameReadOutcome::ParseError(err) => ReadOutcome::ParseError(err),
+            crate::jsonrpc_frame::FrameReadOutcome::Oversized(msg)
+            | crate::jsonrpc_frame::FrameReadOutcome::InvalidFrame(msg) => {
+                ReadOutcome::OversizedFrame(msg)
             }
-            Some(true) => {}
-        }
-        let Ok(s) = std::str::from_utf8(&line_bytes) else {
-            return Ok(ReadOutcome::ParseError("non-UTF-8 MCP input".to_owned()));
-        };
-        if !s.trim().is_empty() {
-            break s.trim().to_owned();
-        }
-    };
-
-    if line.starts_with('{') || line.starts_with('[') {
-        return Ok(match serde_json::from_str::<Value>(&line) {
-            Ok(val) => ReadOutcome::Message(val),
-            Err(err) => ReadOutcome::ParseError(err.to_string()),
-        });
-    }
-
-    let mut content_length = match parse_header_line(&line) {
-        HeaderLine::ContentLength(len) => Some(len),
-        HeaderLine::Oversized(len) => {
-            return Ok(ReadOutcome::OversizedFrame(format!(
-                "Content-Length {len} exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
-            )));
-        }
-        HeaderLine::Other => None,
-        HeaderLine::Invalid => {
-            return Ok(ReadOutcome::ParseError(
-                "expected JSON object or Content-Length header".to_owned(),
-            ));
-        }
-    };
-
-    loop {
-        match read_bounded_line(reader, &mut line_bytes, MAX_MCP_FRAME_BYTES)? {
-            None => return Ok(ReadOutcome::Eof),
-            Some(false) => {
-                return Ok(ReadOutcome::OversizedFrame(format!(
-                    "MCP header line exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
-                )));
-            }
-            Some(true) => {}
-        }
-        let Ok(s) = std::str::from_utf8(&line_bytes) else {
-            return Ok(ReadOutcome::ParseError("non-UTF-8 MCP header".to_owned()));
-        };
-        let hdr = s.trim();
-        if hdr.is_empty() {
-            break;
-        }
-        match parse_header_line(hdr) {
-            HeaderLine::ContentLength(len) => content_length = Some(len),
-            HeaderLine::Oversized(len) => {
-                return Ok(ReadOutcome::OversizedFrame(format!(
-                    "Content-Length {len} exceeds maximum {MAX_MCP_FRAME_BYTES} bytes"
-                )));
-            }
-            HeaderLine::Other => {}
-            HeaderLine::Invalid => {
-                return Ok(ReadOutcome::ParseError(
-                    "malformed MCP header line".to_owned(),
-                ));
-            }
-        }
-    }
-
-    let Some(len) = content_length else {
-        return Ok(ReadOutcome::ParseError(
-            "missing Content-Length header".to_owned(),
-        ));
-    };
-
-    let mut body = vec![0_u8; len];
-    if let Err(err) = reader.read_exact(&mut body) {
-        if err.kind() == io::ErrorKind::UnexpectedEof {
-            return Ok(ReadOutcome::Eof);
-        }
-        return Err(CliError::Io(err));
-    }
-    Ok(match serde_json::from_slice::<Value>(&body) {
-        Ok(val) => ReadOutcome::Message(val),
-        Err(err) => ReadOutcome::ParseError(err.to_string()),
-    })
-}
-
-enum HeaderLine {
-    ContentLength(usize),
-    Oversized(usize),
-    Other,
-    Invalid,
-}
-
-fn parse_header_line(line: &str) -> HeaderLine {
-    let Some((name, val)) = line.split_once(':') else {
-        return HeaderLine::Invalid;
-    };
-    if name.trim().eq_ignore_ascii_case("content-length") {
-        match val.trim().parse::<usize>() {
-            Ok(len) if len <= MAX_MCP_FRAME_BYTES => HeaderLine::ContentLength(len),
-            Ok(len) => HeaderLine::Oversized(len),
-            Err(_) => HeaderLine::Invalid,
-        }
-    } else {
-        HeaderLine::Other
-    }
+        },
+    )
 }
 
 fn write_mcp_message<W: Write>(writer: &mut W, msg: &Value) -> Result<(), CliError> {

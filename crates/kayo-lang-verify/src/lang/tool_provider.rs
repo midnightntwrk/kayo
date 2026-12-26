@@ -223,7 +223,7 @@ fn extract_positional_args<'a>(
         JsonValue::Null if rule.params.is_empty() => Ok(&[]),
         other if rule.params.len() == 1 => Ok(std::slice::from_ref(other)),
         _ => Err(LangError::refusal(
-            "invalid-tool-args",
+            "invalid-tool-arg",
             Span::default(),
             format!(
                 "tool rule `{}::{}` expects a JSON array of {} positional argument(s)",
@@ -244,7 +244,7 @@ fn parse_tapes_object<'a>(
     };
     let Some(obj) = raw.as_object() else {
         return Err(LangError::refusal(
-            "invalid-tool-tapes",
+            "invalid-tool-tape",
             Span::default(),
             format!(
                 "tapes for tool handler `{}` must be a JSON object",

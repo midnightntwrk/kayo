@@ -492,14 +492,16 @@ pub struct ResolvedPackage {
 }
 
 /// Failure while resolving the `[dependencies]` graph of a workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkspaceError {
     /// The package dependency graph has a cycle (`chain` starts and ends with the same package).
+    #[error("circular package dependency `{}`", chain.join(" -> "))]
     Cycle {
         /// Package identifiers along the cycle.
         chain: Vec<String>,
     },
     /// A dependency has no local `path` (registry and `rev`-only sources are not resolvable).
+    #[error("dependency `{dependency}` of `{package}` has no local `path`")]
     UnsupportedSource {
         /// Declaring package.
         package: String,
@@ -508,6 +510,9 @@ pub enum WorkspaceError {
     },
     /// A dependency's `kayo.toml` declares a `[package] name` other than the package its
     /// dependency entry names (its `package`, else its key), up to `-`/`_` spelling.
+    #[error(
+        "dependency `{dependency}` names package `{expected}` but resolves to package `{found}`"
+    )]
     NameMismatch {
         /// Dependency key.
         dependency: String,
@@ -517,6 +522,7 @@ pub enum WorkspaceError {
         found: String,
     },
     /// One package identifier resolves to two different directories.
+    #[error("package `{package}` resolves to both `{}` and `{}`", first.display(), second.display())]
     Conflict {
         /// Package identifier.
         package: String,
@@ -526,7 +532,8 @@ pub enum WorkspaceError {
         second: PathBuf,
     },
     /// A dependency manifest failed to load.
-    Manifest(LangError),
+    #[error("failed to load dependency manifest: {0}")]
+    Manifest(#[from] LangError),
 }
 
 impl WorkspaceError {
@@ -1136,5 +1143,24 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn workspace_error_implements_error_and_chains_manifest_source() {
+        use std::error::Error as _;
+
+        let inner = LangError::Io {
+            context: "kayo.toml".to_owned(),
+            detail: "not found".to_owned(),
+        };
+        let err = WorkspaceError::from(inner);
+        assert!(err.source().is_some(), "WorkspaceError::Manifest must expose Error::source");
+        assert!(err.to_string().contains("kayo.toml"), "{err}");
+
+        let cycle = WorkspaceError::Cycle {
+            chain: vec!["a".to_owned(), "b".to_owned(), "a".to_owned()],
+        };
+        assert!(cycle.source().is_none());
+        assert_eq!(cycle.to_string(), "circular package dependency `a -> b -> a`");
     }
 }

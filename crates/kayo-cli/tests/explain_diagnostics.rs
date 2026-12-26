@@ -131,3 +131,43 @@ fn world2_cycles_refused_before_emission() {
         assert!(stderr.contains("world2-cycle"), "{command}: {stderr}");
     }
 }
+
+#[test]
+fn json_flag_emits_structured_error_envelope_for_non_lang_errors_and_core_dump() {
+    let err_out = run_kayo(&["--json", "explain", "no-such-refusal-code"]);
+    assert!(!err_out.success());
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&err_out.stderr).expect("valid JSON error envelope on stderr");
+    assert_eq!(envelope["schema"], "kayo-error/1");
+    assert_eq!(envelope["kind"], "invalid-argument");
+    assert!(
+        envelope["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("no-such-refusal-code")),
+        "{envelope}"
+    );
+
+    let tool_code = run_kayo(&["--json", "explain", "tool-eval-refused"]);
+    assert!(tool_code.success(), "stderr: {}", tool_code.stderr_lossy());
+    let explained: serde_json::Value =
+        serde_json::from_slice(&tool_code.stdout).expect("valid explain json");
+    assert_eq!(explained["code"], "tool-eval-refused");
+
+    let dump_out = run_kayo(&[
+        "--json",
+        "core",
+        "dump",
+        repo_root()
+            .join("semantics/kayo-lang-ir/examples/shadow.kayo")
+            .to_str()
+            .expect("utf8 path"),
+    ]);
+    assert!(dump_out.success(), "stderr: {}", dump_out.stderr_lossy());
+    let dump_json: serde_json::Value =
+        serde_json::from_slice(&dump_out.stdout).expect("valid core dump json");
+    assert_eq!(dump_json["schema"], "kayo-core-dump/1");
+    assert_eq!(
+        dump_json["core"].as_str(),
+        Some(include_str!("../../../semantics/kayo-lang-ir/corpus/shadow.core"))
+    );
+}

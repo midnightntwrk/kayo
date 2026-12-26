@@ -35,18 +35,10 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Extract every static refusal code emitted via `LangError::refusal("...")` across the compiler and CLI.
-fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
+fn collect_refusal_literals_in_crates(names: &[&str]) -> BTreeSet<String> {
     let mut files = Vec::new();
     let crates = repo_root().join("crates");
-    for name in [
-        "kayo-lang-core",
-        "kayo-lang-eval",
-        "kayo-lang-verify",
-        "kayo-lang-flow",
-        "kayo-dsl",
-        "kayo-cli",
-    ] {
+    for name in names {
         collect_rs_files(&crates.join(name).join("src"), &mut files);
     }
 
@@ -87,6 +79,13 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
             }
         }
     }
+    codes
+}
+
+/// Extract every static refusal code emitted via `LangError::refusal("...")` in `kayo-lang-core`.
+fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
+    let crates = repo_root().join("crates");
+    let mut codes = collect_refusal_literals_in_crates(&["kayo-lang-core"]);
     // The v2 static checker (`abi` conformance, `refinement`, transparency, `law_group` scoping)
     // emits through a local `refuse("code", span, msg)` wrapper around `LangError::refusal`.
     let v2_checker = std::fs::read_to_string(crates.join("kayo-lang-core/src/lang/check.rs"))
@@ -111,6 +110,9 @@ fn collect_all_emitted_static_refusal_codes() -> BTreeSet<String> {
     // Dynamic linear/affine scope-exit codes computed from `Linearity` enum in `compose/linearity.rs`
     codes.insert("linear-unconsumed".to_owned());
     codes.insert("affine-unconsumed".to_owned());
+    // Constant-named refusal codes emitted via `const` bindings in `kayo-lang-core/src/lang/mod.rs`.
+    codes.insert("dev-dep-in-world1".to_owned());
+    codes.insert("workspace-root-escape".to_owned());
     codes
 }
 
@@ -157,6 +159,23 @@ fn diagnostic_catalog_is_complete_unique_and_non_empty() {
     assert!(
         stale.is_empty(),
         "DIAGNOSTIC_CATALOG lists static refusal code(s) not emitted by compiler: {stale:?}"
+    );
+
+    let all_emitted = collect_refusal_literals_in_crates(&[
+        "kayo-lang-core",
+        "kayo-lang-eval",
+        "kayo-lang-verify",
+        "kayo-lang-flow",
+        "kayo-dsl",
+        "kayo-cli",
+    ]);
+    let undocumented_any: Vec<&String> = all_emitted
+        .iter()
+        .filter(|code| lookup_diagnostic(code).is_none())
+        .collect();
+    assert!(
+        undocumented_any.is_empty(),
+        "workspace emits refusal code(s) missing from DIAGNOSTIC_CATALOG: {undocumented_any:?}"
     );
 }
 
