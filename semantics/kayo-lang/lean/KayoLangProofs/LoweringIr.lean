@@ -163,7 +163,7 @@ theorem eval_implies (m : Nat) (t : CoreTy) (mode : String) (a b : CoreExpr) (e 
   | refused code => rfl
   | timeout => rfl
 
-def strictOps : List String := ["Add", "Sub", "Mul", "Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
+def strictOps : List String := ["Add", "Sub", "Mul", "Div", "Rem", "Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
 
 theorem eval_strict (m : Nat) (t : CoreTy) (op mode : String) (a b : CoreExpr) (e : Env) (w : World)
     (strict : op ∈ strictOps) :
@@ -187,7 +187,7 @@ theorem eval_strict (m : Nat) (t : CoreTy) (op mode : String) (a b : CoreExpr) (
     rcases r with x | l
     · rfl
     · simp only [strictOps, List.mem_cons, List.not_mem_nil, or_false] at strict
-      rcases strict with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      rcases strict with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
       all_goals
         dsimp only
         generalize hX : KayoProg.eval _ (runFuel kayo_arguments_step m) = X
