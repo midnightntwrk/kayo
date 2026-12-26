@@ -673,9 +673,10 @@ fn package_lean_path(dir: &Path) -> io::Result<OsString> {
     std::env::join_paths(lean_path).map_err(Error::other)
 }
 
-/// Start of a Lean program that prints a name as the JSON array read by [`LeanName`].
-pub(super) const NAME_PARTS_HEADER: &str = "import Lean
-open Lean
+pub(super) const TRUSTED_IMPORTS: &str = "import Init\nimport Std\nimport Lean\n";
+
+/// Prints a name as the JSON array read by [`LeanName`].
+pub(super) const NAME_PARTS_HEADER: &str = "open Lean
 
 partial def kayoNameParts : Name → Array Json
   | .anonymous => #[]
@@ -691,18 +692,19 @@ const PACKAGE_OWNED_MARKER: &str = "KAYO_PACKAGE_OWNED ";
 /// plugins, so no code of the package runs, and prints every constant of each imported module
 /// whose `.olean` resolves strictly inside `.lake/build/lib/lean` of the working directory, as
 /// name component lists.
-const PACKAGE_OWNED_PROBE: &str = r#"
-#eval show IO Unit from do
+pub(super) const PACKAGE_OWNED_PROBE: &str = r#"
+#eval show CoreM Unit from do
+  let trusted ← kayoTrusted (← getEnv)
   let some text ← IO.getEnv "KAYO_OWNED_MODULE"
-    | throw <| IO.userError "KAYO_OWNED_MODULE is not set"
+    | throwError "KAYO_OWNED_MODULE is not set"
   let some path ← IO.getEnv "KAYO_OWNED_SEARCH_PATH"
-    | throw <| IO.userError "KAYO_OWNED_SEARCH_PATH is not set"
+    | throwError "KAYO_OWNED_SEARCH_PATH is not set"
   initSearchPath (← getBuildDir) (System.SearchPath.parse path)
   let root := text.toName
   let lib ← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build" / "lib" / "lean")
   let libPrefix := lib.toString ++ System.FilePath.pathSeparator.toString
   let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
-  let origins ← kayoCheckOrigins env
+  let origins ← kayoCheckOrigins trusted env
   let mut rootOwned := false
   let mut constants : Array Json := #[]
   for m in env.header.moduleNames, data in env.header.moduleData, origin in origins do
@@ -744,7 +746,15 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
     let out = spec
         .env_remove("LEAN_PATH")
-        .stdin_bytes([NAME_PARTS_HEADER, super::PROVENANCE, PACKAGE_OWNED_PROBE].concat())
+        .stdin_bytes(
+            [
+                TRUSTED_IMPORTS,
+                NAME_PARTS_HEADER,
+                super::PROVENANCE,
+                PACKAGE_OWNED_PROBE,
+            ]
+            .concat(),
+        )
         .timeout(std::time::Duration::from_secs(600))
         .run()
         .map_err(proc_err)?;
@@ -1849,10 +1859,6 @@ def kayoNameRoots (n : Name) : List String :=
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one end-to-end scenario: live package, six-kernel judgement, and frozen-statement drift checks"
-    )]
     fn v2_refinement_is_judged_by_six_sandboxed_kernels_and_freezes_its_statement() {
         let _lock = lake_lock();
         let tmp = tempfile::tempdir().expect("tempdir");
