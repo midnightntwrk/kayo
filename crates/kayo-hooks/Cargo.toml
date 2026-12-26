@@ -10,7 +10,7 @@ description = "KORE hook descriptor table, domain math primitives, and optional 
 [features]
 default = []
 wasm-hooks = ["dep:wasmtime"]
-wasm-components = ["wasm-hooks", "dep:wast", "dep:wit-component"]
+wasm-components = ["wasm-hooks", "dep:wit-component"]
 # Serves the pooled tier of Core ABI guests from a Wasmtime pooling allocator (ignored on wasm targets).
 pooling-allocator = ["wasm-hooks", "wasmtime/pooling-allocator"]
 wit-validate = ["dep:wit-parser"]
@@ -23,7 +23,6 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 wasmparser = { workspace = true }
 wasmtime = { workspace = true, optional = true, features = ["component-model", "cranelift", "gc", "gc-drc", "runtime"] }
-wast = { workspace = true, optional = true }
 wit-component = { workspace = true, optional = true }
 wit-parser = { workspace = true, optional = true }
 

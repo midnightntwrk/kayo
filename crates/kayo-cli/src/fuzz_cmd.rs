@@ -1484,10 +1484,10 @@ type Endpoint = Box<dyn Fn() -> Box<dyn AdapterEndpoint>>;
 enum Adapter {
     Leg(CompareLeg),
     #[cfg_attr(
-        not(any(test, feature = "flow-adapters")),
+        not(test),
         expect(
             dead_code,
-            reason = "built-in adapters need the `flow-adapters` feature"
+            reason = "in-process adapter endpoints are used by unit tests"
         )
     )]
     InProcess(String, Endpoint),
@@ -1506,9 +1506,6 @@ impl Adapter {
                 }
                 leg => Ok(Self::Leg(leg)),
             };
-        }
-        if ["wasm", "mir", "evm"].contains(&text) {
-            return builtin(text);
         }
         let argv: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
         if argv.is_empty() {
@@ -1605,26 +1602,6 @@ impl Adapter {
             rule,
         )
     }
-}
-
-#[cfg(feature = "flow-adapters")]
-fn builtin(name: &str) -> Result<Adapter, CliError> {
-    let missing = || CliError::InvalidArgument(format!("--adapter {name} is not available"));
-    kayo_flow_adapters::builtin_adapter_endpoint(name).ok_or_else(missing)?;
-    let owned = name.to_owned();
-    Ok(Adapter::InProcess(
-        name.to_owned(),
-        Box::new(move || {
-            kayo_flow_adapters::builtin_adapter_endpoint(&owned).expect("checked built-in adapter")
-        }),
-    ))
-}
-
-#[cfg(not(feature = "flow-adapters"))]
-fn builtin(name: &str) -> Result<Adapter, CliError> {
-    Err(CliError::InvalidArgument(format!(
-        "--adapter {name} needs a kayo build with the `flow-adapters` feature"
-    )))
 }
 
 /// Observable parts in which two observations of one step differ, without their values:
@@ -4824,9 +4801,10 @@ machine Cell {{
             assert_eq!(rows[0].freshness, CampaignFreshness::Fresh, "{text:?}");
             assert!(rows[0].holds, "{:?}", rows[0].violations);
         }
-        assert!(!matches!(
-            Adapter::parse(" wasm "),
-            Ok(Adapter::Command(_))
+        assert!(Adapter::parse("core-eval").is_err());
+        assert!(matches!(
+            Adapter::parse(" my-adapter --flag "),
+            Ok(Adapter::Command(argv)) if argv == ["my-adapter", "--flag"]
         ));
         let default = Adapter::parse(DEFAULT_FUZZ_ADAPTER.as_str()).expect("default adapter");
         assert_eq!(default.label(), DEFAULT_FUZZ_ADAPTER.as_str());

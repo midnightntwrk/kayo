@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kayo_bundle::{
+use kayo_k_frontend::bundle::{
     BundleManifest, BundleWriteOptions, ColdProvenanceTable, CollectingTelemetrySink,
     CompiledBundle, NullTelemetrySink,
 };

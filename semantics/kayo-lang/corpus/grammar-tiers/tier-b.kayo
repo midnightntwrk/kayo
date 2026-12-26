@@ -73,7 +73,12 @@ fn classify_word(w: Str) -> PyTok {
 machine PyIndentScanner {
     tapes { src: Str, pos: U64, indents: List<U64>, at_bol: Bool, tokens: List<PyTok> }
 
-    states { Scanning, terminal Eof }
+    states { Start, Scanning, terminal Eof }
+
+    rule init: Start -> Scanning {
+        indents: _ => [0],
+        at_bol: _ => true,
+    }
 
     rule bol_indent: Scanning -> Scanning {
         src: s,

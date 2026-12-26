@@ -1403,9 +1403,6 @@ fn audit_prepared_driver<'scope>(
 
     clock.record(|t| &mut t.proofs_ms);
     let default_proj = match flow_report.driver.as_str() {
-        "wasm" => "WasmResult",
-        "mir" => "MirResult",
-        "evm" => "EvmCheck",
         "source" => "SourceOutcome",
         _ => "CanonicalOutput",
     };
@@ -2957,12 +2954,18 @@ impl AuditAxis for TransformAxis {
             })
             .map(|c| (c.id.clone(), c.source.clone()))
             .collect();
+        let check_aot_kayo_tables = ctx
+            .manifest
+            .projection
+            .iter()
+            .any(|p| p.kind == "fmt" && p.grammar.is_none());
         let transform_summary = audit_core_transforms(
             ctx.base_core,
             ctx.case_dep_sets,
             &ctx.loaded.entry_path,
             ctx.spec_root,
             ctx.flow_meta.audit.require_fmt,
+            check_aot_kayo_tables,
             &valid_corpus_sources,
         );
         let tf_failed = transform_summary.failures.len();
@@ -3375,6 +3378,7 @@ fn audit_core_transforms(
     entry_path: &Path,
     spec_root: &Path,
     require_fmt_fixed_point: bool,
+    check_aot_kayo_tables: bool,
     valid_corpus_sources: &[(String, String)],
 ) -> super::TransformAuditSummary {
     let base_table = base_core.digest_table();
@@ -3609,15 +3613,13 @@ fn audit_core_transforms(
         }
 
         // 8b (`FMT-21`): Embedded AOT static `kayo_lang_tables.bin` freshness + byte-for-byte
-        // parity against live `syntax.kayo` across ALL `[spec]` AND ALL valid corpus files!
-        if let Some(kayo_lang_g) = base_core
-            .grammars
-            .iter()
-            .find(|g| g.name == "KayoLang" && g.format.is_some())
+        // parity against live format grammar when the manifest enables the built-in `fmt` oracle.
+        if check_aot_kayo_tables
+            && let Some(fmt_g) = base_core.grammars.iter().find(|g| g.format.is_some())
         {
             total += 1;
             let mut cst_parity_ok = true;
-            let live_digest = crate::lang::fmt::kayo_tables::grammar_tables_digest(kayo_lang_g);
+            let live_digest = crate::lang::fmt::kayo_tables::grammar_tables_digest(fmt_g);
             if live_digest != crate::lang::fmt::kayo_lang_tables_digest() {
                 cst_parity_ok = false;
                 failures.push(
@@ -3636,7 +3638,7 @@ fn audit_core_transforms(
                 if !cst_parity_ok {
                     break;
                 }
-                let gen_cst = crate::lang::cst::parse_grammar_cst_with_options(kayo_lang_g, sample, false);
+                let gen_cst = crate::lang::cst::parse_grammar_cst_with_options(fmt_g, sample, false);
                 if !gen_cst.is_ok() || gen_cst.arena.full_text() != *sample {
                     cst_parity_ok = false;
                     failures.push(format!(
@@ -3646,7 +3648,7 @@ fn audit_core_transforms(
                 }
                 match (
                     crate::lang::fmt::format_source(sample),
-                    crate::lang::cst::format_grammar_source(kayo_lang_g, sample),
+                    crate::lang::cst::format_grammar_source(fmt_g, sample),
                 ) {
                     (Ok(aot_fmt), Ok(live_fmt)) if aot_fmt == live_fmt => {}
                     (Ok(aot_fmt), Ok(live_fmt)) => {
@@ -4858,7 +4860,7 @@ mod tests {
         std::fs::write(&entry, main.replace("test t", "fn __kayo_transform_probe() -> Int { 1 }\ntest t"))
             .expect("write");
         let core = load_and_elaborate_with_overrides(&entry, &BTreeMap::new()).expect("spec").1;
-        let summary = audit_core_transforms(&core, 0, &entry, dir.path(), false, &[]);
+        let summary = audit_core_transforms(&core, 0, &entry, dir.path(), false, false, &[]);
         assert!(
             summary.failures.iter().any(|f| f.starts_with("source-transform: IndependentFn:")),
             "{:?}",

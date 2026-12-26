@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use blake3::Hasher;
-use kayo_bundle::{
+use crate::bundle::{
     BundleManifest, ColdProvenanceTable, CompiledBundle, HotBundlePayload, SentenceProvenance,
     StageTimer, TelemetrySink, encode_payload,
 };
@@ -1021,7 +1021,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use kayo_bundle::{CollectingTelemetrySink, NullTelemetrySink, encode_payload};
+    use crate::bundle::{CollectingTelemetrySink, NullTelemetrySink, encode_payload};
     use kayo_hooks::lookup_hook;
     use kayo_kore::{digest_bytes, validate_definition};
 

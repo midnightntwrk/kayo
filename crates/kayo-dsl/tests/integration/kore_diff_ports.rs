@@ -20,14 +20,7 @@ use kayo_kore::{
     parse_pattern, string::unquote_strict, validate_definition,
 };
 
-#[path = "../../../kayo-kore-corpus/src/transforms.rs"]
-#[expect(
-    dead_code,
-    reason = "the oracle uses part of the transform API, and a core crate must not depend on the corpus crate"
-)]
-mod transforms;
-
-use transforms::{
+use kayo_kore_transforms::{
     KoreRuling, KoreTransform, PairRuling, TransformViolation, all_kore_transforms,
     apply_kore_transform_pair_text, check_pair_digests, check_pair_rulings,
     digest_sentence_modulo_variable_names,

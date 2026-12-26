@@ -788,41 +788,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kayo-browser"
-version = "0.1.0"
-dependencies = [
- "kayo-kore",
- "kayo-lang-core",
- "kayo-lang-eval",
- "kayo-lang-kore",
- "kayo-symbolic",
- "kayo-telemetry",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "kayo-budget"
 version = "0.1.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "kayo-bundle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "kayo-cas-core",
- "kayo-hooks",
- "kayo-kore",
- "kayo-telemetry",
- "postcard",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "zstd",
 ]
 
 [[package]]
@@ -872,11 +841,9 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clap",
- "kayo-bundle",
  "kayo-cas-core",
  "kayo-check",
  "kayo-dsl",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-k-frontend",
  "kayo-kore",
@@ -885,6 +852,8 @@ dependencies = [
  "kayo-par",
  "kayo-process",
  "kayo-symbolic",
+ "kayo-telemetry",
+ "kayo-verify",
  "kayo-verify-kore",
  "serde",
  "serde_json",
@@ -897,10 +866,9 @@ dependencies = [
 name = "kayo-dsl"
 version = "0.1.0"
 dependencies = [
- "kayo-browser",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-kore",
+ "kayo-kore-transforms",
  "kayo-lang-eval",
  "kayo-lang-flow",
  "kayo-lang-verify",
@@ -919,28 +887,10 @@ name = "kayo-external-tests"
 version = "0.1.0"
 dependencies = [
  "kayo-dsl",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-process",
  "tempfile",
  "toml",
-]
-
-[[package]]
-name = "kayo-flow-adapters"
-version = "0.1.0"
-dependencies = [
- "kayo-hooks",
- "kayo-lang-core",
- "kayo-lang-flow",
- "kayo-lang-verify",
- "kayo-process",
- "serde",
- "serde_json",
- "syn",
- "tempfile",
- "wasmparser",
- "wast",
 ]
 
 [[package]]
@@ -965,17 +915,22 @@ name = "kayo-k-frontend"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "kayo-bundle",
+ "kayo-cas-core",
  "kayo-hooks",
  "kayo-k-prelude",
  "kayo-kore",
  "kayo-par",
+ "kayo-telemetry",
+ "postcard",
  "rayon",
  "regex-automata",
  "rustc-hash",
  "serde",
+ "serde_json",
  "smallvec",
+ "tempfile",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]
@@ -1002,6 +957,7 @@ dependencies = [
  "kayo-check",
  "kayo-k-frontend",
  "kayo-kore",
+ "kayo-kore-transforms",
  "kayo-telemetry",
  "kayo-verify-kore",
  "rayon",
@@ -1011,6 +967,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "kayo-kore-transforms"
+version = "0.1.0"
+dependencies = [
+ "kayo-kore",
+ "serde",
 ]
 
 [[package]]

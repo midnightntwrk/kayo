@@ -9,7 +9,7 @@ use kayo_kore::{ContentDigest, digest_bytes};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::BundleError;
+use super::BundleError;
 
 /// Default Zstd compression level used for bundle payloads and cold provenance tables.
 pub const DEFAULT_COMPRESSION_LEVEL: i32 = 3;

@@ -143,19 +143,6 @@ impl GuestLimits {
         limits
     }
 
-    /// Limits of an oracle store that keeps every memory of a whole script: each of the
-    /// [`DEFAULT_MAX_MEMORIES`] memories may hold [`DEFAULT_MAX_MEMORY_BYTES`], and all of them
-    /// together at most `DEFAULT_MAX_MEMORIES * DEFAULT_MAX_MEMORY_BYTES`.
-    #[cfg(feature = "wasm-components")]
-    pub fn script(tables: usize) -> Self {
-        let mut limits = Self::new(CallAccount::standalone(
-            DEFAULT_MAX_MEMORIES * DEFAULT_MAX_MEMORY_BYTES,
-        ));
-        limits.memory_bytes = Some(DEFAULT_MAX_MEMORY_BYTES);
-        limits.tables = tables;
-        limits
-    }
-
     /// The call account this store charges.
     #[cfg(feature = "wasm-components")]
     pub const fn account(&self) -> &Arc<CallAccount> {

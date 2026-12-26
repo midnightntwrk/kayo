@@ -8,7 +8,7 @@ use kayo_hooks::HookId;
 use kayo_kore::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{BundleError, codec};
+use super::{BundleError, codec};
 
 /// Current binary bundle schema version (v3: KORE digest schema v2).
 pub const BUNDLE_SCHEMA_VERSION: u32 = 3;

@@ -94,12 +94,6 @@ fn init_scanner_step(m: &CoreMachine, src: &str, w: &World<'_>) -> (BTreeMap<Str
     for t in &m.tapes {
         let val = if t.name == "src" && matches!(t.ty, TypeExpr::Str) {
             Val::str(src)
-        } else if t.name == "indents"
-            && let TypeExpr::List(item) = &t.ty
-        {
-            Val::List(vec![default_tape_val(item)].into())
-        } else if t.name == "at_bol" && matches!(t.ty, TypeExpr::Bool) {
-            Val::Bool(true)
         } else {
             default_tape_val(&t.ty)
         };
