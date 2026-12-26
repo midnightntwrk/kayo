@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Integer.Runtime
 import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Proofs.Results
@@ -43,23 +44,6 @@ theorem realizesWith (a : Declarations x.signature) (other : Other)
   have rules := (GeneratedModel.static_iff (w := w)).mp static
   exact ⟨rfl,rfl,assign,Frame.maximal_lawful rules allow
     (textModel (ps := ps) (c := c) (R := w.Transition) a other priority w.unstated holds)⟩
-
-def presentedSorts (sig : Signature) : List KSort :=
-  sig.sentences.filterMap fun
-    | .sortDecl d => some (.app d.name [])
-    | _ => none
-
-def active (sig : Signature) : Bool :=
-  (presentedSorts sig).any fun s =>
-    Builtin.domainName? sig s == some Builtin.integers.hook
-
-def supports (x : Request) : Bool :=
-  decide (active x.signature = true ∧ P1.refusal x = none ∧ declarationShape x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true ∧
-    (x.signature.axioms.all fun f => !asserted f) = true)
-
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
 
 theorem supported (ok : supports x = true) :
     P1.Answerable x ∧ Declarations x.signature ∧ GeneratedModel.staticRules x.signature = true ∧

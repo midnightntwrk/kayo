@@ -32,12 +32,6 @@ def calls : Pat → List Pat := Pat.fold fun p found =>
   | .app .. => p :: found.flatten
   | _ => found.flatten
 
-def writesUnit (s : KSort) (d : SymbolDecl) : Bool :=
-  hasHook d.attrs "LIST.unit" && d.args.isEmpty &&
-    match d.result with
-    | .var n => d.params.contains n
-    | t => t == s
-
 def unitless (sig : Signature) (s : KSort) : Bool :=
   sig.declarations.all fun d => !writesUnit s d
 

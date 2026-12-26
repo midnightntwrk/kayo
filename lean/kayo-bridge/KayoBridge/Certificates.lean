@@ -177,6 +177,35 @@ theorem aliasEq {std : Standard} {x : Request} {name : String} {s : KSort} {rhs 
   exact funext fun z => propext
     (hw.2.2.2.text.aliases _ _ _ decl KSort.var (by simp [GroundEnv]) ρ sorted z)
 
+/-- A node of the fixed-input derivation. Lean checks the endpoints of
+    every edge, including the result of the generated machine computation. -/
+inductive EqReason (std : Standard) (x : Request) : Pat → Pat → Prop where
+  | refl (p : Pat) : EqReason std x p p
+  | alias {name : String} {s : KSort} {rhs : Pat}
+      (decl : Sentence.aliasDecl ⟨name, [], [], s, false, []⟩ (ctor name []) rhs ∈
+        x.signature.sentences) : EqReason std x (ctor name []) rhs
+  | compute {α : Type} [ToKore α] {rhs : Pat} {value : α} (op : Option α)
+      (run : op = some value) (encode : op.map toKore = some rhs) :
+      EqReason std x rhs (toKore value)
+  | trans {a b c : Pat} (left : EqReason std x a b) (right : EqReason std x b c) :
+      EqReason std x a c
+  | cons {a b as' bs : Pat} (head : EqReason std x a b) (tail : EqReason std x as' bs) :
+      EqReason std x (listCons a as') (listCons b bs)
+  | list {a b : Pat} (items : EqReason std x a b) : EqReason std x (valList a) (valList b)
+
+theorem EqReason.sound (proof : EqReason std x p q) : Equivalent std x p q := by
+  induction proof with
+  | refl => exact .refl _
+  | alias decl => exact aliasEq decl
+  | compute op run encode =>
+    rw [run, Option.map_some] at encode
+    cases Option.some.inj encode
+    exact .refl _
+  | trans _ _ left right => exact left.trans right
+  | cons _ _ head tail =>
+    exact (head.arg ⟨"LblLCons", []⟩ [] [_]).trans (tail.arg ⟨"LblLCons", []⟩ [_] [])
+  | list _ items => exact items.unary ⟨"LblVList", []⟩
+
 theorem survivorLookup (xs : List String) : (Std.HashSet.ofList xs).contains = xs.contains := by
   funext n
   simp [Std.HashSet.contains_ofList]

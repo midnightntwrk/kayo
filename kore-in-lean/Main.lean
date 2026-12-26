@@ -1,4 +1,4 @@
-import KoreLean.ModelCheck
+import KoreLean.ModelCheck.Runtime
 import KoreLean.Console
 import KoreLean.Printer
 import KoreLean.Comparison
@@ -27,11 +27,11 @@ def run (args : List String) : IO UInt32 := CLI.command "kore-lean model" args d
   let (text, root, initial, _, rs, _, json, _) ←
     CLI.inputs "kore-lean model" (args.filter (· != "--deployed")) false
   let decision ← if deployed then do
-      let report ← IO.ofExcept (ModelCheck.readDeployed (fun _ _ => none) text root initial rs)
-      pure (report.decision.map fun d => if d.positive then "P3 yes" else "P3 no")
+      let parsed ← IO.ofExcept (ModelCheck.parseDeployed text root initial rs)
+      pure ((ModelCheck.deployed parsed.val.2).map fun yes => if yes then "P3 yes" else "P3 no")
     else do
-      let report ← IO.ofExcept (ModelCheck.read text root initial rs)
-      pure (report.decision.map fun r => render r.val)
+      let input ← IO.ofExcept (CellErratum.Source.read text root initial rs)
+      pure ((ModelCheck.find input).map render)
   let result := decision.getD "P3 unknown"
   if json then
     let lines := result.splitOn "\n"

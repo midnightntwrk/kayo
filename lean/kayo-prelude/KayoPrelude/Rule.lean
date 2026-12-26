@@ -143,5 +143,3 @@ def kayoAuto {σ ε ρ : Type} (r : KayoRule (σ × Option ε × ρ)) : KayoRule
   | .timeout => .timeout
 
 end KayoSpec
-
-end

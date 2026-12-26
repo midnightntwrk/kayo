@@ -24,6 +24,12 @@ def offRange := "kk:t356-list-off-range (1)"
 def Unstated (entry : String) (k : Kind) : Prop :=
   Difference entry k ∨ (entry = offRange ∧ k = .list)
 
+def Unwritten.writesUnit (s : KSort) (d : SymbolDecl) : Bool :=
+  hasHook d.attrs "LIST.unit" && d.args.isEmpty &&
+    match d.result with
+    | .var n => d.params.contains n
+    | t => t == s
+
 def WritesUnit (sig : Signature) (s : KSort) (key : String) (h : Head) : Prop :=
   ∃ d, Declared sig d ⟨h,[],s⟩ ∧ key ∈ Builtin.hookStrings d.attrs
 

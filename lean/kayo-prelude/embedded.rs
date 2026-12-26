@@ -14,4 +14,6 @@ pub(crate) const SOURCES: &[(&str, &str)] = sources!(
     "Collections",
     "Float",
     "Machine",
+    "Fuel",
+    "Rule",
 );

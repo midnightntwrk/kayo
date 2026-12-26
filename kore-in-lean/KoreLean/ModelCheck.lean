@@ -13,47 +13,36 @@ open CellErratum.Source
 
 abbrev base := baseP (fun _ _ => none)
 
-inductive Finding where
-  | realized
-  | inconsistentProfile
-  | emptyAxiom (f : Formula)
-  | clash (why : Exec.Conflict.Witness)
-  deriving Repr, Inhabited
-
-def Finding.positive : Finding → Bool
-  | .realized => true
-  | _ => false
-
 abbrev Verdict (i : Input) := {f : Finding // f.positive = true ↔ P3 (i.standard base) i.request}
 
-private def negative (i : Input) (f : Finding) (flag : f.positive = false)
-    (no : ¬ P3 (i.standard base) i.request) : Verdict i :=
-  ⟨f, ⟨fun yes => False.elim (Bool.false_ne_true (flag.symm.trans yes)),
-     fun h => False.elim (no h)⟩⟩
+theorem find_sound {i : Input} {f : Finding} (found : find i = some f) :
+    f.positive = true ↔ P3 (i.standard base) i.request := by
+  unfold find at found
+  split at found
+  next empty =>
+    cases Option.some.inj found
+    exact iff_of_false Bool.false_ne_true (Exec.inconsistent_sound empty)
+  split at found
+  next checked =>
+    split at found
+    next h =>
+      cases Option.some.inj found
+      exact (Backend.runtimeModel?_sound (fun _ _ => none) checked).2.trans
+        (i.p3_no_additions base h).symm
+    · contradiction
+  next checked =>
+    cases Option.some.inj found
+    exact iff_of_false Bool.false_ne_true (Input.no_model (x := i) (base := base) (fun model =>
+      Bool.false_ne_true ((Backend.runtimeModel?_sound (fun _ _ => none) checked).2.mpr model)))
+  next =>
+    obtain ⟨why,seen,rfl⟩ := Option.map_eq_some_iff.mp found
+    have laws : Backend.runtime.Supports (i.standard base) := fun _ _ _ h => h
+    exact iff_of_false Bool.false_ne_true (Exec.Conflict.audit_sound Backend.runtime_sound laws seen).2
 
-/-- Positive decisions require that no extra source assertions were
-    restored. Every negative construction transports to stronger laws. -/
 def assess (i : Input) : Option (Verdict i) :=
-  match empty : Exec.inconsistent? i.request.signature with
-  | some f => some (negative i (.emptyAxiom f) rfl (Exec.inconsistent_sound empty))
-  | none =>
-    match checked : Backend.runtimeModel? Registry.parameters i.request with
-    | some true =>
-      if h : i.views.additions = [] then
-        some ⟨.realized, (Backend.runtimeModel?_sound (fun _ _ => none) checked).2.trans
-          (i.p3_no_additions base h).symm⟩
-      else none
-    | some false =>
-      some (negative i .inconsistentProfile rfl (Input.no_model (x := i) (base := base) (fun model =>
-        Bool.false_ne_true ((Backend.runtimeModel?_sound (fun _ _ => none) checked).2.mpr model))))
-    | none =>
-      match seen : Exec.Conflict.audit (Backend.runtime.host i.request) i.request
-          (Exec.Refute.queries i.request) with
-      | none => none
-      | some why =>
-        have laws : Backend.runtime.Supports (i.standard base) := fun _ _ _ h => h
-        some (negative i (.clash why) rfl
-          (Exec.Conflict.audit_sound Backend.runtime_sound laws seen).2)
+  match found : find i with
+  | none => none
+  | some f => some ⟨f, find_sound found⟩
 
 structure Report (text root initial : String) (rs : Readings) where
   input : Input
@@ -119,24 +108,38 @@ theorem DeploymentDecision.sound {std : Standard} {x : Request} (d : DeploymentD
   | realized proof => exact ⟨fun _ => proof, fun _ => rfl⟩
   | impossible proof => exact ⟨fun h => False.elim (Bool.false_ne_true h), fun h => False.elim (proof h)⟩
 
+theorem deployed_sound (p : Choice → Formula → Option Nat) {x : Request} {yes : Bool}
+    (found : deployed x = some yes) : yes = true ↔ P3 (Structural.deployed p) x := by
+  unfold deployed at found
+  split at found
+  next empty =>
+    cases Option.some.inj found
+    exact iff_of_false Bool.false_ne_true (Exec.inconsistent_sound empty)
+  split at found
+  · contradiction
+  next seen =>
+    cases Option.some.inj found
+    exact iff_of_false Bool.false_ne_true fun h => Bool.false_ne_true
+      ((Backend.runtimeModel?_sound p seen).2.mpr (forgetStructural h))
+  next seen =>
+    have result := Backend.runtimeModel?_sound p seen
+    split at found
+    next hit =>
+      cases Option.some.inj found
+      exact iff_of_false Bool.false_ne_true (conditional_noModel p result.1 hit)
+    next =>
+      split at found
+      next ok =>
+        cases Option.some.inj found
+        exact iff_of_true rfl (liftP3 p (primitive_deployable ok (result.2.mp rfl)))
+      · contradiction
+
 def assessDeployed (p : Choice → Formula → Option Nat) (x : Request) :
     Option (DeploymentDecision (Structural.deployed p) x) :=
-  match empty : Exec.inconsistent? x.signature with
-  | some _ => some (.impossible (Exec.inconsistent_sound empty))
-  | none =>
-    match seen : Backend.runtimeModel? Registry.parameters x with
-    | none => none
-    | some false =>
-      some (.impossible fun h => Bool.false_ne_true
-        ((Backend.runtimeModel?_sound p seen).2.mpr (forgetStructural h)))
-    | some true =>
-      have result := Backend.runtimeModel?_sound p seen
-      match hit : Conditional.citations (Exec.Context.make x (Backend.runtime.host x)) with
-      | some _ => some (.impossible (conditional_noModel p result.1 hit))
-      | none =>
-        if ok : primitiveSupported x then
-          some (.realized (liftP3 p (primitive_deployable ok (result.2.mp rfl))))
-        else none
+  match found : deployed x with
+  | none => none
+  | some true => some (.realized ((deployed_sound p found).mp rfl))
+  | some false => some (.impossible fun h => Bool.false_ne_true ((deployed_sound p found).mpr h))
 
 structure DeployedReport (p : Choice → Formula → Option Nat)
     (text root initial : String) (rs : Readings) where
@@ -148,11 +151,7 @@ structure DeployedReport (p : Choice → Formula → Option Nat)
 def readDeployed (p : Choice → Formula → Option Nat)
     (text root initial : String) (rs : Readings := []) :
     Except String (DeployedReport p text root initial rs) :=
-  match parsed : Parser.RuleAliases.read text root initial rs with
-  | .error msg => .error msg
-  | .ok (.accepted written x) => .ok ⟨written,x,parsed,assessDeployed p x⟩
-  | .ok (.halted ..) => .error "no interpreted request"
-  | .ok (.refused id) => .error id
-  | .ok (.unsupported why) => .error why
+  (parseDeployed text root initial rs).map fun r =>
+    ⟨r.val.1, r.val.2, r.property, assessDeployed p r.val.2⟩
 
 end KoreLean.ModelCheck

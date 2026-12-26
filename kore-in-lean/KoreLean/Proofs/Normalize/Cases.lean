@@ -1,4 +1,5 @@
 import KoreLean.Proofs.Normalize.Reduction
+import KoreLean.Interpreter.Step
 
 namespace KoreLean.Exec.Normalize
 

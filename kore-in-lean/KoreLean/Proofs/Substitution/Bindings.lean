@@ -1,6 +1,6 @@
 import KoreLean.Proofs.Substitution.Denotation
 import KoreLean.Proofs.Substitution.Match
-import KoreLean.Interpreter.Step
+import KoreLean.Interpreter.Normalize.Equations
 
 namespace KoreLean
 
@@ -112,15 +112,6 @@ theorem Bindings.Checked.valuation (ok : Bindings.Checked ctx.singleton env)
   intro x p hit
   obtain ⟨elem, single, closed⟩ := ok x p hit
   exact ⟨elem, closed, ctx.singleton_binderKinds p single, values x p hit single⟩
-
-/-- The rewrite path normalizes after substitution.
-    Its remaining proof obligation is local to this call to normalize. -/
-theorem Context.denotes_applyBindings {p : Pat}
-    (assigned : ρ.WithTerms η (fun x => env.lookup x)) (kind : p.binderKinds = true)
-    (normal : let q := p.subst KSort.var (fun x => env.lookup x)
-              M.denotes ρ (ctx.normalize q) = M.denotes ρ q) :
-    M.denotes ρ (ctx.applyBindings env p) = M.denotes η p :=
-  Eq.trans normal (assigned.denotes kind)
 
 end Exec
 end KoreLean

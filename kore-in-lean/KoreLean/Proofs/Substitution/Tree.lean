@@ -1,3 +1,4 @@
+import KoreLean.Interpreter.Match
 import KoreLean.Proofs.Substitution.Bindings
 
 /-! The rewrite matcher reads subtrees of a closed source only by
@@ -21,6 +22,20 @@ theorem Pat.closed_app_children {h : Head} {ps : List Pat}
 namespace Exec.Context
 
 open Bindings
+
+section
+variable {M : Model} {ρ η : Valuation M} {ctx : Context} {env : Bindings}
+
+/-- The rewrite path normalizes after substitution.
+    Its remaining proof obligation is local to this call to normalize. -/
+theorem denotes_applyBindings {p : Pat}
+    (assigned : ρ.WithTerms η (fun x => env.lookup x)) (kind : p.binderKinds = true)
+    (normal : let q := p.subst KSort.var (fun x => env.lookup x)
+              M.denotes ρ (ctx.normalize q) = M.denotes ρ q) :
+    M.denotes ρ (ctx.applyBindings env p) = M.denotes η p :=
+  Eq.trans normal (assigned.denotes kind)
+
+end
 
 mutual
   theorem bindTree_checked (ctx : Context) (env : Bindings) (p q : Pat) (out : Bindings)

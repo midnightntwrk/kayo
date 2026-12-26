@@ -1,4 +1,4 @@
-import KoreLean.Proofs.Generated.Runtime
+import KoreLean.Proofs.Generated.PlainRuntime
 import KoreLean.Proofs.Cardinality
 import KoreLean.Registry.Witness
 

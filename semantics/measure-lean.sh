@@ -11,8 +11,28 @@ timed() {
 
 profile() {
     local file=$1
+    # Resolve this package's modules before stale names in dependency build trees.
     awk -v ns="$2" '
-      /^open KayoSpec$/ {
+      # Place the wrapper before any documentation and attributes on the declaration.
+      NR == FNR {
+        if (/^(public )?import /) last = FNR
+        if (/^[[:space:]]*\/--/) { prefix = FNR; doc = 1 }
+        if (doc) { if (/-\//) doc = 0; next }
+        if (/^[[:space:]]*@\[[^]]*\][[:space:]]*$/) {
+          if (!prefix) prefix = FNR
+          next
+        }
+        if (/^[[:space:]]*(@\[[^]]*\][[:space:]]+|public[[:space:]]+|private[[:space:]]+|protected[[:space:]]+)*theorem[[:space:]]+/) {
+          decl = $0
+          sub(/^.*theorem[[:space:]]+/, "", decl)
+          sub(/[[:space:]:({].*$/, "", decl)
+          bench[prefix ? prefix : FNR] = decl
+        }
+        if (NF) prefix = 0
+        next
+      }
+      FNR == last + 1 {
+        print "import Lean.Elab.Command"
         print "set_option Elab.async false"
         print "open Lean Elab Command in"
         print "elab \"#bench \" name:ident cmd:command : command => do"
@@ -23,17 +43,17 @@ profile() {
         print "  let key := if root.isAtomic then root.toString else reprStr root.toString"
         print "  IO.println s!\"{key} = {cost}\""
       }
-      /^theorem / {print "#bench " $2}
+      FNR in bench { print "#bench " bench[FNR] }
       {print}
-    ' "$file" | lake env lean --stdin
+    ' "$file" "$file" | lake env bash -c 'LEAN_PATH="$PWD/.lake/build/lib/lean:$LEAN_PATH" lean --stdin'
 }
 
 report() {
     local namespace=$1 file
     "$kayo" lean audit . >&2
-    awk '/^theorem / {n++} END {print "proof_loc = " NR; print "theorems = " n}' "$namespace"/*.lean
+    awk 'END {print "proof_loc = " NR}' "$namespace"/*.lean
     for file in "$namespace"/*.lean; do profile "$file" "$namespace"; done > .lake/counts
-    awk '{sum += $3} END {print "heartbeats = " sum}' .lake/counts
+    awk '$2 == "=" {sum += $3; n++} END {print "theorems = " n+0; print "heartbeats = " sum+0}' .lake/counts
     echo '[current.raw_heartbeats]'
     cat .lake/counts
 }
