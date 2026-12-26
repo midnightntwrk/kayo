@@ -46,6 +46,57 @@ def written (x : Request) (b : Bounds := {}) : List Pat :=
       Pat.closed).eraseDups
   else []
 
+private def writtenAxioms (plan : CellErratum.Plan) (fs : List Formula)
+    (fuel : Nat) (acc : List Pat) : Option (List Pat) :=
+  match fs with
+  | [] => some acc.reverse
+  | f :: rest =>
+    if plan.retained f then
+      match Conflict.applicationsWithin f.body fuel with
+      | some (left, apps) => writtenAxioms plan rest left (apps.reverseAux acc)
+      | none => none
+    else writtenAxioms plan rest fuel acc
+
+private theorem fits_subtract {a b fuel : Nat} (first : a ≤ fuel) :
+    b ≤ fuel - a ↔ a + b ≤ fuel := by omega
+
+private theorem writtenAxioms_spec (plan : CellErratum.Plan) (fs : List Formula)
+    (fuel : Nat) (acc : List Pat) :
+    writtenAxioms plan fs fuel acc =
+      let apps := (fs.filter plan.retained).flatMap fun f => Conflict.applications f.body
+      if (apps.map Pat.nodeCount).sum ≤ fuel then some (acc.reverse ++ apps) else none := by
+  induction fs generalizing fuel acc with
+  | nil => simp [writtenAxioms]
+  | cons f fs ih =>
+    by_cases keep : plan.retained f = true
+    · simp only [writtenAxioms, keep, ite_true, List.filter_cons_of_pos keep, List.flatMap_cons,
+        List.map_append, List.sum_append, Conflict.applicationsWithin_spec]
+      by_cases first : ((Conflict.applications f.body).map Pat.nodeCount).sum ≤ fuel
+      · simp [first, ih, fits_subtract first, List.reverseAux_eq, List.reverse_append,
+          List.append_assoc]
+      · simp [first, show ¬ _ + _ ≤ fuel from fun total =>
+          first (Nat.le_trans (Nat.le_add_right _ _) total)]
+    · simp [writtenAxioms, keep, ih]
+
+private def writtenFast (x : Request) (b : Bounds) : List Pat :=
+  match Conflict.applicationsWithin x.start b.nodes with
+  | none => []
+  | some (left, start) =>
+    let sig := x.signature
+    match writtenAxioms (CellErratum.plan sig) sig.axioms left [] with
+    | none => []
+    | some axioms => (start ++ axioms.filter Pat.closed).eraseDups
+
+@[csimp] private theorem written_eq_fast : @written = @writtenFast := by
+  funext x b
+  simp only [written, writtenFast, Conflict.applicationsWithin_spec, writtenAxioms_spec,
+    List.map_append, List.sum_append, List.drop_left, List.reverse_nil, List.nil_append]
+  by_cases first : ((Conflict.applications x.start).map Pat.nodeCount).sum ≤ b.nodes
+  · simp only [first, ite_true, fits_subtract first]
+    split <;> rfl
+  · simp [first, show ¬ _ + _ ≤ b.nodes from fun total =>
+      first (Nat.le_trans (Nat.le_add_right _ _) total)]
+
 private def queryHash : Pat → UInt64 := Pat.fold fun p children =>
   let seed := match p with
     | .app h _ => hash h
@@ -437,9 +488,10 @@ def schematicClashes (ctx : Context) (x : Request) : List Instance := Id.run do
     | _ => none
 
 def lapses (ctx : Context) (x : Request) : List Instance :=
+  let axioms := x.signature.axioms
   (candidates ctx x ++ reached ctx x ++ copies ctx x ++ diagonal ctx x ++ castInstances ctx x ++
     schematicClashes ctx x).filter fun i =>
-    (x.signature.axioms.any fun f => decide (f = i.law)) && i.lapses ctx
+    (axioms.any fun f => decide (f = i.law)) && i.lapses ctx
 
 /-- Of any elements the quantifiers name, two are one or one is a term's. -/
 def alternatives : Pat → Bool
@@ -914,15 +966,17 @@ structure Refutation where
   cause : Refute.Cause
   deriving Inhabited, Repr, DecidableEq
 
-/-- Plain rules can still mention a finite hook domain. Check only its
-    cardinality when there are no written assertions to instantiate. -/
-def audit? (compile : HostCompiler) (x : Request) : Option Refutation := do
-  let ctx := contextFor compile x
+def auditWith (compile : HostCompiler) (x : Request) (ctx : Context) : Option Refutation := do
   let routes := Refute.select ctx (Refute.poolWith compile x ctx)
   let (r,_) :: _ := routes | none
   if r.check ctx then
     (Refute.citing ctx (routes.flatMap (fun c => c.2.citations)).eraseDups).map fun ids => ⟨ids,r⟩
   else none
+
+/-- Plain rules can still mention a finite hook domain. Check only its
+    cardinality when there are no written assertions to instantiate. -/
+def audit? (compile : HostCompiler) (x : Request) : Option Refutation :=
+  auditWith compile x (contextFor compile x)
 
 def refute? (compile : HostCompiler) (x : Request) : Option Refutation :=
   if unopposed x.signature then none else audit? compile x
@@ -941,7 +995,7 @@ theorem refute?_audit {compile : HostCompiler} {x : Request} {r : Refutation}
 theorem audit?_found {compile : HostCompiler} {x : Request} {r : Refutation}
     (h : audit? compile x = some r) :
     r.cause.Seen (Context.make x (compile x)) ∧ ∀ id ∈ r.ids.entries, Rulings.Bears x id := by
-  unfold audit? at h
+  unfold audit? auditWith at h
   dsimp only at h
   split at h
   next =>
@@ -959,7 +1013,7 @@ theorem audit?_provenance {compile : HostCompiler} {x : Request} {r : Refutation
     (h : audit? compile x = some r) (id : String) :
     id ∈ r.ids.entries ↔ ∃ w, Refute.Minimal (Context.make x (compile x)) (Refute.pool compile x) w ∧
       ∃ entry ∈ w.2.citations, entry.id = id := by
-  unfold audit? at h
+  unfold audit? auditWith at h
   dsimp only at h
   split at h
   next =>
