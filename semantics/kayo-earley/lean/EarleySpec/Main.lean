@@ -1,11 +1,7 @@
 module
-public import EarleySpec.MainDecls
 public import EarleySpec.MainCmp
 public import EarleySpec.MainCanon
-public import EarleySpec.Types
-public import EarleySpec.Ast
 public import EarleySpec.Syntax
-public import EarleySpec.Nullable
 public import EarleySpec.Earley
 public import EarleySpec.Disambig
 

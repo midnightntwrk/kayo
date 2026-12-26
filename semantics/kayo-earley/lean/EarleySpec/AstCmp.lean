@@ -55,7 +55,16 @@ def __kayo_cmp_Pair (x y : Pair) : Ordering :=
   match x with
   | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)
 instance : KayoCmp Pair := ⟨__kayo_cmp_Pair⟩
-instance : BEq Pair := ⟨fun x y => __kayo_cmp_Pair x y == .eq⟩
+def __kayo_cmp_Pair.beq (x y : Pair) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2, .mk b0 b1 b2 => a0 == b0 && a1 == b1 && a2 == b2
+theorem __kayo_cmp_Pair.beq_eq (x y : Pair) : __kayo_cmp_Pair.beq x y = (__kayo_cmp_Pair x y == .eq) := by
+  cases x with | mk a0 a1 a2 =>
+  cases y with | mk b0 b1 b2 =>
+  simp only [__kayo_cmp_Pair.beq, __kayo_cmp_Pair, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> rfl
+instance : BEq Pair := ⟨__kayo_cmp_Pair.beq⟩
 instance : KayoKeyOrd Pair := ⟨fun x y => __kayo_cmp_Pair x y == .lt⟩
 def __kayo_tag_ForestNode : ForestNode → Nat
   | .Tok _ _ => 0
@@ -165,7 +174,17 @@ def __kayo_cmp_Token (x y : Token) : Ordering :=
   match x with
   | .mk a0 a1 a2 a3 => match y with | .mk b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)
 instance : KayoCmp Token := ⟨__kayo_cmp_Token⟩
-instance : BEq Token := ⟨fun x y => __kayo_cmp_Token x y == .eq⟩
+def __kayo_cmp_Token.beq (x y : Token) : Bool :=
+  match x, y with
+  | .mk a0 a1 a2 a3, .mk b0 b1 b2 b3 => a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3
+theorem __kayo_cmp_Token.beq_eq (x y : Token) : __kayo_cmp_Token.beq x y = (__kayo_cmp_Token x y == .eq) := by
+  cases x with | mk a0 a1 a2 a3 =>
+  cases y with | mk b0 b1 b2 b3 =>
+  simp only [__kayo_cmp_Token.beq, __kayo_cmp_Token, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]
+  cases compare a0 b0 <;> try rfl
+  cases compare a1 b1 <;> try rfl
+  cases compare a2 b2 <;> rfl
+instance : BEq Token := ⟨__kayo_cmp_Token.beq⟩
 instance : KayoKeyOrd Token := ⟨fun x y => __kayo_cmp_Token x y == .lt⟩
 
 end KayoSpec.EarleySpec

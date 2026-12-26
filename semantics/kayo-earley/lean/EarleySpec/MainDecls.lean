@@ -1,6 +1,4 @@
 module
-public import KayoPrelude
-public import EarleySpec.AstDecls
 public import EarleySpec.DisambigDecls
 public import EarleySpec.EarleyDecls
 

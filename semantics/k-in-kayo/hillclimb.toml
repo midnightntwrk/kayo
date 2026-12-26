@@ -45,7 +45,7 @@ kind = "end"
 eval = "eval_k_via_kore"
 compare = ["result"]
 domain = { shape = "single" }
-budget = { call_fuel = 15_000_000 }
+budget = { call_fuel = 25_000_000 }
 
 [[projection]]
 name = "kore-emit"

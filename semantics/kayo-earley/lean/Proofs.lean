@@ -53,6 +53,17 @@ theorem rhs_is_nullable_append (xs ys : List SymKind) (nulls : KayoSet Int) (bx 
 theorem nullable_step_nil (nulls : KayoSet Int) :
     __kayo_fn_nullable_step [] nulls = .ok nulls := rfl
 
+private theorem nullable_fixpoint_succ (k : Nat) (prods : List Prod) (nulls : KayoSet Int) (fuel : UInt64) :
+    __kayo_fn_nullable_fixpoint_fuel (k + 1) prods nulls fuel =
+      KayoProg.run (__kayo_body_nullable_fixpoint prods nulls fuel) (runFuel kayo_nullable_fixpoint_step k) := by
+  have hraw : runFuel kayo_nullable_fixpoint_step (k + 1) (.call_nullable_fixpoint prods nulls fuel) =
+      tagOutcome kayo_nullable_fixpointOut.ret_nullable_fixpoint
+        (KayoProg.run (__kayo_body_nullable_fixpoint prods nulls fuel) (runFuel kayo_nullable_fixpoint_step k)) :=
+    KayoProg.run_map_ret (__kayo_body_nullable_fixpoint prods nulls fuel) (runFuel kayo_nullable_fixpoint_step k) kayo_nullable_fixpointOut.ret_nullable_fixpoint
+  unfold __kayo_fn_nullable_fixpoint_fuel
+  rw [hraw]
+  cases KayoProg.run (__kayo_body_nullable_fixpoint prods nulls fuel) (runFuel kayo_nullable_fixpoint_step k) <;> rfl
+
 theorem nullable_fixpoint_zero_u64 (k : Nat) (prods : List Prod) (nulls : KayoSet Int) :
     __kayo_fn_nullable_fixpoint_fuel (k + 1) prods nulls 0 = .ok nulls := by
   rw [nullable_fixpoint_succ]
@@ -193,6 +204,18 @@ theorem predict_nt_duplicate_noop (idx : GrammarIndex) (col_idx nt : Int) (work 
     __kayo_fn_predict_nt idx col_idx nt work = work := by
   unfold __kayo_fn_predict_nt
   simp [Id.run, pure, h]
+
+private theorem drain_queue_succ (k : Nat) (idx : GrammarIndex) (prev_cols : List ColState)
+    (col_idx : Int) (cur_tok : Option Token) (work : ColWork) :
+    __kayo_fn_drain_queue_fuel (k + 1) idx prev_cols col_idx cur_tok work =
+      KayoProg.run (__kayo_body_drain_queue idx prev_cols col_idx cur_tok work) (runFuel kayo_drain_queue_step k) := by
+  have hraw : runFuel kayo_drain_queue_step (k + 1) (.call_drain_queue idx prev_cols col_idx cur_tok work) =
+      tagOutcome kayo_drain_queueOut.ret_drain_queue
+        (KayoProg.run (__kayo_body_drain_queue idx prev_cols col_idx cur_tok work) (runFuel kayo_drain_queue_step k)) :=
+    KayoProg.run_map_ret (__kayo_body_drain_queue idx prev_cols col_idx cur_tok work) (runFuel kayo_drain_queue_step k) kayo_drain_queueOut.ret_drain_queue
+  unfold __kayo_fn_drain_queue_fuel
+  rw [hraw]
+  cases KayoProg.run (__kayo_body_drain_queue idx prev_cols col_idx cur_tok work) (runFuel kayo_drain_queue_step k) <;> rfl
 
 theorem drain_queue_empty (k : Nat) (idx : GrammarIndex) (prev_cols : List ColState)
     (col_idx : Int) (cur_tok : Option Token) (work : ColWork)
@@ -556,6 +579,17 @@ theorem capped_mul_bounds (a b : Int) (ha : a ≥ 0) (hb : b ≥ 0) :
         · simp only [decide_eq_true_eq, h1, h2, h3, ↓reduceIte]
           exact ⟨Int.mul_nonneg ha hb, by omega⟩
 
+private theorem unwind_prefix_succ (k : Nat) (nodes : List ForestNode) (node_id rem : Int) :
+    __kayo_fn_unwind_prefix_fuel (k + 1) nodes node_id rem =
+      KayoProg.run (__kayo_body_unwind_prefix nodes node_id rem) (runFuel kayo_unwind_prefix_step k) := by
+  have hraw : runFuel kayo_unwind_prefix_step (k + 1) (.call_unwind_prefix nodes node_id rem) =
+      tagOutcome kayo_unwind_prefixOut.ret_unwind_prefix
+        (KayoProg.run (__kayo_body_unwind_prefix nodes node_id rem) (runFuel kayo_unwind_prefix_step k)) :=
+    KayoProg.run_map_ret (__kayo_body_unwind_prefix nodes node_id rem) (runFuel kayo_unwind_prefix_step k) kayo_unwind_prefixOut.ret_unwind_prefix
+  unfold __kayo_fn_unwind_prefix_fuel
+  rw [hraw]
+  cases KayoProg.run (__kayo_body_unwind_prefix nodes node_id rem) (runFuel kayo_unwind_prefix_step k) <;> rfl
+
 theorem unwind_prefix_le_zero (k : Nat) (nodes : List ForestNode) (node_id rem : Int)
     (h : rem ≤ 0) :
     __kayo_fn_unwind_prefix_fuel (k + 1) nodes node_id rem = .ok [[]] := by
@@ -587,6 +621,19 @@ theorem unpack_packed_unit_none (nodes : List ForestNode) (pk : Packed)
 theorem select_best_alts_nil :
     __kayo_fn_select_best_alts [] = .ok (0, (none, 0)) := rfl
 
+private theorem eval_node_succ (k : Nat) (ctx : DisambigCtx)
+    (node_id parent_id parent_assoc slot_pos : Int)
+    (visiting : KayoSet Int) (memo : KayoMap (Int × (Int × Int)) NodeEval) :
+    __kayo_fn_eval_node_fuel (k + 1) ctx node_id parent_id parent_assoc slot_pos visiting memo =
+      KayoProg.run (__kayo_body_eval_node ctx node_id parent_id parent_assoc slot_pos visiting memo) (runFuel kayo_eval_child_lists_step k) := by
+  have hraw : runFuel kayo_eval_child_lists_step (k + 1) (.call_eval_node ctx node_id parent_id parent_assoc slot_pos visiting memo) =
+      tagOutcome kayo_eval_child_listsOut.ret_eval_node
+        (KayoProg.run (__kayo_body_eval_node ctx node_id parent_id parent_assoc slot_pos visiting memo) (runFuel kayo_eval_child_lists_step k)) :=
+    KayoProg.run_map_ret (__kayo_body_eval_node ctx node_id parent_id parent_assoc slot_pos visiting memo) (runFuel kayo_eval_child_lists_step k) kayo_eval_child_listsOut.ret_eval_node
+  unfold __kayo_fn_eval_node_fuel
+  rw [hraw]
+  cases KayoProg.run (__kayo_body_eval_node ctx node_id parent_id parent_assoc slot_pos visiting memo) (runFuel kayo_eval_child_lists_step k) <;> rfl
+
 theorem eval_node_cycle_blocked (k : Nat) (ctx : DisambigCtx)
     (node_id parent_id parent_assoc slot_pos : Int)
     (visiting : KayoSet Int) (memo : KayoMap (Int × (Int × Int)) NodeEval)
@@ -609,9 +656,9 @@ theorem eval_node_memo_hit (k : Nat) (ctx : DisambigCtx)
   unfold __kayo_body_eval_node
   cases h0 : (slot_pos == 0)
   · simp only [h0, Bool.false_eq_true, ↓reduceIte] at hmemo
-    simp [hvis, hmemo, KayoProg.run_bind, KayoProg.run_pure]
+    simp [hvis, hmemo, KayoProg.run_pure]
   · simp only [h0, ↓reduceIte] at hmemo
-    simp [hvis, hmemo, KayoProg.run_bind, KayoProg.run_pure]
+    simp [hvis, hmemo, KayoProg.run_pure]
 
 theorem earley_disambiguate_no_root (g : Grammar) (forest : ParseForest)
     (hroot : forest.root = none) :
