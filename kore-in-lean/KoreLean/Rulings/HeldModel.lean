@@ -29,45 +29,6 @@ theorem checked (valid : P1.Answerable x) (ok : q.checks x = true) : Checked q x
   obtain ⟨a,b,d,e,f,g,i,j,k,l,m,n,o,_,_,r,p⟩ := of_decide_eq_true ok
   exact ⟨a,b,d,e,f,g,i,j,k,l,m,n,o,r,p,_,valid.1.requestPresents x⟩
 
-def pair : Nat → Nat → Nat
-  | 0,b => 2*b
-  | a+1,b => 2*pair a b + 1
-
-theorem inject {a b i j} (eq : pair a b = pair i j) : a = i ∧ b = j := by
-  induction a generalizing i with
-  | zero => cases i <;> simp only [pair] at eq <;> omega
-  | succ a ih =>
-    cases i with
-    | zero => simp only [pair] at eq; omega
-    | succ i =>
-      simp only [pair] at eq
-      have := ih (i := i) (by omega)
-      omega
-
-theorem onto (z : Nat) : ∃ a b, pair a b = z := by
-  induction z using Nat.strongRecOn with
-  | ind z ih =>
-    by_cases even : z % 2 = 0
-    · exact ⟨0,z/2,by rw [pair]; omega⟩
-    obtain ⟨a,b,eq⟩ := ih (z/2) (by omega)
-    exact ⟨a+1,b,by rw [pair,eq]; omega⟩
-
-/-- Zero is empty. Each nonempty list has a positive code, with its
-    head and tail recoverable by injectivity of the pairing function. -/
-def pack : List Nat → Nat
-  | [] => 0
-  | x::xs => pair x (pack xs) + 1
-
-theorem pack_injective {xs ys} (eq : pack xs = pack ys) : xs = ys := by
-  induction xs generalizing ys with
-  | nil => cases ys <;> simp_all [pack]
-  | cons x xs ih =>
-    cases ys with
-    | nil => simp [pack] at eq
-    | cons y ys =>
-      obtain ⟨rfl,same⟩ := inject (Nat.succ.inj eq)
-      rw [ih same]
-
 def output (q : Held) (name : String) : List Nat → Option Nat
   | [a,b] =>
     if name = q.wrap then some (pair a b + 1)

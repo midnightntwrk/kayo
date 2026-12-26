@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Mixed.Runtime
 import KoreLean.Proofs.Integer
 
@@ -47,18 +48,6 @@ theorem realizesWith (valid : P1.Answerable x) (a : Declarations x.signature) (o
   have steps := Frame.transition_sorted_of_source (w := w) (root := x.root) empty valid.1 (valid.1.requestPresents x)
   exact ⟨rfl,rfl,assign,Frame.maximal_lawful rules allow
     (textModel (ps := ps) (c := c) (R := w.Transition) a other priority w.unstated steps holds)⟩
-
-def active (sig : Signature) : Bool :=
-  IntegerModel.active sig && (IntegerModel.presentedSorts sig).any fun s =>
-    Builtin.domainName? sig s == some Builtin.booleans.hook
-
-def supports (x : Request) : Bool :=
-  decide (active x.signature = true ∧ P1.refusal x = none ∧ declarationShape x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true ∧
-    (x.signature.axioms.all fun f => !asserted f) = true)
-
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
 
 theorem supported (ok : supports x = true) :
     P1.Answerable x ∧ Declarations x.signature ∧ GeneratedModel.staticRules x.signature = true ∧

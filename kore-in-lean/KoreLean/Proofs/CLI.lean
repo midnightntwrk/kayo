@@ -1,5 +1,6 @@
 import KoreLean.CLI
 import KoreLean.Proofs.MacroTransfer
+import KoreLean.Proofs.Diagnostic.Ends
 
 namespace KoreLean.CLI
 open Rulings Exec Parser

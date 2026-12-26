@@ -99,11 +99,6 @@ theorem kept_of_retainedBy {p : Plan} {f : Formula} (yes : retainedBy p f = true
     rw [outcome] at yes
     cases result <;> first | rfl | contradiction
 
-/-- Executable list of exactly the obligations an existing model must
-    additionally satisfy. Repetitions remain visible in source order. -/
-def additions (v : Views) : List Formula :=
-  (v.written.axioms.filter fun f => asserted (formula f) && v.restored f).map formula
-
 theorem restored_iff (v : Views) (M : Model) :
     v.Restored M ↔ ∀ f ∈ v.additions, M.Satisfies v.normal f := by
   constructor

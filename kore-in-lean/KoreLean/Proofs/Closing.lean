@@ -1,4 +1,4 @@
-import KoreLean.Interpreter.Step
+import KoreLean.Interpreter.Conditions
 import KoreLean.Semantics.Applications
 
 namespace KoreLean

@@ -20,6 +20,10 @@ Targets:
   `ModelCheck.DeployedReport.finals` combines a positive decision and replayed finals for the same interpreted request.
 - `kore-lean corpus` streams replayed answers and both comparison results.
 
+`Main` uses the executable decisions in `KoreLean.ModelCheck.Runtime`.
+`KoreLean.ModelCheck` proves soundness for those same decisions and packages them as reports.
+`tools/check.py` checks that the report proofs stay outside the CLI import graph and limits import depth to 42 for `Main` and 48 overall.
+
 ## Stage-1 Freeze Differential Scorecard
 
 ```sh

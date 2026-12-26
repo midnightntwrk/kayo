@@ -27,6 +27,12 @@ def read (text root start : String) (rs : Readings := []) : Except String Input 
     let written ← Parser.Disjunction.definition text
     Input.check ⟨request, written⟩
 
+open Parser.Disjunction (formula) in
+/-- Executable list of exactly the obligations an existing model must
+    additionally satisfy. Repetitions remain visible in source order. -/
+def Views.additions (v : Views) : List Formula :=
+  (v.written.axioms.filter fun f => asserted (formula f) && v.restored f).map formula
+
 structure FromText (text root start : String) (rs : Readings) (x : Input) : Prop where
   normal : Parser.surfaceRequest text root start rs = .ok (.accepted x.request)
   written : Parser.Disjunction.definition text = .ok x.written

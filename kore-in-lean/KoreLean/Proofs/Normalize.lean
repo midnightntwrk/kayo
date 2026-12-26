@@ -1,3 +1,4 @@
+import KoreLean.Proofs.Sweep.Expand
 import KoreLean.Proofs.Normalize.Reduction
 import KoreLean.Proofs.EquationIndex
 

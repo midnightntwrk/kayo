@@ -1,5 +1,6 @@
 import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Proofs.Structural.FreeModel
+import KoreLean.Proofs.Structural.DomainExclusion
 
 namespace KoreLean.Rulings
 

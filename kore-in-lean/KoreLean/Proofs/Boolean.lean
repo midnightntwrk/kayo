@@ -1,3 +1,5 @@
+import KoreLean.ModelCheck.Runtime
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Primitive.Structural
 import KoreLean.Proofs.Mixed.Conditional
 import KoreLean.Proofs.Structural.Deployed
@@ -80,13 +82,6 @@ theorem Ready.textModel (a : Ready sig) (priority : Choice → Formula → Optio
   rw [(a.axiomOK mem).1] at mark
   contradiction
 
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ shape x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true)
-
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
-
 theorem supported (ok : supports x = true) :
     P1.Answerable x ∧ Ready x.signature ∧ GeneratedModel.staticRules x.signature = true := by
   unfold supports at ok
@@ -132,13 +127,6 @@ end KoreLean.BooleanModel
 namespace KoreLean.Backend
 
 open Exec
-
-/-- Each construction can decide the same model-existence question.
-    Stop at the first answer. Declining every test is inconclusive.
-    No default reading is inserted. -/
-def runtimeModel? (ps : Registry.Table) (x : Request) : Option Bool :=
-  constructorModel? ps x <|> BooleanModel.model? ps x <|> IntegerModel.model? ps x <|>
-    MixedModel.model? ps x <|> PacketModel.model? ps x <|> TokenModel.model? ps x
 
 variable {ps : Registry.Table} {x : Request} {answer : Bool}
 
@@ -210,10 +198,6 @@ end KoreLean.Backend
 
 namespace KoreLean.ModelCheck
 open Rulings
-
-def primitiveSupported (x : Request) : Bool :=
-  BooleanModel.supports x || IntegerModel.supports x ||
-    (MixedModel.supports x && MixedModel.conditionalSafe x.signature x.readings)
 
 theorem primitive_deployable {p : Choice → Formula → Option Nat} {x : Request}
     (ok : primitiveSupported x = true) (h : P3 (baseP p) x) : Deployable p x := by

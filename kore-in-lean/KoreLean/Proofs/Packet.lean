@@ -1,3 +1,4 @@
+import KoreLean.ModelCheck.Profiles
 import KoreLean.Proofs.Packet.Runtime
 import KoreLean.Proofs.Independence
 
@@ -27,15 +28,6 @@ theorem textModel (a : Profile sig) (priority : Choice → Formula → Option Na
   units := Units.of_clear a.clear
   builtin := (scalars (R := R) a).runtime
   extra := True.intro
-
-def supports (x : Request) : Bool :=
-  decide (P1.refusal x = none ∧ unopposed x.signature = true ∧
-    shape x.signature = true ∧ seeds x.signature = true ∧
-    GeneratedModel.staticRules x.signature = true)
-
-/-- A failed profile or seed check makes no claim about model existence. -/
-def model? (ps : Registry.Table) (x : Request) : Option Bool :=
-  if supports x then some (Registry.satisfiable ps x.readings) else none
 
 theorem supported (ok : supports x = true) :
     P1.Answerable x ∧ Profile x.signature ∧ Seeded x.signature ∧

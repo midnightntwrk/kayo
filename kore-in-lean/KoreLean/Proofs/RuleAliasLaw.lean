@@ -1,5 +1,5 @@
 import KoreLean.Proofs.RuleAliases
-import KoreLean.Proofs.Diagnostic.Ends
+import KoreLean.Rulings.Catalogue
 
 /-! Local pointwise laws for surviving declarations. Macro substitution
     precedes the construction of a model in Alias.Written. -/
@@ -309,30 +309,5 @@ theorem set_formal_no_model {std : Standard} {x : Request} {u y : Var} (set : u.
   obtain ⟨z,member⟩ := text.sorted.nonempty _ valid
   obtain ⟨ρ,sorted⟩ := valuation_exists text.sorted σ z
   exact set_formal_unsatisfiable set (text.aliases _ _ _ decl) ground sorted member
-
-/-- An early structural end of the elaborated request, traced to the
-    checked source. -/
-theorem structural {std : Standard} (laws : Backend.runtime.Supports std) (rules : Judgments)
-    {text root start : String} {rs : Readings} {x y : Request} {e : End}
-    (parsed : read text root start rs = .ok (.accepted x y))
-    (replay : Structural.replay (Backend.runtime.host y) y e = true) :
-    (SourceRequest text root start rs x ∧ Surface.Checked text start x ∧
-      P1.Answerable x ∧ Elaborates (theoryInput text x) y) ∧
-    (catalogueFor Backend.runtime (Structural.standard std) rules).Holds y e :=
-  have s := source parsed
-  ⟨⟨s.1,s.2.1,s.2.2.1,s.2.2.2.1⟩,Structural.replay_sound laws rules replay⟩
-
-/-- A settled inconsistency of the elaborated request, traced to the
-    checked source. -/
-theorem settled {priority : Choice → Formula → Option Nat} (rules : Judgments)
-    {text root start : String} {rs : Readings} {x y : Request} {ids : Reasons} {e : Exec.Evidence}
-    (parsed : read text root start rs = .ok (.accepted x y))
-    (ok : Exec.confirm (Structural.detector ⟨text, start⟩ (Backend.cache y) (Backend.runtime.host y))
-      Backend.runtime.host y ⟨.noModel ids,e⟩ = true) :
-    (SourceRequest text root start rs x ∧ Surface.Checked text start x ∧
-      P1.Answerable x ∧ Elaborates (theoryInput text x) y) ∧
-    (catalogueFor Backend.runtime (Structural.deployed priority) rules).Holds y (.noModel ids) :=
-  have s := source parsed
-  ⟨⟨s.1,s.2.1,s.2.2.1,s.2.2.2.1⟩,(Exec.confirmed_structural_no_model priority rules ok).2⟩
 
 end KoreLean.Parser.RuleAliases

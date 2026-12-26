@@ -1,5 +1,5 @@
 import KoreLean.Proofs.Requirement
-import KoreLean.Interpreter.Normalize
+import KoreLean.Interpreter.Normalize.Values
 
 /-! Set operations used by the priority loop. The interpretation of top
     and complement is relative to the carrier of the result sort. -/

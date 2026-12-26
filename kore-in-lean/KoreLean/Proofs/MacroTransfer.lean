@@ -1,5 +1,4 @@
 import KoreLean.Proofs.RuleAliases
-import KoreLean.Proofs.Diagnostic.Ends
 
 namespace KoreLean.Parser.RuleAliases
 

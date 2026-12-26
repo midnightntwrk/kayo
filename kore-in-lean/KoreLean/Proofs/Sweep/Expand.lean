@@ -122,14 +122,6 @@ end KoreLean.Exec.Sweep
 namespace KoreLean.Exec.Sweep
 open Guards
 
-/-- Source normalization is used only after the scope, closure and
-    writable-fragment checks. The local rule proof separately treats
-    normalization of open patterns. -/
-def Normalizes (ctx : Context) (w : Frame) (s : KSort) (η : Valuation w.M) : Prop :=
-  ∀ p, Domain w.sig s p → p.finalForm = true →
-    Domain w.sig s (ctx.normalize p) ∧
-    SameRegion (w.M.denotes η p) (w.M.denotes η (ctx.normalize p))
-
 def Enumeration (ctx : Context) (w : Frame) (s : KSort) (η : Valuation w.M) : Prop :=
   ∀ ps, ctx.enumerate? s = some ps →
     (∀ a ∈ ps, Checked w.sig [] s a) ∧ SameRegion (w.M.carrier s) (w.M.unionOf η ps)

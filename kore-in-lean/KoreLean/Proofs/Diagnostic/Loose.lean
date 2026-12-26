@@ -1,32 +1,8 @@
+import KoreLean.Proofs.Structural.Encoding
+import KoreLean.Proofs.Structural.DomainExclusion
 import KoreLean.Proofs.Diagnostic.Isolated
 import KoreLean.Proofs.Primitive.Domains
 import KoreLean.Proofs.Diagnostic.Split
-
-namespace KoreLean.Presentation
-open Builtin
-variable {sig : Signature}
-
-theorem hook_excluded (pr : ∃ V, sig.Presents V) (on : active sig = true)
-    {n k : String} {d : SortDecl} (found : sig.sorts[n]? = some d) (key : hookName? d.attrs = some k) : False := by
-  obtain ⟨_,pr⟩ := pr
-  have mem := ((pr.sort _ _).mp found).1
-  have ok := List.all_eq_true.mp (Bool.and_eq_true_iff.mp on).2 _ ((pr.text _).mpr mem)
-  have empty : hookStrings d.attrs = [] := by
-    simpa [hookForm] using (Bool.and_eq_true_iff.mp ok).1
-  rw [hookName?,empty] at key
-  contradiction
-
-theorem domain_excluded (pr : ∃ V, sig.Presents V) (on : active sig = true)
-    {s k} (dom : domainName? sig s = some k) : False := by
-  match s with
-  | .app n [] =>
-    rw [domainName?] at dom
-    obtain ⟨_,found,rest⟩ := CheckedCall.bind_some dom
-    obtain ⟨_,key⟩ := CheckedCall.guard_some rest
-    exact hook_excluded pr on found key
-  | .app _ (_::_) | .var _ => contradiction
-
-end KoreLean.Presentation
 
 namespace KoreLean.Rulings.Loose
 
@@ -39,22 +15,6 @@ def other (q : Loose) := if q.offset.isSome then 3 else 2
     has two possible witnesses, and the wrapper is injective. -/
 def edges (q : Loose) (more : Bool) (s : KSort) (a b : Nat) :=
   s = q.sort ∧ a = 0 ∧ (b = 1 ∨ (more = true ∧ b = q.other))
-
-def encode (i : Int) : Nat := if 0 ≤ i then 2 * i.toNat else 2 * (-i).toNat - 1
-theorem enc_inj (a b : Int) (eq : encode a = encode b) : a = b := by
-  unfold encode at eq
-  split at eq <;> split at eq <;> omega
-theorem enc_onto (z : Nat) : ∃ a, encode a = z := by
-  by_cases even : z % 2 = 0
-  · exact ⟨(z / 2 : Nat), by unfold encode; split <;> omega⟩
-  · exact ⟨-((z / 2 : Nat) : Int) - 1, by unfold encode; split <;> omega⟩
-
-def decode (n : Nat) : Int :=
-  if n % 2 = 0 then (n / 2 : Nat) else -((n / 2 : Nat) : Int) - 1
-
-theorem decode_encode (a : Int) : decode (encode a) = a := by
-  unfold decode encode
-  split <;> split <;> omega
 
 def output (q : Loose) (name : String) (xs : List Nat) : Nat :=
   if name = q.wrap then (xs.headD 0) + 1
