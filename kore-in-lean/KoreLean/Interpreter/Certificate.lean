@@ -43,7 +43,6 @@ def check (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
   discovered [root] rows && sources.contains root &&
     rows.all fun r => replayRow step r && r.result.successors.all sources.contains
 
-/-- Use hash buckets only for search. Replay does not trust any hash equality. -/
 def fingerprint : Pat → UInt64 := Pat.fold fun p hashes =>
   let seed := match p with
     | .var x => hash x.name
@@ -51,6 +50,44 @@ def fingerprint : Pat → UInt64 := Pat.fold fun p hashes =>
     | .lit t | .dv _ t => hash t
     | _ => 0
   hashes.foldl mixHash seed
+
+local instance : Hashable Pat := ⟨fingerprint⟩
+
+private def discoveredIndexed (known : Std.HashSet Pat) : Certificate → Bool
+  | [] => true
+  | r :: rs =>
+    known.contains r.source && discoveredIndexed (known.insertMany r.result.successors) rs
+
+private theorem discoveredIndexed_eq (rows : Certificate) (known : List Pat)
+    (index : Std.HashSet Pat) (same : ∀ p, index.contains p = known.contains p) :
+    discoveredIndexed index rows = discovered known rows := by
+  induction rows generalizing known index with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [discoveredIndexed, discovered, same, ih]
+    intro p
+    rw [Std.HashSet.contains_insertMany_list, List.contains_append, same, Bool.or_comm]
+
+private def discoveredFast (known : List Pat) (rows : Certificate) : Bool :=
+  discoveredIndexed (Std.HashSet.ofList known) rows
+
+@[csimp] private theorem discovered_eq_fast : @discovered = @discoveredFast := by
+  funext known rows
+  exact (discoveredIndexed_eq rows known _ (fun _ => Std.HashSet.contains_ofList)).symm
+
+private def checkFast (step : Stepper) (root : Pat) (rows : Certificate) : Bool :=
+  discovered [root] rows &&
+    let sources := Std.HashSet.ofList (rows.map Row.source)
+    sources.contains root &&
+      rows.all fun r => replayRow step r && r.result.successors.all sources.contains
+
+@[csimp] private theorem check_eq_fast : @check = @checkFast := by
+  funext step root rows
+  have members : (Std.HashSet.ofList (rows.map Row.source)).contains =
+      (rows.map Row.source).contains :=
+    funext fun _ => Std.HashSet.contains_ofList
+  unfold check checkFast
+  simp only [members, Bool.and_assoc]
 
 structure Work where
   todo : List Pat

@@ -1032,7 +1032,8 @@ def peerRank (rules : List Ranked) (p : Pat) : Int :=
   ((rules.find? fun i => i.row.lhs == p).map (·.rank)).getD 0
 
 def peers (rules : List Ranked) (p : Pat) : List Ranked :=
-  rules.filter fun i => i.rank == peerRank rules p && i.row.lhs == p
+  let rank := peerRank rules p
+  rules.filter fun i => i.rank == rank && i.row.lhs == p
 
 /-- A live peer covers this rank. Earlier or competing domains must
     miss the source. Strictly later ranks cannot contribute. -/
@@ -1043,6 +1044,20 @@ def peerCover (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
       ctx.imageBound i.row.sort i.row.rhs && Schemas.determines i.rule) &&
     rules.all fun i => peerRank rules p < i.rank || (i.rank == peerRank rules p && i.row.lhs == p) ||
       (Schemas.determines i.rule && ctx.apart i.row.lhs p)
+
+private def peerCoverFast (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
+  (selected ctx.readings Point.blocking).isNone && p.closed && ctx.inhabited p &&
+    let rank := peerRank rules p
+    let group := rules.filter fun i => i.rank == rank && i.row.lhs == p
+    group.any (fun j => ctx.inhabited j.row.rhs) &&
+    group.all (fun i => i.row.blocker == i.row.rhs && i.row.rhs.closed &&
+      ctx.imageBound i.row.sort i.row.rhs && Schemas.determines i.rule) &&
+    rules.all fun i => rank < i.rank || (i.rank == rank && i.row.lhs == p) ||
+      (Schemas.determines i.rule && ctx.apart i.row.lhs p)
+
+@[csimp] private theorem peerCover_eq_fast : @peerCover = @peerCoverFast := by
+  funext ctx rules p
+  simp only [peerCover, peerCoverFast, peers, Bool.and_assoc]
 
 /-- Bound the optional invariant check on large symbolic residuals.
     If no invariant is recognized, retain the ordinary sweep or require

@@ -11,26 +11,27 @@ private def sortKey : KSort → Key :=
 
 private def varKey (v : Var) : Key := (if v.isSet then 2 else 1,v.name) :: sortKey v.ty
 
+private def keyFields : Pat → Key
+  | .lit t => [(1,t)]
+  | .var v => (2,"") :: varKey v
+  | .app h _ => (3,h.name) :: h.sorts.flatMap sortKey ++ [(0,"")]
+  | .top s => (4,"") :: sortKey s
+  | .bot s => (5,"") :: sortKey s
+  | .bin op s .. =>
+    let n := match op with
+      | .conj => 6 | .disj => 7 | .imp => 10 | .iff => 11 | .rewrites => 12
+    (n,"") :: sortKey s
+  | .un op s _ => (if op == .neg then 8 else 9,"") :: sortKey s
+  | .bind op s v _ =>
+    let n := match op with
+      | .ex => 13 | .all => 14 | .mu => 15 | .nu => 16
+    (n,"") :: sortKey s ++ varKey v
+  | .test op a s _ => (if op == .ceil then 17 else 18,"") :: sortKey a ++ sortKey s
+  | .cmp op a s .. => (if op == .eq then 19 else 20,"") :: sortKey a ++ sortKey s
+  | .dv s t => (21,"") :: sortKey s ++ [(1,t)]
+
 private def keyStep (p : Pat) (ks : List Key) : Key :=
-  let fields : Key := match p with
-    | .lit t => [(1,t)]
-    | .var v => (2,"") :: varKey v
-    | .app h _ => (3,h.name) :: h.sorts.flatMap sortKey ++ [(0,"")]
-    | .top s => (4,"") :: sortKey s
-    | .bot s => (5,"") :: sortKey s
-    | .bin op s .. =>
-      let n := match op with
-        | .conj => 6 | .disj => 7 | .imp => 10 | .iff => 11 | .rewrites => 12
-      (n,"") :: sortKey s
-    | .un op s _ => (if op == .neg then 8 else 9,"") :: sortKey s
-    | .bind op s v _ =>
-      let n := match op with
-        | .ex => 13 | .all => 14 | .mu => 15 | .nu => 16
-      (n,"") :: sortKey s ++ varKey v
-    | .test op a s _ => (if op == .ceil then 17 else 18,"") :: sortKey a ++ sortKey s
-    | .cmp op a s .. => (if op == .eq then 19 else 20,"") :: sortKey a ++ sortKey s
-    | .dv s t => (21,"") :: sortKey s ++ [(1,t)]
-  fields ++ ks.flatten ++ [(0,"")]
+  keyFields p ++ ks.flatten ++ [(0,"")]
 
 def key : Pat → Key := Pat.fold keyStep
 
@@ -45,6 +46,36 @@ private theorem sort_app (n : String) (ss : List KSort) :
   rw [KSort.fold]
   congr 2
   induction ss <;> simp_all [KSort.foldList]
+
+mutual
+  private def sortKeyInto : KSort → Key → Key
+    | .var n, tail => (1,n) :: tail
+    | .app n ss, tail => (2,n) :: sortKeysInto ss ((0,"") :: tail)
+
+  private def sortKeysInto : List KSort → Key → Key
+    | [], tail => tail
+    | s :: ss, tail => sortKeyInto s (sortKeysInto ss tail)
+end
+
+mutual
+  private theorem sortKeyInto_eq (s : KSort) (tail : Key) :
+      sortKeyInto s tail = sortKey s ++ tail := by
+    cases s with
+    | var => rfl
+    | app => simp [sortKeyInto, sortKeysInto_eq, sort_app, List.append_assoc]
+
+  private theorem sortKeysInto_eq (ss : List KSort) (tail : Key) :
+      sortKeysInto ss tail = ss.flatMap sortKey ++ tail := by
+    cases ss with
+    | nil => rfl
+    | cons => simp [sortKeysInto, sortKeyInto_eq, sortKeysInto_eq, List.append_assoc]
+end
+
+private def sortKeyFast (s : KSort) : Key := sortKeyInto s []
+
+@[csimp] private theorem sortKey_eq_fast : @sortKey = @sortKeyFast := by
+  funext s
+  simp [sortKeyFast, sortKeyInto_eq]
 
 mutual
   private theorem sort_prefix (s t : KSort) (xs ys : Key) :
@@ -81,8 +112,42 @@ private theorem keys (ps : List Pat) :
     (Pat.foldList keyStep ps).flatten = ps.flatMap key := by
   induction ps <;> simp_all [Pat.foldList,key]
 
+mutual
+  private def keyInto (p : Pat) (tail : Key) : Key :=
+    keyFields p ++
+      let endKey := (0,"") :: tail
+      match p with
+      | .app _ ps => keysInto ps endKey
+      | .un _ _ q | .bind _ _ _ q | .test _ _ _ q => keyInto q endKey
+      | .bin _ _ a b | .cmp _ _ _ a b => keyInto a (keyInto b endKey)
+      | _ => endKey
+
+  private def keysInto : List Pat → Key → Key
+    | [], tail => tail
+    | p :: ps, tail => keyInto p (keysInto ps tail)
+end
+
+mutual
+  private theorem keyInto_eq (p : Pat) (tail : Key) :
+      keyInto p tail = key p ++ tail := by
+    cases p <;> simp [keyInto, keyInto_eq, keysInto_eq, key, Pat.fold, keyStep, keys,
+      List.append_assoc]
+
+  private theorem keysInto_eq (ps : List Pat) (tail : Key) :
+      keysInto ps tail = ps.flatMap key ++ tail := by
+    cases ps with
+    | nil => rfl
+    | cons => simp [keysInto, keyInto_eq, keysInto_eq, List.append_assoc]
+end
+
+private def keyFast (p : Pat) : Key := keyInto p []
+
+@[csimp] private theorem key_eq_fast : @key = @keyFast := by
+  funext p
+  simp [keyFast, keyInto_eq]
+
 private theorem key_ne_end (p : Pat) (xs ys : Key) : key p ++ xs ≠ (0,"") :: ys := by
-  cases p <;> simp [key,Pat.fold,keyStep] <;> grind [cases Binary, cases Unary, cases Binder, cases TestOp, cases CompareOp]
+  cases p <;> simp [key,Pat.fold,keyStep,keyFields] <;> grind [cases Binary, cases Unary, cases Binder, cases TestOp, cases CompareOp]
 
 set_option maxHeartbeats 1200000 in
 private theorem key_prefix (p q : Pat) (xs ys : Key) :
@@ -98,7 +163,7 @@ private theorem key_prefix (p q : Pat) (xs ys : Key) :
     cases qs <;> simp [key_ne_end,ih,rest,and_assoc]
   | _ =>
     cases q
-    all_goals simp only [key,Pat.fold,keyStep,List.flatten_cons,List.flatten_nil,List.append_nil,
+    all_goals simp only [key,Pat.fold,keyStep,keyFields,List.flatten_cons,List.flatten_nil,List.append_nil,
       keys,List.append_assoc,List.cons_append,List.nil_append,List.cons.injEq,Prod.mk.injEq]
     all_goals simp_all [key,sort_prefix,sorts_prefix,var_prefix,and_assoc]
     all_goals grind [cases Binary, cases Unary, cases Binder, cases TestOp, cases CompareOp, Head]
@@ -146,6 +211,18 @@ attribute [local instance] lexOrd
 
 def leIn (env : List Var) (p q : Pat) : Bool :=
   (compare (orderKeyIn env p) (orderKeyIn env q)).isLE
+
+private def leInFast (env : List Var) (p q : Pat) : Bool :=
+  match compare (alphaKey env p) (alphaKey env q) with
+  | .lt => true
+  | .gt => false
+  | .eq => (compare (key p) (key q)).isLE
+
+@[csimp] private theorem leIn_eq_fast : @leIn = @leInFast := by
+  funext env p q
+  change ((compare (alphaKey env p) (alphaKey env q)).then (compare (key p) (key q))).isLE = _
+  unfold leInFast
+  cases compare (alphaKey env p) (alphaKey env q) <;> rfl
 
 def le := leIn []
 
