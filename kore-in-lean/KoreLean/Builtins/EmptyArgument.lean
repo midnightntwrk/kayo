@@ -42,6 +42,129 @@ def indexed (sig : Signature) (root : Pat) : Pat → Bool
     split <;> simp_all
   · rfl
 
+private def bannedAt (sig : Signature) : Pat → Bool
+  | .app h [p] => sig.negatives.any (bans sig h p)
+  | _ => false
+
+mutual
+  private def scan (sig : Signature) : Pat → Bool
+    | p@(.app _ ps) => bannedAt sig p || scanArgs sig ps
+    | _ => false
+
+  private def scanArgs (sig : Signature) : List Pat → Bool
+    | [] => false
+    | p :: ps => scan sig p || scanArgs sig ps
+end
+
+mutual
+  private theorem scan_spec (sig : Signature) (p : Pat) :
+      scan sig p = true ↔ ∃ q, Equality.requiresTerm q p = true ∧ bannedAt sig q = true := by
+    cases p with
+    | app h ps =>
+      rw [scan, Bool.or_eq_true, scanArgs_spec]
+      constructor
+      · rintro (hit | ⟨q, need, hit⟩)
+        · exact ⟨_, by simp [Equality.requiresTerm], hit⟩
+        · exact ⟨q, by simp [Equality.requiresTerm, need], hit⟩
+      · rintro ⟨q, need, hit⟩
+        rw [Equality.requiresTerm, Bool.or_eq_true] at need
+        rcases need with same | child
+        · exact .inl ((eq_of_beq same).symm ▸ hit)
+        · exact .inr ⟨q, child, hit⟩
+    | _ =>
+      change false = true ↔ _
+      rw [Bool.false_eq_true, false_iff]
+      rintro ⟨q, same, hit⟩
+      have eq := eq_of_beq same
+      cases eq
+      exact Bool.false_ne_true hit
+
+  private theorem scanArgs_spec (sig : Signature) (ps : List Pat) :
+      scanArgs sig ps = true ↔ ∃ q, Equality.requiresArg q ps = true ∧ bannedAt sig q = true := by
+    cases ps with
+    | nil => simp [scanArgs, Equality.requiresArg]
+    | cons p ps =>
+      simp only [scanArgs, Bool.or_eq_true, scan_spec sig p, scanArgs_spec sig ps,
+        Equality.requiresArg]
+      constructor
+      · rintro (⟨q, need, hit⟩ | ⟨q, need, hit⟩)
+        · exact ⟨q, .inl need, hit⟩
+        · exact ⟨q, .inr need, hit⟩
+      · rintro ⟨q, need | need, hit⟩
+        · exact .inl ⟨q, need, hit⟩
+        · exact .inr ⟨q, need, hit⟩
+end
+
+private theorem calls_app (h : Head) (ps : List Pat) :
+    Rulings.Unwritten.calls (.app h ps) = .app h ps :: ps.flatMap Rulings.Unwritten.calls := by
+  unfold Rulings.Unwritten.calls
+  rw [Pat.fold]
+  dsimp only
+  congr 1
+  induction ps with
+  | nil => rfl
+  | cons p ps ih => rw [Pat.foldList, List.flatten_cons, List.flatMap_cons, ih]
+
+mutual
+  private theorem required_mem_calls (h : Head) (arg root : Pat)
+      (need : Equality.requiresTerm (.app h [arg]) root = true) :
+      .app h [arg] ∈ Rulings.Unwritten.calls root := by
+    cases root with
+    | app g ps =>
+      rw [Equality.requiresTerm, Bool.or_eq_true] at need
+      rw [calls_app]
+      rcases need with same | child
+      · rw [eq_of_beq same]; exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (required_mem_callArgs h arg ps child)
+    | _ => exact nomatch (eq_of_beq need)
+
+  private theorem required_mem_callArgs (h : Head) (arg : Pat) (ps : List Pat)
+      (need : Equality.requiresArg (.app h [arg]) ps = true) :
+      .app h [arg] ∈ ps.flatMap Rulings.Unwritten.calls := by
+    cases ps with
+    | nil => contradiction
+    | cons p ps =>
+      rw [Equality.requiresArg, Bool.or_eq_true] at need
+      rw [List.flatMap_cons, List.mem_append]
+      exact need.elim
+        (fun hit => .inl (required_mem_calls h arg p hit))
+        (fun hit => .inr (required_mem_callArgs h arg ps hit))
+end
+
+private def hasEmpty (sig : Signature) (root : Pat) : Bool :=
+  (Rulings.Unwritten.calls root).any (empty sig root)
+
+private def hasEmptyFast (sig : Signature) (root : Pat) : Bool :=
+  if sig.negatives.isEmpty then false else scan sig root
+
+@[csimp] private theorem hasEmpty_eq_fast : hasEmpty = hasEmptyFast := by
+  funext sig root
+  apply Bool.eq_iff_iff.mpr
+  simp only [hasEmpty, empty_eq_indexed, List.any_eq_true, hasEmptyFast]
+  have spec (q : Pat) :
+      indexed sig root q = true ↔ Equality.requiresTerm q root = true ∧ bannedAt sig q = true := by
+    unfold indexed bannedAt
+    split <;> simp
+  constructor
+  · rintro ⟨q, _, hit⟩
+    obtain ⟨need, banned⟩ := (spec q).mp hit
+    by_cases noneLeft : sig.negatives.isEmpty = true
+    · have emptyList := List.isEmpty_iff.mp noneLeft
+      unfold bannedAt at banned
+      split at banned <;> simp [emptyList] at banned
+    · rw [ite_eq_right noneLeft, scan_spec]
+      exact ⟨q, need, banned⟩
+  · split
+    · intro impossible
+      contradiction
+    · intro found
+      obtain ⟨q, need, banned⟩ := (scan_spec sig root).mp found
+      refine ⟨q, ?_, (spec q).mpr ⟨need, banned⟩⟩
+      unfold bannedAt at banned
+      split at banned
+      · exact required_mem_calls _ _ _ need
+      · contradiction
+
 def Facts (sig : Signature) (M : Model) : Prop :=
   ∀ f ∈ sig.axioms, factAxiom sig f = true → M.Satisfies sig f
 
@@ -49,7 +172,7 @@ def plugin : Plugin where
   spec := fun sig _ => Facts sig
   host := fun sig _ c =>
     let root := Pat.app c.op.head c.args
-    if (Rulings.Unwritten.calls root).any (empty sig root) then .undefined else .unknown
+    if hasEmpty sig root then .undefined else .unknown
 
 variable {sig : Signature} {M : Model} {ρ : Valuation M}
 
@@ -87,10 +210,12 @@ theorem impossible (facts : Facts sig M) (sorted : M.Sorted sig) (typed : ρ.Sor
 
 theorem plugin_sound : plugin.Sound := by
   intro sig rs choice ext M sorted facts h ps c ok ρ typed
-  simp only [plugin]
-  split
-  next yes =>
-    obtain ⟨p,_,found⟩ := List.any_eq_true.mp yes
+  let root := Pat.app c.op.head c.args
+  change CorrectResult M ρ c (if hasEmpty sig root then .undefined else .unknown)
+  by_cases yes : hasEmpty sig root = true
+  · rw [ite_eq_left yes]
+    obtain ⟨p,_,found⟩ := List.any_eq_true.mp (show (Rulings.Unwritten.calls root).any
+      (empty sig root) = true from yes)
     unfold empty at found
     split at found
     next g a _ =>
@@ -98,6 +223,7 @@ theorem plugin_sound : plugin.Sound := by
       obtain ⟨f,mem,active⟩ := List.any_eq_true.mp hit
       exact fun live => impossible facts sorted typed mem active (Equality.requiresTerm_sound _ need live)
     next => contradiction
-  next => exact True.intro
+  · rw [ite_eq_right yes]
+    exact True.intro
 
 end KoreLean.Builtin.EmptyArgument

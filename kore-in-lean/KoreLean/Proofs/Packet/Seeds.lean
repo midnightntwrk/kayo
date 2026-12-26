@@ -18,6 +18,16 @@ def derive (sig : Signature) : Nat → List KSort
   | 0 => initial sig
   | n + 1 => GeneratedModel.round sig (derive sig n)
 
+def deriveFast (sig : Signature) (n : Nat) : List KSort :=
+  GeneratedModel.untilStable (GeneratedModel.round sig) n (initial sig)
+
+@[csimp] theorem derive_eq_fast : derive = deriveFast := by
+  funext sig n
+  rw [deriveFast, GeneratedModel.untilStable_eq]
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [derive, Nat.repeat, ih]
+
 def seeds (sig : Signature) : Bool :=
   let known := derive sig sig.declarations.length
   sig.sentences.all fun

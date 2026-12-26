@@ -38,8 +38,10 @@ theorem collections_compile (x : Request) :
         ((Collections.Sequence.plugin (Equality.reader (cache x))).combine
           ((Collections.Order.plugin (Equality.reader (cache x))).combine
             ((Collections.Meet.plugin (Equality.reader (cache x))).combine
-              ((Equality.Deep.plugin (cache x)).combine (Collections.Cells.plugin (cache x))))))) :=
-  rfl
+              ((Equality.Deep.plugin (cache x)).combine (Collections.Cells.plugin (cache x))))))) := by
+  change collectionPlugin (cache x) = _
+  unfold collectionPlugin cache cli indexed extend
+  rw [Equality.prepare_eq x defaultHost]
 
 theorem reader_laws {x : Request} {std : Standard} {w : Frame}
     (valid : P1.Answerable x) (hw : w.Realizes std x)
@@ -56,13 +58,16 @@ theorem casts {x : Request} {std : Standard} {w : Frame} (hw : w.Realizes std x)
   exact laws
 
 theorem collections_sound : collections.Sound where
-  plugin := fun x => Plugin.combine_sound (cli_sound.plugin x)
-    (Plugin.combine_sound (Collections.More.plugin_sound (Equality.reader_sound (cache x)))
-      (Plugin.combine_sound (Collections.Sequence.plugin_sound (Equality.reader_sound (cache x)))
-        (Plugin.combine_sound (Collections.Order.plugin_sound (Equality.reader_sound (cache x)))
-          (Plugin.combine_sound (Collections.Meet.plugin_sound (Equality.reader_sound (cache x)))
-            (Plugin.combine_sound (Equality.Deep.plugin_sound (cache x))
-              (Collections.Cells.plugin_sound (cache x)))))))
+  plugin := by
+    intro x
+    rw [collections_compile]
+    exact Plugin.combine_sound (cli_sound.plugin x)
+      (Plugin.combine_sound (Collections.More.plugin_sound (Equality.reader_sound (cache x)))
+        (Plugin.combine_sound (Collections.Sequence.plugin_sound (Equality.reader_sound (cache x)))
+          (Plugin.combine_sound (Collections.Order.plugin_sound (Equality.reader_sound (cache x)))
+            (Plugin.combine_sound (Collections.Meet.plugin_sound (Equality.reader_sound (cache x)))
+              (Plugin.combine_sound (Equality.Deep.plugin_sound (cache x))
+                (Collections.Cells.plugin_sound (cache x)))))))
   spec := fun valid hw h =>
     ⟨cli_sound.spec valid hw h.1, ⟨h.2.1, reader_laws valid hw h.1⟩,
       ⟨h.2.2.1, reader_laws valid hw h.1⟩, ⟨h.2.2.2, reader_laws valid hw h.1⟩,
