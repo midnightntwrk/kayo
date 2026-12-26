@@ -58,9 +58,11 @@ pub struct SymbolicBackend;
 
 impl Backend for SymbolicBackend {
     fn emit(&self, core: &CoreProgram) -> Result<BackendOutput, LangError> {
+        let source = core;
+        let core = source.executable()?;
         let kore = emit_validated_kore(core, KoreProfile::Default)?;
-        let hooks_json = emit_hooks_json(core)?;
-        let manifest_json = emit_manifest_json(core)?;
+        let hooks_json = emit_hooks_json(source)?;
+        let manifest_json = emit_manifest_json(source)?;
         Ok(BackendOutput {
             files: vec![
                 EmittedFile {
@@ -90,6 +92,7 @@ pub fn emit_validated_kore_definition_with_digest(
     core: &CoreProgram,
     profile: KoreProfile,
 ) -> Result<(Definition, ContentDigest), LangError> {
+    let core = core.executable()?;
     let def = emit_kore_definition(core, profile).map_err(|detail| LangError::Backend {
         backend: "symbolic",
         detail,
@@ -141,6 +144,7 @@ pub fn emit_validated_kore_definition(
     core: &CoreProgram,
     profile: KoreProfile,
 ) -> Result<Definition, LangError> {
+    let core = core.executable()?;
     let def = emit_kore_definition(core, profile).map_err(|detail| LangError::Backend {
         backend: "symbolic",
         detail,
@@ -174,6 +178,7 @@ pub fn validated_text(
     profile: KoreProfile,
     batch: bool,
 ) -> Result<String, LangError> {
+    let core = core.executable()?;
     let (def, kore) =
         emit_kore_both(core, profile, true, batch).map_err(|detail| LangError::Backend {
             backend: "symbolic",
@@ -355,6 +360,7 @@ fn check_symbolic_grammars(core: &CoreProgram) -> Result<(), String> {
 ///
 /// Returns a description of the first internal lowering error.
 pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, String> {
+    let core = core.executable().map_err(|e| e.to_string())?;
     check_symbolic_grammars(core)?;
     let pre = prelude()?;
     let mut lw = Lowerer::new(core, &pre.unit, profile);
@@ -394,36 +400,44 @@ pub fn emit_kore(core: &CoreProgram, profile: KoreProfile) -> Result<String, Str
     ))
 }
 
+fn lower_core_program<'a>(
+    core: &'a CoreProgram,
+    pre_unit: &kdsl::Unit,
+    profile: KoreProfile,
+    batch: bool,
+) -> Result<(Lowerer<'a>, kdsl::Unit), String> {
+    let mut lw = Lowerer::new(core, pre_unit, profile);
+    lw.declare_decls();
+    lw.lower_machines();
+    lw.lower_consts();
+    for f in &core.fns {
+        lw.lower_fn(f);
+    }
+    for q in &core.queries {
+        lw.lower_query(q);
+    }
+    for l in &core.laws {
+        lw.lower_law(l);
+    }
+    lw.lower_tests(batch);
+    lw.lower_qmiss();
+    let mu = lw.machine_unit();
+    if let Some(e) = lw.error() {
+        return Err(format!("symbolic lowering failed: {e}"));
+    }
+    Ok((lw, mu))
+}
+
 fn emit_kore_both(
     core: &CoreProgram,
     profile: KoreProfile,
     render_text: bool,
     batch: bool,
 ) -> Result<(Definition, String), String> {
+    let core = core.executable().map_err(|e| e.to_string())?;
     check_symbolic_grammars(core)?;
     let pre = prelude()?;
-    let lower_program = || -> Result<(Lowerer<'_>, kdsl::Unit), String> {
-        let mut lw = Lowerer::new(core, &pre.unit, profile);
-        lw.declare_decls();
-        lw.lower_machines();
-        lw.lower_consts();
-        for f in &core.fns {
-            lw.lower_fn(f);
-        }
-        for q in &core.queries {
-            lw.lower_query(q);
-        }
-        for l in &core.laws {
-            lw.lower_law(l);
-        }
-        lw.lower_tests(batch);
-        lw.lower_qmiss();
-        let mu = lw.machine_unit();
-        if let Some(e) = lw.error() {
-            return Err(format!("symbolic lowering failed: {e}"));
-        }
-        Ok((lw, mu))
-    };
+    let lower_program = || lower_core_program(core, &pre.unit, profile, batch);
 
     let frozen = freezes_prelude(profile);
     let (lw, mu, frozen_module) = if frozen {
@@ -857,6 +871,28 @@ mod module_layout_tests {
         assert!(
             !manifest_text.contains("__tool__"),
             "manifest.json must not include synthesized tool fns:\n{manifest_text}"
+        );
+    }
+
+    #[test]
+    fn symbolic_backend_closes_const_generic_params() {
+        use super::SymbolicBackend;
+        use kayo_lang_core::lang::backend_api::Backend as _;
+        let program = core(
+            r"
+            fn add_n<const N: Nat>(x: Int) -> Int { x + N }
+            test t { add_n::<7>(3) == 10 }
+            ",
+        );
+        let output = SymbolicBackend.emit(&program).expect("closes and emits KORE");
+        let kore = output
+            .files
+            .iter()
+            .find(|f| f.path == "definition.kore")
+            .expect("definition.kore");
+        assert!(
+            !kore.contents.contains("unbound-const-param"),
+            "emitted KORE must close ConstParam via core.executable()"
         );
     }
 }
