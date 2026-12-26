@@ -11,6 +11,8 @@ description = "KORE hook descriptor table, domain math primitives, and optional 
 default = []
 wasm-hooks = ["dep:wasmtime"]
 wasm-components = ["wasm-hooks", "dep:wast", "dep:wit-component"]
+# Serves the pooled tier of Core ABI guests from a Wasmtime pooling allocator (ignored on wasm targets).
+pooling-allocator = ["wasm-hooks", "wasmtime/pooling-allocator"]
 wit-validate = ["dep:wit-parser"]
 
 [dependencies]
