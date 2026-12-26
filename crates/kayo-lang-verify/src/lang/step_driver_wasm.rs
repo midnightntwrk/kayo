@@ -488,7 +488,7 @@ impl<'a> HookScanWorklist<'a> {
             Expr::QualCall {
                 target: QualTarget::Hook { effect, op },
                 ..
-            } => {
+            } if effect != "undef" => {
                 *hook_err = Some(format!("external/effect hook `{effect}::{op}`"));
                 return;
             }

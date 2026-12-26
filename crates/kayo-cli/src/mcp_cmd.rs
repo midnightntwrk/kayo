@@ -1411,10 +1411,27 @@ impl McpSession<'_> {
         arguments: &JsonMap<String, Value>,
     ) -> Result<Result<Value, String>, RpcError> {
         let pred_val = arguments.get("predicate").ok_or_else(|| {
-            RpcError::invalid_params("missing required object argument `predicate`")
+            RpcError::invalid_params("missing required argument `predicate` (object or expression string)")
         })?;
-        let predicate: TracePredicate = serde_json::from_value(pred_val.clone())
-            .map_err(|e| RpcError::invalid_params(format!("invalid `predicate` JSON AST: {e}")))?;
+        let predicate: TracePredicate = match pred_val {
+            Value::String(expr) => {
+                let trimmed = expr.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::invalid_params(
+                        "`predicate` expression string cannot be empty",
+                    ));
+                }
+                TracePredicate::KayoQuery {
+                    expr: trimmed.to_owned(),
+                    max_fuel: None,
+                }
+            }
+            _ => serde_json::from_value(pred_val.clone()).map_err(|e| {
+                RpcError::invalid_params(format!(
+                    "invalid `predicate` JSON AST: {e} (supported ops: eq, ne, lt, le, gt, ge, contains, changed, rule_is, incarnation_is, and, or, not, kayo_query; or pass a Kayo boolean expression string)"
+                ))
+            })?,
+        };
         let mode_str = opt_str(arguments, "mode")?.unwrap_or("monotone");
         let mode = match mode_str {
             "monotone" | "monotone_bisect" => BisectMode::MonotoneBisect,
@@ -1803,13 +1820,76 @@ fn load_trace_spec_confined(
     Ok((core, dep_files))
 }
 
-fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
+fn trim_slice_structurally(obj: &mut JsonMap<String, Value>, max_bytes: usize) -> bool {
+    let Some(Value::Object(slice_obj)) = obj.get_mut("slice") else {
+        return false;
+    };
+    let mut trimmed = false;
+    if let Some(Value::Array(edges)) = slice_obj.get_mut("edges")
+        && !edges.is_empty()
+    {
+        let total_edges = edges.len();
+        edges.truncate(total_edges.min(16));
+        slice_obj.insert("edges_truncated".to_owned(), Value::Bool(true));
+        slice_obj.insert("total_edges".to_owned(), json!(total_edges));
+        trimmed = true;
+    }
+    if serde_json::to_string(obj).is_ok_and(|s| s.len() <= max_bytes) {
+        return trimmed;
+    }
+    if let Some(Value::Object(slice_obj)) = obj.get_mut("slice") {
+        if let Some(Value::Array(edges)) = slice_obj.get_mut("edges") {
+            edges.clear();
+        }
+        if let Some(Value::Array(nodes)) = slice_obj.get_mut("nodes")
+            && nodes.len() > 8
+        {
+            let total_nodes = nodes.len();
+            nodes.truncate(8);
+            slice_obj.insert("nodes_truncated".to_owned(), Value::Bool(true));
+            slice_obj.insert("total_nodes".to_owned(), json!(total_nodes));
+            trimmed = true;
+        }
+    }
+    if serde_json::to_string(obj).is_ok_and(|s| s.len() <= max_bytes) {
+        return trimmed;
+    }
+    if let Some(Value::Object(slice_obj)) = obj.get_mut("slice") {
+        let node_count = slice_obj
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        obj.insert(
+            "slice".to_owned(),
+            json!({
+                "truncated": true,
+                "omitted_for_budget": true,
+                "nodes_before_omission": node_count,
+                "hint": "re-run with smaller `max_depth`/`max_nodes` or `include_explanatory: false`",
+            }),
+        );
+        return true;
+    }
+    trimmed
+}
+
+fn bound_trace_payload(mut payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
     let encoded = serde_json::to_string(&payload)
         .map_err(|e| RpcError::new(JSONRPC_INTERNAL_ERROR, e.to_string()))?;
     if encoded.len() <= max_bytes {
         return Ok(payload);
     }
     let total_bytes = encoded.len();
+    if let Some(obj) = payload.as_object_mut()
+        && trim_slice_structurally(obj, max_bytes)
+    {
+        obj.insert("truncated".to_owned(), Value::Bool(true));
+        obj.insert("total_bytes".to_owned(), json!(total_bytes));
+        obj.insert("max_bytes".to_owned(), json!(max_bytes));
+        if serde_json::to_string(&payload).is_ok_and(|s| s.len() <= max_bytes) {
+            return Ok(payload);
+        }
+    }
     let (mut shrunk, _) = truncate_json_strings(&payload, 256);
     if let Some(obj) = shrunk.as_object_mut() {
         obj.insert("truncated".to_owned(), Value::Bool(true));
@@ -2690,14 +2770,14 @@ fn core_trace_tool_schemas() -> Vec<Value> {
         ),
         tool_def(
             "kayo_trace_bisect",
-            "Bisect or scan a trace for a typed JSON TracePredicate (monotone O(log N), first, or last match).",
+            "Bisect or scan a trace for a predicate (monotone O(log N), first, or last match).",
             &[
                 ("trace_path", str_prop("Path to the .itf.json or .ktrc trace file.")),
                 (
                     "predicate",
                     json!({
-                        "type": "object",
-                        "description": "Typed JSON TracePredicate AST (e.g. {\"op\":\"eq\",\"path\":\"x\",\"value\":3})."
+                        "oneOf": [{"type": "object"}, {"type": "string"}],
+                        "description": "Either a bare Kayo boolean expression string over tape names (requires `spec_path`, e.g. \"locked + fees != total_in\") or a typed JSON TracePredicate AST with `op` in `eq|ne|lt|le|gt|ge|contains|changed|rule_is|incarnation_is|and|or|not|kayo_query` (e.g. {\"op\":\"eq\",\"path\":\"x\",\"value\":3}, {\"op\":\"rule_is\",\"name\":\"auto_sweep\"}, {\"op\":\"kayo_query\",\"expr\":\"a + b != c\"})."
                     }),
                 ),
                 (
@@ -2708,7 +2788,7 @@ fn core_trace_tool_schemas() -> Vec<Value> {
                         "description": "Search mode (default `monotone`)."
                     }),
                 ),
-                ("spec_path", str_prop("Optional .kayo or kayo.toml spec path for KayoQuery predicates.")),
+                ("spec_path", str_prop("Optional .kayo or kayo.toml spec path (required for `kayo_query` / string predicates).")),
                 ("start", uint_prop("Optional inclusive start step.")),
                 ("end", uint_prop("Optional inclusive end step.")),
                 ("max_bytes", max_bytes_prop()),
@@ -4455,5 +4535,46 @@ mod tests {
             err_existing.code, JSONRPC_INVALID_PARAMS,
             "unconfined existing path must fail with -32602: {err_existing:?}"
         );
+    }
+
+    #[test]
+    fn blind_test_polish_structural_slice_trim_preserves_state_and_why_value() {
+        let huge_edges: Vec<Value> = (0..300)
+            .map(|i| {
+                json!({
+                    "from_step": i,
+                    "from_dim": "reserve",
+                    "to_step": i + 1,
+                    "to_dim": "fees",
+                    "kind": "producer"
+                })
+            })
+            .collect();
+        let huge_nodes: Vec<Value> = (0..100)
+            .map(|i| {
+                json!({
+                    "step": i,
+                    "dim": "fees",
+                    "rule": "auto_sweep",
+                    "value": { "#bigint": i.to_string() }
+                })
+            })
+            .collect();
+        let payload = json!({
+            "step": 199,
+            "rule": "auto_sweep",
+            "state": { "fees": { "#bigint": "2" }, "locked": { "#bigint": "704" } },
+            "why_value": { "dim_path": "fees", "defining_step": 199, "rule": "auto_sweep" },
+            "slice": { "nodes": huge_nodes, "edges": huge_edges }
+        });
+        let bounded = bound_trace_payload(payload, 2048).expect("bound");
+        let serialized = serde_json::to_string(&bounded).expect("ser");
+        assert!(serialized.len() <= 2048, "len={}", serialized.len());
+        assert_eq!(bounded["truncated"], json!(true));
+        assert_eq!(bounded["step"], json!(199));
+        assert_eq!(bounded["rule"], json!("auto_sweep"));
+        assert_eq!(bounded["state"]["fees"], json!({ "#bigint": "2" }));
+        assert_eq!(bounded["why_value"]["defining_step"], json!(199));
+        assert!(bounded.get("preview").is_none(), "structural trim should avoid raw preview fallback");
     }
 }

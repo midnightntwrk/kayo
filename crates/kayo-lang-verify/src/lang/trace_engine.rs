@@ -1678,6 +1678,8 @@ impl TraceEngine {
                 steps_evaluated: 0,
                 before_step: None,
                 match_step: None,
+                match_rule: None,
+                match_incarnation: None,
                 diff: None,
             });
         }
@@ -1756,6 +1758,8 @@ impl TraceEngine {
                 steps_evaluated,
                 before_step: None,
                 match_step: None,
+                match_rule: None,
+                match_incarnation: None,
                 diff: None,
             });
         };
@@ -1776,6 +1780,8 @@ impl TraceEngine {
             steps_evaluated,
             before_step,
             match_step: Some(matched),
+            match_rule: Some(cur.rule),
+            match_incarnation: Some(cur.incarnation),
             diff: Some(diff),
         })
     }
@@ -3052,6 +3058,12 @@ pub struct BisectResult {
     /// Matching transition step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_step: Option<u64>,
+    /// Rule that fired at `match_step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_rule: Option<String>,
+    /// Incarnation epoch at `match_step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_incarnation: Option<u64>,
     /// State diff between `before_step` and `match_step`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<StepDiff>,

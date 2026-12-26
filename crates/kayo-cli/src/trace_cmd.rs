@@ -113,14 +113,16 @@ impl From<WatchDirectionArg> for WatchDirection {
 pub struct TraceArgs {
     /// Path to an `.itf.json` or `.ktrc` trace file.
     pub file: PathBuf,
-    /// Inspect 0-based step index `N` (also used as query step for `--watch`, `--why-not`,
-    /// `--why-value`, and `--slice`).
+    /// 0-based step index `N` (used by default inspect, `--watch`, `--why-not`, `--why-value`,
+    /// and `--slice`; equivalent to `--step` for query sub-modes).
     #[arg(long)]
     pub at: Option<usize>,
     /// Replay `#meta.kayo.replay` (or `.ktrc` actions) against `--spec` and verify equivalence.
     #[arg(long, requires = "spec")]
     pub replay: bool,
-    /// Specification path (`.kayo` file, `kayo.toml`, or project directory).
+    /// Specification path (`.kayo` file, `kayo.toml`, or project directory; required for
+    /// `--replay`, `--fork-at`, `--why-not`, `--slice`, and `kayo_query` `--bisect`; optional for
+    /// `--why-value` static provenance and `--pin` snapshot embedding).
     #[arg(long)]
     pub spec: Option<PathBuf>,
     /// Target machine name override when `--spec` declares multiple machines.
@@ -135,8 +137,11 @@ pub struct TraceArgs {
     /// Inclusive end step for `--summary window`.
     #[arg(long)]
     pub window_end: Option<u64>,
-    /// Bisect or scan for a typed JSON `TracePredicate`.
-    #[arg(long, value_name = "PREDICATE_JSON")]
+    /// Bisect or scan for a predicate: either a bare Kayo boolean expression over tape names
+    /// (requires `--spec`, e.g. `"a + b != total"`) or a typed JSON `TracePredicate` with `"op"`
+    /// in `eq|ne|lt|le|gt|ge|contains|changed|rule_is|incarnation_is|and|or|not|kayo_query`
+    /// (e.g. `'{"op":"eq","path":"x","value":3}'` or `'{"op":"kayo_query","expr":"x > 0"}'`).
+    #[arg(long, value_name = "EXPR_OR_JSON")]
     pub bisect: Option<String>,
     /// Search mode for `--bisect` (`monotone`, `first`, or `last`).
     #[arg(long, value_enum, default_value_t = BisectModeArg::Monotone)]
@@ -153,7 +158,7 @@ pub struct TraceArgs {
     /// Search direction for `--watch` (`backward` or `forward`).
     #[arg(long, value_enum, default_value_t = WatchDirectionArg::Backward)]
     pub direction: WatchDirectionArg,
-    /// Inspect step `N` via `TraceEngine::inspect_step`.
+    /// Inspect step `N` (pair with `--diff-only` / `--unchanged-keys` for compact diffs).
     #[arg(long, value_name = "N")]
     pub step: Option<u64>,
     /// With `--step`, emit only the state diff relative to `step - 1`.
@@ -162,7 +167,7 @@ pub struct TraceArgs {
     /// With `--step --diff-only`, also list unchanged variable keys.
     #[arg(long)]
     pub unchanged_keys: bool,
-    /// Fork counterfactual replay from step `N` (`TraceEngine::replay_probe`).
+    /// Fork counterfactual replay from step `N` (requires `--spec`).
     #[arg(long, value_name = "STEP")]
     pub fork_at: Option<u64>,
     /// Override a tape (or `kayo::state`) at `--fork-at` using `KEY=JSON_VALUE` (repeatable).
@@ -183,13 +188,13 @@ pub struct TraceArgs {
     /// Export a `.ktrc` archive to ADR-015 `.itf.json` at `PATH` for Quint/Apalache interoperability.
     #[arg(long, value_name = "PATH")]
     pub export_itf: Option<PathBuf>,
-    /// Explain why `RULE` was disabled (or enabled) at `--at` / `--step`.
+    /// Explain why `RULE` was disabled (or enabled) at `--at` / `--step` (requires `--spec`).
     #[arg(long, value_name = "RULE")]
     pub why_not: Option<String>,
-    /// Explain why `DIM_PATH` holds its value at `--at` / `--step`.
+    /// Explain why `DIM_PATH` holds its value at `--at` / `--step` (pass `--spec` for static provenance).
     #[arg(long, value_name = "DIM_PATH")]
     pub why_value: Option<String>,
-    /// Compute backward thin slice for `DIM_PATH` at `--at` / `--step`.
+    /// Compute backward thin slice for `DIM_PATH` at `--at` / `--step` (requires `--spec`).
     #[arg(long, value_name = "DIM_PATH")]
     pub slice: Option<String>,
     /// Include explanatory/control dependencies (`ExplDeps`) in `--slice`.
@@ -944,14 +949,63 @@ fn run_summary(
     Ok((true, out))
 }
 
+fn format_human_itf_value(val: &Value) -> String {
+    match val {
+        Value::Object(obj) if obj.len() == 1 => {
+            if let Some(Value::String(n)) = obj.get("#bigint") {
+                return n.clone();
+            }
+            if let Some(Value::Array(items)) = obj.get("#tup") {
+                let rendered: Vec<String> = items.iter().map(format_human_itf_value).collect();
+                return format!("({})", rendered.join(", "));
+            }
+            val.to_string()
+        }
+        Value::Object(obj) if obj.len() == 2 => {
+            if let (Some(Value::String(tag)), Some(inner)) = (obj.get("tag"), obj.get("value")) {
+                if inner
+                    .as_object()
+                    .and_then(|m| m.get("#tup"))
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                {
+                    return tag.clone();
+                }
+                return format!("{tag}({})", format_human_itf_value(inner));
+            }
+            val.to_string()
+        }
+        _ => val.to_string(),
+    }
+}
+
+fn parse_bisect_predicate(raw: &str) -> Result<TracePredicate, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CliError::InvalidArgument(
+            "--bisect predicate cannot be empty; pass a Kayo boolean expression (e.g. \"x > 0\") or JSON TracePredicate (e.g. '{\"op\":\"eq\",\"path\":\"x\",\"value\":3}')".to_owned(),
+        ));
+    }
+    if trimmed.starts_with('{') {
+        serde_json::from_str(trimmed).map_err(|e| {
+            CliError::InvalidArgument(format!(
+                "invalid --bisect predicate JSON: {e} (supported ops: eq, ne, lt, le, gt, ge, contains, changed, rule_is, incarnation_is, and, or, not, kayo_query)"
+            ))
+        })
+    } else {
+        Ok(TracePredicate::KayoQuery {
+            expr: trimmed.to_owned(),
+            max_fuel: None,
+        })
+    }
+}
+
 fn run_bisect(
     args: &TraceArgs,
-    predicate_json: &str,
+    predicate_raw: &str,
     json_output: bool,
 ) -> Result<(bool, String), CliError> {
-    let predicate: TracePredicate = serde_json::from_str(predicate_json).map_err(|e| {
-        CliError::InvalidArgument(format!("invalid --bisect predicate JSON: {e}"))
-    })?;
+    let predicate = parse_bisect_predicate(predicate_raw)?;
     let mut engine = TraceEngine::open(&args.file)
         .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
     let loaded = load_optional_core_for_engine(args, &engine)?;
@@ -970,22 +1024,30 @@ fn run_bisect(
     }
     let mut out = String::new();
     if result.found {
+        let before_str = result
+            .before_step
+            .map_or_else(|| "none".to_owned(), |b| b.to_string());
+        let rule_str = result.match_rule.as_deref().unwrap_or("<unknown>");
         let _ = writeln!(
             out,
-            "bisect matched step {} (before: {:?}, evaluated {} step(s))",
+            "bisect matched step {} (rule: {rule_str}, before: {before_str}, evaluated {} step(s))",
             result.match_step.unwrap_or(0),
-            result.before_step,
             result.steps_evaluated
         );
         if let Some(diff) = &result.diff {
             for (k, ch) in &diff.changed {
-                let _ = writeln!(out, "  ~ {k}: {} -> {}", ch.before, ch.after);
+                let _ = writeln!(
+                    out,
+                    "  ~ {k}: {} -> {}",
+                    format_human_itf_value(&ch.before),
+                    format_human_itf_value(&ch.after)
+                );
             }
             for (k, v) in &diff.added {
-                let _ = writeln!(out, "  + {k}: {v}");
+                let _ = writeln!(out, "  + {k}: {}", format_human_itf_value(v));
             }
             for (k, v) in &diff.removed {
-                let _ = writeln!(out, "  - {k}: {v}");
+                let _ = writeln!(out, "  - {k}: {}", format_human_itf_value(v));
             }
         }
     } else {
@@ -1603,17 +1665,20 @@ fn run_why_value(
             result.dim_path, result.queried_step, result.defining_step, result.rule
         );
         if let Some(old) = &result.old_value {
-            let _ = writeln!(out, "  old: {old}");
+            let _ = writeln!(out, "  old: {}", format_human_itf_value(old));
         }
         if let Some(new) = &result.new_value {
-            let _ = writeln!(out, "  new: {new}");
+            let _ = writeln!(out, "  new: {}", format_human_itf_value(new));
         }
         for dep in &result.prod_dep_values {
-            let _ = writeln!(
-                out,
-                "  prod dep `{}` (defined @{:?}): {:?}",
-                dep.dim, dep.defined_at_step, dep.value
-            );
+            let def_str = dep
+                .defined_at_step
+                .map_or_else(|| "init".to_owned(), |s| format!("@{s}"));
+            let val_str = dep
+                .value
+                .as_ref()
+                .map_or_else(|| "<absent>".to_owned(), format_human_itf_value);
+            let _ = writeln!(out, "  prod dep `{}` (defined {def_str}): {val_str}", dep.dim);
         }
         return Ok((true, out));
     }
@@ -3470,6 +3535,19 @@ mod tests {
         assert_eq!(
             roundtrip_itf["#meta"]["kayo"]["crash"]["refinement"],
             "WalRefinesKv"
+        );
+    }
+
+    #[test]
+    fn blind_test_polish_bisect_bare_expr_and_clean_human_formatting() {
+        let pred = parse_bisect_predicate("locked + fees != total_in").expect("bare expr");
+        assert!(matches!(pred, TracePredicate::KayoQuery { ref expr, .. } if expr == "locked + fees != total_in"));
+        let pred_json = parse_bisect_predicate(r#"{"op":"rule_is","name":"auto_sweep"}"#).expect("json pred");
+        assert!(matches!(pred_json, TracePredicate::RuleIs { ref name } if name == "auto_sweep"));
+        assert_eq!(format_human_itf_value(&json!({ "#bigint": "704" })), "704");
+        assert_eq!(
+            format_human_itf_value(&json!({ "tag": "Running", "value": { "#tup": [] } })),
+            "Running"
         );
     }
 }
