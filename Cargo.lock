@@ -878,7 +878,6 @@ dependencies = [
  "kayo-cas-core",
  "kayo-check",
  "kayo-dsl",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-k-frontend",
  "kayo-kore",
@@ -900,7 +899,6 @@ name = "kayo-dsl"
 version = "0.1.0"
 dependencies = [
  "kayo-browser",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-kore",
  "kayo-lang-eval",
@@ -921,28 +919,10 @@ name = "kayo-external-tests"
 version = "0.1.0"
 dependencies = [
  "kayo-dsl",
- "kayo-flow-adapters",
  "kayo-hooks",
  "kayo-process",
  "tempfile",
  "toml",
-]
-
-[[package]]
-name = "kayo-flow-adapters"
-version = "0.1.0"
-dependencies = [
- "kayo-hooks",
- "kayo-lang-core",
- "kayo-lang-flow",
- "kayo-lang-verify",
- "kayo-process",
- "serde",
- "serde_json",
- "syn",
- "tempfile",
- "wasmparser",
- "wast",
 ]
 
 [[package]]

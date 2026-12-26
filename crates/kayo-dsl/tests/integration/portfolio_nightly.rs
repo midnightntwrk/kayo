@@ -179,7 +179,6 @@ fn external_portfolio_specs_elaborate() {
 #[test]
 #[ignore = "nightly external portfolio"]
 fn external_portfolio_vectors_hold_on_core_eval() {
-    kayo_flow_adapters::register_builtin_adapters();
     let Some(specs) = portfolio() else { return };
     match run_portfolio(&specs) {
         Ok(vectors) => assert!(vectors > 0, "portfolio has no vectors"),

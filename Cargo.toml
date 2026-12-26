@@ -26,7 +26,6 @@ kayo-lang-kore = { path = "crates/kayo-lang-kore" }
 kayo-browser = { path = "crates/kayo-browser" }
 kayo-lang-verify = { path = "crates/kayo-lang-verify" }
 kayo-lang-flow = { path = "crates/kayo-lang-flow" }
-kayo-flow-adapters = { path = "crates/kayo-flow-adapters" }
 kayo-dsl = { path = "crates/kayo-dsl" }
 kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }
@@ -50,7 +49,6 @@ serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10.9"
 smallvec = { version = "1.15.2", features = ["serde"] }
 stacker = "0.1.25"
-syn = { version = "3.0.10", features = ["full"] }
 tempfile = "3"
 thiserror = "2.0"
 toml = "0.8"

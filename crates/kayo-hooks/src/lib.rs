@@ -14,8 +14,6 @@ pub mod tape;
 pub mod wasm_component;
 #[cfg(not(feature = "wasm-components"))]
 pub mod wasm_disabled;
-#[cfg(feature = "wasm-components")]
-pub mod wast_oracle;
 #[cfg(feature = "wasm-hooks")]
 pub mod wasm_guest;
 #[cfg(feature = "wasm-hooks")]
@@ -63,12 +61,9 @@ pub use tape::{
 pub use wasm_component::{
     WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
 };
-#[cfg(feature = "wasm-components")]
-pub use wast_oracle::{WastActionOutcome, WastOracleVal, run_wast_script_oracle};
 #[cfg(not(feature = "wasm-components"))]
 pub use wasm_disabled::{
-    WasmComponentDispatcher, WasmHookRuntime, WastActionOutcome, WastOracleVal,
-    componentize_core_module, run_wast_script_oracle,
+    WasmComponentDispatcher, WasmHookRuntime, componentize_core_module,
 };
 
 /// Validates a WIT document string with `wit-parser` (gated on `wit-validate`, independent of `wasm-hooks`).

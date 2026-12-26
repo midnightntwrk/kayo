@@ -411,87 +411,11 @@ impl WasmHookRuntime {
     }
 }
 
-/// Canonical value produced by the live Wasmtime `.wast` oracle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WastOracleVal {
-    /// Core `i32`.
-    I32(u32),
-    /// Core `i64`.
-    I64(u64),
-    /// Core `f32` bits.
-    F32(u32),
-    /// Core `f64` bits.
-    F64(u64),
-    /// Core `funcref`.
-    FuncRef(bool),
-    /// Core `externref`.
-    ExternRef(Option<u32>),
-    /// Component `bool`.
-    CBool(bool),
-    /// Component `s8`.
-    CS8(i8),
-    /// Component `u8`.
-    CU8(u8),
-    /// Component `s16`.
-    CS16(i16),
-    /// Component `u16`.
-    CU16(u16),
-    /// Component `s32`.
-    CS32(i32),
-    /// Component `u32`.
-    CU32(u32),
-    /// Component `s64`.
-    CS64(i64),
-    /// Component `u64`.
-    CU64(u64),
-    /// Component `f32` bits.
-    CF32(u32),
-    /// Component `f64` bits.
-    CF64(u64),
-    /// Component `char`.
-    CChar(u32),
-    /// Component `string`.
-    CString(String),
-    /// Component `list<T>`.
-    CList(Vec<Self>),
-    /// Component `record`.
-    CRecord(Vec<(String, Self)>),
-    /// Component `tuple`.
-    CTuple(Vec<Self>),
-    /// Component `variant`.
-    CVariant(String, Option<Box<Self>>),
-    /// Component `enum`.
-    CEnum(String),
-    /// Component `option`.
-    COption(Option<Box<Self>>),
-    /// Component `result`.
-    CResult(Result<Option<Box<Self>>, Option<Box<Self>>>),
-    /// Component `flags`.
-    CFlags(Vec<String>),
-}
-
-/// Outcome of a single executable `.wast` action.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WastActionOutcome {
-    /// Action returned cleanly.
-    Return(Vec<WastOracleVal>),
-    /// Action trapped cleanly.
-    Trap,
-}
-
 /// Rejects componentization when `wasm-components` is disabled.
 ///
 /// # Errors
 /// Always returns [`HookError::Host`].
 pub fn componentize_core_module(_core_wasm: &[u8]) -> Result<Vec<u8>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects `.wast` script oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_wast_script_oracle(_source: &str) -> Result<Vec<WastActionOutcome>, HookError> {
     Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 
@@ -501,7 +425,6 @@ mod tests {
 
     #[test]
     fn disabled_runtime_failures_are_host_errors() {
-        assert!(matches!(run_wast_script_oracle(""), Err(HookError::Host(_))));
         assert!(matches!(componentize_core_module(&[]), Err(HookError::Host(_))));
         assert!(matches!(
             WasmComponentDispatcher::from_wasm_bytes(&[], GuestPoolConfig::default()),

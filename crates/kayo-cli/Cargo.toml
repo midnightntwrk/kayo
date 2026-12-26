@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [features]
 default = ["wit-validate"]
-flow-adapters = ["dep:kayo-flow-adapters"]
 wit-validate = ["kayo-hooks/wit-validate"]
 embedded-k-prelude = [
   "kayo-k-frontend/embedded-k-prelude",
@@ -26,7 +25,6 @@ wasm-hooks = [
   "kayo-symbolic/wasm-hooks",
   "kayo-lang-verify/wasm-hooks",
   "kayo-dsl/wasm-hooks",
-  "kayo-flow-adapters?/wasm-hooks",
 ]
 
 [dependencies]
@@ -36,7 +34,6 @@ kayo-bundle = { workspace = true }
 kayo-cas-core = { workspace = true, features = ["store"] }
 kayo-check = { workspace = true }
 kayo-dsl = { workspace = true }
-kayo-flow-adapters = { workspace = true, optional = true }
 kayo-k-frontend = { workspace = true }
 kayo-hooks = { workspace = true }
 kayo-kore = { workspace = true }

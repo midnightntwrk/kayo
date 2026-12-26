@@ -349,7 +349,7 @@ pub struct ToolJudgeConfig {
     pub backends: Vec<ToolVerifyBackend>,
     /// Normative resource limits for tool invocations.
     pub limits: NormativeLimits,
-    /// Override whether the handler's target language is Kayo (`None` auto-detects `KayoLang`).
+    /// Whether the handler's target language is Kayo (defaults to `false`).
     pub target_is_kayo: Option<bool>,
     /// Whether `judge_ide_core_handler` runs the `WorkspaceEngine::rename_edits` capture-rejection
     /// check.
@@ -784,13 +784,7 @@ pub fn judge_ide_core_handler(
     samples: &[(String, String)],
     config: &ToolJudgeConfig,
 ) -> Result<ToolJudgeReport, LangError> {
-    let is_kayo = config.target_is_kayo.unwrap_or_else(|| {
-        handler
-            .core
-            .grammars
-            .iter()
-            .any(|g| g.name == "KayoLang")
-    });
+    let is_kayo = config.target_is_kayo.unwrap_or(false);
     let owned_samples;
     let effective_samples: &[(String, String)] = if samples.is_empty() {
         owned_samples = default_ide_samples(handler, is_kayo);
