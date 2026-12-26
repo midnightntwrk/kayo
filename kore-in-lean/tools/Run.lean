@@ -1,9 +1,11 @@
+import tools.Resources
 import tools.Predicates
 import tools.Exclusion
 
 open KoreLean KoreLean.Rulings
 
 def main : IO Unit := do
+  resourceChecks
   exclusionChecks
   lookupChecks
   localCoverChecks

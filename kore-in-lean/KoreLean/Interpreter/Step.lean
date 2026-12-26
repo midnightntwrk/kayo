@@ -956,7 +956,8 @@ def disjointRegions (ctx : Context) (lhs p : Pat) : Bool :=
 def alwaysBlocked (ctx : Context) (rules : List Ranked) (p : Pat) : Bool :=
   rules.any fun i =>
     let r := i.row
-    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker) &&
+    (selected ctx.readings Point.blocking == some "applied-blocks" || ctx.inhabited r.blocker ||
+      ctx.inhabited (ctx.normalize r.blocker)) &&
       (r.lhs == p || ctx.openInstance r.lhs p ||
         (let lhs := ctx.normalize r.lhs
          let view := ctx.matchView lhs (ctx.normalize p)
