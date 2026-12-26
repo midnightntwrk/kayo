@@ -3894,7 +3894,7 @@ expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblp{SortS{}}(Lbla{}
 id = "unsupported-c4141-readand-hook-eq-right-and-top"
 file = "corpus/smoke/unsupported-c4141-readand-hook-eq-right-and-top.kore"
 tags = ["core"]
-expect = "ok:unsupported:hook-eq"
+expect = "ok:finals:[Lblc{}(\\dv{SortB{}}(\"false\"),\\dv{SortB{}}(\"true\"))]"
 
 [[case]]
 id = "run-default-c4138-injapart-two-injections-inj-inj"
@@ -5131,6 +5131,139 @@ tags = ["core"]
 expect = "ok:finals:[\\and{SortT{}}(Lblbad{}(),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lblc{}()),Lblst{}(Lblf{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lblf{}(Lblb{}())),\\not{SortT{}}(Lblst{}(Lblc{}())))]"
 budget = { call_fuel = 3_000_000 }
 
+[[case]]
+id = "run-default-c1040-gram-iff-forall-floor"
+file = "corpus/smoke/run-default-c1040-gram-iff-forall-floor.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblc1{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c12705-onevalue-alpha-copy-in-or"
+file = "corpus/smoke/run-explicit-c12705-onevalue-alpha-copy-in-or.kore"
+tags = ["core"]
+expect = "ok:finals:[len{}(i2b{}(\\dv{SortN{}}(\"1152921504606846976\"),\\dv{SortN{}}(\"0\"),LblbigEndianBytes{}()))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c6943-empty-start-cast"
+file = "corpus/smoke/run-default-c6943-empty-start-cast.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c9562-forced-exists-rhs"
+file = "corpus/smoke/run-default-c9562-forced-exists-rhs.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(Lbld{}(\\dv{SortInt{}}(\"6\"))))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c10708-plain-fn-equality"
+file = "corpus/smoke/run-explicit-c10708-plain-fn-equality.kore"
+tags = ["core"]
+expect = "ok:open:[kk:t396-ctor-attribute-alone]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-explicit-c7680-t409-t03-lone-empty"
+file = "corpus/smoke/run-explicit-c7680-t409-t03-lone-empty.kore"
+tags = ["core"]
+expect = "ok:finals:[]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c10510-sole-set-constant"
+file = "corpus/smoke/run-default-c10510-sole-set-constant.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c8820-anywhere-entailed-ceil"
+file = "corpus/smoke/run-default-c8820-anywhere-entailed-ceil.kore"
+tags = ["core"]
+expect = "ok:finals:[Lbldone{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c5784-off-sig-list-elem"
+file = "corpus/smoke/run-default-c5784-off-sig-list-elem.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortT{}}(Lbldone{}(),\\and{SortT{}}(\\not{SortT{}}(Lblst{}(Lblb{}())),\\ceil{SortT{},SortT{}}(\\and{SortT{}}(Lblst{}(Lbla{}()),Lblst{}(Lblb{}()))))), \\and{SortT{}}(Lblst{}(Lbla{}()),\\not{SortT{}}(Lblst{}(Lblb{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c2066-bare-const-point"
+file = "corpus/smoke/run-default-c2066-bare-const-point.kore"
+tags = ["core"]
+expect = "ok:finals:[\\and{SortS{}}(Lblc{}(),\\not{SortS{}}(Lblk{}(Lbla{}())))]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c9861-ctor-prio-outranks"
+file = "corpus/smoke/run-default-c9861-ctor-prio-outranks.kore"
+tags = ["core"]
+expect = "ok:finals:[s{}(h{}())]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-c12974-alpha-renamed-requires"
+file = "corpus/smoke/run-default-c12974-alpha-renamed-requires.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c2185-finite-carrier-dedekind-step"
+file = "corpus/smoke/nomodel-c2185-finite-carrier-dedekind-step.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t405-hook-attribute]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c7314-many-dv-disjuncts"
+file = "corpus/smoke/nomodel-c7314-many-dv-disjuncts.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t244-eq-many-valued-no-functional]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c9802-mirrored-top-bottom-eqn"
+file = "corpus/smoke/nomodel-c9802-mirrored-top-bottom-eqn.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t465-total-with-function]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5202-connective-or-side-explicit"
+file = "corpus/smoke/nomodel-c5202-connective-or-side-explicit.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5541-param-outsider-cover-member"
+file = "corpus/smoke/nomodel-c5541-param-outsider-cover-member.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t401-inj-ctor-distinct, kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "nomodel-c5092-projection-narrower-domain"
+file = "corpus/smoke/nomodel-c5092-projection-narrower-domain.kore"
+tags = ["core"]
+expect = "ok:nomodel:[kk:t407-overload-uncovered, kk:t836-written-facts-no-denotation]"
+budget = { call_fuel = 3_000_000 }
+
+[[case]]
+id = "run-default-alpha-eq-nested-juncts"
+file = "corpus/smoke/run-default-alpha-eq-nested-juncts.kore"
+tags = ["core"]
+expect = "ok:finals:[Lblb{}()]"
+budget = { call_fuel = 3_000_000 }
+
 [[obligation]]
 id = "p1:parse-error"
 category = "P1 Refusals"
@@ -6326,6 +6459,48 @@ description = "A carrier bound with De Morgan apartness and ground equalities (`
 cases = ["nomodel-c5290-fcticket-unread-apart-pigeonhole", "nomodel-c4565-gateread2-t421-next-no-rule"]
 rules = ["fn::rf_cb_or_apart", "fn::rf_cb_eq_facts", "fn::gk_stuck_next"]
 
+[[obligation]]
+id = "nomodel:finite-carrier-dedekind-and-many-dv"
+category = "No-Model Ends"
+description = "A total one-way endofunction on a finite carrier apart from a live constant (`t405`), distinct domain-value disjuncts in `Many` (`t244`), or a mirrored `f(\\top) = \\bottom` equation (`t465`) has no model"
+cases = ["nomodel-c2185-finite-carrier-dedekind-step", "nomodel-c7314-many-dv-disjuncts", "nomodel-c9802-mirrored-top-bottom-eqn"]
+rules = ["fn::gk_crowded_step", "fn::rf_valid_dv", "fn::rf_many_dv", "fn::rf_top_match", "fn::rf_top_bottom_hit"]
+
+[[obligation]]
+id = "nomodel:connective-or-and-overload-outsider"
+category = "No-Model Ends"
+description = "Disjunctive constructor equalities (`\\or`), parametric outsiders against overload cover members (`t396`, `t401`, `t407`), and projection-narrower overload domains refute conflicting axioms"
+cases = ["nomodel-c5202-connective-or-side-explicit", "nomodel-c5541-param-outsider-cover-member", "nomodel-c5092-projection-narrower-domain"]
+rules = ["fn::gk_missed_cover_member", "fn::gk_equated", "fn::gk_equated_in"]
+
+[[obligation]]
+id = "theory:alpha-dedup-and-apart-floors"
+category = "Theory Reading"
+description = "Alpha-equivalent disjuncts and requires conjuncts normalize cleanly (`\\or`, `\\iff`, `\\and`), and `\\floor` of a constant apart from a one-value constant folds to `\\bottom`"
+cases = ["run-default-c1040-gram-iff-forall-floor", "run-explicit-c12705-onevalue-alpha-copy-in-or", "run-default-c12974-alpha-renamed-requires", "run-default-alpha-eq-nested-juncts"]
+rules = ["fn::alpha_eq", "fn::alpha_eq_list", "fn::has_top_bool_eq", "fn::apart_const_head", "fn::floor_apart_in", "fn::apart_floors"]
+
+[[obligation]]
+id = "theory:forced-witness-and-plain-fn-equality"
+category = "Theory Reading"
+description = "Forced existential witnesses in rewrite right-hand sides, hook-to-function equations, plain non-equation function equalities, and off-signature collection element equations are read cleanly"
+cases = ["run-default-c9562-forced-exists-rhs", "unsupported-c4141-readand-hook-eq-right-and-top", "run-explicit-c10708-plain-fn-equality", "run-default-c5784-off-sig-list-elem"]
+rules = ["fn::eq_hook_key", "fn::forced_witness_bind", "fn::forced_exists_rhs", "fn::hook_to_fn_eqn", "fn::plain_fn_eq_target", "fn::drop_one_str", "fn::resolve_plain_fn_eqs", "fn::off_sig_elem_hook"]
+
+[[obligation]]
+id = "theory:point-equalities-and-ctor-priority"
+category = "Theory Reading"
+description = "Entailed-ceil `anywhere` membership premises, bare unattributed constant point premises, and constructor-only right-hand side priority ranking are handled cleanly"
+cases = ["run-default-c8820-anywhere-entailed-ceil", "run-default-c2066-bare-const-point", "run-default-c9861-ctor-prio-outranks"]
+rules = ["fn::anywhere_in_point", "fn::bare_const_point", "fn::point_var_term", "fn::ctor_prio", "fn::entailed_ceil"]
+
+[[obligation]]
+id = "rulings:empty-cast-and-t409-t03-classes"
+category = "Rulings"
+description = "Subsort casts proven empty via an idempotent total function end immediately, sole-element `SET.Set` constants are resolved, and lone empty functions settle agreeing `t409`/`t03` priority classes"
+cases = ["run-default-c6943-empty-start-cast", "run-default-c10510-sole-set-constant", "run-explicit-c7680-t409-t03-lone-empty"]
+rules = ["fn::empty_cast_pairs", "fn::empty_start_cast", "fn::sole_set_constants", "fn::lone_empty_eqns", "fn::rules_with_t409", "fn::settle_t409_only", "fn::settle_t03_classes", "fn::settle_t409_classes"]
+
 [[property]]
 name = "t424-default-explicit-parting"
 description = "One `t424` request ends in finals in default mode and stays open in explicit mode"
@@ -6569,14 +6744,12 @@ name = "same-theory-reorder-c6900-t493probe-anywhere-equation-second"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6900-t493probe-anywhere-equation-second", "c6901-t493probe-anywhere-equation-first"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6900-t493probe-anywhere-equation-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c6900-t493probe-anywhere-equation-second--explicit", "c6901-t493probe-anywhere-equation-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c6903-acread2-t493-premise-equation-second"
@@ -6904,7 +7077,6 @@ name = "same-theory-reorder-c9820-written-values-two-ctors-b--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c9820-written-values-two-ctors-b--explicit", "c9819-written-values-two-ctors-a--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c9842-equalities-apart-then-stop"
@@ -8094,14 +8266,12 @@ name = "same-theory-reorder-c11787-entailed-ceil-member-first"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11787-entailed-ceil-member-first", "c8820-normread-r10eq-05-a"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11787-entailed-ceil-member-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c11787-entailed-ceil-member-first--explicit", "c8820-normread-r10eq-05-a--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-reorder-c11788-link-premise-variable-second"
@@ -8259,7 +8429,6 @@ name = "same-theory-rename-c12705-onevalue-alpha-copy-in-or--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12705-onevalue-alpha-copy-in-or--explicit", "c7782-hostsize2-int2bytes--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12708-comm-function-equation-mirrored-and-top"
@@ -8296,7 +8465,6 @@ name = "same-theory-duplicate-c12711-kind-written-left-implies-fact-doubled--exp
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12711-kind-written-left-implies-fact-doubled--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12712-kind-written-fact-and-top-second"
@@ -8309,7 +8477,6 @@ name = "same-theory-duplicate-c12712-kind-written-fact-and-top-second--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12712-kind-written-fact-and-top-second--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12713-kind-written-fact-and-top-first"
@@ -8322,7 +8489,6 @@ name = "same-theory-commute-c12713-kind-written-fact-and-top-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12713-kind-written-fact-and-top-first--explicit", "c12712-kind-written-fact-and-top-second--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12714-kind-written-fact-or-bottom-second"
@@ -8335,7 +8501,6 @@ name = "same-theory-duplicate-c12714-kind-written-fact-or-bottom-second--explici
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12714-kind-written-fact-or-bottom-second--explicit", "c10708-owedfix-kind-written-left-implies-step--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-commute-c12715-kind-written-fact-or-bottom-first"
@@ -8348,7 +8513,6 @@ name = "same-theory-commute-c12715-kind-written-fact-or-bottom-first--explicit"
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12715-kind-written-fact-or-bottom-first--explicit", "c12714-kind-written-fact-or-bottom-second--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12716-kind-written-fact-or-empty-union-first"
@@ -8361,7 +8525,6 @@ name = "same-theory-duplicate-c12716-kind-written-fact-or-empty-union-first--exp
 projection = "result"
 relation = "equivalent_outputs"
 cases = ["c12716-kind-written-fact-or-empty-union-first--explicit", "c12715-kind-written-fact-or-bottom-first--explicit"]
-waive = "member-gap-or-waived"
 
 [[property]]
 name = "same-theory-duplicate-c12717-nojunk-one-generator-bare"

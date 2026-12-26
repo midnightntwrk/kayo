@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{Rule, Theory, reading};
+import theory::{Coll, Rule, Theory, reading};
 import domain::{hook_strings};
 import helpers::{str_lt};
 import signature::{SymInfo, has_attr, simplification_attr};
@@ -440,11 +440,37 @@ fn sole_constant(th: Theory, s: KoreSort) -> Option<Str> {
     }
 }
 
+fn sole_set_constants(th: Theory) -> Map<Str, KorePattern> {
+    List::fold(Map::entries(th.colls), Map::empty(), |acc, (sn, c)| match c {
+        Coll::Coll("SET", u, e, _) => match Map::get(th.syms, e) {
+            Option::Some(SymInfo::Sym([], [elem_sort], _)) => match sole_constant(th, elem_sort) {
+                Option::Some(a) => if has_value(th, a) {
+                    let only = KorePattern::App(KoreApp::App(e, [], [KorePattern::App(KoreApp::App(a, [], []))]));
+                    let set_sort = KoreSort::App(sn, []);
+                    List::fold(Map::entries(th.syms), acc, |m, (f, info)| match info {
+                        SymInfo::Sym([], [], r) => if r == set_sort && f != u && !Set::contains(th.funcs, f) && has_value(th, f) && Set::contains(th.apart, f ++ "|" ++ u) {
+                            Map::insert(m, f, only)
+                        } else {
+                            m
+                        },
+                        _ => m,
+                    })
+                } else {
+                    acc
+                },
+                Option::None => acc,
+            },
+            _ => acc,
+        },
+        _ => acc,
+    })
+}
+
 fn sole_values(th: Theory) -> Map<Str, KorePattern> {
     if th.rules == [] {
         Map::empty()
     } else {
-        List::fold(Map::entries(th.syms), Map::empty(), |acc, (f, info)| match info {
+        let base = List::fold(Map::entries(th.syms), Map::empty(), |acc, (f, info)| match info {
             SymInfo::Sym([], [], s) => if !Set::contains(th.ctors, f) && !Map::contains(th.eqns, f) && has_value(th, f) {
                 match sole_constant(th, s) {
                     Option::Some(c) => if f != c && (has_value(th, c) || reading(th, "constructor-term-value-count") == Option::Some("one-value")) {
@@ -458,6 +484,11 @@ fn sole_values(th: Theory) -> Map<Str, KorePattern> {
                 acc
             },
             _ => acc,
+        });
+        List::fold(Map::entries(sole_set_constants(th)), base, |acc, (k, v)| if Map::contains(acc, k) {
+            acc
+        } else {
+            Map::insert(acc, k, v)
         })
     }
 }

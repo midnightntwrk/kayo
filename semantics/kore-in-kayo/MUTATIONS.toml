@@ -3090,3 +3090,83 @@ misunderstanding = "an off-cone `owise` function whose cases leave cone argument
   file = "families.kayo"
   find = "let ow_clean = clean_owise_fns(n, cone, ss);"
   replace = "let ow_clean = if false { clean_owise_fns(n, cone, ss) } else { Set::empty() };"
+
+[[mutation]]
+id = "alpha-eq-dropped-in-or-dedup"
+misunderstanding = "alpha-equivalent one-value disjuncts in `\\or` are not deduplicated as one sentence"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "        _ => alpha_eq(x, y),\n    }\n}"
+  replace = "        _ => x == y,\n    }\n}"
+
+[[mutation]]
+id = "apart-floor-not-folded"
+misunderstanding = "`\\floor` of a constant written apart from a one-value constant is not folded to `\\bottom`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "let ss = apart_floors(named_literals("
+  replace = "let ss = (named_literals("
+
+[[mutation]]
+id = "forced-exists-rhs-ignored"
+misunderstanding = "a forced existential witness bound by an equality hook in a rewrite RHS is left uneliminated"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "KorePattern::Rewrites(s, l, r) => KorePattern::Rewrites(s, l, forced_exists_rhs(rd.hooks, r)),"
+  replace = "KorePattern::Rewrites(s, l, r) => KorePattern::Rewrites(s, l, r),"
+
+[[mutation]]
+id = "plain-fn-equality-left-unread"
+misunderstanding = "a plain non-equation function equality beside a sole unconditional equation is left as `unread-axiom`"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "let (unread2, flat2) = resolve_plain_fn_eqs(funcs, eqns, unread, flat);"
+  replace = "let (unread2, flat2) = (unread, flat);"
+
+[[mutation]]
+id = "off-sig-elem-hook-treated-as-fact"
+misunderstanding = "an off-signature collection `element` hook equation is checked as a collection-hook fact"
+  [[mutation.edit]]
+  file = "theory.kayo"
+  find = "if Map::contains(hooks, f) && !off_sig_elem_hook(syms, hooks, f) {"
+  replace = "if Map::contains(hooks, f) {"
+
+[[mutation]]
+id = "finite-carrier-dedekind-step-unchecked"
+misunderstanding = "a total one-way endofunction on a finite carrier apart from a live constant is treated as satisfiable (`t405`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "gk_join_ids(from_cliques, gk_crowded_step(cx, ss, cs))"
+  replace = "from_cliques"
+
+[[mutation]]
+id = "param-outsider-cover-member-unchecked"
+misunderstanding = "a parametric constructor outsider is not checked against overload-family cover members (`t407`)"
+  [[mutation.edit]]
+  file = "refute_ground.kayo"
+  find = "gk_head_sep(cx, h, hs, k, ks) || gk_missed_cover_member(cx, h, hs, k) ||"
+  replace = "gk_head_sep(cx, h, hs, k, ks) ||"
+
+[[mutation]]
+id = "many-dv-disjuncts-skipped"
+misunderstanding = "distinct domain-value disjuncts in an unhooked `Many` equation are suppressed by `rf_risky` (`t244`)"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "RfFinding::Many(_, a) => !Set::contains(kb.hooked, h) && rf_many_dv(th, a),"
+  replace = "RfFinding::Many(_, a) => false,"
+
+[[mutation]]
+id = "empty-start-cast-not-settled"
+misunderstanding = "a start pattern applying a subsort injection proven empty via an idempotent total function stays `carrier-covered`"
+  [[mutation.edit]]
+  file = "rulings.kayo"
+  find = "if pairs != [] && empty_start_cast(th, pairs, start) {"
+  replace = "if false && pairs != [] && empty_start_cast(th, pairs, start) {"
+
+[[mutation]]
+id = "sole-set-constant-unresolved"
+misunderstanding = "a sole one-value `SET.Set` constant apart from `unit` over a singleton element sort is not identified with `el(a)`"
+  [[mutation.edit]]
+  file = "unwritten.kayo"
+  find = "List::fold(Map::entries(sole_set_constants(th)), base,"
+  replace = "List::fold(Map::entries(Map::empty()), base,"
