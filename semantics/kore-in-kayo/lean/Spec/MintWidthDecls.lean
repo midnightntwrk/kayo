@@ -19,6 +19,7 @@ structure Words where
 inductive Spelling where
   | Keep : Spelling
   | Respell : String → Spelling
+  | NoValue : Spelling
   | Ticket : String → Spelling
 structure Suffixes where
   known : Bool

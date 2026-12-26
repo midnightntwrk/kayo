@@ -257,24 +257,40 @@ fn both_ctor_heads(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
     }
 }
 
-fn ground_cc_equal(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
-    if !th.equated_on || has_vars(p) || has_vars(t) || both_ctor_heads(th, p, t) {
+partial fn ground_eq_pairs(th: Theory, unwrapped: Bool, p: KorePattern, acc: List<(KorePattern, KorePattern)>) -> List<(KorePattern, KorePattern)> {
+    match p {
+        KorePattern::Equals(_, _, l, r) => if !has_vars(l) && !has_vars(r) && (!unwrapped || match l {
+            KorePattern::App(KoreApp::App(f, _, _)) => !Set::contains(th.funcs, f),
+            _ => true,
+        }) {
+            List::push(acc, (l, r))
+        } else {
+            acc
+        },
+        KorePattern::Implies(_, KorePattern::Top(_), body) => ground_eq_pairs(th, true, body, acc),
+        KorePattern::And(_, xs) => List::fold(xs, acc, |a, x| ground_eq_pairs(th, unwrapped, x, a)),
+        _ => acc,
+    }
+}
+
+pub fn ground_cc_equal(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
+    if has_vars(p) || has_vars(t) || both_ctor_heads(th, p, t) {
         false
     } else {
-        let univ = List::fold(th.sentences, false, |acc, s| acc || match s {
+        let univ = th.equated_on && List::fold(th.sentences, false, |acc, s| acc || match s {
             KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => !simplification_attr(attrs) && (direct_univ_eq_side(l, r, p, t) || direct_univ_eq_side(l, r, t, p) || direct_univ_eq_side(r, l, p, t) || direct_univ_eq_side(r, l, t, p)),
             _ => false,
         });
         if univ {
             true
         } else {
-            let pairs = List::filter_map(th.sentences, |s| match s {
-                KoreSentence::Axiom(_, KorePattern::Equals(_, _, l, r), attrs) => if !simplification_attr(attrs) && !has_vars(l) && !has_vars(r) {
-                    Option::Some((l, r))
+            let pairs = List::fold(th.sentences, [], |acc, s| match s {
+                KoreSentence::Axiom(_, body, attrs) => if !simplification_attr(attrs) && !has_attr(attrs, "priority") && !has_attr(attrs, "owise") {
+                    ground_eq_pairs(th, false, body, acc)
                 } else {
-                    Option::None
+                    acc
                 },
-                _ => Option::None,
+                _ => acc,
             });
             if pairs == [] {
                 false
@@ -567,6 +583,11 @@ partial fn lawful_miss(th: Theory, env: Env, f: Str, ps: List<KorePattern>, qs: 
                 } else {
                     doubted(env)
                 }
+            } else if List::fold(th.sentences, false, |acc, s| acc || match s {
+                KoreSentence::SymbolDecl(KoreHead::Head(n, []), [s1, s2], _, attrs) => n == f && s1 == s2 && has_attr(attrs, "comm") && !has_attr(attrs, "assoc") && !has_attr(attrs, "idem") && !has_attr(attrs, "unit"),
+                _ => false,
+            }) {
+                doubted(env)
             } else {
                 Matches::Unsure
             },

@@ -831,13 +831,19 @@ fn overloaded(ss: List<KoreSentence>) -> Set<Str> {
     })
 }
 
-fn stated_law(attrs: List<KoreApp>) -> Bool {
-    bare(attrs, "assoc") || bare(attrs, "comm") || bare(attrs, "idem") || has_unit(attrs)
+fn stated_law(ss: List<KoreSentence>, args: List<KoreSort>, attrs: List<KoreApp>) -> Bool {
+    bare(attrs, "assoc") || bare(attrs, "comm") || bare(attrs, "idem") || (has_unit(attrs) && match unit_constants(attrs) {
+        [KorePattern::App(KoreApp::App(e, [], []))] => match declared_result(ss, e) {
+            Option::Some(u) => List::fold(args, false, |acc, a| acc || sorts_met(ss, u, a)),
+            Option::None => true,
+        },
+        _ => true,
+    })
 }
 
 fn law_ctors(ss: List<KoreSentence>) -> List<Str> {
     List::filter_map(ss, |s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), args, r, attrs) => if bare(attrs, "constructor") && !has_attr(attrs, "function") && !has_attr(attrs, "hook") && args == [r, r] && stated_law(attrs) {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), args, r, attrs) => if bare(attrs, "constructor") && !has_attr(attrs, "function") && !has_attr(attrs, "hook") && args == [r, r] && stated_law(ss, args, attrs) {
             Option::Some(n)
         } else {
             Option::None
@@ -1250,7 +1256,7 @@ fn cast_scope_table(ss: List<KoreSentence>, resolved: Map<Str, Str>) -> Set<Str>
         _ => acc,
     });
     List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, []), _, r, attrs) => if constructor_term(r, attrs) && !has_attr(attrs, "hook") && !decl_law_form(attrs) && !Set::contains(family, n) {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, []), args, r, attrs) => if constructor_term(r, attrs) && !has_attr(attrs, "hook") && !(has_attr(attrs, "assoc") || has_attr(attrs, "comm") || has_attr(attrs, "idem") || has_attr(attrs, "overload") || stated_law(ss, args, attrs)) && !Set::contains(family, n) {
             Set::insert(acc, n)
         } else {
             acc
@@ -1291,7 +1297,7 @@ fn uncounted_table(ss: List<KoreSentence>, flat: List<KoreSentence>) -> Map<Str,
 
 fn law_head_table(ss: List<KoreSentence>, idem: Bool) -> Set<Str> {
     List::fold(ss, Set::empty(), |acc, s| match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), args, r, attrs) => if !has_attr(attrs, "function") && !has_attr(attrs, "hook") && args == [r, r] && (bare(attrs, "idem") || (!idem && stated_law(attrs) && (bare(attrs, "assoc") || bare(attrs, "comm") || !Map::contains(unit_table(ss), n)))) {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), args, r, attrs) => if !has_attr(attrs, "function") && !has_attr(attrs, "hook") && args == [r, r] && (bare(attrs, "idem") || (!idem && stated_law(ss, args, attrs) && (bare(attrs, "assoc") || bare(attrs, "comm") || !Map::contains(unit_table(ss), n)))) {
             Set::insert(acc, n)
         } else {
             acc
@@ -2417,8 +2423,13 @@ fn oriented(p: KorePattern, attrs: List<KoreApp>) -> KorePattern {
 }
 
 fn overload_faced(l: KorePattern, r: KorePattern, attrs: List<KoreApp>) -> Bool {
-    match (l, r) {
-        (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => f == g || !List::fold(attrs, false, |acc, a| acc || match a {
+    let lf = match l {
+        KorePattern::App(KoreApp::App("inj", [_, _], [KorePattern::App(KoreApp::App(h, _, _))])) => Option::Some(h),
+        KorePattern::App(KoreApp::App(h, _, _)) => Option::Some(h),
+        _ => Option::None,
+    };
+    match (lf, r) {
+        (Option::Some(f), KorePattern::App(KoreApp::App(g, _, _))) => f == g || !List::fold(attrs, false, |acc, a| acc || match a {
             KoreApp::App(n, _, [KorePattern::App(KoreApp::App(wide, _, _)), KorePattern::App(KoreApp::App(narrow, _, _))]) => n == "symbol-overload" && wide == g && narrow == f,
             _ => false,
         }),
@@ -2632,7 +2643,7 @@ fn held_back(rd: Reader, body: KorePattern, attrs: List<KoreApp>) -> Bool {
     }
 }
 
-partial fn set_names(p: KorePattern, acc: List<KoreSetVar>) -> List<KoreSetVar> {
+pub partial fn set_names(p: KorePattern, acc: List<KoreSetVar>) -> List<KoreSetVar> {
     match p {
         KorePattern::SetVar(v) => if List::fold(acc, false, |b, w| b || w == v) {
             acc

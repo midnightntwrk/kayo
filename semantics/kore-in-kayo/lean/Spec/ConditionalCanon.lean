@@ -53,7 +53,7 @@ instance : Repr Fired where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Varied (x : Varied) : String :=
   match x with
   | .Same => "ctor(Varied::Same)"
-  | .Parts => "ctor(Varied::Parts)"
+  | .Parts a0 => "ctor(Varied::Parts(" ++ (KayoCanon.kCanon a0) ++ "))"
   | .Unsettled => "ctor(Varied::Unsettled)"
 instance : KayoCanon Varied := ⟨__kayo_canon_Varied⟩
 instance : Repr Varied where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)

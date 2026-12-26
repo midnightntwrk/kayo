@@ -23,6 +23,7 @@ pub struct Words {
 pub enum Spelling {
     Keep,
     Respell(Str),
+    NoValue,
     Ticket(Str),
 }
 
@@ -500,6 +501,8 @@ pub fn word_spelling(ws: Words, rs: Map<Str, Str>, s: KoreSort, text: Str) -> Sp
                         Spelling::Respell(print_word(i % pow2(v), v))
                     } else if inside {
                         Spelling::Keep
+                    } else if settled && Map::get(rs, OUT_OF_RANGE) == Option::Some("no-value") {
+                        Spelling::NoValue
                     } else {
                         match Map::get(rs, OUT_OF_RANGE) {
                             Option::None => Spelling::Ticket("mint-width"),
@@ -543,13 +546,6 @@ pub fn literal_ticket(ws: Words, rs: Map<Str, Str>, ss: List<KoreSentence>, star
     }
 }
 
-fn word_respelled(ws: Words, rs: Map<Str, Str>, s: KoreSort, raw: Str) -> Str {
-    match word_spelling(ws, rs, s, lit_body(raw)) {
-        Spelling::Respell(t) => "\"" ++ t ++ "\"",
-        _ => raw,
-    }
-}
-
 pub fn respell(ws: Words, rs: Map<Str, Str>, p: KorePattern) -> KorePattern {
     if !ws.present {
         p
@@ -560,7 +556,11 @@ pub fn respell(ws: Words, rs: Map<Str, Str>, p: KorePattern) -> KorePattern {
 
 pub partial fn word_respell(ws: Words, rs: Map<Str, Str>, p: KorePattern) -> KorePattern {
     match p {
-        KorePattern::Dv(s, raw) => KorePattern::Dv(s, word_respelled(ws, rs, s, raw)),
+        KorePattern::Dv(s, raw) => match word_spelling(ws, rs, s, lit_body(raw)) {
+            Spelling::Respell(t) => KorePattern::Dv(s, "\"" ++ t ++ "\""),
+            Spelling::NoValue => KorePattern::Bottom(s),
+            _ => KorePattern::Dv(s, raw),
+        },
         KorePattern::App(KoreApp::App(f, ss, xs)) => KorePattern::App(KoreApp::App(f, ss, List::map(xs, |x| word_respell(ws, rs, x)))),
         KorePattern::LeftAssoc(KoreApp::App(f, ss, xs)) => KorePattern::LeftAssoc(KoreApp::App(f, ss, List::map(xs, |x| word_respell(ws, rs, x)))),
         KorePattern::RightAssoc(KoreApp::App(f, ss, xs)) => KorePattern::RightAssoc(KoreApp::App(f, ss, List::map(xs, |x| word_respell(ws, rs, x)))),

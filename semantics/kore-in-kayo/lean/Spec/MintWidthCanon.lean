@@ -20,6 +20,7 @@ def __kayo_canon_Spelling (x : Spelling) : String :=
   match x with
   | .Keep => "ctor(Spelling::Keep)"
   | .Respell a0 => "ctor(Spelling::Respell(" ++ (KayoCanon.kCanon a0) ++ "))"
+  | .NoValue => "ctor(Spelling::NoValue)"
   | .Ticket a0 => "ctor(Spelling::Ticket(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon Spelling := ⟨__kayo_canon_Spelling⟩
 instance : Repr Spelling where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)

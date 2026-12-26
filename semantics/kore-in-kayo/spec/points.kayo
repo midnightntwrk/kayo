@@ -428,7 +428,7 @@ fn enum_sorts(t: Text) -> List<KoreSort> {
 
 fn unbuilt_enums(t: Text) -> Bool {
     let sorts = enum_sorts(t);
-    !List::fold(t.ss, false, |acc, s| acc || match s {
+    sorts != [] && !List::fold(t.ss, false, |acc, s| acc || match s {
         KoreSentence::SymbolDecl(KoreHead::Head(_, []), [], r, attrs) => has_attr(attrs, "constructor") && has_kore_sort(sorts, r),
         _ => false,
     })

@@ -1403,7 +1403,7 @@ def NAMELESS : (List String) :=
 
 def SWEPT : (List String) :=
   let __kayo_hooks := __KayoHooks.empty
-  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-match", "total-bottom", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent"]) : KayoRes (List String)) with
+  match ((pure ["undecided-match", "equated-constructor", "coll-match", "float-match", "total-bottom", "float-point-unread", "priority-off-form", "coll-key", "undecided-condition", "range-match", "equation-overlap", "eq-silent", "unwritten-step"]) : KayoRes (List String)) with
   | .ok v => v
   | .refused _ => default
 
