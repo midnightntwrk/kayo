@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSort};
-import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr, subst_sort};
+import signature::{SymInfo, app_head, bare, has, has_attr, lit_body, simplification_attr, subst_sort};
 import theory::{Theory, reading};
 import values::{apart, dv_domain, held, holds_array, is_value, one_value, one_way_head, same_value, surely_valued};
 import builtins_scalar::{HookResult, call_hook, encode, off_enum_sorts, signature_passes};
@@ -245,9 +245,9 @@ partial fn left_out(th: Theory, p: KorePattern, q: KorePattern) -> Bool {
     match q {
         KorePattern::Bottom(_) => true,
         KorePattern::Exists(_, _, x) => left_out(th, p, x),
-        KorePattern::App(KoreApp::App(g, _, _)) => apart(th, p, q) || (Set::contains(th.ctors, g) && match p {
-            KorePattern::App(KoreApp::App(f, _, _)) => f != g && Set::contains(th.ctors, f),
-            _ => false,
+        KorePattern::App(KoreApp::App(g, _, _)) => apart(th, p, q) || (Set::contains(th.ctors, g) && {
+            let f = app_head(p);
+            f != "" && f != g && Set::contains(th.ctors, f)
         }),
         _ => false,
     }

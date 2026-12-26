@@ -1,6 +1,6 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreReading, KoreSentence, KoreSort};
 import helpers::{insert_sorted_uniq};
-import signature::{app_name, bare, children, has, has_attr, lit_body};
+import signature::{app_head, app_name, bare, children, has, has_attr, lit_body};
 import domain::{hook_name};
 import theory::{T03, T410, T411, T424};
 import hooks::{T764};
@@ -493,16 +493,9 @@ fn member_head(t: Text, body: KorePattern) -> List<Str> {
 
 fn equated_apart(t: Text, f: Str) -> Bool {
     List::fold(t.bodies, false, |acc, (body, _)| acc || match body {
-        KorePattern::Equals(_, _, l, r) => (calls_symbol(f, l) || calls_symbol(f, r)) && !(member_top(l) == f && member_top(r) == f),
+        KorePattern::Equals(_, _, l, r) => (calls_symbol(f, l) || calls_symbol(f, r)) && !(app_head(l) == f && app_head(r) == f),
         _ => false,
     })
-}
-
-fn member_top(p: KorePattern) -> Str {
-    match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => f,
-        _ => "",
-    }
 }
 
 fn member_counts(t: Text) -> List<Str> {

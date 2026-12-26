@@ -3,8 +3,8 @@ import matching::{Matches, empty_env, is_subsort, match_all};
 import theory::{Coll, Eqn, Prio, Shape, Theory, classify, direct_children, eqn_prio, has_vars, occurs, one_value_app, plain, reading, replace_vars, var_key};
 import domain::{has_domain_values, hook_name, hook_strings};
 import priority::{parse_signed};
-import signature::{SymInfo, bare, has, has_attr, lit_body, simplification_attr};
-import eval::{app_head, hook_of};
+import signature::{SymInfo, app_head, bare, has, has_attr, lit_body, simplification_attr};
+import eval::{hook_of, is_top};
 import hooks::{HookOut, dispatch};
 import values::{canon, is_value, same_value};
 import validate::{free_vars};
@@ -36,13 +36,6 @@ pub enum HkHv {
     Val(KorePattern),
     NoVal,
     Unknown,
-}
-
-pub fn is_top(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::Top(_) => true,
-        _ => false,
-    }
 }
 
 partial fn hk_hval_args(th: Theory, xs: List<KorePattern>) -> (List<KorePattern>, Int) {
@@ -99,18 +92,19 @@ partial fn hk_hval(th: Theory, p: KorePattern) -> HkHv {
     }
 }
 
+fn hk_pair_same(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
+    match (hk_hval(th, a), hk_hval(th, b)) {
+        (HkHv::Val(x), HkHv::Val(y)) => same_value(th, x, y),
+        _ => Option::None,
+    }
+}
+
 partial fn hk_cond_truth(th: Theory, c: KorePattern) -> Option<Bool> {
     match c {
         KorePattern::Top(_) => Option::Some(true),
         KorePattern::Bottom(_) => Option::Some(false),
-        KorePattern::Equals(_, _, a, b) => match (hk_hval(th, a), hk_hval(th, b)) {
-            (HkHv::Val(x), HkHv::Val(y)) => same_value(th, x, y),
-            _ => Option::None,
-        },
-        KorePattern::In(_, _, a, b) => match (hk_hval(th, a), hk_hval(th, b)) {
-            (HkHv::Val(x), HkHv::Val(y)) => same_value(th, x, y),
-            _ => Option::None,
-        },
+        KorePattern::Equals(_, _, a, b) => hk_pair_same(th, a, b),
+        KorePattern::In(_, _, a, b) => hk_pair_same(th, a, b),
         KorePattern::Not(_, x) => match hk_cond_truth(th, x) {
             Option::Some(t) => Option::Some(!t),
             Option::None => Option::None,

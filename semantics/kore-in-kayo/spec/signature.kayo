@@ -283,6 +283,35 @@ pub fn children(p: KorePattern) -> List<KorePattern> {
     }
 }
 
+pub fn app_head(p: KorePattern) -> Str {
+    match p {
+        KorePattern::App(KoreApp::App(f, _, _)) => f,
+        _ => "",
+    }
+}
+
+pub fn with_children(p: KorePattern, kids: List<KorePattern>) -> KorePattern {
+    match (p, kids) {
+        (KorePattern::App(KoreApp::App(f, ss, _)), ps) => KorePattern::App(KoreApp::App(f, ss, ps)),
+        (KorePattern::Not(s, _), [x]) => KorePattern::Not(s, x),
+        (KorePattern::And(s, _), xs) => KorePattern::And(s, xs),
+        (KorePattern::Or(s, _), xs) => KorePattern::Or(s, xs),
+        (KorePattern::Implies(s, _, _), [x, y]) => KorePattern::Implies(s, x, y),
+        (KorePattern::Iff(s, _, _), [x, y]) => KorePattern::Iff(s, x, y),
+        (KorePattern::Exists(s, v, _), [x]) => KorePattern::Exists(s, v, x),
+        (KorePattern::Forall(s, v, _), [x]) => KorePattern::Forall(s, v, x),
+        (KorePattern::Mu(v, _), [x]) => KorePattern::Mu(v, x),
+        (KorePattern::Nu(v, _), [x]) => KorePattern::Nu(v, x),
+        (KorePattern::Ceil(a, r, _), [x]) => KorePattern::Ceil(a, r, x),
+        (KorePattern::Floor(a, r, _), [x]) => KorePattern::Floor(a, r, x),
+        (KorePattern::Equals(a, r, _, _), [x, y]) => KorePattern::Equals(a, r, x, y),
+        (KorePattern::In(a, r, _, _), [x, y]) => KorePattern::In(a, r, x, y),
+        (KorePattern::Next(s, _), [x]) => KorePattern::Next(s, x),
+        (KorePattern::Rewrites(s, _, _), [x, y]) => KorePattern::Rewrites(s, x, y),
+        _ => p,
+    }
+}
+
 pub fn sentence_params(s: KoreSentence) -> List<Str> {
     match s {
         KoreSentence::Import(_, _) => [],

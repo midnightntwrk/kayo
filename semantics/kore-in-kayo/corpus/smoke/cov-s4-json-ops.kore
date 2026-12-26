@@ -1,0 +1,60 @@
+#run COV-S4-JSON-OPS #default () {
+  Lblc{}(
+    Lbls2j{}(\dv{SortString{}}("{\"a\":1,\"b\":[true,false,null,-1.5e+2,2e-1,\"x\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\"],\"c\":{},\"d\":[]}")),
+    Lblj2s{}(LblJSONObject{}(LblJSONs{}(LblJSONEntry{}(inj{SortString{}, SortJSONKey{}}(\dv{SortString{}}("k")), inj{SortInt{}, SortJSON{}}(\dv{SortInt{}}("1"))), Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'{}()))),
+    Lblj2s{}(LblJSONList{}(LblJSONs{}(inj{SortBool{}, SortJSON{}}(\dv{SortBool{}}("true")), Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'{}()))),
+    Lblchk{}(\dv{SortInt{}}("1")),
+    Lblchk{}(\dv{SortInt{}}("2")),
+    Lblchk{}(\dv{SortInt{}}("3")),
+    Lblchk{}(\dv{SortInt{}}("4")),
+    Lblchk{}(\dv{SortInt{}}("5")),
+    Lblchk{}(\dv{SortInt{}}("6")),
+    Lblchk{}(\dv{SortInt{}}("7")),
+    Lblchk{}(\dv{SortInt{}}("8")),
+    Lblchk{}(\dv{SortInt{}}("9")),
+    Lblchk{}(\dv{SortInt{}}("10")),
+    Lblchk{}(\dv{SortInt{}}("11")),
+    Lblchk{}(\dv{SortInt{}}("12")),
+    Lblchk{}(\dv{SortInt{}}("13")),
+    Lblchk{}(\dv{SortInt{}}("14"))
+  )
+}
+[]
+module COV-S4-JSON-OPS
+  sort SortS{} []
+  hooked-sort SortString{} [hook{}("STRING.String")]
+  hooked-sort SortInt{} [hook{}("INT.Int")]
+  hooked-sort SortBool{} [hook{}("BOOL.Bool")]
+  sort SortJSON{} []
+  sort SortJSONs{} []
+  sort SortJSONKey{} []
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol LblJSONnull{}() : SortJSON{} [constructor{}(), symbol'Kywd'{}("JSONnull"), functional{}(), injective{}()]
+  symbol LblJSONEntry{}(SortJSONKey{}, SortJSON{}) : SortJSON{} [constructor{}(), symbol'Kywd'{}("JSONEntry"), functional{}(), injective{}()]
+  symbol LblJSONObject{}(SortJSONs{}) : SortJSON{} [constructor{}(), symbol'Kywd'{}("JSONObject"), functional{}(), injective{}()]
+  symbol LblJSONList{}(SortJSONs{}) : SortJSON{} [constructor{}(), symbol'Kywd'{}("JSONList"), functional{}(), injective{}()]
+  symbol LblJSONs{}(SortJSON{}, SortJSONs{}) : SortJSONs{} [constructor{}(), symbol'Kywd'{}("JSONs"), functional{}(), injective{}()]
+  symbol Lbl'Stop'List'LBraQuot'JSONs'QuotRBra'{}() : SortJSONs{} [constructor{}(), symbol'Kywd'{}(".List{\"JSONs\"}"), functional{}(), injective{}()]
+  axiom{R} \exists{R} (Val:SortJSONKey{}, \equals{SortJSONKey{}, R} (Val:SortJSONKey{}, inj{SortString{}, SortJSONKey{}} (From:SortString{}))) [subsort{SortString{}, SortJSONKey{}}()]
+  axiom{R} \exists{R} (Val:SortJSON{}, \equals{SortJSON{}, R} (Val:SortJSON{}, inj{SortString{}, SortJSON{}} (From:SortString{}))) [subsort{SortString{}, SortJSON{}}()]
+  axiom{R} \exists{R} (Val:SortJSON{}, \equals{SortJSON{}, R} (Val:SortJSON{}, inj{SortInt{}, SortJSON{}} (From:SortInt{}))) [subsort{SortInt{}, SortJSON{}}()]
+  axiom{R} \exists{R} (Val:SortJSON{}, \equals{SortJSON{}, R} (Val:SortJSON{}, inj{SortBool{}, SortJSON{}} (From:SortBool{}))) [subsort{SortBool{}, SortJSON{}}()]
+  hooked-symbol Lblj2s{}(SortJSON{}) : SortString{} [function{}(), hook{}("JSON.json2string")]
+  hooked-symbol Lbls2j{}(SortString{}) : SortJSON{} [function{}(), hook{}("JSON.string2json")]
+  symbol Lblc{}(SortJSON{}, SortString{}, SortString{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}, SortInt{}) : SortS{} [constructor{}(), functional{}()]
+  symbol Lblchk{}(SortInt{}) : SortInt{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("1")), \dv{SortInt{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("2")), \dv{SortInt{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{1:2}")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("3")), \dv{SortInt{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{\"a\" 1}")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("4")), \dv{SortInt{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{\"a\":1,}")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("5")), \dv{SortInt{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{\"a\":1 2}")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("6")), \dv{SortInt{}}("6"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("{\"a\":bad}")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("7")), \dv{SortInt{}}("7"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("[")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("8")), \dv{SortInt{}}("8"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("[1 2]")))) , \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("9")), \dv{SortInt{}}("9"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("tru")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("10")), \dv{SortInt{}}("10"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("fal")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("11")), \dv{SortInt{}}("11"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("xyz")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("12")), \dv{SortInt{}}("12"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("\"\\q\"")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("13")), \dv{SortInt{}}("13"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortJSON{}, R}(Lbls2j{}(\dv{SortString{}}("1e+")))), \equals{SortInt{}, R}(Lblchk{}(\dv{SortInt{}}("14")), \dv{SortInt{}}("14"))) []
+endmodule []

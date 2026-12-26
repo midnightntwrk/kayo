@@ -1,0 +1,63 @@
+#run COV-S4-RANGEMAP-OPS #default () {
+  Lblc{}(
+    Lblsz{}(Lblrmnil{}()),
+    Lblsz{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))),
+    Lblsz{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))))),
+    Lblvs{}(Lblrmnil{}()),
+    Lblvs{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))),
+    Lblvs{}(Lblrcat{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))),
+    Lblks{}(Lblrmnil{}()),
+    Lblkl{}(Lblrmnil{}()),
+    Lblinc{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))),
+    Lblinc{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))),
+    Lblrmv{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3")))),
+    Lblrmv{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3")))),
+    Lblin{}(inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))),
+    Lbllkpd{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))),
+    Lblch{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("3")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("4"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3"))
+  )
+}
+[]
+module COV-S4-RANGEMAP-OPS
+  sort SortS{} []
+  sort SortKItem{} []
+  sort SortRange{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  hooked-sort SortL{} [hook{}("LIST.List"), element{}(Lbllel{}()), unit{}(Lbllnil{}()), concat{}(Lbllcat{}())]
+  hooked-sort SortSet{} [hook{}("SET.Set"), element{}(Lblsel{}()), unit{}(Lblsnil{}()), concat{}(Lblscat{}())]
+  hooked-sort SortRM{} [hook{}("RANGEMAP.RangeMap"), element{}(Lblelem{}()), unit{}(Lblrmnil{}()), concat{}(Lblrcat{}())]
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol LblRangeMap'Coln'Range{}(SortKItem{}, SortKItem{}) : SortRange{} [constructor{}(), functional{}(), symbol'Kywd'{}("RangeMap:Range")]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{}, R}(V:SortKItem{}, inj{SortN{}, SortKItem{}}(X:SortN{}))) [subsort{SortN{}, SortKItem{}}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{}, R}(V:SortKItem{}, inj{SortT{}, SortKItem{}}(X:SortT{}))) [subsort{SortT{}, SortKItem{}}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{}, R}(V:SortKItem{}, inj{SortRange{}, SortKItem{}}(X:SortRange{}))) [subsort{SortRange{}, SortKItem{}}()]
+  hooked-symbol Lbllnil{}() : SortL{} [function{}(), total{}(), hook{}("LIST.unit")]
+  hooked-symbol Lbllel{}(SortKItem{}) : SortL{} [function{}(), total{}(), hook{}("LIST.element")]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), total{}(), hook{}("LIST.concat")]
+  hooked-symbol Lblsnil{}() : SortSet{} [function{}(), total{}(), hook{}("SET.unit")]
+  hooked-symbol Lblsel{}(SortKItem{}) : SortSet{} [function{}(), total{}(), hook{}("SET.element")]
+  hooked-symbol Lblscat{}(SortSet{}, SortSet{}) : SortSet{} [function{}(), total{}(), hook{}("SET.concat")]
+  hooked-symbol Lblrmnil{}() : SortRM{} [function{}(), total{}(), hook{}("RANGEMAP.unit")]
+  hooked-symbol Lblelem{}(SortRange{}, SortKItem{}) : SortRM{} [function{}(), hook{}("RANGEMAP.elementRng")]
+  hooked-symbol Lblrcat{}(SortRM{}, SortRM{}) : SortRM{} [function{}(), hook{}("RANGEMAP.concat")]
+  hooked-symbol Lblsz{}(SortRM{}) : SortN{} [function{}(), total{}(), hook{}("RANGEMAP.size")]
+  hooked-symbol Lblvs{}(SortRM{}) : SortL{} [function{}(), total{}(), hook{}("RANGEMAP.values")]
+  hooked-symbol Lblks{}(SortRM{}) : SortSet{} [function{}(), total{}(), hook{}("RANGEMAP.keys")]
+  hooked-symbol Lblkl{}(SortRM{}) : SortL{} [function{}(), total{}(), hook{}("RANGEMAP.keys_list")]
+  hooked-symbol Lblinc{}(SortRM{}, SortRM{}) : SortB{} [function{}(), total{}(), hook{}("RANGEMAP.inclusion")]
+  hooked-symbol Lblrmv{}(SortRM{}, SortRange{}) : SortRM{} [function{}(), total{}(), hook{}("RANGEMAP.removeRng")]
+  hooked-symbol Lblin{}(SortKItem{}, SortRM{}) : SortB{} [function{}(), total{}(), hook{}("RANGEMAP.in_keys")]
+  hooked-symbol Lbllkp{}(SortRM{}, SortKItem{}) : SortKItem{} [function{}(), hook{}("RANGEMAP.lookup")]
+  hooked-symbol Lbllkpd{}(SortRM{}, SortKItem{}, SortKItem{}) : SortKItem{} [function{}(), total{}(), hook{}("RANGEMAP.lookupOrDefault")]
+  hooked-symbol Lblch{}(SortRM{}) : SortKItem{} [function{}(), hook{}("RANGEMAP.choice")]
+  symbol Lblc{}(SortN{}, SortN{}, SortN{}, SortL{}, SortL{}, SortL{}, SortSet{}, SortL{}, SortB{}, SortB{}, SortRM{}, SortRM{}, SortB{}, SortKItem{}, SortKItem{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lbllkp{}(Lblrmnil{}(), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lbllkp{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), inj{SortT{}, SortKItem{}}(\dv{SortT{}}("x"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lblch{}(Lblrmnil{}()))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+endmodule []

@@ -1,0 +1,76 @@
+#run COV-S4-TOKEN-WORLD-OPS #default () {
+  Lblgo{}()
+}
+[]
+module COV-S4-TOKEN-WORLD-OPS
+  sort SortS{} []
+  sort SortU{} [hasDomainValues{}()]
+  sort SortPlain{} []
+  sort SortBuf{} []
+  hooked-sort SortT{} [hook{}("STRING.String")]
+  hooked-sort SortY{} [hook{}("BYTES.Bytes")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  hooked-sort SortKVar{} [hook{}("KVAR.KVar")]
+  symbol Lblgo{}() : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol Lbls2tN{}(SortT{}) : SortN{} [function{}(), hook{}("STRING.string2token")]
+  hooked-symbol Lbls2tB{}(SortT{}) : SortB{} [function{}(), hook{}("STRING.string2token")]
+  hooked-symbol Lbls2tK{}(SortT{}) : SortKVar{} [function{}(), hook{}("STRING.string2token")]
+  hooked-symbol Lbls2tU{}(SortT{}) : SortU{} [function{}(), hook{}("STRING.string2token")]
+  hooked-symbol Lbls2tP{}(SortT{}) : SortPlain{} [function{}(), hook{}("STRING.string2token")]
+  hooked-symbol Lblt2sU{}(SortU{}) : SortT{} [function{}(), hook{}("STRING.token2string")]
+  hooked-symbol Lblhex{}(SortY{}) : SortT{} [function{}(), total{}(), hook{}("BYTES.bytes2hex")]
+  hooked-symbol Lblenc{}(SortT{}, SortT{}) : SortY{} [function{}(), hook{}("BYTES.encodeBytes")]
+  hooked-symbol Lbldec{}(SortT{}, SortY{}) : SortT{} [function{}(), hook{}("BYTES.decodeBytes")]
+  hooked-symbol Lblbemp{}() : SortBuf{} [function{}(), total{}(), hook{}("BUFFER.empty")]
+  hooked-symbol Lblbcat{}(SortBuf{}, SortT{}) : SortBuf{} [function{}(), total{}(), hook{}("BUFFER.concat")]
+  hooked-symbol Lblb2s{}(SortBuf{}) : SortT{} [function{}(), total{}(), hook{}("BUFFER.toString")]
+  symbol Lblc{}(SortN{}, SortN{}, SortB{}, SortB{}, SortKVar{}, SortKVar{}, SortU{}, SortPlain{}, SortT{}, SortT{}, SortT{}, SortY{}, SortY{}, SortY{}, SortY{}, SortY{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortT{}, SortBuf{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(
+    Lbls2tN{}(\dv{SortT{}}("42")),
+    Lbls2tN{}(\dv{SortT{}}("abc")),
+    Lbls2tB{}(\dv{SortT{}}("true")),
+    Lbls2tB{}(\dv{SortT{}}("maybe")),
+    Lbls2tK{}(\dv{SortT{}}("x_1")),
+    Lbls2tK{}(\dv{SortT{}}("1bad")),
+    Lbls2tU{}(\dv{SortT{}}("tok")),
+    Lbls2tP{}(\dv{SortT{}}("tok")),
+    Lblt2sU{}(\dv{SortU{}}("tok")),
+    Lblhex{}(\dv{SortY{}}("\x12\x34")),
+    Lblhex{}(\dv{SortY{}}("\x00\xab\xff")),
+    Lblenc{}(\dv{SortT{}}("UTF-8"), \dv{SortT{}}("a\u00e9\u20ac\U0001f600")),
+    Lblenc{}(\dv{SortT{}}("UTF-16LE"), \dv{SortT{}}("A\U0001f600")),
+    Lblenc{}(\dv{SortT{}}("UTF-16BE"), \dv{SortT{}}("A\U0001f600")),
+    Lblenc{}(\dv{SortT{}}("UTF-32LE"), \dv{SortT{}}("A")),
+    Lblenc{}(\dv{SortT{}}("UTF-32BE"), \dv{SortT{}}("A")),
+    Lbldec{}(\dv{SortT{}}("UTF-8"), \dv{SortY{}}("a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80")),
+    Lbldec{}(\dv{SortT{}}("UTF-16LE"), \dv{SortY{}}("A\x00\x3d\xd8\x00\xde")),
+    Lbldec{}(\dv{SortT{}}("UTF-16BE"), \dv{SortY{}}("\x00A\xd8\x3d\xde\x00")),
+    Lbldec{}(\dv{SortT{}}("UTF-32LE"), \dv{SortY{}}("A\x00\x00\x00")),
+    Lbldec{}(\dv{SortT{}}("UTF-32BE"), \dv{SortY{}}("\x00\x00\x00A")),
+    Lblb2s{}(Lblbemp{}()),
+    Lblb2s{}(Lblbcat{}(Lblbcat{}(Lblbemp{}(), \dv{SortT{}}("ab")), \dv{SortT{}}("cd"))),
+    Lblbcat{}(Lblbemp{}(), \dv{SortT{}}("")),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3")),
+    Lblchk{}(\dv{SortN{}}("4")),
+    Lblchk{}(\dv{SortN{}}("5")),
+    Lblchk{}(\dv{SortN{}}("6")),
+    Lblchk{}(\dv{SortN{}}("7")),
+    Lblchk{}(\dv{SortN{}}("8")),
+    Lblchk{}(\dv{SortN{}}("9")),
+    Lblchk{}(\dv{SortN{}}("10"))
+  )) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("BOGUS"), \dv{SortY{}}("a")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-16LE"), \dv{SortY{}}("a")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-8"), \dv{SortY{}}("\xff")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-8"), \dv{SortY{}}("\xc3")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-8"), \dv{SortY{}}("\xe2\x82")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-8"), \dv{SortY{}}("\xf0\x9f\x98")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-16LE"), \dv{SortY{}}("\x3d\xd8")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("7")), \dv{SortN{}}("7"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-16LE"), \dv{SortY{}}("\x00\xdc\x00\xdc")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("8")), \dv{SortN{}}("8"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortT{}, R}(Lbldec{}(\dv{SortT{}}("UTF-32LE"), \dv{SortY{}}("\x00\xd8\x00\x00")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("9")), \dv{SortN{}}("9"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortY{}, R}(Lblenc{}(\dv{SortT{}}("BOGUS"), \dv{SortT{}}("a")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("10")), \dv{SortN{}}("10"))) []
+endmodule []

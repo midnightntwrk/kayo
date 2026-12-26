@@ -1,0 +1,62 @@
+#run COV-S4-COLL-OPS #default () {
+  Lblc{}(
+    Lbllupd{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), \dv{SortN{}}("0"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("9"))),
+    Lbllupda{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), \dv{SortN{}}("1"), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("8")))),
+    Lbllfill{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), \dv{SortN{}}("0"), \dv{SortN{}}("0"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))),
+    Lbllfill{}(Lbllcat{}(Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2")))), \dv{SortN{}}("0"), \dv{SortN{}}("2"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("7"))),
+    Lbllrng{}(Lbllmk{}(\dv{SortN{}}("3"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("5"))), \dv{SortN{}}("1"), \dv{SortN{}}("1")),
+    Lblmval{}(Lblmnil{}()),
+    Lblmval{}(Lblmel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10")))),
+    Lblmlkp{}(Lblmel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))),
+    Lblmlkpd{}(Lblmnil{}(), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("99"))),
+    Lblmlkpd{}(Lblmel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("99"))),
+    Lblmupd{}(Lblmel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("20"))),
+    Lblmrem{}(Lblmel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("10"))), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))),
+    Lblchk{}(\dv{SortN{}}("1")),
+    Lblchk{}(\dv{SortN{}}("2")),
+    Lblchk{}(\dv{SortN{}}("3")),
+    Lblchk{}(\dv{SortN{}}("4")),
+    Lblchk{}(\dv{SortN{}}("5")),
+    Lblchk{}(\dv{SortN{}}("6")),
+    Lblchk{}(\dv{SortN{}}("7")),
+    Lblchk{}(\dv{SortN{}}("8"))
+  )
+}
+[]
+module COV-S4-COLL-OPS
+  sort SortS{} []
+  sort SortKItem{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  hooked-sort SortL{} [hook{}("LIST.List"), element{}(Lbllel{}()), unit{}(Lbllnil{}()), concat{}(Lbllcat{}())]
+  hooked-sort SortM{} [hook{}("MAP.Map"), element{}(Lblmel{}()), unit{}(Lblmnil{}()), concat{}(Lblmcat{}())]
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  axiom{R} \exists{R}(V:SortKItem{}, \equals{SortKItem{}, R}(V:SortKItem{}, inj{SortN{}, SortKItem{}}(X:SortN{}))) [subsort{SortN{}, SortKItem{}}()]
+  hooked-symbol Lbllnil{}() : SortL{} [function{}(), total{}(), hook{}("LIST.unit")]
+  hooked-symbol Lbllel{}(SortKItem{}) : SortL{} [function{}(), total{}(), hook{}("LIST.element")]
+  hooked-symbol Lbllcat{}(SortL{}, SortL{}) : SortL{} [function{}(), total{}(), hook{}("LIST.concat")]
+  hooked-symbol Lbllmk{}(SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.make")]
+  hooked-symbol Lbllget{}(SortL{}, SortN{}) : SortKItem{} [function{}(), hook{}("LIST.get")]
+  hooked-symbol Lbllupd{}(SortL{}, SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.update")]
+  hooked-symbol Lbllupda{}(SortL{}, SortN{}, SortL{}) : SortL{} [function{}(), hook{}("LIST.updateAll")]
+  hooked-symbol Lbllfill{}(SortL{}, SortN{}, SortN{}, SortKItem{}) : SortL{} [function{}(), hook{}("LIST.fill")]
+  hooked-symbol Lbllrng{}(SortL{}, SortN{}, SortN{}) : SortL{} [function{}(), hook{}("LIST.range")]
+  hooked-symbol Lblmnil{}() : SortM{} [function{}(), total{}(), hook{}("MAP.unit")]
+  hooked-symbol Lblmel{}(SortKItem{}, SortKItem{}) : SortM{} [function{}(), total{}(), hook{}("MAP.element")]
+  hooked-symbol Lblmcat{}(SortM{}, SortM{}) : SortM{} [function{}(), hook{}("MAP.concat")]
+  hooked-symbol Lblmval{}(SortM{}) : SortL{} [function{}(), total{}(), hook{}("MAP.values")]
+  hooked-symbol Lblmlkp{}(SortM{}, SortKItem{}) : SortKItem{} [function{}(), hook{}("MAP.lookup")]
+  hooked-symbol Lblmlkpd{}(SortM{}, SortKItem{}, SortKItem{}) : SortKItem{} [function{}(), total{}(), hook{}("MAP.lookupOrDefault")]
+  hooked-symbol Lblmupd{}(SortM{}, SortKItem{}, SortKItem{}) : SortM{} [function{}(), total{}(), hook{}("MAP.update")]
+  hooked-symbol Lblmrem{}(SortM{}, SortKItem{}) : SortM{} [function{}(), total{}(), hook{}("MAP.remove")]
+  symbol Lblc{}(SortL{}, SortL{}, SortL{}, SortL{}, SortL{}, SortL{}, SortL{}, SortKItem{}, SortKItem{}, SortKItem{}, SortM{}, SortM{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  symbol Lblchk{}(SortN{}) : SortN{} [function{}()]
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lblmlkp{}(Lblmnil{}(), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortKItem{}, R}(Lbllget{}(Lbllnil{}(), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllupd{}(Lbllnil{}(), \dv{SortN{}}("0"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllupda{}(Lbllnil{}(), \dv{SortN{}}("1"), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllupda{}(Lbllnil{}(), \dv{SortN{}}("-1"), Lbllel{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1")))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllfill{}(Lbllnil{}(), \dv{SortN{}}("0"), \dv{SortN{}}("2"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllrng{}(Lbllnil{}(), \dv{SortN{}}("1"), \dv{SortN{}}("0")))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("7")), \dv{SortN{}}("7"))) []
+  axiom{R} \implies{R}(\not{R}(\ceil{SortL{}, R}(Lbllmk{}(\dv{SortN{}}("-1"), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))))), \equals{SortN{}, R}(Lblchk{}(\dv{SortN{}}("8")), \dv{SortN{}}("8"))) []
+endmodule []

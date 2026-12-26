@@ -1,7 +1,7 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
 import theory::{Coll, Theory, ctors_rigid, direct_children, edge_image, head_key, one_value_names, open_sort, reading};
 import builtins_int::{bool_literal, bool_text, int_literal};
-import signature::{SymInfo, bare, has, has_attr, lit_body, result_in};
+import signature::{SymInfo, bare, has, has_attr, lit_body, local_sorts, result_in, with_children};
 import pretty::{lit_codes};
 import helpers::{str_lt};
 import overload::{apart_key, common_parent, linked, plain_result, raised, sorts_of, touches};
@@ -67,19 +67,7 @@ pub fn canon_dv(th: Theory, s: KoreSort, raw: Str) -> Str {
 pub partial fn canon(th: Theory, p: KorePattern) -> KorePattern {
     match p {
         KorePattern::Dv(s, raw) => KorePattern::Dv(s, canon_dv(th, s, raw)),
-        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| canon(th, x)))),
-        KorePattern::Not(s, x) => KorePattern::Not(s, canon(th, x)),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| canon(th, x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| canon(th, x))),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, canon(th, x), canon(th, y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, canon(th, x), canon(th, y)),
-        KorePattern::Exists(s, w, x) => KorePattern::Exists(s, w, canon(th, x)),
-        KorePattern::Forall(s, w, x) => KorePattern::Forall(s, w, canon(th, x)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, canon(th, x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, canon(th, x)),
-        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, canon(th, x), canon(th, y)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, canon(th, x), canon(th, y)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| canon(th, x))),
     }
 }
 
@@ -245,9 +233,9 @@ fn domain_apart(th: Theory, s: KoreSort, x: Str, y: Str) -> Bool {
         } else {
             false
         },
-        Option::None => match Map::get(th.readings, "hookless-token-literal") {
-            Option::Some(r) => (r == "distinct-elements" || r == "distinct-texts") && token_values(th, s) && lit_codes(x) != lit_codes(y),
-            Option::None => false,
+        Option::None => {
+            let r = Map::get_or(th.readings, "hookless-token-literal", "");
+            (r == "distinct-elements" || r == "distinct-texts") && token_values(th, s) && lit_codes(x) != lit_codes(y)
         },
     }
 }
@@ -690,28 +678,27 @@ pub fn rank(p: KorePattern) -> Int {
     match p {
         KorePattern::StrLit(_) => 0,
         KorePattern::ElemVar(_) => 1,
-        KorePattern::SetVar(_) => 1,
-        KorePattern::App(_) => 2,
-        KorePattern::Top(_) => 3,
-        KorePattern::Bottom(_) => 4,
-        KorePattern::And(_, _) => 5,
-        KorePattern::Or(_, _) => 6,
-        KorePattern::Not(_, _) => 7,
-        KorePattern::Next(_, _) => 8,
-        KorePattern::Implies(_, _, _) => 9,
-        KorePattern::Iff(_, _, _) => 10,
-        KorePattern::Rewrites(_, _, _) => 11,
-        KorePattern::Exists(_, _, _) => 12,
-        KorePattern::Forall(_, _, _) => 13,
-        KorePattern::Mu(_, _) => 14,
-        KorePattern::Nu(_, _) => 15,
-        KorePattern::Ceil(_, _, _) => 16,
-        KorePattern::Floor(_, _, _) => 17,
-        KorePattern::Equals(_, _, _, _) => 18,
-        KorePattern::In(_, _, _, _) => 19,
-        KorePattern::Dv(_, _) => 20,
-        KorePattern::LeftAssoc(_) => 21,
-        KorePattern::RightAssoc(_) => 21,
+        KorePattern::SetVar(_) => 2,
+        KorePattern::App(_) => 3,
+        KorePattern::Top(_) => 4,
+        KorePattern::Bottom(_) => 5,
+        KorePattern::And(_, _) => 6,
+        KorePattern::Or(_, _) => 7,
+        KorePattern::Not(_, _) => 8,
+        KorePattern::Next(_, _) => 9,
+        KorePattern::Implies(_, _, _) => 10,
+        KorePattern::Iff(_, _, _) => 11,
+        KorePattern::Rewrites(_, _, _) => 12,
+        KorePattern::Exists(_, _, _) => 13,
+        KorePattern::Forall(_, _, _) => 14,
+        KorePattern::Mu(_, _) => 15,
+        KorePattern::Nu(_, _) => 16,
+        KorePattern::Ceil(_, _, _) => 17,
+        KorePattern::Floor(_, _, _) => 18,
+        KorePattern::Equals(_, _, _, _) => 19,
+        KorePattern::In(_, _, _, _) => 20,
+        KorePattern::Dv(_, _) => 21,
+        _ => 22,
     }
 }
 
@@ -792,8 +779,6 @@ fn fields_cmp(a: KorePattern, b: KorePattern) -> Int {
         (KorePattern::App(KoreApp::App(f, ss, _)), KorePattern::App(KoreApp::App(g, ts, _))) => then(str_cmp(f, g), sorts_cmp(ss, ts)),
         (KorePattern::StrLit(x), KorePattern::StrLit(y)) => str_cmp(x, y),
         (KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), KorePattern::ElemVar(KoreElemVar::ElemVar(m, t))) => var_cmp(n, s, m, t),
-        (KorePattern::ElemVar(_), KorePattern::SetVar(_)) => 0 - 1,
-        (KorePattern::SetVar(_), KorePattern::ElemVar(_)) => 1,
         (KorePattern::SetVar(KoreSetVar::SetVar(n, s)), KorePattern::SetVar(KoreSetVar::SetVar(m, t))) => var_cmp(n, s, m, t),
         (KorePattern::Dv(s, x), KorePattern::Dv(t, y)) => then(sort_cmp(s, t), if x == y {
             0
@@ -804,20 +789,7 @@ fn fields_cmp(a: KorePattern, b: KorePattern) -> Int {
         (KorePattern::Forall(s, KoreElemVar::ElemVar(n, u), _), KorePattern::Forall(t, KoreElemVar::ElemVar(m, v), _)) => then(sort_cmp(s, t), var_cmp(n, u, m, v)),
         (KorePattern::Mu(KoreSetVar::SetVar(n, u), _), KorePattern::Mu(KoreSetVar::SetVar(m, v), _)) => var_cmp(n, u, m, v),
         (KorePattern::Nu(KoreSetVar::SetVar(n, u), _), KorePattern::Nu(KoreSetVar::SetVar(m, v), _)) => var_cmp(n, u, m, v),
-        (KorePattern::Ceil(s, r, _), KorePattern::Ceil(t, q, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
-        (KorePattern::Floor(s, r, _), KorePattern::Floor(t, q, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
-        (KorePattern::Equals(s, r, _, _), KorePattern::Equals(t, q, _, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
-        (KorePattern::In(s, r, _, _), KorePattern::In(t, q, _, _)) => then(sort_cmp(s, t), sort_cmp(r, q)),
-        (KorePattern::Top(s), KorePattern::Top(t)) => sort_cmp(s, t),
-        (KorePattern::Bottom(s), KorePattern::Bottom(t)) => sort_cmp(s, t),
-        (KorePattern::And(s, _), KorePattern::And(t, _)) => sort_cmp(s, t),
-        (KorePattern::Or(s, _), KorePattern::Or(t, _)) => sort_cmp(s, t),
-        (KorePattern::Not(s, _), KorePattern::Not(t, _)) => sort_cmp(s, t),
-        (KorePattern::Next(s, _), KorePattern::Next(t, _)) => sort_cmp(s, t),
-        (KorePattern::Implies(s, _, _), KorePattern::Implies(t, _, _)) => sort_cmp(s, t),
-        (KorePattern::Iff(s, _, _), KorePattern::Iff(t, _, _)) => sort_cmp(s, t),
-        (KorePattern::Rewrites(s, _, _), KorePattern::Rewrites(t, _, _)) => sort_cmp(s, t),
-        _ => 0,
+        _ => sorts_cmp(local_sorts(a), local_sorts(b)),
     }
 }
 

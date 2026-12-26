@@ -19,10 +19,10 @@ import theory::{
     var_key
 };
 import builtins_int::{bool_literal, int_literal};
-import signature::{axioms, bare, has, has_attr, lit_body, result_in, simplification_attr, subst_sort};
-import eval::{Truth, app_head, holds_all, instantiate};
+import signature::{app_head, axioms, bare, has, has_attr, lit_body, result_in, simplification_attr, subst_sort};
+import eval::{Truth, holds_all, instantiate, is_top};
 import matching::{Matches, empty_env, match_all};
-import refute_hooks::{axiom_count, hk_unwritable, is_top};
+import refute_hooks::{axiom_count, hk_unwritable};
 import values::{has_kore_sort, linked_cast, same_value};
 import hook_views::{ground};
 
@@ -844,25 +844,6 @@ pub partial fn tokens_of(p: KorePattern) -> List<KorePattern> {
     }
 }
 
-fn rf_sort_samples(th: Theory, ss: List<KoreSentence>) -> List<KorePattern> {
-    List::fold(ss, [], |acc, s| match s {
-        KoreSentence::HookedSortDecl(n, [], _) => {
-            let srt = KoreSort::App(n, []);
-            let h = Map::get_or(th.sort_hooks, n, "");
-            if h == "BOOL.Bool" {
-                List::concat(acc, [KorePattern::Dv(srt, "\"true\""), KorePattern::Dv(srt, "\"false\"")])
-            } else if h == "STRING.String" {
-                List::push(acc, KorePattern::Dv(srt, "\"\""))
-            } else if h == "INT.Int" {
-                List::concat(acc, List::map(["-2", "-1", "0", "1", "2", "3"], |t| KorePattern::Dv(srt, "\"" ++ t ++ "\"")))
-            } else {
-                acc
-            }
-        },
-        _ => acc,
-    })
-}
-
 fn rf_open_ok(p: KorePattern) -> Option<List<(Str, KoreSort)>> {
     if rf_closed(p) {
         Option::None
@@ -951,10 +932,10 @@ fn rf_instantiated(th: Theory, ss: List<KoreSentence>, start: KorePattern, raw: 
             _ => Option::None,
         });
         let terms = List::fold(List::concat(List::filter(raw, |p| rf_closed(p)), consts), [], |acc, p| rf_add_unique(acc, p));
-        let toks = List::fold(List::concat(List::fold(ss, tokens_of(start), |acc, s| match s {
+        let toks = List::fold(List::fold(ss, tokens_of(start), |acc, s| match s {
             KoreSentence::Axiom(_, body, _) => List::concat(acc, tokens_of(body)),
             _ => acc,
-        }), rf_sort_samples(th, ss)), [], |acc, p| rf_add_unique(acc, p));
+        }), [], |acc, p| rf_add_unique(acc, p));
         let wide = List::map(List::fold(toks, terms, |acc, p| rf_add_unique(acc, p)), |t| (t, rf_sort_of(th, t)));
         match rf_expand(opens, wide, 48, 160) {
             Option::Some(found) => found,

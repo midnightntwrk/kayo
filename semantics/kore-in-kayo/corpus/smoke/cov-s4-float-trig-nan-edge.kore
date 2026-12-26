@@ -1,0 +1,75 @@
+#run COV-S4-FLOAT-TRIG-NAN-EDGE #default () {
+  Lblc{}(
+    Lbladd{}(\dv{SortF{}}("NaNp53x11"), \dv{SortF{}}("1.0p53x11")),
+    Lbladd{}(\dv{SortF{}}("1.0p53x11"), \dv{SortF{}}("NaNp53x11")),
+    Lblsub{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("Infinityp53x11")),
+    Lblmul{}(\dv{SortF{}}("Infinityp53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lbldiv{}(\dv{SortF{}}("0.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lbldiv{}(\dv{SortF{}}("1.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lbldiv{}(\dv{SortF{}}("-1.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lblsub{}(\dv{SortF{}}("-0.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lbladd{}(\dv{SortF{}}("-0.0p53x11"), \dv{SortF{}}("-0.0p53x11")),
+    Lbladd{}(\dv{SortF{}}("0.0p53x11"), \dv{SortF{}}("-0.0p53x11")),
+    Lblabs{}(\dv{SortF{}}("-0.0p53x11")),
+    Lblabs{}(\dv{SortF{}}("-Infinityp53x11")),
+    Lblneg{}(\dv{SortF{}}("0.0p53x11")),
+    Lblneg{}(\dv{SortF{}}("-0.0p53x11")),
+    Lblneg{}(\dv{SortF{}}("Infinityp53x11")),
+    Lblflr{}(\dv{SortF{}}("1.5p53x11")),
+    Lblflr{}(\dv{SortF{}}("-1.5p53x11")),
+    Lblflr{}(\dv{SortF{}}("Infinityp53x11")),
+    Lblcl{}(\dv{SortF{}}("1.5p53x11")),
+    Lblcl{}(\dv{SortF{}}("-1.5p53x11")),
+    Lblcl{}(\dv{SortF{}}("-Infinityp53x11")),
+    Lblrnd{}(\dv{SortF{}}("0.5p53x11")),
+    Lblrnd{}(\dv{SortF{}}("1.5p53x11")),
+    Lblrnd{}(\dv{SortF{}}("-0.5p53x11")),
+    Lblrnd{}(\dv{SortF{}}("-0.0p53x11")),
+    Lblf2i{}(\dv{SortF{}}("1.5p53x11")),
+    Lblf2i{}(\dv{SortF{}}("-1.5p53x11")),
+    Lbli2f{}(\dv{SortN{}}("42"), \dv{SortN{}}("53"), \dv{SortN{}}("11")),
+    Lbli2f{}(\dv{SortN{}}("0"), \dv{SortN{}}("53"), \dv{SortN{}}("11")),
+    Lblmaxv{}(\dv{SortN{}}("24"), \dv{SortN{}}("8")),
+    Lblminv{}(\dv{SortN{}}("24"), \dv{SortN{}}("8")),
+    Lbllog{}(\dv{SortF{}}("0.0p53x11")),
+    Lbllog{}(\dv{SortF{}}("Infinityp53x11")),
+    Lblasin{}(\dv{SortF{}}("1.0p53x11")),
+    Lblasin{}(\dv{SortF{}}("-1.0p53x11")),
+    Lblacos{}(\dv{SortF{}}("1.0p53x11")),
+    Lblacos{}(\dv{SortF{}}("-1.0p53x11")),
+    Lblatan2{}(\dv{SortF{}}("0.0p53x11"), \dv{SortF{}}("-1.0p53x11")),
+    Lblatan2{}(\dv{SortF{}}("-1.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lblatan2{}(\dv{SortF{}}("1.0p53x11"), \dv{SortF{}}("0.0p53x11")),
+    Lbleq{}(\dv{SortF{}}("NaNp53x11"), \dv{SortF{}}("1.0p53x11")),
+    Lblle{}(\dv{SortF{}}("0.0p53x11"), \dv{SortF{}}("-0.0p53x11")),
+    Lblge{}(\dv{SortF{}}("-0.0p53x11"), \dv{SortF{}}("0.0p53x11"))
+  )
+}
+[]
+module COV-S4-FLOAT-TRIG-NAN-EDGE
+  sort SortS{} []
+  hooked-sort SortF{} [hook{}("FLOAT.Float")]
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblc{}(SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortN{}, SortN{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortF{}, SortB{}, SortB{}, SortB{}) : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol Lbladd{}(SortF{}, SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.add")]
+  hooked-symbol Lblsub{}(SortF{}, SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.sub")]
+  hooked-symbol Lblmul{}(SortF{}, SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.mul")]
+  hooked-symbol Lbldiv{}(SortF{}, SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.div")]
+  hooked-symbol Lblabs{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.abs")]
+  hooked-symbol Lblneg{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.neg")]
+  hooked-symbol Lblflr{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.floor")]
+  hooked-symbol Lblcl{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.ceil")]
+  hooked-symbol Lblrnd{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.round")]
+  hooked-symbol Lblf2i{}(SortF{}) : SortN{} [function{}(), hook{}("FLOAT.float2int")]
+  hooked-symbol Lbli2f{}(SortN{}, SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.int2float")]
+  hooked-symbol Lblmaxv{}(SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.maxValue")]
+  hooked-symbol Lblminv{}(SortN{}, SortN{}) : SortF{} [function{}(), hook{}("FLOAT.minValue")]
+  hooked-symbol Lbllog{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.log")]
+  hooked-symbol Lblasin{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.asin")]
+  hooked-symbol Lblacos{}(SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.acos")]
+  hooked-symbol Lblatan2{}(SortF{}, SortF{}) : SortF{} [function{}(), total{}(), hook{}("FLOAT.atan2")]
+  hooked-symbol Lbleq{}(SortF{}, SortF{}) : SortB{} [function{}(), total{}(), hook{}("FLOAT.eq")]
+  hooked-symbol Lblle{}(SortF{}, SortF{}) : SortB{} [function{}(), total{}(), hook{}("FLOAT.le")]
+  hooked-symbol Lblge{}(SortF{}, SortF{}) : SortB{} [function{}(), total{}(), hook{}("FLOAT.ge")]
+endmodule []

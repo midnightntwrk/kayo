@@ -1,0 +1,54 @@
+#run COV-S4-EVAL-PREMISES #default () {
+  Lblc{}(
+    Lblp{}(\dv{SortN{}}("1")),
+    Lblp{}(\dv{SortN{}}("2")),
+    Lblp{}(\dv{SortN{}}("3")),
+    Lblp{}(\dv{SortN{}}("4")),
+    Lblp{}(\dv{SortN{}}("5")),
+    Lblp{}(\dv{SortN{}}("6")),
+    Lblp{}(\dv{SortN{}}("7")),
+    Lblp{}(\dv{SortN{}}("8")),
+    Lblp{}(\dv{SortN{}}("9")),
+    Lblp{}(\dv{SortN{}}("10")),
+    Lblp{}(\dv{SortN{}}("11")),
+    Lblp{}(\dv{SortN{}}("12")),
+    Lblite{SortN{}}(\dv{SortB{}}("true"), \dv{SortN{}}("1"), \dv{SortN{}}("2")),
+    Lblite{SortN{}}(\dv{SortB{}}("false"), \dv{SortN{}}("1"), \dv{SortN{}}("2"))
+  )
+}
+[]
+module COV-S4-EVAL-PREMISES
+  sort SortS{} []
+  sort SortA{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortB{} [hook{}("BOOL.Bool")]
+  symbol Lblz{}() : SortA{} [constructor{}(), functional{}()]
+  symbol Lblu{}(SortA{}) : SortA{} [constructor{}(), functional{}()]
+  symbol Lblc{}(SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}, SortN{}) : SortS{} [constructor{}(), functional{}()]
+  hooked-symbol Lblite{S}(SortB{}, S, S) : S [function{}(), hook{}("KEQUAL.ite")]
+  symbol Lblp{}(SortN{}) : SortN{} [function{}()]
+  // 1: \iff(true, true) and \not(\iff(true, false))
+  axiom{R} \implies{R}(\and{R}(\iff{R}(\top{R}(), \top{R}()), \not{R}(\iff{R}(\top{R}(), \bottom{R}()))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("1")), \dv{SortN{}}("1"))) []
+  // 2: \floor of predicate and \floor of \iff with double negation
+  axiom{R} \implies{R}(\and{R}(\floor{R, R}(\top{R}()), \floor{SortN{}, R}(\iff{SortN{}}(\not{SortN{}}(\not{SortN{}}(\bottom{SortN{}}())), \bottom{SortN{}}()))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("2")), \dv{SortN{}}("2"))) []
+  // 3: \in(a, a) and \not(\in(a, b))
+  axiom{R} \implies{R}(\and{R}(\in{SortN{}, R}(\dv{SortN{}}("1"), \dv{SortN{}}("1")), \not{R}(\in{SortN{}, R}(\dv{SortN{}}("1"), \dv{SortN{}}("2")))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("3")), \dv{SortN{}}("3"))) []
+  // 4: \forall unused var and \forall \ceil(X)
+  axiom{R} \implies{R}(\and{R}(\forall{R}(U:SortN{}, \top{R}()), \forall{R}(V:SortN{}, \ceil{SortN{}, R}(V:SortN{}))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("4")), \dv{SortN{}}("4"))) []
+  // 5: \forall with \implies, \equals(_, \bottom), \equals(\bottom, _), \ceil(\and(...))
+  axiom{R} \implies{R}(\forall{R}(X:SortN{}, \implies{R}(\equals{SortN{}, R}(X:SortN{}, \dv{SortN{}}("1")), \and{R}(\not{R}(\equals{SortN{}, R}(X:SortN{}, \bottom{SortN{}}())), \not{R}(\equals{SortN{}, R}(\bottom{SortN{}}(), X:SortN{}))))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("5")), \dv{SortN{}}("5"))) []
+  // 6: \forall with \or, \top, \bottom, \ceil(\and(pred, X))
+  axiom{R} \implies{R}(\forall{R}(X:SortN{}, \or{R}(\not{R}(\equals{SortN{}, R}(X:SortN{}, \dv{SortN{}}("2"))), \ceil{SortN{}, R}(\and{SortN{}}(\equals{SortN{}, SortN{}}(X:SortN{}, \dv{SortN{}}("2")), X:SortN{})))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("6")), \dv{SortN{}}("6"))) []
+  // 7: \forall with nested \forall and \exists one-point
+  axiom{R} \implies{R}(\forall{R}(X:SortN{}, \implies{R}(\equals{SortN{}, R}(X:SortN{}, \dv{SortN{}}("3")), \exists{R}(Y:SortN{}, \and{R}(\equals{SortN{}, R}(Y:SortN{}, X:SortN{}), \equals{SortN{}, R}(Y:SortN{}, \dv{SortN{}}("3")))))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("7")), \dv{SortN{}}("7"))) []
+  // 8: \implies(\bottom, \top) and \implies(\top, \top) and \or(\bottom, \top)
+  axiom{R} \implies{R}(\and{R}(\implies{R}(\bottom{R}(), \top{R}()), \and{R}(\implies{R}(\top{R}(), \top{R}()), \or{R}(\bottom{R}(), \top{R}()))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("8")), \dv{SortN{}}("8"))) []
+  // 9: \not(\ceil(ite(\bottom, 1, 2)))
+  axiom{R} \implies{R}(\not{R}(\ceil{SortN{}, R}(Lblite{SortN{}}(\bottom{SortB{}}(), \dv{SortN{}}("1"), \dv{SortN{}}("2")))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("9")), \dv{SortN{}}("9"))) []
+  // 10: \nu(X, X), \not(\mu(X, X)), \forall with \ceil(\and(pred1, pred2))
+  axiom{R} \implies{R}(\and{R}(\nu{}(@X:R, @X:R), \and{R}(\not{R}(\mu{}(@Y:R, @Y:R)), \forall{R}(Z:SortB{}, \ceil{SortB{}, R}(\and{SortB{}}(\equals{SortB{}, SortB{}}(Z:SortB{}, Z:SortB{}), \equals{SortN{}, SortB{}}(\dv{SortN{}}("1"), \dv{SortN{}}("1"))))))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("10")), \dv{SortN{}}("10"))) []
+  // 11: \exists witness search over Bool and Int and unary ctor SortA
+  axiom{R} \implies{R}(\and{R}(\exists{R}(B:SortB{}, \not{R}(\equals{SortB{}, R}(B:SortB{}, \dv{SortB{}}("true")))), \and{R}(\exists{R}(N:SortN{}, \not{R}(\equals{SortN{}, R}(N:SortN{}, \dv{SortN{}}("0")))), \exists{R}(A:SortA{}, \not{R}(\equals{SortA{}, R}(A:SortA{}, Lblz{}()))))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("11")), \dv{SortN{}}("11"))) []
+  // 12: nested \forall inside \forall (premise_nnf Forall arm!) and \or(\bottom, \bottom)
+  axiom{R} \implies{R}(\and{R}(\not{R}(\or{R}(\bottom{R}(), \bottom{R}())), \forall{R}(X:SortB{}, \forall{R}(Y:SortB{}, \or{R}(\equals{SortB{}, R}(X:SortB{}, Y:SortB{}), \not{R}(\equals{SortB{}, R}(X:SortB{}, Y:SortB{})))))), \equals{SortN{}, R}(Lblp{}(\dv{SortN{}}("12")), \dv{SortN{}}("12"))) []
+endmodule []

@@ -13,33 +13,10 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 def __kayo_fn_aw_decls (ss : (List KoreSentence)) : (List Decl_m8anywhere) :=
   Id.run ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := Decl_m8anywhere) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.SymbolDecl (KoreHead.Head n _) args r attrs) => (pure (Option.some ({ name := n, args := args, result := r, attrs := attrs } : Decl_m8anywhere))) | (KoreSentence.HookedSymbolDecl (KoreHead.Head n _) args r attrs) => (pure (Option.some ({ name := n, args := args, result := r, attrs := attrs } : Decl_m8anywhere))) | _ => (pure Option.none))))) : Id (List Decl_m8anywhere))
-def __kayo_fn_aw_asked (p : KorePattern) : Outcome (List KorePattern) :=
-  ((do let __k_fl_0 ← (KayoBody.lift (__kayo_fn_flatten_and p)); kayoFilterMapGather (β := KorePattern) __k_fl_0 (fun __fold_el_1 => (let q := __fold_el_1; (do let __k_keep_3 ← (match q with | (KorePattern.Top _) => (pure false) | _ => (pure true)); pure (if __k_keep_3 then Option.some __fold_el_1 else Option.none))))) : KayoBody Unit Unit Empty (List KorePattern)).run (fun _ => .timeout)
-@[expose] section
-inductive kayo_aw_sideIn where
-  | call_aw_side (p : KorePattern)
-inductive kayo_aw_sideOut where
-  | ret_aw_side : KorePattern → kayo_aw_sideOut
-abbrev __kayo_req_aw_side {ε : Type} (p : KorePattern) : KayoBody kayo_aw_sideIn kayo_aw_sideOut ε KorePattern :=
-  KayoBody.bind (KayoBody.request (.call_aw_side p)) fun
-    | .ret_aw_side v => pure v
-    | _ => KayoLift.kRefuse (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-def __kayo_body_aw_side (p : KorePattern) : KayoBody kayo_aw_sideIn kayo_aw_sideOut Empty KorePattern :=
-  (match p with | (KorePattern.And _ xs) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_aw_asked p)); (match __k_scrut_0 with | [x] => (do let __k_if_1 ← (if ((UInt64.ofNat (xs).length) == (1 : UInt64)) then (pure (x == p)) else pure false); if __k_if_1 then (pure p) else ((__kayo_req_aw_side x))) | _ => (pure p))) | _ => (pure p))
-def kayo_aw_side_body : kayo_aw_sideIn → KayoBody kayo_aw_sideIn kayo_aw_sideOut Empty kayo_aw_sideOut
-  | .call_aw_side p => do let v ← __kayo_body_aw_side p; pure (.ret_aw_side v)
-def kayo_aw_side_step (r : kayo_aw_sideIn → Outcome kayo_aw_sideOut) (s : kayo_aw_sideIn) := (kayo_aw_side_body s).run r
-theorem kayo_aw_side_fuel_mono : FuelMono (runFuel kayo_aw_side_step) :=
-  runFuel_mono_of_step_mono _ (KayoBody.mono kayo_aw_side_body)
-def __kayo_fn_aw_side_fuel (fuel : Nat) (p : KorePattern) : Outcome KorePattern := do
-  match ← runFuel kayo_aw_side_step fuel (.call_aw_side p) with
-  | .ret_aw_side v => pure v
-  | _ => .refused (String.ofList ['i','n','v','a','l','i','d','-','d','i','s','p','a','t','c','h'])
-abbrev __kayo_worker_aw_side := @__kayo_fn_aw_side_fuel
-def __kayo_fn_aw_side (p : KorePattern) : Outcome KorePattern := __kayo_fn_aw_side_fuel defaultFuel p
-end
+@[expose] def __kayo_fn_bare_side (p : KorePattern) : Outcome KorePattern :=
+  ((match p with | (KorePattern.And _ _) => (do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_flatten_and p)); (match __k_scrut_0 with | [x] => (pure x) | _ => (pure p))) | _ => (pure p)) : KayoBody Unit Unit Empty KorePattern).run (fun _ => .timeout)
 def __kayo_fn_aw_equations (ss : (List KoreSentence)) : Outcome (List ((List KorePattern) × (KoreSort × (KorePattern × KorePattern)))) :=
-  ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := ((List KorePattern) × (KoreSort × (KorePattern × KorePattern)))) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.Axiom _ body attrs) => (do let __k_if_3 ← (if (!(__kayo_fn_bare attrs "anywhere")) then pure true else (KayoBody.lift (__kayo_fn_simplification_attr attrs))); if __k_if_3 then (pure Option.none) else (match body with | (KorePattern.Equals s _ l r) => (do let __k_arg_8 ← (do let __k_t2_7 ← (do let __k_t2_6 ← (do let __k_t1_4 ← (KayoBody.lift (__kayo_fn_aw_side l)); let __k_t2_5 ← (KayoBody.lift (__kayo_fn_aw_side r)); pure (__k_t1_4, __k_t2_5)); pure (s, __k_t2_6)); pure (([] : List KorePattern), __k_t2_7)); pure (Option.some __k_arg_8)) | (KorePattern.Implies _ p (KorePattern.Equals s _ l r)) => (do let __k_arg_14 ← (do let __k_t1_9 ← (KayoBody.lift (__kayo_fn_aw_asked p)); let __k_t2_13 ← (do let __k_t2_12 ← (do let __k_t1_10 ← (KayoBody.lift (__kayo_fn_aw_side l)); let __k_t2_11 ← (KayoBody.lift (__kayo_fn_aw_side r)); pure (__k_t1_10, __k_t2_11)); pure (s, __k_t2_12)); pure (__k_t1_9, __k_t2_13)); pure (Option.some __k_arg_14)) | _ => (pure Option.none))) | _ => (pure Option.none))))) : KayoBody Unit Unit Empty (List ((List KorePattern) × (KoreSort × (KorePattern × KorePattern))))).run (fun _ => .timeout)
+  ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := ((List KorePattern) × (KoreSort × (KorePattern × KorePattern)))) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.Axiom _ body attrs) => (do let __k_if_3 ← (if (!(__kayo_fn_bare attrs "anywhere")) then pure true else (KayoBody.lift (__kayo_fn_simplification_attr attrs))); if __k_if_3 then (pure Option.none) else (match body with | (KorePattern.Equals s _ l r) => (do let __k_arg_8 ← (do let __k_t2_7 ← (do let __k_t2_6 ← (do let __k_t1_4 ← (KayoBody.lift (__kayo_fn_bare_side l)); let __k_t2_5 ← (KayoBody.lift (__kayo_fn_bare_side r)); pure (__k_t1_4, __k_t2_5)); pure (s, __k_t2_6)); pure (([] : List KorePattern), __k_t2_7)); pure (Option.some __k_arg_8)) | (KorePattern.Implies _ p (KorePattern.Equals s _ l r)) => (do let __k_arg_14 ← (do let __k_t1_9 ← (KayoBody.lift (__kayo_fn_flatten_and p)); let __k_t2_13 ← (do let __k_t2_12 ← (do let __k_t1_10 ← (KayoBody.lift (__kayo_fn_bare_side l)); let __k_t2_11 ← (KayoBody.lift (__kayo_fn_bare_side r)); pure (__k_t1_10, __k_t2_11)); pure (s, __k_t2_12)); pure (__k_t1_9, __k_t2_13)); pure (Option.some __k_arg_14)) | _ => (pure Option.none))) | _ => (pure Option.none))))) : KayoBody Unit Unit Empty (List ((List KorePattern) × (KoreSort × (KorePattern × KorePattern))))).run (fun _ => .timeout)
 def __kayo_fn_aw_collapses (d : Decl_m8anywhere) : Bool :=
   Id.run ((if (__kayo_fn_has_unit (d).attrs) then pure true else (pure (__kayo_fn_bare (d).attrs "idem"))) : Id Bool)
 def __kayo_fn_aw_free (named : (KayoSet String)) (d : Decl_m8anywhere) : Bool :=

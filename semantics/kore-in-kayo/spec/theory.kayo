@@ -3,6 +3,7 @@ import signature::{
     Sig,
     SortInfo,
     SymInfo,
+    annotated,
     bare,
     distinct_vars,
     has,
@@ -14,6 +15,7 @@ import signature::{
     sig_of_module,
     simplification_attr,
     subst_sort,
+    with_children,
     references
 };
 import priority::{mark_digits, marks, resolve_priority};
@@ -205,32 +207,29 @@ partial fn alpha_eq_list(xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
     }
 }
 
+partial fn alpha_binder(s: KoreSort, n: Str, u: KoreSort, a: KorePattern, t: KoreSort, m: Str, v: KoreSort, b: KorePattern) -> Bool {
+    s == t && u == v && (if n == m {
+        alpha_eq(a, b)
+    } else {
+        !free_in(var_key(n, u), b) && alpha_eq(a, replace_vars(Map::insert(Map::empty(), var_key(m, v), KorePattern::ElemVar(KoreElemVar::ElemVar(n, u))), b))
+    })
+}
+
 partial fn alpha_eq(x: KorePattern, y: KorePattern) -> Bool {
     if x == y {
         true
     } else {
         match (x, y) {
-            (KorePattern::Exists(s, KoreElemVar::ElemVar(n, u), a), KorePattern::Exists(t, KoreElemVar::ElemVar(m, v), b)) => s == t && u == v && (if n == m {
-                alpha_eq(a, b)
-            } else {
-                !free_in(var_key(n, u), b) && alpha_eq(a, replace_vars(Map::insert(Map::empty(), var_key(m, v), KorePattern::ElemVar(KoreElemVar::ElemVar(n, u))), b))
-            }),
-            (KorePattern::Forall(s, KoreElemVar::ElemVar(n, u), a), KorePattern::Forall(t, KoreElemVar::ElemVar(m, v), b)) => s == t && u == v && (if n == m {
-                alpha_eq(a, b)
-            } else {
-                !free_in(var_key(n, u), b) && alpha_eq(a, replace_vars(Map::insert(Map::empty(), var_key(m, v), KorePattern::ElemVar(KoreElemVar::ElemVar(n, u))), b))
-            }),
-            (KorePattern::Not(s, a), KorePattern::Not(t, b)) => s == t && alpha_eq(a, b),
-            (KorePattern::And(s, xs), KorePattern::And(t, ys)) => s == t && alpha_eq_list(xs, ys),
-            (KorePattern::Or(s, xs), KorePattern::Or(t, ys)) => s == t && alpha_eq_list(xs, ys),
-            (KorePattern::Implies(s, a, b), KorePattern::Implies(t, c, d)) => s == t && alpha_eq(a, c) && alpha_eq(b, d),
-            (KorePattern::Iff(s, a, b), KorePattern::Iff(t, c, d)) => s == t && alpha_eq(a, c) && alpha_eq(b, d),
-            (KorePattern::Equals(a, r, x1, y1), KorePattern::Equals(b, q, x2, y2)) => a == b && r == q && alpha_eq(x1, x2) && alpha_eq(y1, y2),
-            (KorePattern::In(a, r, x1, y1), KorePattern::In(b, q, x2, y2)) => a == b && r == q && alpha_eq(x1, x2) && alpha_eq(y1, y2),
-            (KorePattern::Ceil(a, r, x1), KorePattern::Ceil(b, q, x2)) => a == b && r == q && alpha_eq(x1, x2),
-            (KorePattern::Floor(a, r, x1), KorePattern::Floor(b, q, x2)) => a == b && r == q && alpha_eq(x1, x2),
-            (KorePattern::App(KoreApp::App(f, fs, xs)), KorePattern::App(KoreApp::App(g, gs, ys))) => f == g && fs == gs && alpha_eq_list(xs, ys),
-            _ => false,
+            (KorePattern::Exists(s, KoreElemVar::ElemVar(n, u), a), KorePattern::Exists(t, KoreElemVar::ElemVar(m, v), b)) => alpha_binder(s, n, u, a, t, m, v, b),
+            (KorePattern::Forall(s, KoreElemVar::ElemVar(n, u), a), KorePattern::Forall(t, KoreElemVar::ElemVar(m, v), b)) => alpha_binder(s, n, u, a, t, m, v, b),
+            _ => {
+                let dx = direct_children(x);
+                let dy = direct_children(y);
+                dx != [] && List::len(dx) == List::len(dy) && {
+                    let blanks = List::map(dx, |_| KorePattern::StrLit(""));
+                    with_children(x, blanks) == with_children(y, blanks) && alpha_eq_list(dx, dy)
+                }
+            },
         }
     }
 }
@@ -505,30 +504,13 @@ pub partial fn expand_once(aliases: Map<Str, AliasDef>, p: KorePattern) -> KoreP
                 Option::None => KorePattern::App(KoreApp::App(f, ss, args)),
             }
         },
-        KorePattern::Not(s, x) => KorePattern::Not(s, expand_once(aliases, x)),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| expand_once(aliases, x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| expand_once(aliases, x))),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, expand_once(aliases, x), expand_once(aliases, y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, expand_once(aliases, x), expand_once(aliases, y)),
-        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, expand_once(aliases, x)),
-        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, expand_once(aliases, x)),
-        KorePattern::Mu(v, x) => KorePattern::Mu(v, expand_once(aliases, x)),
-        KorePattern::Nu(v, x) => KorePattern::Nu(v, expand_once(aliases, x)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, expand_once(aliases, x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, expand_once(aliases, x)),
-        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, expand_once(aliases, x), expand_once(aliases, y)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, expand_once(aliases, x), expand_once(aliases, y)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, expand_once(aliases, x)),
-        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, expand_once(aliases, x), expand_once(aliases, y)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| expand_once(aliases, x))),
     }
 }
 
 pub partial fn mentions(names: Map<Str, AliasDef>, p: KorePattern) -> Bool {
     match p {
         KorePattern::App(KoreApp::App(f, _, ps)) => Map::contains(names, f) || List::fold(ps, false, |acc, x| acc || mentions(names, x)),
-        KorePattern::LeftAssoc(_) => false,
-        KorePattern::RightAssoc(_) => false,
         _ => List::fold(direct_children(p), false, |acc, x| acc || mentions(names, x)),
     }
 }
@@ -992,20 +974,7 @@ partial fn unit_settled(units: Map<Str, Str>, p: KorePattern) -> KorePattern {
             let xs = List::map(ps, |x| unit_settled(units, x));
             either(unit_value(units, f, xs), KorePattern::App(KoreApp::App(f, ss, xs)))
         },
-        KorePattern::Not(s, x) => KorePattern::Not(s, unit_settled(units, x)),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| unit_settled(units, x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| unit_settled(units, x))),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, unit_settled(units, x), unit_settled(units, y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, unit_settled(units, x), unit_settled(units, y)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, unit_settled(units, x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, unit_settled(units, x)),
-        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, unit_settled(units, x), unit_settled(units, y)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, unit_settled(units, x), unit_settled(units, y)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, unit_settled(units, x)),
-        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, unit_settled(units, x), unit_settled(units, y)),
-        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, unit_settled(units, x)),
-        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, unit_settled(units, x)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| unit_settled(units, x))),
     }
 }
 
@@ -1114,9 +1083,9 @@ fn unit_clash(units: Map<Str, Str>, flat: List<KoreSentence>) -> List<Str> {
                     let hit = !simplification_attr(attrs) && match body {
                         KorePattern::Not(_, KorePattern::And(_, [a, b])) => (unit_call(units, a) && valued_call(one, b)) || (unit_call(units, b) && valued_call(one, a)),
                         _ => match injective_app(body) {
-                            Option::Some((f, _)) => match Map::get(units, f) {
-                                Option::Some(e) => Set::contains(one, e) && List::fold(one_value_names(flat), false, |hits, n| hits || Set::contains(split, n ++ "|" ++ e)),
-                                Option::None => false,
+                            Option::Some((f, _)) => {
+                                let e = Map::get_or(units, f, "");
+                                e != "" && Set::contains(one, e) && List::fold(one_value_names(flat), false, |hits, n| hits || Set::contains(split, n ++ "|" ++ e))
                             },
                             Option::None => false,
                         },
@@ -1697,17 +1666,9 @@ fn joined(s: KoreSort, xs: List<KorePattern>) -> KorePattern {
 }
 
 fn rhs_top(rhs: KorePattern) -> KorePattern {
-    match rhs {
-        KorePattern::And(s, _) => KorePattern::Top(s),
-        KorePattern::Not(s, _) => KorePattern::Top(s),
-        KorePattern::Equals(_, s, _, _) => KorePattern::Top(s),
-        KorePattern::Ceil(_, s, _) => KorePattern::Top(s),
-        KorePattern::Floor(_, s, _) => KorePattern::Top(s),
-        KorePattern::In(_, s, _, _) => KorePattern::Top(s),
-        KorePattern::Or(s, _) => KorePattern::Top(s),
-        KorePattern::Implies(s, _, _) => KorePattern::Top(s),
-        KorePattern::Iff(s, _, _) => KorePattern::Top(s),
-        _ => rhs,
+    match annotated(rhs) {
+        Option::Some(s) => KorePattern::Top(s),
+        Option::None => rhs,
     }
 }
 
@@ -2237,23 +2198,11 @@ pub partial fn rename_param_vars(params: List<Str>, p: KorePattern) -> KorePatte
     match p {
         KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => KorePattern::ElemVar(KoreElemVar::ElemVar(param_name(params, n, s), s)),
         KorePattern::SetVar(KoreSetVar::SetVar(n, s)) => KorePattern::SetVar(KoreSetVar::SetVar(param_name(params, n, s), s)),
-        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| rename_param_vars(params, x)))),
-        KorePattern::Not(s, x) => KorePattern::Not(s, rename_param_vars(params, x)),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| rename_param_vars(params, x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| rename_param_vars(params, x))),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, rename_param_vars(params, x), rename_param_vars(params, y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, rename_param_vars(params, x), rename_param_vars(params, y)),
         KorePattern::Exists(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Exists(s, KoreElemVar::ElemVar(param_name(params, n, t), t), rename_param_vars(params, x)),
         KorePattern::Forall(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Forall(s, KoreElemVar::ElemVar(param_name(params, n, t), t), rename_param_vars(params, x)),
         KorePattern::Mu(KoreSetVar::SetVar(n, t), x) => KorePattern::Mu(KoreSetVar::SetVar(param_name(params, n, t), t), rename_param_vars(params, x)),
         KorePattern::Nu(KoreSetVar::SetVar(n, t), x) => KorePattern::Nu(KoreSetVar::SetVar(param_name(params, n, t), t), rename_param_vars(params, x)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, rename_param_vars(params, x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, rename_param_vars(params, x)),
-        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, rename_param_vars(params, x), rename_param_vars(params, y)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, rename_param_vars(params, x), rename_param_vars(params, y)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, rename_param_vars(params, x)),
-        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, rename_param_vars(params, x), rename_param_vars(params, y)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| rename_param_vars(params, x))),
     }
 }
 
@@ -2810,43 +2759,43 @@ fn says_nothing(body: KorePattern) -> Bool {
 }
 
 fn eq_hook_key(hooks: Map<Str, Str>, f: Str) -> Bool {
-    match Map::get(hooks, f) {
-        Option::Some(k) => k == "INT.eq" || k == "BOOL.eq" || k == "STRING.eq" || k == "KEQUAL.eq",
-        Option::None => false,
+    let k = Map::get_or(hooks, f, "");
+    k == "INT.eq" || k == "BOOL.eq" || k == "STRING.eq" || k == "KEQUAL.eq"
+}
+
+fn forced_eq_pair(ev: KorePattern, key: Str, x: KorePattern, y: KorePattern) -> Option<KorePattern> {
+    if x == ev && !free_in(key, y) {
+        Option::Some(y)
+    } else if y == ev && !free_in(key, x) {
+        Option::Some(x)
+    } else {
+        Option::None
+    }
+}
+
+fn forced_bool_eq(hooks: Map<Str, Str>, ev: KorePattern, key: Str, side: KorePattern) -> Option<KorePattern> {
+    match side {
+        KorePattern::App(KoreApp::App(f, _, [x, y])) => if eq_hook_key(hooks, f) {
+            forced_eq_pair(ev, key, x, y)
+        } else {
+            Option::None
+        },
+        _ => Option::None,
     }
 }
 
 fn forced_witness_bind(hooks: Map<Str, Str>, v: KoreElemVar, key: Str, c: KorePattern) -> Option<KorePattern> {
     let ev = KorePattern::ElemVar(v);
     match c {
-        KorePattern::Equals(_, _, a, b) => if a == ev && !free_in(key, b) {
-            Option::Some(b)
-        } else if b == ev && !free_in(key, a) {
-            Option::Some(a)
-        } else if is_true_dv(b) {
-            match a {
-                KorePattern::App(KoreApp::App(f, _, [x, y])) => if eq_hook_key(hooks, f) && x == ev && !free_in(key, y) {
-                    Option::Some(y)
-                } else if eq_hook_key(hooks, f) && y == ev && !free_in(key, x) {
-                    Option::Some(x)
-                } else {
-                    Option::None
-                },
-                _ => Option::None,
-            }
-        } else if is_true_dv(a) {
-            match b {
-                KorePattern::App(KoreApp::App(f, _, [x, y])) => if eq_hook_key(hooks, f) && x == ev && !free_in(key, y) {
-                    Option::Some(y)
-                } else if eq_hook_key(hooks, f) && y == ev && !free_in(key, x) {
-                    Option::Some(x)
-                } else {
-                    Option::None
-                },
-                _ => Option::None,
-            }
-        } else {
-            Option::None
+        KorePattern::Equals(_, _, a, b) => match forced_eq_pair(ev, key, a, b) {
+            Option::Some(r) => Option::Some(r),
+            Option::None => if is_true_dv(b) {
+                forced_bool_eq(hooks, ev, key, a)
+            } else if is_true_dv(a) {
+                forced_bool_eq(hooks, ev, key, b)
+            } else {
+                Option::None
+            },
         },
         _ => Option::None,
     }

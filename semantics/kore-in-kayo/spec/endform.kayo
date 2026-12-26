@@ -1,4 +1,5 @@
-import ast::{KoreApp, KoreElemVar, KoreEnd, KorePattern, KoreSort};
+import ast::{KoreElemVar, KoreEnd, KorePattern, KoreSort};
+import signature::{with_children};
 import theory::{direct_children, unique_pats, var_key};
 import values::{has_part, pat_cmp};
 import normalize::{chain_junction};
@@ -88,21 +89,9 @@ partial fn ef_renamed(names: Map<Str, Str>, bound: Set<Str>, p: KorePattern) -> 
         } else {
             p
         },
-        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| ef_renamed(names, bound, x)))),
-        KorePattern::Not(s, x) => KorePattern::Not(s, ef_renamed(names, bound, x)),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| ef_renamed(names, bound, x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| ef_renamed(names, bound, x))),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
         KorePattern::Exists(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Exists(s, KoreElemVar::ElemVar(Map::get_or(names, var_key(n, t), n), t), ef_renamed(names, Set::insert(bound, var_key(n, t)), x)),
         KorePattern::Forall(s, KoreElemVar::ElemVar(n, t), x) => KorePattern::Forall(s, KoreElemVar::ElemVar(Map::get_or(names, var_key(n, t), n), t), ef_renamed(names, Set::insert(bound, var_key(n, t)), x)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, ef_renamed(names, bound, x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, ef_renamed(names, bound, x)),
-        KorePattern::Equals(a, r, x, y) => KorePattern::Equals(a, r, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, ef_renamed(names, bound, x)),
-        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, ef_renamed(names, bound, x), ef_renamed(names, bound, y)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| ef_renamed(names, bound, x))),
     }
 }
 
@@ -153,7 +142,6 @@ fn ef_junction(conj: Bool, s: KoreSort, ps: List<KorePattern>) -> KorePattern {
 
 pub partial fn end_pattern(p: KorePattern) -> KorePattern {
     match p {
-        KorePattern::App(KoreApp::App(f, ss, ps)) => KorePattern::App(KoreApp::App(f, ss, List::map(ps, |x| end_pattern(x)))),
         KorePattern::And(s, xs) => ef_junction(true, s, List::map(xs, |x| end_pattern(x))),
         KorePattern::Or(s, xs) => ef_junction(false, s, List::map(xs, |x| end_pattern(x))),
         KorePattern::Not(s, x) => match end_pattern(x) {
@@ -173,16 +161,7 @@ pub partial fn end_pattern(p: KorePattern) -> KorePattern {
                 KorePattern::Equals(a, r, ex, ey)
             }
         },
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, end_pattern(x), end_pattern(y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, end_pattern(x), end_pattern(y)),
-        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, end_pattern(x)),
-        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, end_pattern(x)),
-        KorePattern::Ceil(a, r, x) => KorePattern::Ceil(a, r, end_pattern(x)),
-        KorePattern::Floor(a, r, x) => KorePattern::Floor(a, r, end_pattern(x)),
-        KorePattern::In(a, r, x, y) => KorePattern::In(a, r, end_pattern(x), end_pattern(y)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, end_pattern(x)),
-        KorePattern::Rewrites(s, x, y) => KorePattern::Rewrites(s, end_pattern(x), end_pattern(y)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| end_pattern(x))),
     }
 }
 

@@ -2,7 +2,8 @@ import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
 import signature::{SymInfo, lit_body, subst_sort};
 import theory::{Theory};
 import builtins_int::{HVal, bool_literal, bool_text, int_abs, int_bits, int_literal, int_max, int_min, int_pow, pow2};
-import builtins_text::{codes_of, decode_text, encode_text};
+import builtins_text::{codes_of, decode_text};
+import pretty::{codes_lit};
 import domain::{replace_byte, split_on, unsigned_text};
 import values::{dv_domain};
 
@@ -372,16 +373,18 @@ pub fn ffin(p: Int, e: Int, neg: Bool, a: (Int, Int)) -> FP {
     FP::FP(p, e, FV::Fin(neg, m, k))
 }
 
+pub fn fin_q(neg: Bool, m: Int, k: Int) -> Q {
+    let q = mag_value(m, k);
+    if neg {
+        qneg(q)
+    } else {
+        q
+    }
+}
+
 pub fn number(v: FV) -> Option<Q> {
     match v {
-        FV::Fin(neg, m, k) => {
-            let q = mag_value(m, k);
-            Option::Some(if neg {
-                qneg(q)
-            } else {
-                q
-            })
-        },
+        FV::Fin(neg, m, k) => Option::Some(fin_q(neg, m, k)),
         _ => Option::None,
     }
 }
@@ -1229,15 +1232,11 @@ pub fn binary_exact(key: Str, a: Q, b: Q) -> Q {
 }
 
 pub fn negative_sum(key: Str, x: FV, y: FV) -> Bool {
-    let nz = match x {
-        FV::Fin(s, m, _) => s && m == 0,
-        _ => false,
-    };
-    nz && match y {
-        FV::Fin(s, m, _) => m == 0 && if key == "FLOAT.sub" {
-            !s
+    match (x, y) {
+        (FV::Fin(sx, 0, _), FV::Fin(sy, 0, _)) => sx && if key == "FLOAT.sub" {
+            !sy
         } else {
-            s
+            sy
         },
         _ => false,
     }
@@ -1727,8 +1726,10 @@ pub fn remainder(rs: Map<Str, Str>, x: FP, y: FP) -> Option<FD> {
         } else {
             Option::None
         },
-        (FV::Fin(s, _, _), FV::Fin(_, _, _)) => match (number(fp_v(x)), number(fp_v(y))) {
-            (Option::Some(a), Option::Some(b)) => if same_fmt(x, y) && !qzero(b) {
+        (FV::Fin(s, xm, xk), FV::Fin(ys, ym, yk)) => {
+            let a = fin_q(s, xm, xk);
+            let b = fin_q(ys, ym, yk);
+            if same_fmt(x, y) && !qzero(b) {
                 let n = nearest_integer(qdiv(a, b));
                 let r = qsub(a, qmul(qi(n), b));
                 if qzero(r) {
@@ -1748,8 +1749,7 @@ pub fn remainder(rs: Map<Str, Str>, x: FP, y: FP) -> Option<FD> {
                 }
             } else {
                 Option::None
-            },
-            _ => Option::None,
+            }
         },
         _ => Option::None,
     }
@@ -1823,39 +1823,34 @@ pub fn odd_degree(q: Q, n: Int) -> Bool {
     qpos(q) || n % 2 == 1
 }
 
-pub fn root_finite(rs: Map<Str, Str>, x: FP, n: Int, m: Int, k: Int) -> Option<FD> {
+pub fn root_finite(rs: Map<Str, Str>, x: FP, neg: Bool, n: Int, m: Int, k: Int) -> Option<FD> {
     let p = fp_p(x);
     let e = fp_e(x);
-    if !finite_fits(fp_v(x)) || !bounded(p, e) {
+    if !dyadic_fits(m, k, ROOT_LIMIT) || !bounded(p, e) {
         Option::None
     } else {
-        match number(fp_v(x)) {
-            Option::None => Option::None,
-            Option::Some(q) => {
-                let (um, uk) = candidate(p, e, qi(1));
-                let neg = qneg_p(q);
-                let inexact = rd_is(rs, "float-root-inexact-rounding", "nearest-even");
-                if qeq(qabs(q), qi(1)) && 0 < n && odd_degree(q, n) && legal(p, e, um, uk) && qeq(mag_value(um, uk), qi(1)) {
-                    got(ffin(p, e, neg, (um, uk)))
-                } else if !qzero(q) && 0 < n && odd_degree(q, n) && legal(p, e, um, uk) && qpos(float_lower(p, e, um, uk)) && qle(float_lower(p, e, um, uk), qi(1)) && qlt(qi(1), qabs(q)) && qle(qi(1), upper(um, uk)) && qlt(qabs(q), qadd(qi(1), qmul(qi(n), qsub(upper(um, uk), qi(1))))) && inexact {
-                    got(ffin(p, e, neg, (um, uk)))
-                } else if !qzero(q) && 0 < n && odd_degree(q, n) && n * (p + 6) <= ROOT_LIMIT {
-                    match root_candidate(p, e, m, k, n) {
-                        Option::None => Option::None,
-                        Option::Some((am, ak)) => if !comparison_fits(p, (am, ak), n) {
-                            Option::None
-                        } else if legal(p, e, am, ak) && qeq(qpow(mag_value(am, ak), n), qabs(q)) {
-                            got(ffin(p, e, neg, (am, ak)))
-                        } else if legal(p, e, am, ak) && qpos(float_lower(p, e, am, ak)) && qlt(qpow(float_lower(p, e, am, ak), n), qabs(q)) && qlt(qabs(q), qpow(upper(am, ak), n)) && inexact {
-                            got(ffin(p, e, neg, (am, ak)))
-                        } else {
-                            Option::None
-                        },
-                    }
+        let q = fin_q(neg, m, k);
+        let (um, uk) = candidate(p, e, qi(1));
+        let inexact = rd_is(rs, "float-root-inexact-rounding", "nearest-even");
+        if qeq(qabs(q), qi(1)) && 0 < n && odd_degree(q, n) && legal(p, e, um, uk) && qeq(mag_value(um, uk), qi(1)) {
+            got(ffin(p, e, neg, (um, uk)))
+        } else if 0 < n && odd_degree(q, n) && legal(p, e, um, uk) && qpos(float_lower(p, e, um, uk)) && qle(float_lower(p, e, um, uk), qi(1)) && qlt(qi(1), qabs(q)) && qle(qi(1), upper(um, uk)) && qlt(qabs(q), qadd(qi(1), qmul(qi(n), qsub(upper(um, uk), qi(1))))) && inexact {
+            got(ffin(p, e, neg, (um, uk)))
+        } else if 0 < n && odd_degree(q, n) && n * (p + 6) <= ROOT_LIMIT {
+            match root_candidate(p, e, m, k, n) {
+                Option::None => Option::None,
+                Option::Some((am, ak)) => if !comparison_fits(p, (am, ak), n) {
+                    Option::None
+                } else if legal(p, e, am, ak) && qeq(qpow(mag_value(am, ak), n), qabs(q)) {
+                    got(ffin(p, e, neg, (am, ak)))
+                } else if legal(p, e, am, ak) && qpos(float_lower(p, e, am, ak)) && qlt(qpow(float_lower(p, e, am, ak), n), qabs(q)) && qlt(qabs(q), qpow(upper(am, ak), n)) && inexact {
+                    got(ffin(p, e, neg, (am, ak)))
                 } else {
                     Option::None
-                }
-            },
+                },
+            }
+        } else {
+            Option::None
         }
     }
 }
@@ -1875,7 +1870,7 @@ pub fn root_of(rs: Map<Str, Str>, x: FP, n: Int) -> Option<FD> {
         } else {
             Option::None
         },
-        FV::Fin(_, m, k) => root_finite(rs, x, n, m, k),
+        FV::Fin(neg, m, k) => root_finite(rs, x, neg, n, m, k),
         FV::Inf(b) => if 0 < n && (!b || n % 2 == 1) && ends(rs) && rd_is(rs, "float-root-infinite-operand", "infinity-limit") {
             got(finf(p, e, b))
         } else {
@@ -2239,28 +2234,26 @@ pub fn atan_unit(u: Iv, w: Int) -> Option<Iv> {
     }
 }
 
+fn atan_above(u: Iv, w: Int) -> Option<Iv> {
+    match iv_div_pos(ipoint(pow2(w)), u, w) {
+        Option::None => Option::None,
+        Option::Some(inverse) => match atan_unit(inverse, w) {
+            Option::Some(a) => Option::Some(iv_sub(iv_half(pi_iv(w)), a)),
+            Option::None => Option::None,
+        },
+    }
+}
+
 pub fn atan_pos(u: Iv, w: Int) -> Option<Iv> {
     let one = pow2(w);
     if iv_hi(u) <= one {
         atan_unit(u, w)
     } else if one <= iv_lo(u) {
-        match iv_div_pos(ipoint(one), u, w) {
-            Option::None => Option::None,
-            Option::Some(inverse) => match atan_unit(inverse, w) {
-                Option::Some(a) => Option::Some(iv_sub(iv_half(pi_iv(w)), a)),
-                Option::None => Option::None,
-            },
-        }
+        atan_above(u, w)
     } else {
-        match atan_unit(Iv::Iv(iv_lo(u), one), w) {
-            Option::None => Option::None,
-            Option::Some(low) => match iv_div_pos(ipoint(one), Iv::Iv(one, iv_hi(u)), w) {
-                Option::None => Option::None,
-                Option::Some(inverse) => match atan_unit(inverse, w) {
-                    Option::Some(a) => Option::Some(Iv::Iv(iv_lo(low), iv_hi(iv_sub(iv_half(pi_iv(w)), a)))),
-                    Option::None => Option::None,
-                },
-            },
+        match (atan_unit(Iv::Iv(iv_lo(u), one), w), atan_above(Iv::Iv(one, iv_hi(u)), w)) {
+            (Option::Some(low), Option::Some(high)) => Option::Some(Iv::Iv(iv_lo(low), iv_hi(high))),
+            _ => Option::None,
         }
     }
 }
@@ -3465,48 +3458,27 @@ pub partial fn combos(ls: List<List<FD>>) -> List<List<FD>> {
     }
 }
 
-pub fn emit_data(th: Theory, r: KoreSort, d: FD) -> FloatOut {
-    let dom = dv_domain(th, r);
-    match d {
-        FD::F(x) => if dom == Option::Some(FLOAT) {
-            match spelled(th.readings, x) {
-                Option::Some(t) => FloatOut::Val(KorePattern::Dv(r, "\"" ++ t ++ "\"")),
-                Option::None => FloatOut::Unknown,
-            }
-        } else {
-            FloatOut::Unknown
-        },
-        FD::I(n) => if dom == Option::Some("INT.Int") {
-            FloatOut::Val(KorePattern::Dv(r, "\"" ++ Int::to_str(n) ++ "\""))
-        } else {
-            FloatOut::Unknown
-        },
-        FD::B(b) => if dom == Option::Some("BOOL.Bool") {
-            FloatOut::Val(KorePattern::Dv(r, "\"" ++ bool_text(b) ++ "\""))
-        } else {
-            FloatOut::Unknown
-        },
-        FD::T(cs) => if dom == Option::Some("STRING.String") {
-            FloatOut::Val(KorePattern::Dv(r, encode_text(HVal::S(cs))))
-        } else {
-            FloatOut::Unknown
-        },
-        FD::S(_) => FloatOut::Unknown,
-    }
-}
-
 pub fn total_spread_domain(dom: Option<Str>) -> Bool {
     dom == Option::Some(FLOAT) || dom == Option::Some("INT.Int") || dom == Option::Some("BOOL.Bool")
 }
 
+pub fn emit_int(th: Theory, r: KoreSort, n: Int) -> FloatOut {
+    if dv_domain(th, r) == Option::Some("INT.Int") {
+        FloatOut::Val(KorePattern::Dv(r, "\"" ++ Int::to_str(n) ++ "\""))
+    } else {
+        FloatOut::Unknown
+    }
+}
+
 pub fn fl_settle(th: Theory, f: Str, r: KoreSort, app: KorePattern, args: List<KorePattern>, d: FD) -> FloatOut {
+    let dom = dv_domain(th, r);
     match d {
-        FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dv_domain(th, r)) {
+        FD::S(Spread::TotalOne) => if List::len(args) > 0 && Set::contains(th.total, f) && total_spread_domain(dom) {
             FloatOut::Val(app)
         } else {
             FloatOut::Unknown
         },
-        FD::S(k) => if dv_domain(th, r) == Option::Some(FLOAT) && List::len(args) > 0 {
+        FD::S(k) => if dom == Option::Some(FLOAT) && List::len(args) > 0 {
             match k {
                 Spread::NoVal => FloatOut::NoVal,
                 Spread::AnyNan(_, _) => FloatOut::Unknown,
@@ -3515,7 +3487,25 @@ pub fn fl_settle(th: Theory, f: Str, r: KoreSort, app: KorePattern, args: List<K
         } else {
             FloatOut::Unknown
         },
-        _ => emit_data(th, r, d),
+        FD::F(x) => if dom == Option::Some(FLOAT) {
+            match spelled(th.readings, x) {
+                Option::Some(t) => FloatOut::Val(KorePattern::Dv(r, "\"" ++ t ++ "\"")),
+                Option::None => FloatOut::Unknown,
+            }
+        } else {
+            FloatOut::Unknown
+        },
+        FD::I(n) => emit_int(th, r, n),
+        FD::B(b) => if dom == Option::Some("BOOL.Bool") {
+            FloatOut::Val(KorePattern::Dv(r, "\"" ++ bool_text(b) ++ "\""))
+        } else {
+            FloatOut::Unknown
+        },
+        FD::T(cs) => if dom == Option::Some("STRING.String") {
+            FloatOut::Val(KorePattern::Dv(r, codes_lit(cs)))
+        } else {
+            FloatOut::Unknown
+        },
     }
 }
 
@@ -3539,16 +3529,16 @@ pub fn unread_point(th: Theory, key: Str, args: List<KorePattern>) -> Bool {
     }
 }
 
-fn suffix_width(th: Theory, key: Str, args: List<KorePattern>) -> Option<FD> {
+fn suffix_width(th: Theory, key: Str, args: List<KorePattern>) -> Option<Int> {
     match args {
         [KorePattern::Dv(s, raw)] => if (key == "FLOAT.precision" || key == "FLOAT.exponentBits") && dv_domain(th, s) == Option::Some(FLOAT) {
             match lexical(lit_body(raw)) {
                 Option::Some((p, e, Raw::RInf(_))) => if bounded(p, e) {
-                    Option::Some(FD::I(if key == "FLOAT.precision" {
+                    Option::Some(if key == "FLOAT.precision" {
                         p
                     } else {
                         e
-                    }))
+                    })
                 } else {
                     Option::None
                 },
@@ -3582,7 +3572,7 @@ pub fn float_hook(th: Theory, key: Str, f: Str, ss: List<KoreSort>, args: List<K
             Option::None => FloatOut::Unknown,
             Option::Some(r) => match operands(th, args) {
                 Option::None => match suffix_width(th, key, args) {
-                    Option::Some(d) => emit_data(th, r, d),
+                    Option::Some(n) => emit_int(th, r, n),
                     Option::None => FloatOut::Unknown,
                 },
                 Option::Some(ls) => match combos(ls) {
@@ -3607,9 +3597,9 @@ pub fn float_sort(th: Theory, s: KoreSort) -> Bool {
 
 pub fn float_unnamed(th: Theory, p: KorePattern) -> Bool {
     th.float_on && match p {
-        KorePattern::App(KoreApp::App(f, ss, args)) => match Map::get(th.hooks, f) {
-            Option::Some(key) => is_float_key(key) && float_hook(th, key, f, ss, args) == FloatOut::Val(p),
-            Option::None => false,
+        KorePattern::App(KoreApp::App(f, ss, args)) => {
+            let key = Map::get_or(th.hooks, f, "");
+            is_float_key(key) && float_hook(th, key, f, ss, args) == FloatOut::Val(p)
         },
         _ => false,
     }

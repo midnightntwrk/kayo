@@ -40,6 +40,7 @@ import eval::{
     held_app,
     hook_of,
     instantiate,
+    known_rule_prio,
     may_miss,
     named_literal,
     norm,
@@ -1595,13 +1596,6 @@ fn cn_premise_open(th: Theory, t: KorePattern, r: Rule) -> Option<KorePattern> {
     }
 }
 
-fn cn_is_known(p: Prio) -> Bool {
-    match p {
-        Prio::Known(_) => true,
-        Prio::Unknown(_) => false,
-    }
-}
-
 fn cn_one_rule(th: Theory, r: Rule, t: KorePattern) -> Option<List<KorePattern>> {
     match step(new Theory { ..th, rules: [r] }, MAX_FUEL, t) {
         (StepOut::Succ(xs), _) => Option::Some(xs),
@@ -1696,8 +1690,15 @@ fn cn_plain_visit(th: Theory, t: KorePattern, ps: List<KorePattern>, ns: List<Ko
     }
 }
 
+fn cn_norm_hit(th: Theory, hs: List<(Int, List<KorePattern>)>, os: List<(Int, CnOpen)>, n: Int, rhs: KorePattern) -> Option<(List<(Int, List<KorePattern>)>, List<(Int, CnOpen)>)> {
+    match norm(th, MAX_FUEL, rhs) {
+        (Ev::Val(x), _) => Option::Some((List::push(hs, (n, [x])), os)),
+        (Ev::Stop(_), _) => Option::None,
+    }
+}
+
 fn cn_split_visit(th: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>, ns: List<KorePattern>, vs: List<(Rule, CnVerdict)>) -> CnVisit {
-    if List::fold(vs, false, |acc, (r, v)| acc || (v != CnVerdict::Cut && !cn_is_known(rule_prio(r)))) {
+    if List::fold(vs, false, |acc, (r, v)| acc || (v != CnVerdict::Cut && !known_rule_prio(rule_prio(r)))) {
         CnVisit::Stop
     } else {
         let scan = List::fold(vs, Option::Some(([], [])), |acc, (r, v)| match acc {
@@ -1716,14 +1717,8 @@ fn cn_split_visit(th: Theory, s: KoreSort, t: KorePattern, ps: List<KorePattern>
                             },
                         },
                     },
-                    CnVerdict::Taken => match norm(th, MAX_FUEL, cn_rule_rhs(r)) {
-                        (Ev::Val(x), _) => Option::Some((List::push(hs, (n, [x])), os)),
-                        (Ev::Stop(_), _) => Option::None,
-                    },
-                    CnVerdict::Held(y) => match norm(th, MAX_FUEL, y) {
-                        (Ev::Val(x), _) => Option::Some((List::push(hs, (n, [x])), os)),
-                        (Ev::Stop(_), _) => Option::None,
-                    },
+                    CnVerdict::Taken => cn_norm_hit(th, hs, os, n, cn_rule_rhs(r)),
+                    CnVerdict::Held(y) => cn_norm_hit(th, hs, os, n, y),
                     CnVerdict::Unknown => Option::Some((hs, List::push(os, (n, CnOpen::Side(cn_rule_lhs(r)))))),
                     _ => acc,
                 }

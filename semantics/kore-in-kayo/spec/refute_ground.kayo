@@ -14,6 +14,7 @@ import theory::{
     has_vars,
     injective_app,
     is_bottom,
+    is_predicate,
     one_value_app,
     pat_nodes,
     reading,
@@ -22,8 +23,8 @@ import theory::{
     subst_sort_pat,
     var_key
 };
-import signature::{SymInfo, bare, distinct_vars, has_attr, result_in, simplification_attr, subst_sort};
-import eval::{count_var, has_pat, hook_of};
+import signature::{SymInfo, bare, distinct_vars, has_attr, result_in, simplification_attr, subst_sort, with_children};
+import eval::{count_var, has_pat, hook_of, is_top};
 import values::{linked_cast, pat_cmp, same_value, sorts_below};
 import refute::{
     RfKb,
@@ -45,7 +46,7 @@ import refute::{
     rigid_leaves,
     tokens_of
 };
-import refute_hooks::{HkHv, hk_hooked_value, hk_samples, is_top};
+import refute_hooks::{HkHv, hk_hooked_value, hk_samples};
 import builtins_coll::{payload};
 import hook_views::{ground};
 import builtins_int::{int_bits, pow2};
@@ -517,24 +518,6 @@ fn gk_within(cx: GkCx, st: GkSt, r: KoreSort, a: KorePattern, b: KorePattern, wh
     }
 }
 
-partial fn gk_predicate(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::Top(_) => true,
-        KorePattern::Bottom(_) => true,
-        KorePattern::Equals(_, _, _, _) => true,
-        KorePattern::In(_, _, _, _) => true,
-        KorePattern::Ceil(_, _, _) => true,
-        KorePattern::Floor(_, _, _) => true,
-        KorePattern::Not(_, x) => gk_predicate(x),
-        KorePattern::And(_, xs) => List::fold(xs, true, |acc, x| acc && gk_predicate(x)),
-        KorePattern::Or(_, xs) => List::fold(xs, true, |acc, x| acc && gk_predicate(x)),
-        KorePattern::Implies(_, x, y) => gk_predicate(x) && gk_predicate(y),
-        KorePattern::Exists(_, _, x) => gk_predicate(x),
-        KorePattern::Forall(_, _, x) => gk_predicate(x),
-        _ => false,
-    }
-}
-
 fn gk_deny(s: KoreSort, x: KorePattern) -> KorePattern {
     match x {
         KorePattern::Top(_) => KorePattern::Bottom(s),
@@ -605,7 +588,7 @@ partial fn gk_some(cx: GkCx, st: GkSt, s: KoreSort, v: KoreElemVar, raw: KorePat
                 body
             } else {
                 match gk_cases(cx, t) {
-                    Option::Some(cs) => if gk_predicate(body) {
+                    Option::Some(cs) => if is_predicate(body) {
                         let parts = List::map(cs, |c| gk_norm(cx, st, replace_vars(Map::insert(Map::empty(), var_key(n, t), c), raw)));
                         match gk_join(s, parts) {
                             KorePattern::Bottom(_) => KorePattern::Bottom(s),
@@ -765,36 +748,32 @@ partial fn gk_assert(cx: GkCx, st: GkSt, p: KorePattern) -> GkSt {
     }
 }
 
+partial fn gk_merge_or(cx: GkCx, st: GkSt, xs: List<KorePattern>, other: KorePattern) -> GkSt {
+    if gk_one(cx, st, other) {
+        List::fold(xs, st, |acc, x| if acc.bad || !gk_live(cx, acc, x) {
+            acc
+        } else {
+            gk_merge(cx, acc, 40, x, other)
+        })
+    } else {
+        st
+    }
+}
+
 partial fn gk_take(cx: GkCx, st: GkSt, q: KorePattern) -> GkSt {
     if gk_partial(cx, st, q) {
         gk_fail(st)
     } else {
         match q {
             KorePattern::And(_, xs) => List::fold(xs, st, |acc, x| gk_assert(cx, acc, x)),
-            KorePattern::Equals(_, _, a, b) => if is_top(a) && gk_predicate(b) {
+            KorePattern::Equals(_, _, a, b) => if is_top(a) && is_predicate(b) {
                 gk_take(cx, st, b)
-            } else if is_top(b) && gk_predicate(a) {
+            } else if is_top(b) && is_predicate(a) {
                 gk_take(cx, st, a)
             } else {
                 match (a, b) {
-                    (KorePattern::Or(_, xs), _) => if gk_one(cx, st, b) {
-                        List::fold(xs, st, |acc, x| if acc.bad || !gk_live(cx, acc, x) {
-                            acc
-                        } else {
-                            gk_merge(cx, acc, 40, x, b)
-                        })
-                    } else {
-                        st
-                    },
-                    (_, KorePattern::Or(_, ys)) => if gk_one(cx, st, a) {
-                        List::fold(ys, st, |acc, y| if acc.bad || !gk_live(cx, acc, y) {
-                            acc
-                        } else {
-                            gk_merge(cx, acc, 40, a, y)
-                        })
-                    } else {
-                        st
-                    },
+                    (KorePattern::Or(_, xs), _) => gk_merge_or(cx, st, xs, b),
+                    (_, KorePattern::Or(_, ys)) => gk_merge_or(cx, st, ys, a),
                     _ => gk_merge(cx, st, 40, a, b),
                 }
             },
@@ -804,7 +783,6 @@ partial fn gk_take(cx: GkCx, st: GkSt, q: KorePattern) -> GkSt {
                 gk_enliven(cx, gk_enliven(cx, st, a), b)
             },
             KorePattern::Ceil(_, _, x) => gk_enliven(cx, st, x),
-            KorePattern::Forall(_, _, _) => st,
             KorePattern::Not(_, x) => gk_refuse(cx, st, x),
             _ => st,
         }
@@ -1332,20 +1310,7 @@ partial fn gk_plain_form(p: KorePattern) -> Bool {
 partial fn gk_no_sets(p: KorePattern) -> KorePattern {
     match p {
         KorePattern::SetVar(KoreSetVar::SetVar(_, s)) => KorePattern::Bottom(s),
-        KorePattern::App(KoreApp::App(f, ss, xs)) => KorePattern::App(KoreApp::App(f, ss, List::map(xs, |x| gk_no_sets(x)))),
-        KorePattern::And(s, xs) => KorePattern::And(s, List::map(xs, |x| gk_no_sets(x))),
-        KorePattern::Or(s, xs) => KorePattern::Or(s, List::map(xs, |x| gk_no_sets(x))),
-        KorePattern::Not(s, x) => KorePattern::Not(s, gk_no_sets(x)),
-        KorePattern::Next(s, x) => KorePattern::Next(s, gk_no_sets(x)),
-        KorePattern::Ceil(s, r, x) => KorePattern::Ceil(s, r, gk_no_sets(x)),
-        KorePattern::Floor(s, r, x) => KorePattern::Floor(s, r, gk_no_sets(x)),
-        KorePattern::Implies(s, x, y) => KorePattern::Implies(s, gk_no_sets(x), gk_no_sets(y)),
-        KorePattern::Iff(s, x, y) => KorePattern::Iff(s, gk_no_sets(x), gk_no_sets(y)),
-        KorePattern::Equals(s, r, x, y) => KorePattern::Equals(s, r, gk_no_sets(x), gk_no_sets(y)),
-        KorePattern::In(s, r, x, y) => KorePattern::In(s, r, gk_no_sets(x), gk_no_sets(y)),
-        KorePattern::Exists(s, v, x) => KorePattern::Exists(s, v, gk_no_sets(x)),
-        KorePattern::Forall(s, v, x) => KorePattern::Forall(s, v, gk_no_sets(x)),
-        _ => p,
+        _ => with_children(p, List::map(direct_children(p), |x| gk_no_sets(x))),
     }
 }
 

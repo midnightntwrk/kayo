@@ -236,6 +236,24 @@ partial fn alpha_pats(env: AlphaEnv, ps: List<KorePattern>) -> (List<KorePattern
     })
 }
 
+partial fn alpha_bind_set(env: AlphaEnv, v: KoreSetVar, x: KorePattern) -> (KoreSetVar, KorePattern, AlphaEnv) {
+    match v {
+        KoreSetVar::SetVar(n, s) => {
+            let (cs, e1) = alpha_sort(env, s);
+            let k = n ++ ":" ++ print_sort(cs);
+            let prev = Map::get(e1.sets, k);
+            let m = "#v" ++ Int::to_str(e1.next_v);
+            let inner = new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 };
+            let (cx, e2) = alpha_pat(inner, x);
+            let sets = match prev {
+                Option::Some(old) => Map::insert(e2.sets, k, old),
+                Option::None => Map::remove(e2.sets, k),
+            };
+            (KoreSetVar::SetVar(m, cs), cx, new AlphaEnv { ..e2, sets: sets })
+        },
+    }
+}
+
 partial fn alpha_pat(env: AlphaEnv, p: KorePattern) -> (KorePattern, AlphaEnv) {
     match p {
         KorePattern::ElemVar(v) => {
@@ -307,31 +325,13 @@ partial fn alpha_pat(env: AlphaEnv, p: KorePattern) -> (KorePattern, AlphaEnv) {
             let (cv, cx, e2) = alpha_bind_elem(e1, v, x);
             (KorePattern::Forall(cs, cv, cx), e2)
         },
-        KorePattern::Mu(KoreSetVar::SetVar(n, s), x) => {
-            let (cs, e1) = alpha_sort(env, s);
-            let k = n ++ ":" ++ print_sort(cs);
-            let prev = Map::get(e1.sets, k);
-            let m = "#v" ++ Int::to_str(e1.next_v);
-            let inner = new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 };
-            let (cx, e2) = alpha_pat(inner, x);
-            let sets = match prev {
-                Option::Some(old) => Map::insert(e2.sets, k, old),
-                Option::None => Map::remove(e2.sets, k),
-            };
-            (KorePattern::Mu(KoreSetVar::SetVar(m, cs), cx), new AlphaEnv { ..e2, sets: sets })
+        KorePattern::Mu(v, x) => {
+            let (cv, cx, e1) = alpha_bind_set(env, v, x);
+            (KorePattern::Mu(cv, cx), e1)
         },
-        KorePattern::Nu(KoreSetVar::SetVar(n, s), x) => {
-            let (cs, e1) = alpha_sort(env, s);
-            let k = n ++ ":" ++ print_sort(cs);
-            let prev = Map::get(e1.sets, k);
-            let m = "#v" ++ Int::to_str(e1.next_v);
-            let inner = new AlphaEnv { ..e1, sets: Map::insert(e1.sets, k, m), next_v: e1.next_v + 1 };
-            let (cx, e2) = alpha_pat(inner, x);
-            let sets = match prev {
-                Option::Some(old) => Map::insert(e2.sets, k, old),
-                Option::None => Map::remove(e2.sets, k),
-            };
-            (KorePattern::Nu(KoreSetVar::SetVar(m, cs), cx), new AlphaEnv { ..e2, sets: sets })
+        KorePattern::Nu(v, x) => {
+            let (cv, cx, e1) = alpha_bind_set(env, v, x);
+            (KorePattern::Nu(cv, cx), e1)
         },
         KorePattern::Ceil(a, r, x) => {
             let (ca, e1) = alpha_sort(env, a);
