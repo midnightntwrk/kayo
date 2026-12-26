@@ -87,6 +87,35 @@ p = subprocess.run([".lake/build/bin/kore-lean", "model", *inputs, "--json", "--
 assert p.returncode in (0, 3) and json.loads(p.stdout)["p3"] in ("yes", "no", "unknown")
 with tempfile.TemporaryDirectory() as tmp:
     start = Path(tmp) / "start.kore"
+    mini = Path(tmp) / "mini.kore"
+    boolean = 'hooked-sort SortB{} [hook{}("BOOL.Bool")]'
+    integer = 'hooked-sort SortN{} [hook{}("INT.Int")]'
+    pick = """hooked-symbol Lblpick{SortX,SortY}(SortB{},SortX,SortY) : SortX
+        [function{}(),total{}(),hook{}("KEQUAL.ite")]"""
+    number = r'\dv{SortN{}}("1")'
+    carries = "hook-at-declared-sort=hook-carries"
+
+    def profile(decls, initial):
+        mini.write_text("[]\nmodule MINI\n  sort SortS{} []\n  " + "\n  ".join(decls) + "\nendmodule []")
+        start.write_text(initial)
+        return mini, "MINI", start, "--json"
+
+    probe = profile([boolean, integer, pick], number)
+    for flag in [carries, "--fixed-defaults"]:
+        assert json.loads(run(model, *probe, flag).stdout)["p3"] == "yes"
+        assert "nomodel" in json.loads(run(main, *probe, flag, "--verify").stdout)
+        assert json.loads(run(model, *probe, flag, "--deployed").stdout)["p3"] == "no"
+    assert json.loads(run(model, *probe, "--deployed", "hook-at-declared-sort=rest").stdout)["p3"] == "yes"
+    partial = profile([boolean, integer, pick.replace("total{}(),", "")], number)
+    assert json.loads(run(model, *partial, carries).stdout)["p3"] == "yes"
+    assert json.loads(run(model, *partial, "--deployed", carries, status=3).stdout)["p3"] == "unknown"
+    safe = pick.replace("{SortX,SortY}", "{SortX}").replace("SortY", "SortX")
+    for decls, initial in [([boolean], r'\dv{SortB{}}("true")'), ([integer], number),
+                           ([boolean, integer], number), ([boolean, integer, safe], number)]:
+        probe = profile(decls, initial)
+        assert json.loads(run(model, *probe, "--deployed", carries).stdout)["p3"] == "yes"
+        assert json.loads(run(main, *probe, "--verify", carries).stdout) == {"finals": [initial]}
+
     call = "peel{}(" + "succ{}(" * 40 + "zero{}()" + ")" * 41
     start.write_text(call)
     tiny = ("tools/recursive.kore", "RECURSIVE", start, "--json",

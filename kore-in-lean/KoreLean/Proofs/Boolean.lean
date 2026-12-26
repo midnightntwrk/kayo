@@ -1,3 +1,6 @@
+import KoreLean.Proofs.Primitive.Structural
+import KoreLean.Proofs.Mixed.Conditional
+import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Proofs.Boolean.Runtime
 import KoreLean.Proofs.Mixed
 import KoreLean.Proofs.Packet
@@ -204,3 +207,29 @@ theorem runtimeModel?_source (priority : Choice → Formula → Option Nat)
   exact ⟨source,written,replay,valid,writable,exactSet,runtimeModel?_compiled priority observed⟩
 
 end KoreLean.Backend
+
+namespace KoreLean.ModelCheck
+open Rulings
+
+def primitiveSupported (x : Request) : Bool :=
+  BooleanModel.supports x || IntegerModel.supports x ||
+    (MixedModel.supports x && MixedModel.conditionalSafe x.signature x.readings)
+
+theorem primitive_deployable {p : Choice → Formula → Option Nat} {x : Request}
+    (ok : primitiveSupported x = true) (h : P3 (baseP p) x) : Deployable p x := by
+  obtain ⟨M,c,u,ext,law⟩ := h
+  refine ⟨M,c,u,ext,law,?_⟩
+  simp only [primitiveSupported, Bool.or_eq_true, Bool.and_eq_true] at ok
+  rcases ok with (bool | int) | ⟨mixed,safe⟩
+  · have a := (BooleanModel.supported bool).2.1.toDeclarations.primitive
+    apply a.structural law.text.attributes
+    intro _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ dom
+    exact False.elim (a.absent dom (by decide))
+  · have a := (IntegerModel.supported int).2.1
+    apply a.structural law.text.attributes
+    intro _ _ _ _ _ _ _ _ _ _ dom
+    exact False.elim (a.absent dom (by decide))
+  · exact (MixedModel.supported mixed).2.1.structural law.text.attributes
+      (MixedModel.conditional_safe ext safe)
+
+end KoreLean.ModelCheck

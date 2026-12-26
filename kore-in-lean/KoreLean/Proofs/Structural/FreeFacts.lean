@@ -1,9 +1,7 @@
+import KoreLean.Proofs.Structural.Deployed
 import KoreLean.Proofs.Structural.FreeModel
 
 namespace KoreLean.Rulings
-
-abbrev Structural.deployed (priority : Choice → Formula → Option Nat) :=
-  Structural.standard (Split.std Registry.parameters priority)
 
 namespace FreePart
 open Builtin Collections

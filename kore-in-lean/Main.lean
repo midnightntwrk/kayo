@@ -23,15 +23,22 @@ private def render : ModelCheck.Finding → String
       Printer.pattern q
 
 def run (args : List String) : IO UInt32 := CLI.command "kore-lean model" args do
-  let (text, root, initial, _, rs, _, json, _) ← CLI.inputs "kore-lean model" args false
-  let report ← IO.ofExcept (ModelCheck.read text root initial rs)
-  let result := (report.decision.map fun r => render r.val).getD "P3 unknown"
+  let deployed := args.contains "--deployed"
+  let (text, root, initial, _, rs, _, json, _) ←
+    CLI.inputs "kore-lean model" (args.filter (· != "--deployed")) false
+  let decision ← if deployed then do
+      let report ← IO.ofExcept (ModelCheck.readDeployed (fun _ _ => none) text root initial rs)
+      pure (report.decision.map fun d => if d.positive then "P3 yes" else "P3 no")
+    else do
+      let report ← IO.ofExcept (ModelCheck.read text root initial rs)
+      pure (report.decision.map fun r => render r.val)
+  let result := decision.getD "P3 unknown"
   if json then
     let lines := result.splitOn "\n"
     IO.println (Json.mkObj [("p3", .str ((lines.headD "").drop 3).copy),
       ("details", .arr ((lines.drop 1).map .str))]).compress
   else IO.println result
-  return if report.decision.isSome then 0 else 3
+  return if decision.isSome then 0 else 3
 
 end KoreLean.App.Model
 
