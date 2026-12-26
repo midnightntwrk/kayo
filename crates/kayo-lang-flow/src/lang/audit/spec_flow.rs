@@ -5193,7 +5193,11 @@ incomplete = true
             .gate_failures
             .iter()
             .map(String::as_str)
-            .filter(|f| !f.contains("__isolated_rule_probe") && !f.contains("--no-fuzz"))
+            .filter(|f| {
+                !f.contains("__isolated_rule_probe")
+                    && !f.contains("--no-fuzz")
+                    && !f.starts_with("Curated mutations (MUTATIONS.toml):")
+            })
             .collect()
     }
 

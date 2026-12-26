@@ -13,6 +13,7 @@ use kayo_process::ProcessSpec;
 
 use crate::lang::ast::{BinOp, UnOp};
 use crate::lang::core_ir::{BinaryMode, BuiltinOp, CoreTy, Expr, IntWidth, Pat, QualTarget};
+use crate::lang::smt_ir::Z3_DEFAULT_RLIMIT;
 
 /// Container kind whose length is tracked as a pure non-negative `U64` SMT term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -377,27 +378,33 @@ impl Encoder {
     }
 }
 
-/// Runs `bodies` through a single `z3` process using `(push)` / `(pop)` with a per-query
-/// millisecond timeout. Fails closed if Z3 does not emit exactly one answer per body.
+fn run_z3_script(script: &str, wall_guard: Duration) -> Result<kayo_process::ProcessOutput, String> {
+    let z3 = kayo_process::tools::resolved_z3()
+        .ok_or_else(|| "z3 binary not found on PATH or KAYO_Z3_BIN".to_owned())?;
+    ProcessSpec::new(&z3.path)
+        .args(["-in", "-smt2"])
+        .stdin_bytes(script.as_bytes().to_vec())
+        .timeout(wall_guard)
+        .run()
+        .map_err(|e| format!("z3: {e}"))
+}
+
+/// Runs `bodies` through a single `z3` process using `(push)` / `(pop)` with a deterministic
+/// `:rlimit`. Fails closed if Z3 does not emit exactly one answer per body.
 pub(crate) fn check_sat_batch(
     bodies: &[String],
-    per_query_timeout_ms: u32,
+    _per_query_timeout_ms: u32,
 ) -> Result<Vec<SatAnswer>, String> {
     if bodies.is_empty() {
         return Ok(Vec::new());
     }
-    let mut script = format!("(set-logic ALL)\n(set-option :timeout {per_query_timeout_ms})\n");
+    let mut script = format!("(set-logic ALL)\n(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n");
     for body in bodies {
         script.push_str("(push)\n");
         script.push_str(body);
         script.push_str("(check-sat)\n(pop)\n");
     }
-    let out = ProcessSpec::new("z3")
-        .args(["-in", "-smt2", "-T:60"])
-        .stdin_bytes(script.into_bytes())
-        .timeout(Duration::from_secs(90))
-        .run()
-        .map_err(|e| format!("z3: {e}"))?;
+    let out = run_z3_script(&script, Duration::from_secs(90))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut answers = Vec::with_capacity(bodies.len());
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -424,14 +431,10 @@ pub(crate) fn check_sat_batch(
     Ok(answers)
 }
 
-/// Runs `script` through `z3` and returns the first `check-sat` answer.
+/// Runs `script` through `z3` with deterministic `:rlimit` and returns the first `check-sat` answer.
 pub(crate) fn check_sat(script: &str) -> Result<SatAnswer, String> {
-    let out = ProcessSpec::new("z3")
-        .args(["-in", "-smt2", "-T:60"])
-        .stdin_bytes(script.as_bytes().to_vec())
-        .timeout(Duration::from_secs(120))
-        .run()
-        .map_err(|e| format!("z3: {e}"))?;
+    let bounded = format!("(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n{script}");
+    let out = run_z3_script(&bounded, Duration::from_secs(120))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     match text.lines().map(str::trim).find(|l| !l.is_empty()) {
         Some("sat") => Ok(SatAnswer::Sat),
@@ -445,22 +448,17 @@ pub(crate) fn check_sat(script: &str) -> Result<SatAnswer, String> {
     }
 }
 
-/// Runs `script` and, when `sat`, reads the model values of `vars` (integers in decimal,
-/// Booleans as `true` / `false`).
+/// Runs `script` with deterministic `:rlimit` and, when `sat`, reads the model values of `vars`
+/// (integers in decimal, Booleans as `true` / `false`).
 pub(crate) fn check_sat_values(
     script: &str,
     vars: &[String],
 ) -> Result<(SatAnswer, BTreeMap<String, String>), String> {
-    let mut full = script.to_owned();
+    let mut full = format!("(set-option :rlimit {Z3_DEFAULT_RLIMIT})\n{script}");
     if !vars.is_empty() {
         let _ = writeln!(full, "(get-value ({}))", vars.join(" "));
     }
-    let out = ProcessSpec::new("z3")
-        .args(["-in", "-smt2", "-T:60"])
-        .stdin_bytes(full.into_bytes())
-        .timeout(Duration::from_secs(120))
-        .run()
-        .map_err(|e| format!("z3: {e}"))?;
+    let out = run_z3_script(&full, Duration::from_secs(120))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let answer = match lines.next() {

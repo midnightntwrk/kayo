@@ -8,7 +8,7 @@ repository.workspace = true
 description = "KORE verification adapter: kompile boundary classification, end-shape checking, boundary index, and end.toml FLOW derivation"
 
 [features]
-default = ["embedded-k-prelude"]
+default = []
 embedded-k-prelude = ["kayo-k-frontend/embedded-k-prelude", "kayo-check/embedded-k-prelude"]
 
 [dependencies]
@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+kayo-k-frontend = { workspace = true, features = ["embedded-k-prelude"] }
 kayo-symbolic = { workspace = true }
 kayo-telemetry = { workspace = true }
 tempfile = { workspace = true }

@@ -14,8 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kayo_lang_verify::lang::funnel_v2::{
     AdequacyInputs, AdequacyReport, BlameTarget, BranchUniverse, CoverageFloorReport, CtClaim, DeadBranchProof,
     GateFailure, GateId, GateResult, HarnessSubmission, HookTapeLeg, MutantOrigin,
-    MutationKillCounts, NonVacuityEvidence, ObservationSample, RelationMutants, Stage5Handoff,
-    UbObservation,
+    MutationKillCounts, NonVacuityEvidence, ObservationSample, RelationMutants, UbObservation,
     Waiver, branch_universe, classify_branches, hits_from_rich_coverage, q5_mutation_kills,
     run_adequacy_gates,
 };
@@ -192,12 +191,6 @@ impl AdequacyAuditV2 {
     #[must_use]
     pub fn gate_failure(&self) -> Option<&GateFailure> {
         self.report.first_failure()
-    }
-
-    /// Stage 5 `kayo-fuzz` handoff of uncovered branches.
-    #[must_use]
-    pub fn stage5_handoff(&self) -> Option<&Stage5Handoff> {
-        self.coverage.as_ref().map(|c| &c.handoff)
     }
 }
 
@@ -433,8 +426,13 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             .as_ref()
             .expect_err("uncovered branches");
         assert_eq!(f.gate, GateId::Q4);
-        let handoff = audit.stage5_handoff().expect("handoff");
-        let open: BTreeSet<&str> = handoff.entries.iter().map(|e| e.branch.as_str()).collect();
+        let open: BTreeSet<&str> = audit
+            .coverage
+            .as_ref()
+            .expect("coverage")
+            .uncovered()
+            .into_iter()
+            .collect();
         assert!(open.contains("rule::ImplCounter::tick::reject"), "{open:?}");
         assert!(
             open.contains("rule::SpecCounter::tick"),
@@ -448,8 +446,13 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
             args: vec![Val::Int(crate::lang::core_ir::IntWidth::U64, 5000)],
         }]);
         let audit = run_adequacy_v2(&i);
-        let handoff = audit.stage5_handoff().expect("handoff");
-        let replayed: BTreeSet<&str> = handoff.entries.iter().map(|e| e.branch.as_str()).collect();
+        let replayed: BTreeSet<&str> = audit
+            .coverage
+            .as_ref()
+            .expect("coverage")
+            .uncovered()
+            .into_iter()
+            .collect();
         assert!(
             !replayed.contains(cap_else),
             "the replayed fuzz input witnesses the branch: {replayed:?}"
@@ -570,6 +573,6 @@ law bump_grows: forall x: U8. bump(x) < 255 ==> x < bump(x);
         let audit = run_adequacy_v2(&inputs(&core, None));
         assert_eq!(audit.report.passed_gates(), BTreeSet::from([GateId::Q6]));
         assert_eq!(audit.gate_failure().map(|f| f.gate), Some(GateId::Q0));
-        assert!(audit.stage5_handoff().is_none());
+        assert!(audit.coverage.is_none());
     }
 }

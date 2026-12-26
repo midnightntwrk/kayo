@@ -1660,7 +1660,7 @@ impl<'a> EmitCtx<'a> {
                 self.emit_operand(&as_[0], Some(&TypeExpr::Bytes))
             ),
             B::BytesFromU256Be => format!(
-                "KayoBytes(({}).to_be_bytes())",
+                "KayoBytes(({}).to_be_bytes().to_vec())",
                 self.emit_expr(&as_[0], Some(&TypeExpr::U256))
             ),
             _ => return None,

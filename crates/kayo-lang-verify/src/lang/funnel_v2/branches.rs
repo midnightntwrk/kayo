@@ -675,36 +675,6 @@ pub enum BranchClass {
     Uncovered,
 }
 
-/// One Stage 5 fuzzer handoff entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FuzzHandoffEntry {
-    /// Uncovered branch ID.
-    pub branch: String,
-    /// Owning declaration.
-    pub owner: String,
-    /// Kind.
-    pub kind: BranchKind,
-    /// Path condition for the Z3 uncovered-branch query.
-    pub path_condition: Vec<String>,
-    /// Why the branch is still open (e.g. an expired waiver).
-    pub note: Option<String>,
-}
-
-/// Stage 5 `kayo-fuzz` handoff of uncovered branches (`KayoPlausible` guard dictionary →
-/// `CmpLog` + choice tape → Z3 path-condition solving).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stage5Handoff {
-    /// Format tag.
-    pub format: String,
-    /// Semantic digest of the sliced program the IDs belong to.
-    pub digest: String,
-    /// Uncovered branches.
-    pub entries: Vec<FuzzHandoffEntry>,
-}
-
-/// Format tag of [`Stage5Handoff`].
-pub const STAGE5_HANDOFF_FORMAT: &str = "kayo/v2/Stage5Handoff/1";
-
 /// Coverage-floor classification of a [`BranchUniverse`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CoverageFloorReport {
@@ -712,8 +682,6 @@ pub struct CoverageFloorReport {
     pub rows: Vec<(BranchRecord, BranchClass)>,
     /// Waivers naming branches outside the universe.
     pub stale_waivers: Vec<String>,
-    /// Stage 5 handoff of every uncovered branch.
-    pub handoff: Stage5Handoff,
 }
 
 impl CoverageFloorReport {
@@ -742,8 +710,7 @@ impl CoverageFloorReport {
 }
 
 /// Classifies every branch as covered, Z3-proven dead, explicitly waived (valid owner and an
-/// unexpired `YYYY-MM-DD` expiry on or after `today`), or uncovered, and exports the
-/// uncovered ones as a [`Stage5Handoff`].
+/// unexpired `YYYY-MM-DD` expiry on or after `today`), or uncovered.
 #[must_use]
 pub fn classify_branches(
     universe: &BranchUniverse,
@@ -762,15 +729,9 @@ pub fn classify_branches(
             .filter(|w| !ids.contains(w.branch.as_str()))
             .map(|w| w.branch.clone())
             .collect(),
-        handoff: Stage5Handoff {
-            format: STAGE5_HANDOFF_FORMAT.to_owned(),
-            digest: universe.digest.clone(),
-            entries: Vec::new(),
-        },
         ..CoverageFloorReport::default()
     };
     for b in &universe.branches {
-        let mut note = None;
         let proof = z3_dead.get(&b.id);
         let class = if hits.contains(&b.id) {
             BranchClass::Covered
@@ -779,14 +740,11 @@ pub fn classify_branches(
                 proof: proof.query_digest.clone(),
             }
         } else if let Some(w) = by_branch.get(b.id.as_str()) {
-            if w.owner.trim().is_empty() || !iso_date(&w.expiry) || !today_valid {
-                note = Some(format!(
-                    "waiver lacks a valid owner/expiry (owner `{}`, expiry `{}`)",
-                    w.owner, w.expiry
-                ));
-                BranchClass::Uncovered
-            } else if w.expiry.as_str() < today {
-                note = Some(format!("waiver by `{}` expired on {}", w.owner, w.expiry));
+            if w.owner.trim().is_empty()
+                || !iso_date(&w.expiry)
+                || !today_valid
+                || w.expiry.as_str() < today
+            {
                 BranchClass::Uncovered
             } else {
                 BranchClass::ExplicitlyWaived {
@@ -795,20 +753,8 @@ pub fn classify_branches(
                 }
             }
         } else {
-            if proof.is_some() {
-                note = Some("unverified or forged Z3 dead-branch proof".to_owned());
-            }
             BranchClass::Uncovered
         };
-        if class == BranchClass::Uncovered {
-            report.handoff.entries.push(FuzzHandoffEntry {
-                branch: b.id.clone(),
-                owner: b.owner.clone(),
-                kind: b.kind,
-                path_condition: b.path_condition.clone(),
-                note,
-            });
-        }
         report.rows.push((b.clone(), class));
     }
     report

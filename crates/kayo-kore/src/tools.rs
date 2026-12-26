@@ -913,60 +913,6 @@ pub fn kast_first_difference(a: &KastTerm, b: &KastTerm) -> Option<KastDifferenc
     None
 }
 
-/// First structural mismatch between two KORE [`Pattern`] trees in pre-order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatternDifference {
-    /// Child-index path from the root to the first differing node (`[]` for root mismatch).
-    pub path: Vec<usize>,
-    /// Subpattern from the left tree at `path`.
-    pub left: Pattern,
-    /// Subpattern from the right tree at `path`.
-    pub right: Pattern,
-}
-
-/// Finds the first pre-order structural mismatch between two KORE [`Pattern`] trees, or `None`
-/// when they are structurally identical.
-///
-/// 100% iterative and stack-safe on arbitrarily deep trees.
-#[must_use]
-pub fn pattern_first_difference(a: &Pattern, b: &Pattern) -> Option<PatternDifference> {
-    let mut pending = vec![(Vec::new(), a, b)];
-    let mut left_children = Vec::new();
-    let mut right_children = Vec::new();
-    while let Some((path, left, right)) = pending.pop() {
-        if !left.shallow_eq(right) {
-            return Some(PatternDifference {
-                path,
-                left: left.clone(),
-                right: right.clone(),
-            });
-        }
-        left_children.clear();
-        right_children.clear();
-        left.direct_children(&mut left_children);
-        right.direct_children(&mut right_children);
-        if left_children.len() != right_children.len() {
-            return Some(PatternDifference {
-                path,
-                left: left.clone(),
-                right: right.clone(),
-            });
-        }
-        for (step, (&lc, &rc)) in left_children
-            .iter()
-            .zip(right_children.iter())
-            .enumerate()
-            .rev()
-        {
-            let mut child_path = Vec::with_capacity(path.len() + 1);
-            child_path.extend_from_slice(&path);
-            child_path.push(step);
-            pending.push((child_path, lc, rc));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1227,20 +1173,6 @@ mod tests {
         assert_eq!(diff.path, vec![1, 1]);
         assert_eq!(diff.left, KastTerm::token("b", "Id"));
         assert_eq!(diff.right, KastTerm::token("c", "Id"));
-
-        let p1 = parse_pattern(r#"f{}(a{}(), g{}(X:SortS{}, \dv{SortInt{}}("1")))"#).expect("p1");
-        let p2 = parse_pattern(r#"f{}(a{}(), g{}(X:SortS{}, \dv{SortInt{}}("2")))"#).expect("p2");
-        assert_eq!(pattern_first_difference(&p1, &p1), None);
-        let pdiff = pattern_first_difference(&p1, &p2).expect("patterns differ");
-        assert_eq!(pdiff.path, vec![1, 1]);
-        assert_eq!(
-            pdiff.left,
-            parse_pattern(r#"\dv{SortInt{}}("1")"#).expect("dv1")
-        );
-        assert_eq!(
-            pdiff.right,
-            parse_pattern(r#"\dv{SortInt{}}("2")"#).expect("dv2")
-        );
 
         // Deep 20k stack-safe comparison.
         let mut d1 = KastTerm::token("x", "Id");

@@ -62,7 +62,7 @@ use super::backend::native::{emit_json_runner_lib, native_types, pass_owned_args
 #[cfg(feature = "wasm-hooks")]
 use super::compare::validate_native_lib;
 #[cfg(feature = "wasm-hooks")]
-use super::native_runner::{FLOAT, RUNTIME, rustc_version};
+use super::native_runner::{FLOAT, RUNTIME, U256, rustc_version};
 
 /// Default deterministic Wasmtime fuel ceiling per IDE provider invocation.
 pub const DEFAULT_IDE_WASM_FUEL_PER_CALL: u64 = 1_000_000_000;
@@ -1075,6 +1075,7 @@ fn toolchain_cache_key(rustc_ver: &str) -> String {
         "wit-bindgen=0.57.1",
         RUNTIME,
         FLOAT,
+        U256,
     ] {
         kayo_cas_core::update_len_prefixed(&mut hasher, part.as_bytes());
     }
@@ -1089,6 +1090,7 @@ pub(crate) fn component_cache_key(lib_rs: &str, shim_rs: &str, rustc_ver: &str) 
     kayo_cas_core::update_len_prefixed(&mut hasher, shim_rs.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, RUNTIME.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, FLOAT.as_bytes());
+    kayo_cas_core::update_len_prefixed(&mut hasher, U256.as_bytes());
     kayo_cas_core::update_len_prefixed(&mut hasher, IDE_PROVIDER_WIT.as_bytes());
     kayo_cas_core::update_len_prefixed(
         &mut hasher,
@@ -1201,6 +1203,8 @@ fn build_wasm_toolchain_stub(
         .map_err(|e| format!("write rt lib.rs: {e}"))?;
     fs::write(rt_src_dir.join("float.rs"), FLOAT)
         .map_err(|e| format!("write rt float.rs: {e}"))?;
+    fs::write(rt_src_dir.join("u256.rs"), U256)
+        .map_err(|e| format!("write rt u256.rs: {e}"))?;
 
     let stub_cargo = "[package]\n\
         name = \"kayo-ide-wasm-deps-stub\"\n\
@@ -1582,7 +1586,7 @@ fn emit_ide_component_shim(core: &CoreProgram) -> String {
         "wit_bindgen::generate!({{\n    inline: {IDE_PROVIDER_WIT:?},\n    world: \"ide-provider\",\n}});\n"
     );
     out.push_str(
-        "use exports::kayo::ide_provider::provider::{DocInput, Guest, Hover, SemanticOutput};\n\n",
+        "use exports::kayo::ide_provider::provider::{DocInput, Guest};\n\n",
     );
 
     out.push_str(SHIM_ARG_DECODER_PRELUDE);
@@ -1651,16 +1655,13 @@ fn emit_ide_component_shim(core: &CoreProgram) -> String {
     }
     out.push_str("        _ => None,\n    }\n}\n\n");
 
+    let _ = ide;
     out.push_str("struct KayoIdeProviderComponent;\n\n");
+    out.push_str("impl Guest for KayoIdeProviderComponent {\n");
+
+    // `eval_query`
     out.push_str(
-        "impl Guest for KayoIdeProviderComponent {\n\
-         \x20   fn analyze(_docs: Vec<DocInput>, _hook_mask: u8) -> Result<SemanticOutput, String> {\n\
-         \x20       Err(\"use eval-query\".to_string())\n\
-         \x20   }\n\n\
-         \x20   fn hover_at(_docs: Vec<DocInput>, _uri: String, _byte_offset: u32) -> Result<Option<Hover>, String> {\n\
-         \x20       Err(\"use eval-query\".to_string())\n\
-         \x20   }\n\n\
-         \x20   fn eval_query(expr_src: String, _docs: Vec<DocInput>) -> Result<String, String> {\n\
+        "    fn eval_query(expr_src: String, _docs: Vec<DocInput>) -> Result<String, String> {\n\
          \x20       let hooks = spec::__KayoHooks::__evaluation();\n\
          \x20       let parsed = parse_arg(&expr_src).ok_or_else(|| String::from(\"invalid eval-query request\"))?;\n\
          \x20       let Arg::Array(items) = parsed else {\n\
@@ -4009,61 +4010,6 @@ pub fn shapes_hover(text: Str, line: U64, col: U64) -> Option<SHover> {
             }
         }
         assert!(wasm.ran_in_wasm());
-    }
-
-    fn encode_doc_inputs(docs: &BTreeMap<String, String>) -> ComponentVal {
-        ComponentVal::List(
-            docs.iter()
-                .map(|(uri, text)| {
-                    ComponentVal::Record(vec![
-                        ("uri".to_owned(), ComponentVal::String(uri.clone())),
-                        ("text".to_owned(), ComponentVal::String(text.clone())),
-                    ])
-                })
-                .collect(),
-        )
-    }
-
-    #[test]
-    fn wasm_component_analyze_and_hover_exports_return_use_eval_query_stub() {
-        let (_, _, wasm) = shapes_providers();
-        let dispatcher = wasm.warm_dispatcher().expect("dispatcher");
-        let cancel = CancelToken::new();
-        let docs = BTreeMap::from([(SHAPES_A.to_owned(), "abc\nxyz\n".to_owned())]);
-
-        let raw_analyze = invoke_with_cancel_bridge(
-            dispatcher,
-            "analyze",
-            &[encode_doc_inputs(&docs), ComponentVal::U8(7)],
-            DEFAULT_IDE_WASM_FUEL_PER_CALL,
-            DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
-            &cancel,
-            cancel.snapshot_gen(),
-        )
-        .expect("analyze export call");
-        assert_eq!(
-            unwrap_wit_result(raw_analyze),
-            Err(IdeProviderError::SpecError("use eval-query".to_owned()))
-        );
-
-        let raw_hover = invoke_with_cancel_bridge(
-            dispatcher,
-            "hover-at",
-            &[
-                encode_doc_inputs(&docs),
-                ComponentVal::String(SHAPES_A.to_owned()),
-                ComponentVal::U32(0),
-            ],
-            DEFAULT_IDE_WASM_FUEL_PER_CALL,
-            DEFAULT_IDE_WASM_MAX_MEMORY_BYTES,
-            &cancel,
-            cancel.snapshot_gen(),
-        )
-        .expect("hover-at export call");
-        assert_eq!(
-            unwrap_wit_result(raw_hover),
-            Err(IdeProviderError::SpecError("use eval-query".to_owned()))
-        );
     }
 
     #[test]

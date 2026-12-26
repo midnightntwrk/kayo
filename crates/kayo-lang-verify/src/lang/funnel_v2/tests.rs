@@ -1,21 +1,13 @@
+use std::collections::BTreeSet;
+
 use super::*;
-use crate::lang::core_ir::DeclNamespace;
-use crate::lang::core_ir::IntWidth;
-use crate::lang::ide::LawProofEntry;
+use crate::lang::cache::FrozenSixTuple;
+use crate::lang::core_ir::{DeclNamespace, IntWidth};
+use crate::lang::ide::{LawProofEntry, LawProofStatus};
 use crate::lang::val::CodeInterner;
 
 fn elaborate(src: &str) -> crate::lang::core_ir::CoreProgram {
     crate::lang::elaborate_spec(src).unwrap_or_else(|e| panic!("elaborate: {e:?}"))
-}
-
-struct Scripted(BTreeMap<FunnelStage, GateResult>);
-
-impl FunnelDriver for Scripted {
-    fn run_stage(&mut self, stage: FunnelStage) -> GateResult {
-        self.0
-            .remove(&stage)
-            .unwrap_or_else(|| passed(format!("{stage:?} ok")))
-    }
 }
 
 fn digest(tag: &str) -> kayo_cas_core::ContentDigest {
@@ -35,23 +27,7 @@ fn six(impl_tag: &str, toolchain: &str) -> FrozenSixTuple {
 }
 
 #[test]
-fn funnel_stops_at_first_failure_and_routes_by_blame() {
-    let failure = GateFailure::new(GateId::D3, BlameTarget::ProofScript, "rule pending");
-    let mut driver = Scripted(BTreeMap::from([(
-        FunnelStage::D3_PerRuleRefine,
-        Err(failure.clone()),
-    )]));
-    let report = run_funnel(&mut driver, FunnelStage::D0_DiffFuzz);
-    assert_eq!(report.stages.len(), 4);
-    assert_eq!(report.failure(), Some(&failure));
-    assert_eq!(report.next_lane(), Some(RepairLane::ProofOnly));
-    assert!(!report.accepted());
-
-    let mut ok = Scripted(BTreeMap::new());
-    let report = run_funnel(&mut ok, FunnelStage::D4_ProofSketch);
-    assert_eq!(report.stages.len(), 3);
-    assert!(report.accepted());
-
+fn blame_targets_route_to_expected_repair_lanes() {
     for (blame, lane) in [
         (BlameTarget::SpecContract, RepairLane::ContractEdit),
         (BlameTarget::ImplCode, RepairLane::ContractEdit),
@@ -64,46 +40,12 @@ fn funnel_stops_at_first_failure_and_routes_by_blame() {
     ] {
         assert_eq!(GateFailure::new(GateId::Q0, blame, "").route(), lane);
     }
-}
-
-#[test]
-fn funnel_rejects_misattributed_gates_and_skipped_comparator() {
-    let mut driver = Scripted(BTreeMap::from([(
-        FunnelStage::D1_PlausibleOracle,
-        Err(GateFailure::new(
-            GateId::D4,
-            BlameTarget::ImplCode,
-            "wrong gate",
-        )),
-    )]));
-    let f = run_funnel(&mut driver, FunnelStage::D0_DiffFuzz)
-        .failure()
-        .cloned()
-        .expect("failure");
-    assert_eq!((f.gate, f.blame), (GateId::D1, BlameTarget::Toolchain));
-
-    let mut adequacy_at_d5 = Scripted(BTreeMap::from([(
-        FunnelStage::D5_FreezeCheck,
-        Err(GateFailure::new(
-            GateId::Q4,
-            BlameTarget::SpecContract,
-            "uncovered",
-        )),
-    )]));
-    let f = run_funnel(&mut adequacy_at_d5, FunnelStage::D5_FreezeCheck)
-        .failure()
-        .cloned()
-        .expect("failure");
-    assert_eq!(f.gate, GateId::Q4);
-
-    let mut skipped = Scripted(BTreeMap::from([(
-        FunnelStage::D6_SixKernelComparator,
-        Ok(StageOutcome::Skipped {
-            reason: "no lake".to_owned(),
-        }),
-    )]));
-    let report = run_funnel(&mut skipped, FunnelStage::D6_SixKernelComparator);
-    assert_eq!(report.failure().map(|f| f.gate), Some(GateId::D6));
+    assert!(proof_only_path("Pkg", "Pkg/Proofs.lean"));
+    assert!(proof_only_path("Pkg", "Pkg/Proofs/Step.lean"));
+    assert!(proof_only_path("Pkg", "Pkg/Sidecar/Proofs/Fri.lean"));
+    assert!(!proof_only_path("Pkg", "Pkg/Impl.lean"));
+    assert!(!proof_only_path("Pkg", "Pkg/Proofs/../Impl.lean"));
+    assert!(!proof_only_path("Pkg", "Other/Proofs.lean"));
 }
 
 fn run(v: Val) -> KayoRun<Val> {
@@ -220,21 +162,6 @@ fn d1_with_zero_trials_is_inconclusive() {
 }
 
 #[test]
-fn an_inconclusive_stage_stops_the_funnel() {
-    let mut driver = Scripted(BTreeMap::from([(
-        FunnelStage::D0_DiffFuzz,
-        d0_diff_fuzz(&[]),
-    )]));
-    let report = run_funnel(&mut driver, FunnelStage::D0_DiffFuzz);
-    assert_eq!(report.stages.len(), 1);
-    assert!(!report.accepted());
-    assert_eq!(
-        report.failure().map(|f| f.kind),
-        Some(FailureKind::Inconclusive)
-    );
-}
-
-#[test]
 fn d1_counterexample_blames_its_obligation() {
     let rows = [
         OracleRow {
@@ -258,271 +185,6 @@ fn d1_counterexample_blames_its_obligation() {
         (GateId::D1, Some("acc = 7"))
     );
     assert!(d1_plausible_oracle(&rows[..1]).is_ok());
-}
-
-fn report(entries: Vec<LawProofEntry>) -> ProveReport {
-    ProveReport {
-        total: entries.len(),
-        proved: 0,
-        refuted: 0,
-        unknown: 0,
-        tool_errors: 0,
-        cache_hits: 0,
-        laws: entries,
-        overlaps: vec![],
-        bounds_safe: 0,
-        bounds_warnings: vec![],
-        unsupported_bounds: vec![],
-        non_vacuous: std::collections::BTreeMap::new(),
-    }
-}
-
-#[test]
-fn d2_admits_only_proved_invariants() {
-    let entry = |name: &str, status| LawProofEntry {
-        name: name.to_owned(),
-        status,
-        detail: None,
-    };
-    let r = report(vec![
-        entry("inv_a", LawProofStatus::Proved),
-        entry("inv_b", LawProofStatus::Unknown),
-        entry("inv_c", LawProofStatus::Refuted),
-    ]);
-    assert!(d2_invariant_synth(&r, &["inv_a".into(), "inv_b".into()]).is_ok());
-    let f = d2_invariant_synth(&r, &["inv_c".into()]).expect_err("refuted");
-    assert_eq!(f.blame, BlameTarget::RefinementMap);
-    let f = d2_invariant_synth(&r, &["inv_z".into()]).expect_err("never reached Z3");
-    assert_eq!(f.blame, BlameTarget::Toolchain);
-}
-
-#[test]
-fn bv_routing_bans_bv_decide_and_routes_sat_to_kayo_lrat() {
-    let p = |input_bits, max_width, nonlinear, bitwise| BvProfile {
-        input_bits,
-        max_width,
-        nonlinear,
-        bitwise,
-    };
-    assert_eq!(route_bv_obligation(&p(8, 8, true, true)), BvTier::Bv0Decide);
-    assert_eq!(
-        route_bv_obligation(&p(64, 32, false, false)),
-        BvTier::Bv1Omega
-    );
-    assert_eq!(
-        route_bv_obligation(&p(64, 32, false, true)),
-        BvTier::Bv2Normalize
-    );
-    assert_eq!(
-        route_bv_obligation(&p(64, 32, true, false)),
-        BvTier::Bv3KayoLrat
-    );
-
-    let lrat = format!("exact {}", kayo_lrat_replay_term("cnf", "cert"));
-    assert!(check_tactic_script(&lrat, BvTier::Bv3KayoLrat).is_ok());
-    assert_eq!(
-        check_tactic_script("bv_decide", BvTier::Bv3KayoLrat),
-        Err(TacticViolation::Banned {
-            token: "bv_decide".to_owned()
-        })
-    );
-    assert_eq!(
-        check_tactic_script("omega", BvTier::Bv3KayoLrat),
-        Err(TacticViolation::MissingLratReplay)
-    );
-    assert_eq!(
-        check_tactic_script("decide  +native", BvTier::Bv0Decide),
-        Err(TacticViolation::NativeDecide)
-    );
-    assert!(
-        check_tactic_script(
-            "-- bv_decide was the oracle\ndecide +kernel",
-            BvTier::Bv0Decide
-        )
-        .is_ok()
-    );
-
-    let wide = RuleObligation {
-        machine: "Alu".to_owned(),
-        rule: "mul".to_owned(),
-        profile: p(64, 32, true, false),
-        status: RuleStatus::Discharged {
-            tactic: "bv_decide".to_owned(),
-        },
-    };
-    let f = d3_per_rule_refine(std::slice::from_ref(&wide)).expect_err("bv_decide is not a proof");
-    assert_eq!((f.gate, f.blame), (GateId::D3, BlameTarget::ProofScript));
-    let replayed = RuleObligation {
-        status: RuleStatus::Discharged { tactic: lrat },
-        ..wide.clone()
-    };
-    assert!(d3_per_rule_refine(&[replayed]).is_ok());
-    let refuted = RuleObligation {
-        status: RuleStatus::Refuted {
-            witness: "a=3,b=5".to_owned(),
-        },
-        ..wide
-    };
-    assert_eq!(
-        d3_per_rule_refine(&[refuted]).map_err(|f| f.blame),
-        Err(BlameTarget::ImplCode)
-    );
-}
-
-#[test]
-fn d4_scopes_proof_lane_paths_and_rejects_holes() {
-    let file = |path: &str, source: &str| ProofFile {
-        path: path.to_owned(),
-        source: source.to_owned(),
-    };
-    assert!(proof_only_path("Pkg", "Pkg/Proofs.lean"));
-    assert!(proof_only_path("Pkg", "Pkg/Proofs/Step.lean"));
-    assert!(proof_only_path("Pkg", "Pkg/Sidecar/Proofs/Fri.lean"));
-    assert!(!proof_only_path("Pkg", "Pkg/Impl.lean"));
-    assert!(!proof_only_path("Pkg", "Pkg/Proofs/../Impl.lean"));
-    assert!(!proof_only_path("Pkg", "Other/Proofs.lean"));
-
-    let ok = file("Pkg/Proofs.lean", "theorem t : 1 = 1 := rfl");
-    assert!(d4_proof_sketch("Pkg", RepairLane::ProofOnly, std::slice::from_ref(&ok)).is_ok());
-    let f = d4_proof_sketch("Pkg", RepairLane::ProofOnly, &[file("Pkg/Spec.lean", "")])
-        .expect_err("scope");
-    assert_eq!(f.gate, GateId::D4);
-    let f = d4_proof_sketch(
-        "Pkg",
-        RepairLane::ProofOnly,
-        &[file(
-            "Pkg/Sidecar/Proofs/Fri.lean",
-            "theorem t : False := by sorry",
-        )],
-    )
-    .expect_err("hole");
-    assert_eq!(f.blame, BlameTarget::SidecarProof);
-}
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario covering D5 freeze, report binding, and D6 kernels"
-)]
-fn d5_and_d6_enforce_freeze_and_six_kernels() {
-    let frozen = six("impl", "lean");
-    assert!(d5_freeze_check(SubmissionLane::ProofOnly, &frozen, &frozen, None).is_ok());
-    let f = d5_freeze_check(
-        SubmissionLane::ProofOnly,
-        &frozen,
-        &six("impl", "lean2"),
-        None,
-    )
-    .expect_err("toolchain drift");
-    assert_eq!(
-        (f.blame, f.witness.as_deref()),
-        (BlameTarget::Toolchain, Some("toolchain_id"))
-    );
-    let f = d5_freeze_check(
-        SubmissionLane::ContractEdit,
-        &frozen,
-        &six("impl2", "lean"),
-        None,
-    )
-    .expect_err("contract edit without adequacy");
-    assert_eq!(f.blame, BlameTarget::SpecContract);
-    let results: Vec<_> = GateId::ADEQUACY
-        .iter()
-        .map(|g| (*g, passed("ok")))
-        .collect();
-    let all_pass = AdequacyReport::bound(results.clone(), &six("impl2", "lean"));
-    assert!(all_pass.all_passed());
-    assert!(
-        d5_freeze_check(
-            SubmissionLane::ContractEdit,
-            &frozen,
-            &six("impl2", "lean"),
-            Some(&all_pass)
-        )
-        .is_ok()
-    );
-    let unbound = AdequacyReport {
-        results: results.clone(),
-        binding: None,
-    };
-    assert!(unbound.all_passed());
-    let f = d5_freeze_check(
-        SubmissionLane::ContractEdit,
-        &frozen,
-        &six("impl2", "lean"),
-        Some(&unbound),
-    )
-    .expect_err("an unbound report is rejected");
-    assert_eq!((f.gate, f.blame), (GateId::D5, BlameTarget::Toolchain));
-    let f = d5_freeze_check(
-        SubmissionLane::ContractEdit,
-        &frozen,
-        &six("impl3", "lean"),
-        Some(&all_pass),
-    )
-    .expect_err("a report bound to another 6-tuple is rejected");
-    assert!(f.detail.contains("different frozen 6-tuple"), "{f}");
-    let mut tampered = all_pass.clone();
-    tampered.results[0].1 = passed("forged");
-    assert!(
-        d5_freeze_check(
-            SubmissionLane::ContractEdit,
-            &frozen,
-            &six("impl2", "lean"),
-            Some(&tampered)
-        )
-        .is_err(),
-        "results edited after binding are rejected"
-    );
-    let skipped = AdequacyReport::bound(
-        GateId::ADEQUACY
-            .iter()
-            .map(|g| {
-                (
-                    *g,
-                    Ok(StageOutcome::Skipped {
-                        reason: "nothing".to_owned(),
-                    }),
-                )
-            })
-            .collect(),
-        &six("impl2", "lean"),
-    );
-    assert!(
-        !skipped.all_passed(),
-        "Skipped gates do not count as passed"
-    );
-
-    let kernels: Vec<String> = [
-        "lean",
-        "nanoda",
-        "lean4lean",
-        "lean4checker",
-        "leanchecker",
-        "trepplein",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let mut ev = ComparatorEvidence {
-        kernels_passed: kernels,
-        axioms: vec!["propext".to_owned()],
-        sandboxed: true,
-        paranoid: true,
-        rejection: None,
-    };
-    assert!(d6_six_kernel_comparator(&ev).is_ok());
-    ev.axioms.push("Lean.ofReduceBool".to_owned());
-    assert_eq!(
-        d6_six_kernel_comparator(&ev).map_err(|f| f.blame),
-        Err(BlameTarget::ProofScript)
-    );
-    ev.axioms.pop();
-    ev.kernels_passed.pop();
-    assert_eq!(
-        d6_six_kernel_comparator(&ev).map_err(|f| f.blame),
-        Err(BlameTarget::Toolchain)
-    );
 }
 
 const LAW_GROUPS: &str = r#"
@@ -565,7 +227,6 @@ fn z3_slice_keeps_unused_laws_hooks_and_excluded_members_out_of_z3() {
             "premises, excluded members, and shaken laws never reach Z3"
         );
         assert_eq!(report.total, 2);
-        assert!(d2_invariant_synth(&report, &["user".to_owned()]).is_ok());
     }
 }
 
@@ -608,10 +269,8 @@ pub machine Gas {
     assert!(u.branches.iter().any(|b| b.kind == BranchKind::IfThen));
 
     let floor = classify_branches(&u, &BTreeSet::new(), &BTreeMap::new(), &[], "2026-12-23");
-    assert_eq!(floor.handoff.format, STAGE5_HANDOFF_FORMAT);
-    assert_eq!(floor.handoff.entries.len(), u.branches.len());
-    let json = serde_json::to_string(&floor.handoff).expect("handoff serializes");
-    assert!(json.contains("prim::fn::safe_div#0::div::trap"));
+    assert_eq!(floor.uncovered().len(), u.branches.len());
+    assert!(floor.uncovered().contains(&"prim::fn::safe_div#0::div::trap"));
 
     let sliced = branch_universe(&core, &[(DeclNamespace::Value, "safe_div".to_owned())]);
     assert!(sliced.branches.iter().all(|b| !b.id.starts_with("rule::")));
@@ -637,16 +296,7 @@ fn adequacy_suite_fails_closed_on_missing_evidence() {
     assert_eq!(report.results.len(), 8);
     assert_eq!(report.passed_gates(), BTreeSet::from([GateId::Q6]));
     assert_eq!(report.first_failure().map(|f| f.gate), Some(GateId::Q0));
-    let frozen = six("impl", "lean");
-    assert!(
-        d5_freeze_check(
-            SubmissionLane::ContractEdit,
-            &frozen,
-            &frozen,
-            Some(&report)
-        )
-        .is_err()
-    );
+
 }
 
 #[test]
@@ -860,42 +510,6 @@ fn q7_ties_a_package_with_prover_sidecars_to_the_audited_program() {
 }
 
 #[test]
-fn d5_on_harness_evidence_ignores_caller_supplied_six_tuples() {
-    let (_, files) = tie_package(TIE_SRC);
-    let frozen = six("impl", "lean");
-    let drifted = six("impl2", "lean");
-    let evidence = HarnessSubmission::forged(
-        tie_submission(SubmissionLane::ProofOnly, frozen, drifted),
-        files,
-    );
-    assert!(
-        d5_freeze_check(SubmissionLane::ProofOnly, &frozen, &frozen, None).is_ok(),
-        "the pure kernel trusts its inputs"
-    );
-    let f = d5_harness_freeze_check(&frozen, &evidence, None)
-        .expect_err("the harness 6-tuple drifted in the proof-only lane");
-    assert_eq!(
-        (f.gate, f.blame),
-        (GateId::D5, BlameTarget::ImplCode),
-        "{f}"
-    );
-    let results: Vec<_> = GateId::ADEQUACY
-        .iter()
-        .map(|g| (*g, passed("ok")))
-        .collect();
-    let caller_bound = AdequacyReport::bound(results.clone(), &frozen);
-    let contract = HarnessSubmission::forged(
-        tie_submission(SubmissionLane::ContractEdit, frozen, drifted),
-        BTreeMap::new(),
-    );
-    let f = d5_harness_freeze_check(&frozen, &contract, Some(&caller_bound))
-        .expect_err("a report bound to a caller-chosen 6-tuple is rejected");
-    assert_eq!((f.gate, f.blame), (GateId::D5, BlameTarget::Toolchain));
-    let harness_bound = AdequacyReport::bound(results, &drifted);
-    assert!(d5_harness_freeze_check(&frozen, &contract, Some(&harness_bound)).is_ok());
-}
-
-#[test]
 fn q4_dead_branch_proofs_are_re_solved_and_cannot_be_edited() {
     if !crate::lang::prove::z3_available() {
         return;
@@ -928,6 +542,21 @@ fn q4_dead_branch_proofs_are_re_solved_and_cannot_be_edited() {
             .iter()
             .any(|(b, c)| b.id == dead && matches!(c, BranchClass::Z3ProvenDead { .. }))
     );
+    for forged in [
+        DeadBranchProof::forged(&dead, "z3: x <= 200 && x > 250 unsat", &universe.digest, true),
+        DeadBranchProof::forged(&dead, &"0".repeat(64), &universe.digest, true),
+        DeadBranchProof::forged(&dead, proof.query_digest(), &universe.digest, false),
+        DeadBranchProof::forged(&dead, proof.query_digest(), &"f".repeat(64), true),
+    ] {
+        let floor = classify_branches(
+            &universe,
+            &BTreeSet::new(),
+            &BTreeMap::from([(dead.clone(), forged)]),
+            &[],
+            "2026-12-23",
+        );
+        assert!(q4_branch_coverage(&floor).is_err());
+    }
     let live = universe
         .branches
         .iter()

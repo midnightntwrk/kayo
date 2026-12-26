@@ -9,7 +9,7 @@ use crate::ast::{
     Attributes, Definition, Identifier, KoreError, Module, Pattern, Sentence, Sort, Variable,
     VariableKind,
 };
-use crate::parser::{parse_definition_canonical, parse_pattern_canonical, parse_sort};
+use crate::parser::{parse_definition_canonical, parse_pattern_canonical};
 use crate::string::{quote_str, unquote_lenient_code_points};
 
 /// KAST token sort for plain KORE identifiers (`KoreId`).
@@ -534,16 +534,6 @@ pub fn parse_definition_to_kast(input: &str) -> Result<KastTerm, KastBridgeError
 pub fn parse_pattern_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
     let pattern = parse_pattern_canonical(input)?;
     pattern_to_kast(&pattern).map_err(promote_unrepresentable_to_fallback)
-}
-
-/// Parses textual KORE into a `KoreSort` [`KastTerm`], returning
-/// [`KastBridgeError::RequiresFallbackParser`] on any malformed KORE input.
-///
-/// # Errors
-/// Returns [`KastBridgeError::RequiresFallbackParser`] when the input fails strict KORE parsing.
-pub fn parse_sort_to_kast(input: &str) -> Result<KastTerm, KastBridgeError> {
-    let sort = parse_sort(input)?;
-    Ok(sort_to_kast(&sort))
 }
 
 fn promote_unrepresentable_to_fallback(err: KastBridgeError) -> KastBridgeError {

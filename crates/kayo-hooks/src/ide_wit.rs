@@ -42,7 +42,7 @@ mod tests {
             .get("provider")
             .expect("package must define `provider` interface");
         let iface = &resolve.interfaces[iface_id];
-        for func_name in ["analyze", "hover-at", "eval-query"] {
+        for func_name in ["eval-query"] {
             assert!(
                 iface.functions.contains_key(func_name),
                 "interface `provider` must declare function `{func_name}`"

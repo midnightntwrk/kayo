@@ -1,17 +1,5 @@
 #![forbid(unsafe_code)]
-//! Kayo v2 AI verification funnel (`D0`–`D6`) and contract adequacy gates (`Q0`–`Q7`).
-//!
-//! The funnel stages run in order and stop at the first [`GateFailure`]:
-//!
-//! | Stage | Gate | Evidence |
-//! |---|---|---|
-//! | [`FunnelStage::D0_DiffFuzz`] | `D0` | `CoreEval`/`Native` differential + Stage 5 fuzz rows |
-//! | [`FunnelStage::D1_PlausibleOracle`] | `D1` | `KayoPlausible` trials + untrusted `bv_decide` oracle |
-//! | [`FunnelStage::D2_InvariantSynth`] | `D2` | Spacer/IC3/Burch–Dill/CEGIS candidates checked by Z3 |
-//! | [`FunnelStage::D3_PerRuleRefine`] | `D3` | per-rule `kayo_refine` routed through `BV0`–`BV3` |
-//! | [`FunnelStage::D4_ProofSketch`] | `D4` | AI Draft-Sketch-Prove Lean files (proof-only paths) |
-//! | [`FunnelStage::D5_FreezeCheck`] | `D5` | recomputed frozen 6-tuple (+ `Q0`–`Q7` on contract edits) |
-//! | [`FunnelStage::D6_SixKernelComparator`] | `D6` | `lake comparator --paranoid` over 6 kernels |
+//! Kayo v2 verification stages (`D0`–`D1`) and contract adequacy gates (`Q0`–`Q7`).
 //!
 //! Every failure carries a [`BlameTarget`], and [`GateFailure::route`] maps it to the
 //! [`RepairLane`] allowed to fix it (proof-only autoresearch, contract edit, human sign-off,
@@ -20,7 +8,6 @@
 mod adequacy;
 mod branches;
 mod smt;
-mod tactics;
 
 pub use super::hillclimb::{MutantOrigin, MutationScope, run_scoped_mutation_kills};
 pub use adequacy::{
@@ -31,108 +18,29 @@ pub use adequacy::{
     collect_q0_observations, collect_ub_observations, harness_submission, implication_laws,
     check_machine_constant_time,
     q0_observation_collapse, q1_non_vacuity, q2_hook_tape_parity, q3_delta_ub, q4_branch_coverage,
-    q5_mutation_kills, q6_ct_canaries, q7_recomputed, q7_six_tuple_discipline, run_adequacy_gates,
+    q5_mutation_kills, q6_ct_canaries, q7_six_tuple_discipline, run_adequacy_gates,
     statically_vacuous_laws,
 };
 pub use branches::{
     BranchClass, BranchKind, BranchRecord, BranchUniverse, CoverageFloorReport, DeadBranchProof,
-    FuzzHandoffEntry, PathFact, STAGE5_HANDOFF_FORMAT, Stage5Handoff, Waiver, branch_universe,
-    classify_branches, dead_branch_query, hits_from_rich_coverage, iso_date,
-    verify_dead_branch_with_z3, verify_dead_branches_with_z3,
-};
-pub use tactics::{
-    BANNED_PROOF_TACTICS, BV0_MAX_INPUT_BITS, BvProfile, BvTier, TacticViolation,
-    check_tactic_script, kayo_lrat_replay_term, route_bv_obligation,
+    PathFact, Waiver, branch_universe, classify_branches, dead_branch_query,
+    hits_from_rich_coverage, iso_date, verify_dead_branch_with_z3, verify_dead_branches_with_z3,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::backend::lean::audit::{PERMITTED_AXIOMS, RefineVerdict};
-use super::cache::FrozenSixTuple;
-use super::ide::LawProofStatus;
-use super::prove::ProveReport;
 use super::val::{KayoOut, KayoRun, Val};
 
-/// Number of independent kernels `lake comparator --paranoid` must agree on.
-pub const REQUIRED_KERNELS: usize = 6;
-
-/// Ordered AI funnel stage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[expect(
-    non_camel_case_types,
-    reason = "frozen v2 contract spells stages `D<n>_<Name>` so gate IDs read off the variant"
-)]
-pub enum FunnelStage {
-    /// `CoreEval`/`Native` differential testing and Stage 5 `kayo-fuzz` (`CmpLog` + choice tape).
-    D0_DiffFuzz,
-    /// `KayoPlausible` property trials and the untrusted `bv_decide` counterexample oracle.
-    D1_PlausibleOracle,
-    /// Spacer / IC3 / Burch–Dill / CEGIS invariant synthesis, admitted only when Z3 proves it.
-    D2_InvariantSynth,
-    /// Per-rule `kayo_refine` obligations routed through `BV0`–`BV3` (incl. `KayoLRAT`).
-    D3_PerRuleRefine,
-    /// AI Draft-Sketch-Prove Lean proof files.
-    D4_ProofSketch,
-    /// Frozen 6-tuple freeze check (and `Q0`–`Q7` on contract edits).
-    D5_FreezeCheck,
-    /// Six-kernel `lake comparator --paranoid`.
-    D6_SixKernelComparator,
-}
-
-impl FunnelStage {
-    /// Every stage in funnel order.
-    pub const ALL: [Self; 7] = [
-        Self::D0_DiffFuzz,
-        Self::D1_PlausibleOracle,
-        Self::D2_InvariantSynth,
-        Self::D3_PerRuleRefine,
-        Self::D4_ProofSketch,
-        Self::D5_FreezeCheck,
-        Self::D6_SixKernelComparator,
-    ];
-
-    /// Gate identifier of this stage.
-    #[must_use]
-    pub const fn gate(self) -> GateId {
-        match self {
-            Self::D0_DiffFuzz => GateId::D0,
-            Self::D1_PlausibleOracle => GateId::D1,
-            Self::D2_InvariantSynth => GateId::D2,
-            Self::D3_PerRuleRefine => GateId::D3,
-            Self::D4_ProofSketch => GateId::D4,
-            Self::D5_FreezeCheck => GateId::D5,
-            Self::D6_SixKernelComparator => GateId::D6,
-        }
-    }
-
-    /// Stages from `self` (inclusive) to the end of the funnel.
-    #[must_use]
-    pub fn and_after(self) -> &'static [Self] {
-        let idx = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        &Self::ALL[idx..]
-    }
-}
-
-/// Named funnel stage or adequacy gate.
+/// Named verification stage or adequacy gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum GateId {
-    /// [`FunnelStage::D0_DiffFuzz`].
+    /// `CoreEval`/`Native` differential testing and Stage 5 `kayo-fuzz`.
     D0,
-    /// [`FunnelStage::D1_PlausibleOracle`].
+    /// `KayoPlausible` property trials and the untrusted `bv_decide` counterexample oracle.
     D1,
-    /// [`FunnelStage::D2_InvariantSynth`].
-    D2,
-    /// [`FunnelStage::D3_PerRuleRefine`].
-    D3,
-    /// [`FunnelStage::D4_ProofSketch`].
-    D4,
-    /// [`FunnelStage::D5_FreezeCheck`].
-    D5,
-    /// [`FunnelStage::D6_SixKernelComparator`].
-    D6,
     /// Observation collapse.
     Q0,
     /// Non-vacuity (`O1` witness).
@@ -179,11 +87,6 @@ impl GateId {
         match self {
             Self::D0 => "D0",
             Self::D1 => "D1",
-            Self::D2 => "D2",
-            Self::D3 => "D3",
-            Self::D4 => "D4",
-            Self::D5 => "D5",
-            Self::D6 => "D6",
             Self::Q0 => "Q0",
             Self::Q1 => "Q1",
             Self::Q2 => "Q2",
@@ -386,101 +289,6 @@ fn passed(evidence: impl Into<String>) -> GateResult {
     Ok(StageOutcome::Passed {
         evidence: evidence.into(),
     })
-}
-
-/// Supplies stage evidence to [`run_funnel`].
-pub trait FunnelDriver {
-    /// Runs `stage`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the stage's [`GateFailure`].
-    fn run_stage(&mut self, stage: FunnelStage) -> GateResult;
-}
-
-/// One executed stage.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StageRecord {
-    /// Stage.
-    pub stage: FunnelStage,
-    /// Outcome (`Err` stops the funnel).
-    pub outcome: GateResult,
-}
-
-/// Result of [`run_funnel`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FunnelReport {
-    /// Executed stages in order.
-    pub stages: Vec<StageRecord>,
-}
-
-impl FunnelReport {
-    /// First failure, if any.
-    #[must_use]
-    pub fn failure(&self) -> Option<&GateFailure> {
-        self.stages.iter().find_map(|s| s.outcome.as_ref().err())
-    }
-
-    /// Whether every stage passed or was skipped, and `D6` was reached.
-    #[must_use]
-    pub fn accepted(&self) -> bool {
-        self.failure().is_none()
-            && self
-                .stages
-                .last()
-                .is_some_and(|s| s.stage == FunnelStage::D6_SixKernelComparator)
-            && self.stages.iter().any(|s| {
-                s.stage == FunnelStage::D6_SixKernelComparator
-                    && matches!(s.outcome, Ok(StageOutcome::Passed { .. }))
-            })
-    }
-
-    /// Repair lane of the first failure.
-    #[must_use]
-    pub fn next_lane(&self) -> Option<RepairLane> {
-        self.failure().map(GateFailure::route)
-    }
-}
-
-/// Runs the funnel from `from` through `D6`, stopping at the first failure.
-///
-/// A stage may only fail at its own gate, or (at `D5` on contract edits) at an adequacy gate;
-/// any other gate attribution is a harness defect and fails closed with
-/// [`BlameTarget::Toolchain`]. `D6` must pass, never be skipped.
-pub fn run_funnel(driver: &mut dyn FunnelDriver, from: FunnelStage) -> FunnelReport {
-    let mut report = FunnelReport::default();
-    for &stage in from.and_after() {
-        let mut outcome = driver.run_stage(stage);
-        if let Err(f) = &outcome {
-            let attributable = f.gate == stage.gate()
-                || (stage == FunnelStage::D5_FreezeCheck && f.gate.is_adequacy());
-            if !attributable {
-                outcome = Err(GateFailure::new(
-                    stage.gate(),
-                    BlameTarget::Toolchain,
-                    format!(
-                        "stage {:?} reported a failure at foreign gate {}: {f}",
-                        stage, f.gate
-                    ),
-                ));
-            }
-        }
-        if stage == FunnelStage::D6_SixKernelComparator
-            && let Ok(StageOutcome::Skipped { reason }) = &outcome
-        {
-            outcome = Err(GateFailure::new(
-                GateId::D6,
-                BlameTarget::Toolchain,
-                format!("six-kernel comparator cannot be skipped ({reason})"),
-            ));
-        }
-        let stop = outcome.is_err();
-        report.stages.push(StageRecord { stage, outcome });
-        if stop {
-            break;
-        }
-    }
-    report
 }
 
 /// One `D0` differential observation of a case on the (already projected) observation of the
@@ -688,156 +496,6 @@ pub fn d1_plausible_oracle(rows: &[OracleRow]) -> GateResult {
     ))
 }
 
-/// `D2`: admits synthesized invariants that Z3 proved (`report` from
-/// [`super::prove::prove_slice_with_z3`] rooted at the `candidates`).
-///
-/// A refuted candidate blames the [`BlameTarget::RefinementMap`] it was synthesized for;
-/// `unknown` candidates are dropped, not admitted. Tool errors blame the toolchain.
-///
-/// # Errors
-///
-/// Returns the first refuted candidate, a tool error, or a candidate missing from `report`.
-pub fn d2_invariant_synth(report: &ProveReport, candidates: &[String]) -> GateResult {
-    if candidates.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no invariant candidates".to_owned(),
-        });
-    }
-    let mut admitted = Vec::new();
-    let mut dropped = Vec::new();
-    for name in candidates {
-        let Some(entry) = report.laws.iter().find(|l| &l.name == name) else {
-            return Err(GateFailure::new(
-                GateId::D2,
-                BlameTarget::Toolchain,
-                format!("candidate invariant `{name}` never reached Z3 (not in the Z3 slice)"),
-            ));
-        };
-        match entry.status {
-            LawProofStatus::Proved => admitted.push(name.as_str()),
-            LawProofStatus::Refuted => {
-                return Err(GateFailure::new(
-                    GateId::D2,
-                    BlameTarget::RefinementMap,
-                    format!("synthesized invariant `{name}` is not inductive"),
-                )
-                .with_witness(entry.detail.clone().unwrap_or_default()));
-            }
-            LawProofStatus::Unknown => dropped.push(name.as_str()),
-            LawProofStatus::SoundnessFault => {
-                return Err(GateFailure::new(
-                    GateId::D2,
-                    BlameTarget::Toolchain,
-                    format!(
-                        "soundness fault on `{name}`: {}",
-                        entry.detail.clone().unwrap_or_default()
-                    ),
-                ));
-            }
-            LawProofStatus::ToolError => {
-                return Err(GateFailure::new(
-                    GateId::D2,
-                    BlameTarget::Toolchain,
-                    format!(
-                        "Z3 tool error on `{name}`: {}",
-                        entry.detail.clone().unwrap_or_default()
-                    ),
-                ));
-            }
-        }
-    }
-    passed(format!(
-        "admitted {admitted:?}, dropped {dropped:?} (unknown)"
-    ))
-}
-
-/// Status of one per-rule refinement obligation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RuleStatus {
-    /// Discharged by `tactic`.
-    Discharged {
-        /// Lean tactic script (or proof term) used.
-        tactic: String,
-    },
-    /// Refuted with a counterexample.
-    Refuted {
-        /// Rendered witness.
-        witness: String,
-    },
-    /// Not yet discharged.
-    Pending,
-}
-
-/// One `D3` per-rule `kayo_refine` obligation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleObligation {
-    /// Implementation machine.
-    pub machine: String,
-    /// Implementation rule.
-    pub rule: String,
-    /// Bit-vector shape of the obligation.
-    pub profile: BvProfile,
-    /// Status.
-    pub status: RuleStatus,
-}
-
-/// `D3`: per-rule refinement obligations, each routed to its `BV0`–`BV3` tier.
-///
-/// A discharge must use a tactic the routed tier permits ([`check_tactic_script`]);
-/// `bv_decide` / `native_decide` are never accepted and SAT refutations must replay through
-/// `KayoLRAT` under `decide +kernel`.
-///
-/// # Errors
-///
-/// Returns the first refuted, pending, or illegally discharged rule.
-pub fn d3_per_rule_refine(obligations: &[RuleObligation]) -> GateResult {
-    if obligations.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no per-rule obligations".to_owned(),
-        });
-    }
-    let mut tiers: BTreeMap<BvTier, usize> = BTreeMap::new();
-    for ob in obligations {
-        let id = format!("{}::{}", ob.machine, ob.rule);
-        let tier = route_bv_obligation(&ob.profile);
-        match &ob.status {
-            RuleStatus::Refuted { witness } => {
-                return Err(GateFailure::new(
-                    GateId::D3,
-                    BlameTarget::ImplCode,
-                    format!("rule `{id}` does not refine its specification step"),
-                )
-                .with_witness(witness.clone()));
-            }
-            RuleStatus::Pending => {
-                return Err(GateFailure::new(
-                    GateId::D3,
-                    BlameTarget::ProofScript,
-                    format!(
-                        "rule `{id}` is undischarged (routed to {tier:?}: `{}`)",
-                        tier.tactic()
-                    ),
-                ));
-            }
-            RuleStatus::Discharged { tactic } => {
-                if let Err(v) = check_tactic_script(tactic, tier) {
-                    return Err(GateFailure::new(
-                        GateId::D3,
-                        BlameTarget::ProofScript,
-                        format!("rule `{id}`: {v}"),
-                    )
-                    .with_witness(tactic.clone()));
-                }
-                *tiers.entry(tier).or_default() += 1;
-            }
-        }
-    }
-    passed(format!(
-        "{} rule(s) discharged by tier {tiers:?}",
-        obligations.len()
-    ))
-}
-
 /// One Lean file of a proof submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofFile {
@@ -847,46 +505,38 @@ pub struct ProofFile {
     pub source: String,
 }
 
-/// `D4`: AI Draft-Sketch-Prove output must stay inside the lane's paths, contain no `sorry`,
-/// and pass the v2 source policy (banned constructs, global `@[simp]`).
-///
-/// # Errors
-///
-/// Returns the first scope or policy violation.
-pub fn d4_proof_sketch(pkg: &str, lane: RepairLane, files: &[ProofFile]) -> GateResult {
-    if files.is_empty() {
-        return Ok(StageOutcome::Skipped {
-            reason: "no proof files submitted".to_owned(),
-        });
-    }
-    for file in files {
-        let blame = if file.path.contains("/Sidecar/") {
-            BlameTarget::SidecarProof
-        } else {
-            BlameTarget::ProofScript
-        };
-        if !lane.permits_path(pkg, &file.path) {
-            return Err(GateFailure::new(
-                GateId::D4,
-                blame,
-                format!("{lane:?} lane may not edit `{}`", file.path),
-            )
-            .with_witness(file.path.clone()));
-        }
-        let violations = proof_source_violations(&file.path, &file.source);
-        if let Some(first) = violations.first() {
-            return Err(GateFailure::new(
-                GateId::D4,
-                blame,
-                format!("proof policy rejected {} construct(s)", violations.len()),
-            )
-            .with_witness(first.clone()));
+const BANNED_PROOF_TACTICS: [&str; 6] = [
+    "bv_decide",
+    "native_decide",
+    "Lean.ofReduceBool",
+    "Lean.trustCompiler",
+    "sorryAx",
+    "implemented_by",
+];
+
+fn banned_tactic_violation(source: &str) -> Option<String> {
+    let code = source
+        .lines()
+        .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for tok in code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|t| !t.is_empty())
+    {
+        let leaf = tok.rsplit('.').next().unwrap_or(tok);
+        if let Some(b) = BANNED_PROOF_TACTICS
+            .iter()
+            .find(|b| tok == **b || (!b.contains('.') && leaf == **b))
+        {
+            return Some(format!("banned tactic/constant `{b}`"));
         }
     }
-    passed(format!(
-        "{} proof file(s) within {lane:?} scope",
-        files.len()
-    ))
+    let squashed: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    if squashed.contains("decide +native") || squashed.contains("decide (config := { native") {
+        return Some("banned `decide +native`".to_owned());
+    }
+    None
 }
 
 /// Whether `path` is prover-owned: `<Pkg>/Proofs.lean` or a module under `<Pkg>/Proofs/` or
@@ -916,7 +566,7 @@ pub fn proof_source_violations(path: &str, source: &str) -> Vec<String> {
             out.push(format!("{path}: proof hole `{tok}`"));
         }
     }
-    if let Err(v) = check_tactic_script(source, BvTier::Bv0Decide) {
+    if let Some(v) = banned_tactic_violation(source) {
         out.push(format!("{path}: {v}"));
     }
     out.sort();
@@ -948,97 +598,6 @@ pub enum SubmissionLane {
     ContractEdit,
 }
 
-/// `D5`: freeze check of the recomputed frozen 6-tuple.
-///
-/// In the proof-only lane any drift rejects the run; drift in `subject_bound_impl` blames the
-/// implementation, `stmt_digest` / `subject_bound_spec` the specification contract, and
-/// toolchain / comparator / dependency drift the toolchain. In the contract-edit lane drift is
-/// expected but every adequacy gate in `adequacy` must have passed.
-///
-/// # Errors
-///
-/// Returns the drift or the first adequacy failure.
-pub fn d5_freeze_check(
-    lane: SubmissionLane,
-    expected: &FrozenSixTuple,
-    recomputed: &FrozenSixTuple,
-    adequacy: Option<&AdequacyReport>,
-) -> GateResult {
-    let drift = expected.drift(recomputed);
-    match lane {
-        SubmissionLane::ProofOnly => {
-            if let Some(failure) = six_tuple_drift_failure(GateId::D5, &drift) {
-                return Err(failure);
-            }
-            passed("frozen 6-tuple recomputed unchanged")
-        }
-        SubmissionLane::ContractEdit => {
-            let Some(report) = adequacy else {
-                return Err(GateFailure::new(
-                    GateId::D5,
-                    BlameTarget::SpecContract,
-                    format!("contract edit drifted {drift:?} without running Q0–Q7"),
-                ));
-            };
-            if !report.verify_binding(recomputed) {
-                return Err(GateFailure::new(
-                    GateId::D5,
-                    BlameTarget::Toolchain,
-                    if report.is_bound() {
-                        "adequacy report is bound to a different frozen 6-tuple or was altered after binding"
-                    } else {
-                        "adequacy report is not bound to the recomputed frozen 6-tuple"
-                    },
-                )
-                .with_witness(hex_digest(&recomputed.digest())));
-            }
-            if let Some(f) = report.first_failure() {
-                return Err(f.clone());
-            }
-            let missing: Vec<&str> = GateId::ADEQUACY
-                .iter()
-                .filter(|g| !report.passed_gates().contains(g))
-                .map(|g| g.code())
-                .collect();
-            if !missing.is_empty() {
-                return Err(GateFailure::new(
-                    GateId::D5,
-                    BlameTarget::SpecContract,
-                    format!("contract edit is missing adequacy gate(s) {missing:?}"),
-                ));
-            }
-            passed(format!(
-                "contract edit drift {drift:?} accepted after Q0–Q7"
-            ))
-        }
-    }
-}
-
-/// `D5` on harness evidence: [`d5_freeze_check`] of the lane and 6-tuple that the trusted
-/// harness recomputed ([`harness_submission`]), never of a caller-supplied 6-tuple. In the
-/// contract-edit lane the adequacy report must be bound to that same harness 6-tuple.
-///
-/// # Errors
-///
-/// Returns the drift or the first adequacy failure.
-pub fn d5_harness_freeze_check(
-    expected: &FrozenSixTuple,
-    evidence: &HarnessSubmission,
-    adequacy: Option<&AdequacyReport>,
-) -> GateResult {
-    d5_freeze_check(evidence.lane, expected, &evidence.recomputed, adequacy)
-}
-
-fn hex_digest(d: &kayo_cas_core::ContentDigest) -> String {
-    use std::fmt::Write as _;
-    d.as_bytes()
-        .iter()
-        .fold(String::with_capacity(64), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-}
-
 /// Maps 6-tuple drift to a blamed failure at `gate` (`None` when nothing drifted).
 #[must_use]
 pub fn six_tuple_drift_failure(gate: GateId, drift: &[&'static str]) -> Option<GateFailure> {
@@ -1061,85 +620,6 @@ pub fn six_tuple_drift_failure(gate: GateId, drift: &[&'static str]) -> Option<G
         )
         .with_witness(first),
     )
-}
-
-/// `D6` comparator evidence.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComparatorEvidence {
-    /// Kernels that accepted the solution.
-    pub kernels_passed: Vec<String>,
-    /// Axioms the solution depends on.
-    pub axioms: Vec<String>,
-    /// Whether the comparator ran sandboxed.
-    pub sandboxed: bool,
-    /// Whether `--paranoid` was used.
-    pub paranoid: bool,
-    /// Comparator rejection (timeout, OOM, crash, kernel disagreement), if any.
-    pub rejection: Option<String>,
-}
-
-impl From<&RefineVerdict> for ComparatorEvidence {
-    fn from(v: &RefineVerdict) -> Self {
-        Self {
-            kernels_passed: v.summary.kernels.clone(),
-            axioms: v.summary.axioms.clone(),
-            sandboxed: v.summary.sandboxed,
-            paranoid: v.summary.paranoid,
-            rejection: None,
-        }
-    }
-}
-
-/// `D6`: all [`REQUIRED_KERNELS`] kernels agree under `--paranoid` with axioms ⊆
-/// `{propext, Classical.choice, Quot.sound}`; timeouts, OOM, or crashes reject.
-///
-/// # Errors
-///
-/// Returns the comparator rejection, a missing kernel, or a forbidden axiom.
-pub fn d6_six_kernel_comparator(evidence: &ComparatorEvidence) -> GateResult {
-    if let Some(r) = &evidence.rejection {
-        return Err(GateFailure::new(
-            GateId::D6,
-            BlameTarget::ProofScript,
-            format!("lake comparator rejected the submission: {r}"),
-        ));
-    }
-    if !evidence.paranoid {
-        return Err(GateFailure::new(
-            GateId::D6,
-            BlameTarget::Toolchain,
-            "lake comparator must run with --paranoid",
-        ));
-    }
-    let distinct: BTreeSet<&String> = evidence.kernels_passed.iter().collect();
-    if distinct.len() < REQUIRED_KERNELS {
-        return Err(GateFailure::new(
-            GateId::D6,
-            BlameTarget::Toolchain,
-            format!(
-                "only {} of {REQUIRED_KERNELS} kernels accepted: {distinct:?}",
-                distinct.len()
-            ),
-        ));
-    }
-    if let Some(ax) = evidence
-        .axioms
-        .iter()
-        .find(|a| !PERMITTED_AXIOMS.contains(&a.as_str()))
-    {
-        return Err(GateFailure::new(
-            GateId::D6,
-            BlameTarget::ProofScript,
-            format!("forbidden axiom `{ax}`"),
-        )
-        .with_witness(ax.clone()));
-    }
-    passed(format!(
-        "{} kernels agree (sandboxed={}, axioms {:?})",
-        distinct.len(),
-        evidence.sandboxed,
-        evidence.axioms
-    ))
 }
 
 #[cfg(test)]

@@ -20,8 +20,7 @@ use crate::config::{RuntimeConfig, TelemetryVerbosity};
 use crate::engine::{SymbolicEngine, filter_trace_for_coverage};
 use crate::external_hooks::ExternalHookRegistry;
 use crate::native::externalize::{
-    AstKoreSink, KoreSink, TextKoreSink, externalize_state_with_vars,
-    state_to_kore_pattern_with_vars,
+    AstKoreSink, externalize_state_with_vars, state_to_kore_pattern_with_vars,
 };
 use crate::native::index::{CompiledRule, RuleId, RulePriority};
 use crate::native::matcher::conjoin_predicates;
@@ -2393,24 +2392,6 @@ impl NativeSymbolicEngine {
         engine
     }
 
-    /// Creates a native engine sharing an existing [`BucketTaggedNormalFormCache`].
-    #[must_use]
-    pub fn with_normal_form_cache(
-        theory: Arc<NativeTheory>,
-        config: Arc<RuntimeConfig>,
-        normal_form_cache: Arc<Mutex<BucketTaggedNormalFormCache>>,
-    ) -> Self {
-        let smt_decider = build_smt_decider(&theory, &config).ok().flatten();
-        Self {
-            theory,
-            config,
-            normal_form_cache,
-            smt_decider,
-            external_hooks: None,
-            aliases: Arc::new(AliasTable::default()),
-        }
-    }
-
     /// Attaches an [`ExternalHookRegistry`] for in-process Rust and guest hook dispatch.
     ///
     /// Records the registry's deterministic [`ContentDigest`] inside the engine's
@@ -2441,22 +2422,6 @@ impl NativeSymbolicEngine {
     #[must_use]
     pub const fn theory(&self) -> &Arc<NativeTheory> {
         &self.theory
-    }
-
-    /// Borrows the shared [`BucketTaggedNormalFormCache`] handle.
-    #[must_use]
-    pub const fn normal_form_cache(&self) -> &Arc<Mutex<BucketTaggedNormalFormCache>> {
-        &self.normal_form_cache
-    }
-
-    /// Selectively invalidates cached normal forms whose consulted buckets intersect `touched`.
-    #[must_use]
-    pub fn invalidate_normal_form_buckets(&self, touched: &[ConsultedBucket]) -> usize {
-        let mut guard = self
-            .normal_form_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.invalidate_buckets(touched)
     }
 
     fn cache_lookup(
@@ -2562,8 +2527,7 @@ impl NativeSymbolicEngine {
             retain_trace: false,
             profile_polls: effective_coverage.profile_polls,
         };
-        let tls_state =
-            ExecutionTlsState::from_coverage_config(request.reading_policy, simplify_cov);
+        let tls_state = ExecutionTlsState::new(request.reading_policy);
         let (simplify_result, _) = with_execution_scope(tls_state, || {
             self.theory
                 .simplifier()
@@ -2639,149 +2603,6 @@ impl NativeSymbolicEngine {
             ));
         }
     }
-
-    /// Executes `request` and streams every resulting state directly into `sink_factory` without
-    /// building intermediate KORE [`Pattern`] AST trees.
-    ///
-    /// # Errors
-    /// Returns [`SymbolicError`] if internalization, execution, or externalization fails.
-    pub fn run_to_sink<S, F>(
-        &self,
-        request: &RunRequest,
-        telemetry: &dyn TelemetrySink,
-        mut on_state: F,
-    ) -> Result<StreamingRunMeta, SymbolicError>
-    where
-        S: KoreSink,
-        F: FnMut(&mut dyn FnMut(&mut S) -> Result<(), SymbolicError>) -> Result<(), SymbolicError>,
-    {
-        let started = MonotonicClock::now();
-        let mut effective_budget = self.config.effective_budget(request.budget);
-        effective_budget.wall_deadline = self.config.effective_wall_deadline(request.budget);
-        let effective_coverage = request.effective_coverage();
-
-        validate_bound_var_sorts(&request.initial, &FxHashMap::default())?;
-        let expanded_initial = expand_aliases(&request.initial, &self.aliases, 0)?;
-        let (initial_state, initial_var_names) =
-            internalize_kore_state(&expanded_initial, &self.theory.symbol_table)?;
-        let extra_var_names = (!initial_var_names.is_empty()).then_some(&initial_var_names);
-
-        let (states, stop_reason, stop_detail, steps, polls) = if effective_budget.max_steps
-            == Some(0)
-            && request.search_mode == SearchMode::SinglePath
-            && request.state_matches.is_empty()
-        {
-            request.reading_policy.require_proof_safe()?;
-            let simplify_cov = CoverageConfig {
-                track_rule_hits: effective_coverage.track_rule_hits,
-                track_consulted_buckets: effective_coverage.track_consulted_buckets,
-                retain_trace: false,
-                profile_polls: effective_coverage.profile_polls,
-            };
-            let tls_state =
-                ExecutionTlsState::from_coverage_config(request.reading_policy, simplify_cov);
-            let (simplify_result, _) = with_execution_scope(tls_state, || {
-                self.theory
-                    .simplifier()
-                    .with_smt(self.smt_decider.as_deref())
-                    .with_external_hooks(self.external_hooks.as_deref())
-                    .simplify_state(
-                        &initial_state,
-                        request.reading_policy,
-                        effective_budget,
-                        simplify_cov,
-                    )
-            });
-            let out = simplify_result?;
-            (
-                vec![out.state],
-                out.stop_reason,
-                out.stop_detail,
-                0,
-                out.polls,
-            )
-        } else {
-            let mut match_terms = Vec::with_capacity(request.state_matches.len());
-            for target in &request.state_matches {
-                let expanded = expand_aliases(target, &self.aliases, 0)?;
-                match_terms.push(internalize_kore_pattern(&expanded, &self.theory.symbol_table)?);
-            }
-            let tls_state =
-                ExecutionTlsState::from_coverage_config(request.reading_policy, effective_coverage);
-            let (run_result, _) = with_execution_scope(tls_state, || {
-                let engine = RewriteEngine::new(Arc::clone(&self.theory))
-                    .with_smt(self.smt_decider.clone())
-                    .with_external_hooks(self.external_hooks.clone());
-                engine.search_bfs(
-                    initial_state,
-                    request.search_mode,
-                    &match_terms,
-                    request.reading_policy,
-                    effective_budget,
-                    effective_coverage,
-                )
-            });
-            let out = run_result?;
-            (
-                out.states,
-                out.stop_reason,
-                out.stop_detail,
-                out.steps,
-                out.polls,
-            )
-        };
-
-        for state in &states {
-            let mut emitter = |sink: &mut S| {
-                externalize_state_with_vars(
-                    state,
-                    &self.theory.symbol_table,
-                    extra_var_names,
-                    sink,
-                )
-                .map_err(|err| SymbolicError::Engine(err.to_string()))
-            };
-            on_state(&mut emitter)?;
-        }
-
-        self.emit_telemetry(telemetry, started, steps, polls);
-        Ok(StreamingRunMeta {
-            state_count: states.len(),
-            stop_reason,
-            stop_detail,
-            steps,
-            polls,
-        })
-    }
-
-    /// Executes `request` and renders every resulting state directly to KORE text via
-    /// [`TextKoreSink`] without allocating intermediate KORE [`Pattern`] AST nodes.
-    ///
-    /// # Errors
-    /// Returns [`SymbolicError`] if internalization, execution, or externalization fails.
-    pub fn run_to_text(
-        &self,
-        request: &RunRequest,
-        telemetry: &dyn TelemetrySink,
-    ) -> Result<TextRunOutcome, SymbolicError> {
-        let mut states = Vec::new();
-        let meta = self.run_to_sink::<TextKoreSink<String>, _>(request, telemetry, |emit| {
-            let mut sink = TextKoreSink::new(String::new());
-            emit(&mut sink)?;
-            let rendered = sink
-                .finish()
-                .map_err(|err| SymbolicError::Engine(err.to_string()))?;
-            states.push(rendered);
-            Ok(())
-        })?;
-        Ok(TextRunOutcome {
-            states,
-            stop_reason: meta.stop_reason,
-            stop_detail: meta.stop_detail,
-            steps: meta.steps,
-            polls: meta.polls,
-        })
-    }
 }
 
 struct OwnedCacheHit {
@@ -2790,36 +2611,6 @@ struct OwnedCacheHit {
     hit_rules: Vec<u32>,
     polls: u64,
     allocated_bytes: u64,
-}
-
-/// Summary metadata returned by [`NativeSymbolicEngine::run_to_sink`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StreamingRunMeta {
-    /// Number of states streamed into the caller's sink.
-    pub state_count: usize,
-    /// Why execution terminated.
-    pub stop_reason: StopReason,
-    /// Optional diagnostic detail for non-`Finished` stop reasons.
-    pub stop_detail: Option<String>,
-    /// Total rewrite steps performed.
-    pub steps: u64,
-    /// Total polls consumed.
-    pub polls: u64,
-}
-
-/// Direct-to-text execution outcome returned by [`NativeSymbolicEngine::run_to_text`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextRunOutcome {
-    /// Rendered KORE text for every resulting symbolic state.
-    pub states: Vec<String>,
-    /// Why execution terminated.
-    pub stop_reason: StopReason,
-    /// Optional diagnostic detail for non-`Finished` stop reasons.
-    pub stop_detail: Option<String>,
-    /// Total rewrite steps performed.
-    pub steps: u64,
-    /// Total polls consumed.
-    pub polls: u64,
 }
 
 impl SymbolicEngine for NativeSymbolicEngine {
@@ -2868,8 +2659,7 @@ impl SymbolicEngine for NativeSymbolicEngine {
             match_terms.push(internalize_kore_pattern(&expanded, &self.theory.symbol_table)?);
         }
 
-        let tls_state =
-            ExecutionTlsState::from_coverage_config(request.reading_policy, effective_coverage);
+        let tls_state = ExecutionTlsState::new(request.reading_policy);
         let (run_result, _) = with_execution_scope(tls_state, || {
             let engine = RewriteEngine::new(Arc::clone(&self.theory))
                 .with_smt(self.smt_decider.clone())
@@ -4954,8 +4744,7 @@ mod tests {
     use crate::config::{RuntimeConfig, TelemetryVerbosity};
     use crate::engine::SymbolicEngine;
     use crate::request::{
-        ConsultedBucket, CoverageConfig, ExecutionBudget, ReadingPolicy, RunRequest, StopReason,
-        TheoryKind,
+        CoverageConfig, ExecutionBudget, ReadingPolicy, RunRequest, StopReason,
     };
 
     const SAMPLE_DEFINITION: &str = r#"
@@ -5134,75 +4923,6 @@ mod tests {
         assert_eq!(second.stop_reason, StopReason::Finished);
         assert_eq!(second.states, vec![six]);
         assert_eq!(second.polls, first.polls);
-
-        // Invalidating an unrelated bucket keeps the cached normal form warm.
-        let st_sym = engine
-            .theory()
-            .symbol_table
-            .symbol_by_name("st")
-            .expect("st symbol present");
-        let untouched = engine.invalidate_normal_form_buckets(&[ConsultedBucket::new(
-            TheoryKind::Function,
-            st_sym.id().raw(),
-            50,
-        )]);
-        assert_eq!(untouched, 0);
-
-        // Invalidating the `inc` bucket evicts the cached normal form cleanly.
-        let inc_sym = engine
-            .theory()
-            .symbol_table
-            .symbol_by_name("inc")
-            .expect("inc symbol present");
-        let evicted = engine.invalidate_normal_form_buckets(&[ConsultedBucket::new(
-            TheoryKind::Function,
-            inc_sym.id().raw(),
-            50,
-        )]);
-        assert_eq!(evicted, 1);
-    }
-
-    #[test]
-    fn run_to_text_matches_run() {
-        use crate::SearchMode;
-
-        let def = parse_definition(SAMPLE_DEFINITION).expect("sample definition parses");
-        let config = RuntimeConfig::new().into_arc();
-        let base = NativeSymbolicEngine::from_kore_definition(&def, "MAIN", config)
-            .expect("native engine initializes");
-        let sink = RecordingSink::new();
-
-        let inc_five =
-            parse_pattern(r#"inc{}(\dv{SortInt{}}("5"))"#).expect("inc(5) parses");
-        let first = base
-            .simplify(
-                &inc_five,
-                ReadingPolicy::strict(),
-                ExecutionBudget::unbounded(),
-                &sink,
-            )
-            .expect("base simplify");
-        assert_eq!(base.normal_form_cache().lock().expect("lock").len(), 1);
-
-        let req = RunRequest {
-            initial: inc_five,
-            search_mode: SearchMode::SinglePath,
-            state_matches: Vec::new(),
-            reading_policy: ReadingPolicy::strict(),
-            budget: ExecutionBudget {
-                max_steps: Some(0),
-                ..ExecutionBudget::unbounded()
-            },
-            coverage: None,
-        };
-        let streamed = base
-            .run_to_text(&req, &sink)
-            .expect("run_to_text succeeds");
-        let mut expected_text = String::new();
-        kayo_kore::print_pattern(&first.states[0], &mut expected_text)
-            .expect("print expected pattern");
-        assert_eq!(streamed.states, vec![expected_text]);
-        assert_eq!(streamed.polls, first.polls);
     }
 
     #[test]

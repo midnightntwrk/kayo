@@ -17,7 +17,7 @@ mod stdlib;
 mod type_gen;
 mod wasm_hooks;
 
-pub use checkpoint::{FiredStep, MachineSession, RunSuffix, SavedSession, SessionStep};
+pub use checkpoint::{FiredStep, MachineSession, SavedSession, SessionStep};
 pub use crash_dst::{
     BarrierSite, BlamedMutation, CrashAutoStep, CrashBarrierSpec, CrashCoverageMode,
     CrashDiagnosis, CrashEpochTrace, CrashFaultOption, CrashInvokeOutcome, CrashPhase,

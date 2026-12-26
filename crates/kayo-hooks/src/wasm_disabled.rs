@@ -411,19 +411,6 @@ impl WasmHookRuntime {
     }
 }
 
-/// Core WebAssembly scalar value exchanged with [`run_core_wasm_export`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreWasmVal {
-    /// 32-bit integer bit pattern.
-    I32(u32),
-    /// 64-bit integer bit pattern.
-    I64(u64),
-    /// 32-bit IEEE-754 float bit pattern.
-    F32(u32),
-    /// 64-bit IEEE-754 float bit pattern.
-    F64(u64),
-}
-
 /// Canonical value produced by the live Wasmtime `.wast` oracle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WastOracleVal {
@@ -497,31 +484,6 @@ pub enum WastActionOutcome {
 /// # Errors
 /// Always returns [`HookError::Host`].
 pub fn componentize_core_module(_core_wasm: &[u8]) -> Result<Vec<u8>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects core wasm oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_core_wasm_export(
-    _wasm_bytes: &[u8],
-    _export_name: &str,
-    _args: &[CoreWasmVal],
-    _fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
-    Err(HookError::Host(DISABLED_MSG.to_owned()))
-}
-
-/// Rejects core wasm sequence oracle execution when `wasm-components` is disabled.
-///
-/// # Errors
-/// Always returns [`HookError::Host`].
-pub fn run_core_wasm_sequence(
-    _wasm_bytes: &[u8],
-    _calls: &[(&str, &[CoreWasmVal])],
-    _fuel: u64,
-) -> Result<Vec<CoreWasmVal>, HookError> {
     Err(HookError::Host(DISABLED_MSG.to_owned()))
 }
 

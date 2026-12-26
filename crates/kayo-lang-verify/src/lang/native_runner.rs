@@ -39,6 +39,7 @@ mod pool;
 
 pub(super) const RUNTIME: &str = include_str!("../../../kayo-native-rt/src/lib.rs");
 pub(super) const FLOAT: &str = include_str!("../../../kayo-native-rt/src/float.rs");
+pub(super) const U256: &str = include_str!("../../../kayo-native-rt/src/u256.rs");
 const DRIVER: &str = include_str!("native_runner/driver.rs");
 pub(super) const RUNTIME_FLAGS: &[&str] = &[
     "--edition=2024",
@@ -305,6 +306,7 @@ fn key_with_flags(
         version,
         runtime,
         FLOAT,
+        U256,
         lib,
         driver,
     ]
@@ -487,12 +489,18 @@ const RUNTIME_RLIB: &str = "libkayo_native_rt.rlib";
 
 /// Cache directory name of the compiled `kayo_native_rt` rlib for `rustc -vV` output `version`.
 fn runtime_key(version: &str) -> String {
-    runtime_key_with(version, RUNTIME, FLOAT, RUNTIME_FLAGS)
+    runtime_key_with(version, RUNTIME, FLOAT, U256, RUNTIME_FLAGS)
 }
 
-fn runtime_key_with(version: &str, runtime: &str, float: &str, flags: &[&str]) -> String {
+fn runtime_key_with(
+    version: &str,
+    runtime: &str,
+    float: &str,
+    u256: &str,
+    flags: &[&str],
+) -> String {
     let mut hash = blake3::Hasher::new();
-    for field in ["kayo-native-rt/1", version, runtime, float] {
+    for field in ["kayo-native-rt/2", version, runtime, float, u256] {
         kayo_cas_core::update_len_prefixed(&mut hash, field.as_bytes());
     }
     hash.update(&(flags.len() as u64).to_le_bytes());
@@ -506,6 +514,7 @@ fn build_runtime(rustc: &Path, dir: &Path) -> Result<(), String> {
     let input = dir.join("lib.rs");
     fs::write(&input, RUNTIME).map_err(|e| e.to_string())?;
     fs::write(dir.join("float.rs"), FLOAT).map_err(|e| e.to_string())?;
+    fs::write(dir.join("u256.rs"), U256).map_err(|e| e.to_string())?;
     let out = ProcessSpec::new(rustc)
         .args(RUNTIME_FLAGS)
         .arg(dir.join(RUNTIME_RLIB))
@@ -1460,7 +1469,7 @@ impl MutantSchemata {
 #[cfg(test)]
 mod runtime_cache_tests {
     use super::{
-        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, MutantSchemata, NormativeLimits, RUNTIME,
+        COVERAGE_RESPONSE, CanonicalOutcome, FLOAT, MutantSchemata, NormativeLimits, RUNTIME, U256,
         RUNTIME_FLAGS, RUNTIME_RLIB, key_with_flags,
         build_runtime, cache_dir, cache_dir_from, cache_entries, cached_locked, compile,
         compile_with_runtime_root, coverage_key, driver, driver_source, emit_coverage_lib,
@@ -1657,21 +1666,22 @@ mod runtime_cache_tests {
     #[test]
     fn runtime_key_binds_rustc_sources_and_every_flag() {
         let base = runtime_key("rustc 1");
-        assert_eq!(base, runtime_key_with("rustc 1", RUNTIME, FLOAT, RUNTIME_FLAGS));
+        assert_eq!(base, runtime_key_with("rustc 1", RUNTIME, FLOAT, U256, RUNTIME_FLAGS));
         assert!(base.ends_with("-rt"));
         let mut variants = vec![
             runtime_key("rustc 2"),
-            runtime_key_with("rustc 1", "rt2", FLOAT, RUNTIME_FLAGS),
-            runtime_key_with("rustc 1", RUNTIME, "float2", RUNTIME_FLAGS),
+            runtime_key_with("rustc 1", "rt2", FLOAT, U256, RUNTIME_FLAGS),
+            runtime_key_with("rustc 1", RUNTIME, "float2", U256, RUNTIME_FLAGS),
+            runtime_key_with("rustc 1", RUNTIME, FLOAT, "u256_2", RUNTIME_FLAGS),
         ];
         for i in 0..RUNTIME_FLAGS.len() {
             let mut flags = RUNTIME_FLAGS.to_vec();
             flags.remove(i);
-            variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, &flags));
+            variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, U256, &flags));
         }
         let mut extra = RUNTIME_FLAGS.to_vec();
         extra.insert(0, "-Cdebuginfo=2");
-        variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, &extra));
+        variants.push(runtime_key_with("rustc 1", RUNTIME, FLOAT, U256, &extra));
         for variant in &variants {
             assert_ne!(&base, variant);
         }

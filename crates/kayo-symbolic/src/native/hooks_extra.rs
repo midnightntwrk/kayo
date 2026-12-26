@@ -176,15 +176,6 @@ pub(crate) fn eval_string_float_format(
     }
 }
 
-pub(crate) fn eval_kreflection_hook(
-    _name: &str,
-    _result_sort: SortId,
-    _args: &[Term],
-    _table: &SymbolTable,
-) -> HookEval {
-    HookEval::Symbolic
-}
-
 struct JsonScanner<'a> {
     bytes: &'a [u8],
     pos: usize,
