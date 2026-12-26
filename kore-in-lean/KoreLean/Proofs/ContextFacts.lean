@@ -219,11 +219,11 @@ theorem functional_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
     (typed : Written.Profiled w.sig op)
     (check : (make x host).functional op.head = true) : w.M.Functional op := by
   rw [hw.2.1] at typed
-  simp only [functional, Bool.or_eq_true, Bool.and_eq_true, Std.HashSet.contains_iff_mem, beq_iff_eq] at check
-  rcases check with ((((written | path) | both) | ⟨mark, choice⟩) | unique) | ⟨choice, term⟩
+  simp only [functional, otherFunctional, Bool.or_eq_true, Bool.and_eq_true, Std.HashSet.contains_iff_mem, beq_iff_eq] at check
+  rcases check with both | ((((written | path) | ⟨mark, choice⟩) | unique) | ⟨choice, term⟩)
+  · exact paired_sound (host := host) valid hw typed both
   · exact ((Written.Indexed.of_frame valid hw).functional written).apply typed
   · exact composite_sound (host := host) valid hw typed path
-  · exact paired_sound (host := host) valid hw typed both
   · obtain ⟨d, decl, attr⟩ := marked_declared valid typed mark
     exact (laws hw).functional d op decl attr (hw.2.2.1.of_selected choice)
   · obtain ⟨d, hit, test⟩ := (Option.any_eq_true _ _).mp unique
@@ -252,8 +252,10 @@ theorem total_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
     (check : (make x host).total op.head = true) :
     w.M.Total op := by
   simp only [total, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at check
-  rcases check with ((full | term) | ⟨rigid, mark⟩) | ⟨choice, mark⟩
-  · exact (functional_sound valid hw typed full).1
+  rcases check with (((both | other) | term) | ⟨rigid, mark⟩) | ⟨choice, mark⟩
+  · rw [hw.2.1] at typed
+    exact (paired_sound (host := host) valid hw typed both).1
+  · exact (functional_sound (host := host) valid hw typed (Bool.or_eq_true_iff.mpr (.inr other))).1
   · rw [hw.2.1] at typed
     obtain ⟨d, found, ctor⟩ := (Option.any_eq_true _ _).mp term
     exact (laws hw).ctorTotal d op (plain_declared valid typed found) ctor

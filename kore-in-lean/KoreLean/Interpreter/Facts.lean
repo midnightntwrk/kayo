@@ -400,17 +400,21 @@ def uniqueOutput (ctx : Context) (h : Head) : Bool :=
   (ctx.info.plain[h.name]?).any fun d => bare d.attrs "injective" &&
     selected ctx.readings (injectivePoint d) == some "unique-output"
 
-def functional (ctx : Context) (h : Head) : Bool :=
-  ctx.info.functions.contains h || ctx.composite h || ctx.paired h ||
+def otherFunctional (ctx : Context) (h : Head) : Bool :=
+  ctx.info.functions.contains h || ctx.composite h ||
     (ctx.marked h "functional" && selected ctx.readings Point.functional == some "functional-axiom") ||
     ctx.uniqueOutput h ||
     (selected ctx.readings Point.cardinality == some "one-value" &&
       (ctx.info.plain[h.name]?).any constructorTerm)
 
-/-- t464 only supplies an existence test. A written or independent
+def functional (ctx : Context) (h : Head) : Bool :=
+  ctx.paired h || ctx.otherFunctional h
+
+/-- t465 establishes totality directly on a paired declaration.
+    t464 only supplies an existence test. A written or independent
     constructor law still applies if the total attribute states nothing. -/
 def total (ctx : Context) (h : Head) : Bool :=
-  ctx.functional h || (ctx.info.plain[h.name]?).any constructorTerm ||
+  (ctx.paired h || ctx.otherFunctional h) || (ctx.info.plain[h.name]?).any constructorTerm ||
     (ctx.info.rigid && ctx.constructorHead h) ||
     (selected ctx.readings Point.total == some "at-least-one" && ctx.marked h "total")
 
