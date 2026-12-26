@@ -1,0 +1,27 @@
+#run M #explicit () {
+Lblg{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("1"))), Lblv{}()), Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{}, SortKItem{}}(\dv{SortN{}}("0")), inj{SortN{}, SortKItem{}}(\dv{SortN{}}("2"))), Lblv{}()))
+}
+[]
+module M
+  sort SortS{} []
+  sort SortKItem{} []
+  sort SortV{} []
+  sort SortRange{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  hooked-sort SortR{} [concat{}(Lblrcat{}()), element{}(Lblelem{}()), hook{}("RANGEMAP.RangeMap"), unit{}(Lblrunit{}())]
+  symbol inj{From, To}(From) : To [sortInjection{}()]
+  symbol LblRangeMap'Coln'Range{}(SortKItem{}, SortKItem{}) : SortRange{} [constructor{}(), functional{}(), injective{}(), symbol'Kywd'{}("RangeMap:Range")]
+  symbol Lblg{}(SortR{}, SortR{}) : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblb{}() : SortS{} [constructor{}(), functional{}(), injective{}()]
+  symbol Lblv{}() : SortV{} [constructor{}(), functional{}(), injective{}()]
+  hooked-symbol Lblrcat{}(SortR{}, SortR{}) : SortR{} [function{}(), hook{}("RANGEMAP.concat")]
+  hooked-symbol Lblelem{}(SortRange{}, SortV{}) : SortR{} [function{}(), functional{}(), hook{}("RANGEMAP.elementRng"), total{}()]
+  hooked-symbol Lblrunit{}() : SortR{} [function{}(), functional{}(), hook{}("RANGEMAP.unit"), total{}()]
+  axiom{R} \exists{R}(Val:SortKItem{}, \equals{SortKItem{}, R}(Val:SortKItem{}, inj{SortN{}, SortKItem{}}(From:SortN{}))) [subsort{SortN{}, SortKItem{}}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblb{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblg{}(K0:SortR{}, K1:SortR{}))) [functional{}()]
+  axiom{R} \exists{R}(Val:SortV{}, \equals{SortV{}, R}(Val:SortV{}, Lblv{}())) [functional{}()]
+  axiom{R} \exists{R}(Val:SortR{}, \equals{SortR{}, R}(Val:SortR{}, Lblelem{}(K0:SortRange{}, K1:SortV{}))) [functional{}()]
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblb{}(), Lblg{}(X0:SortR{}, X1:SortR{}))) [constructor{}()]
+  axiom{} \rewrites{SortS{}}(Lblg{}(X:SortR{}, X:SortR{}), Lblb{}()) []
+endmodule []

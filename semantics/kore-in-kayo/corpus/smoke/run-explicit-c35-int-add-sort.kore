@@ -1,0 +1,16 @@
+#run M #explicit () {
+Lblgo{}()
+}
+[]
+module M
+  sort SortS{} []
+  hooked-sort SortN{} [hook{}("INT.Int")]
+  sort SortL{X} []
+  symbol Lblgo{}() : SortS{} []
+  symbol Lblc{}(SortN{}) : SortS{} []
+  hooked-symbol Lblplus{}(SortL{SortN{}}, SortN{}) : SortN{} [function{}(), total{}(), hook{}("INT.add")]
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblgo{}())) []
+  axiom{R} \exists{R}(Val:SortS{}, \equals{SortS{}, R}(Val:SortS{}, Lblc{}(K0:SortN{}))) []
+  axiom{} \not{SortS{}}(\and{SortS{}}(Lblgo{}(), Lblc{}(X0:SortN{}))) []
+  axiom{} \rewrites{SortS{}}(Lblgo{}(), Lblc{}(Lblplus{}(\dv{SortL{SortN{}}}("1"), \dv{SortN{}}("35")))) []
+endmodule []
