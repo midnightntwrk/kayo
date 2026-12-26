@@ -1,4 +1,11 @@
-import kayo_dap::dap::{DebugView, DapFrame, DapLocal, DapStepInfo};
+import kayo_dap::dap::{
+    DebugView,
+    DebugMoldableView,
+    DapFrame,
+    DapLocal,
+    DapStepInfo,
+    DapViewSpec,
+};
 
 enum RuleEntry {
     Name(Str),
@@ -194,4 +201,292 @@ fn storage_frames(step: DapStepInfo) -> List<DapFrame> {
 
 pub machine StorageDebugView : DebugView {
     rule frames = storage_frames;
+}
+
+enum JsonVal {
+    Null,
+    Bool(Str),
+    Num(Str),
+    Str(Str),
+    Arr(List<JsonVal>),
+    Obj(List<JsonField>),
+}
+
+enum JsonField {
+    Pair(Str, JsonVal),
+}
+
+tokens JsonLex {
+    #[skip] Ws = "[ \t\r\n]+",
+    StrLit: Str = "\"([^\"\\\\]|\\\\.)*\"",
+    NumLit: Str = "-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?",
+    BoolLit: Str = "true|false",
+}
+
+grammar JsonDoc: JsonLex <-> JsonVal {
+    JsonVal {
+        "null" <-> JsonVal::Null;
+        BoolLit(b) <-> JsonVal::Bool(b);
+        NumLit(n) <-> JsonVal::Num(n);
+        StrLit(s) <-> JsonVal::Str(s);
+        "[" items:{JsonVal ","}* "]" <-> JsonVal::Arr(items);
+        "{" fields:{JsonField ","}* "}" <-> JsonVal::Obj(fields);
+    }
+    JsonField {
+        StrLit(k) ":" v:JsonVal <-> JsonField::Pair(k, v);
+    }
+}
+
+fn json_obj_get(fields: List<JsonField>, target_key: Str) -> Option<JsonVal> {
+    List::fold(fields, Option::None, |acc, field| {
+        match acc {
+            Option::Some(_) => acc,
+            Option::None => match field {
+                JsonField::Pair(k, v) => if k == target_key {
+                    Option::Some(v)
+                } else {
+                    Option::None
+                },
+            },
+        }
+    })
+}
+
+fn join_with_comma(items: List<Str>) -> Str {
+    let (out, _) = List::fold(items, ("", true), |st, item| {
+        let (acc, first) = st;
+        if first {
+            (item, false)
+        } else {
+            (acc ++ "," ++ item, false)
+        }
+    });
+    out
+}
+
+fn render_json_bounded(v: JsonVal, depth: U64) -> Str {
+    if depth == 0 {
+        "\"...\""
+    } else {
+        match v {
+            JsonVal::Null => "null",
+            JsonVal::Bool(b) => b,
+            JsonVal::Num(n) => n,
+            JsonVal::Str(s) => s,
+            JsonVal::Arr(items) => {
+                let parts = List::map(items, |item| render_json_bounded(item, depth - 1));
+                "[" ++ join_with_comma(parts) ++ "]"
+            },
+            JsonVal::Obj(fields) => {
+                let parts = List::map(fields, |f| match f {
+                    JsonField::Pair(k, val) => k ++ ":" ++ render_json_bounded(val, depth - 1),
+                });
+                "{" ++ join_with_comma(parts) ++ "}"
+            },
+        }
+    }
+}
+
+fn extract_disk_fields(root: JsonVal) -> List<JsonField> {
+    match root {
+        JsonVal::Obj(fields) => match json_obj_get(fields, "\"disk\"") {
+            Option::Some(disk_val) => match disk_val {
+                JsonVal::Obj(disk_fields) => disk_fields,
+                _ => fields,
+            },
+            Option::None => fields,
+        },
+        _ => [],
+    }
+}
+
+fn extract_durable_entries(durable_opt: Option<JsonVal>) -> List<(Str, Str)> {
+    match durable_opt {
+        Option::Some(v) => match v {
+            JsonVal::Obj(fields) => match json_obj_get(fields, "\"#map\"") {
+                Option::Some(map_val) => match map_val {
+                    JsonVal::Arr(pairs) => List::fold(pairs, [], |acc, pair| {
+                        match pair {
+                            JsonVal::Arr(elems) => match List::get(elems, 0) {
+                                Option::Some(k_val) => {
+                                    let k = match k_val {
+                                        JsonVal::Str(s) => s,
+                                        other => render_json_bounded(other, 2),
+                                    };
+                                    let v_str = match List::get(elems, 1) {
+                                        Option::Some(val) => render_json_bounded(val, 4),
+                                        Option::None => "null",
+                                    };
+                                    List::push(acc, (k, v_str))
+                                },
+                                Option::None => acc,
+                            },
+                            _ => acc,
+                        }
+                    }),
+                    _ => [],
+                },
+                Option::None => List::map(fields, |f| match f {
+                    JsonField::Pair(k, val) => (k, render_json_bounded(val, 4)),
+                }),
+            },
+            _ => [],
+        },
+        Option::None => [],
+    }
+}
+
+fn extract_pending_entries(pending_opt: Option<JsonVal>) -> List<(Str, Str)> {
+    match pending_opt {
+        Option::Some(v) => match v {
+            JsonVal::Arr(items) => List::fold(items, [], |acc, item| {
+                match item {
+                    JsonVal::Obj(fields) => {
+                        let key_json = match json_obj_get(fields, "\"key\"") {
+                            Option::Some(kv) => match kv {
+                                JsonVal::Str(s) => s,
+                                other => render_json_bounded(other, 2),
+                            },
+                            Option::None => "\"<unknown>\"",
+                        };
+                        let op_json = match json_obj_get(fields, "\"op\"") {
+                            Option::Some(ov) => render_json_bounded(ov, 4),
+                            Option::None => "null",
+                        };
+                        let id_json = match json_obj_get(fields, "\"id\"") {
+                            Option::Some(iv) => render_json_bounded(iv, 2),
+                            Option::None => "null",
+                        };
+                        let entry_json = "{\"id\":" ++ id_json ++ ",\"op\":" ++ op_json ++ "}";
+                        List::push(acc, (key_json, entry_json))
+                    },
+                    _ => acc,
+                }
+            }),
+            _ => [],
+        },
+        Option::None => [],
+    }
+}
+
+fn lookup_durable_for_key(entries: List<(Str, Str)>, key: Str) -> Option<Str> {
+    List::fold(entries, Option::None, |acc, entry| {
+        let (k, v) = entry;
+        if k == key {
+            Option::Some(v)
+        } else {
+            acc
+        }
+    })
+}
+
+fn collect_pending_for_key(entries: List<(Str, Str)>, key: Str) -> List<Str> {
+    List::fold(entries, [], |acc, entry| {
+        let (k, v) = entry;
+        if k == key {
+            List::push(acc, v)
+        } else {
+            acc
+        }
+    })
+}
+
+fn collect_unique_keys(
+    durable: List<(Str, Str)>,
+    pending: List<(Str, Str)>,
+) -> List<Str> {
+    let (keys1, seen1) = List::fold(durable, ([], Set::empty()), |st, entry| {
+        let (ks, seen) = st;
+        let (k, _) = entry;
+        if Set::contains(seen, k) {
+            (ks, seen)
+        } else {
+            (List::push(ks, k), Set::insert(seen, k))
+        }
+    });
+    let (keys2, _) = List::fold(pending, (keys1, seen1), |st, entry| {
+        let (ks, seen) = st;
+        let (k, _) = entry;
+        if Set::contains(seen, k) {
+            (ks, seen)
+        } else {
+            (List::push(ks, k), Set::insert(seen, k))
+        }
+    });
+    keys2
+}
+
+fn safe_json_rule_token(rule_name: Str) -> Str {
+    if rule_name == "kayo::init" || rule_name == "kayo::crash" || rule_name == "kayo::fork" {
+        rule_name
+    } else {
+        match storage_rule_span(rule_name) {
+            Option::Some(_) => rule_name,
+            Option::None => "other",
+        }
+    }
+}
+
+fn build_kv_disk_table_payload(step: DapStepInfo, layer: Str) -> Str {
+    let inc = incarnation_label(step.incarnation);
+    let safe_rule = safe_json_rule_token(step.rule);
+    let (durable_entries, pending_entries) = match JsonDoc_parse_cst(step.state_json) {
+        Option::Some(cst) => {
+            let fields = extract_disk_fields(cst.ast);
+            let durable = extract_durable_entries(json_obj_get(fields, "\"durable\""));
+            let pending = extract_pending_entries(json_obj_get(fields, "\"pending\""));
+            (durable, pending)
+        },
+        Option::None => ([], []),
+    };
+    let keys = collect_unique_keys(durable_entries, pending_entries);
+    let rows = List::map(keys, |k| {
+        let dur_opt = lookup_durable_for_key(durable_entries, k);
+        let pend_list = collect_pending_for_key(pending_entries, k);
+        let has_dur = match dur_opt {
+            Option::Some(_) => true,
+            Option::None => false,
+        };
+        let has_pend = List::len(pend_list) > 0;
+        let dur_json = match dur_opt {
+            Option::Some(v) => v,
+            Option::None => "null",
+        };
+        let pend_json = "[" ++ join_with_comma(pend_list) ++ "]";
+        let status = if has_dur && has_pend {
+            "dirty"
+        } else if has_pend {
+            "unflushed"
+        } else {
+            "durable"
+        };
+        "{\"key\":" ++ k
+            ++ ",\"durable\":" ++ dur_json
+            ++ ",\"pending\":" ++ pend_json
+            ++ ",\"status\":\"" ++ status ++ "\"}"
+    });
+    "{\"schema\":\"kayo.table/1\",\"layer\":\"" ++ layer
+        ++ "\",\"rule\":\"" ++ safe_rule
+        ++ "\",\"step\":" ++ U64::to_str(step.index)
+        ++ ",\"incarnation\":" ++ inc
+        ++ ",\"columns\":[\"key\",\"durable\",\"pending\",\"status\"]"
+        ++ ",\"durable_count\":" ++ U64::to_str(List::len(durable_entries))
+        ++ ",\"pending_count\":" ++ U64::to_str(List::len(pending_entries))
+        ++ ",\"rows\":[" ++ join_with_comma(rows) ++ "]}"
+}
+
+fn storage_moldable_views(step: DapStepInfo) -> List<DapViewSpec> {
+    let layer = rule_layer(step.rule);
+    [
+        new DapViewSpec {
+            id: "kv_disk_table",
+            title: "KvDisk Durable vs Pending (" ++ layer ++ ")",
+            kind: "table",
+            payload_json: build_kv_disk_table_payload(step, layer),
+        },
+    ]
+}
+
+pub machine StorageMoldableView : DebugMoldableView {
+    rule views = storage_moldable_views;
 }
