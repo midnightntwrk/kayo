@@ -8,7 +8,8 @@ use super::machine::{
 use super::pattern::{Scope, eval_query_clauses, match_into};
 use super::stdlib::{apply_binop, checked_int, coerce_type, eval_qual_call};
 use super::{
-    CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, with_hooks, with_mode,
+    CallDepthGuard, Env, EvalFlow, StepFlow, Val, World, eval_hook_binds, kayo_int_limbs,
+    with_hooks, with_mode,
 };
 use crate::lang::val::{CtorStructVal, CtorVal, StepVal, StructVal};
 use crate::lang::core_ir::{
@@ -27,6 +28,9 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
     if let Some(stop) = w.check_cancel_tick() {
         return stop;
     }
+    if let Some(stop) = w.charge_work(1) {
+        return stop;
+    }
     match expr {
         Expr::Unconstrained(_) => EvalFlow::Refused("unconstrained".into()),
         Expr::Unit(_) => {
@@ -42,9 +46,19 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::BigInt(n, _) => {
             w.last_node_id.set(None);
+            if w.budget.is_some() {
+                let digits = n.trim_start_matches('-').len();
+                if let Some(stop) = w.charge_limbs(digits / 20) {
+                    return stop;
+                }
+            }
+            let z: kayo_native_rt::KayoInt = n.parse().expect("validated numeral");
+            if let Some(stop) = w.charge_limbs(kayo_int_limbs(&z)) {
+                return stop;
+            }
             EvalFlow::Ok(coerce_type(
                 &expr.ty().repr().unwrap_or(TypeExpr::Int),
-                Val::Z(n.parse().expect("validated numeral")),
+                Val::Z(z),
             ))
         }
         Expr::Float(fw, bits, _) => {
@@ -69,6 +83,11 @@ pub(super) fn eval_expr(expr: &Expr, w: &World<'_>, env: &mut Env) -> EvalFlow {
         }
         Expr::Str(s, _) => {
             w.last_node_id.set(None);
+            if !s.is_empty()
+                && let Some(stop) = w.charge_bytes(s.len())
+            {
+                return stop;
+            }
             EvalFlow::Ok(Val::str(s.clone()))
         }
         Expr::Const(n, _) => {
@@ -458,6 +477,9 @@ pub(super) fn eval_machine_run_last(
         if let Some(stop) = w.check_cancel_tick() {
             return stop;
         }
+        if let Some(stop) = w2.charge_work(1) {
+            return stop;
+        }
         let step = match next_machine_step(m, &tapes, &cur_st, handle_arms, env, &rule_world, &w2) {
             Ok(Some(step)) => step,
             Ok(None) => break,
@@ -845,6 +867,11 @@ pub(super) fn eval_struct_lit(
 }
 
 pub(super) fn eval_list_lit(es: &[Expr], w: &World<'_>, env: &mut Env) -> EvalFlow {
+    if !es.is_empty()
+        && let Some(stop) = w.charge_bytes(es.len().saturating_mul(std::mem::size_of::<Val>()))
+    {
+        return stop;
+    }
     let mut out = Vec::with_capacity(es.len());
     let mut nids = Vec::with_capacity(es.len());
     let mut has_origin = false;
@@ -889,6 +916,13 @@ pub(super) fn eval_list_cons(head: &Expr, tail: &Expr, w: &World<'_>, env: &mut 
         EvalFlow::Ok(Val::List(tl)) => {
             let t_nid = w.last_node_id.get();
             let tl_len = tl.len();
+            if let Some(stop) = w.charge_bytes(
+                tl_len
+                    .saturating_add(1)
+                    .saturating_mul(std::mem::size_of::<Val>()),
+            ) {
+                return stop;
+            }
             let tl_children: Option<(std::sync::Arc<[u64]>, usize)> = t_nid.and_then(|id| {
                 let nodes = w.cst_nodes.borrow();
                 let n = nodes.get(&id)?;
@@ -1183,6 +1217,9 @@ pub(super) fn eval_temporal_match(
     };
     for i in 0..steps.len() {
         for j in (i + 1)..steps.len() {
+            if let Some(stop) = w.charge_work(1) {
+                return stop;
+            }
             let found = env.scoped(|env| {
                 env.insert(s1.id, steps[i].clone());
                 env.insert(mid.id, Val::List(steps.slice(i + 1, j)));
@@ -1547,6 +1584,9 @@ pub(super) fn eval_binary(
                 EvalFlow::Ok(v) => v,
                 other => return other,
             };
+            if let Some(stop) = charge_binop_budget(op, &v1, &v2, w) {
+                return stop;
+            }
             let apply = |v1: Val, v2: Val| match crate::lang::val::prims::eval_binop(op, &v1, &v2) {
                 Some(out) => crate::lang::val::prims::into_flow(out),
                 None => apply_binop(op, v1, v2),
@@ -1559,11 +1599,69 @@ pub(super) fn eval_binary(
             } else {
                 apply(v1, v2)
             };
+            if let EvalFlow::Ok(Val::Z(ref z)) = out
+                && let Some(stop) = w.charge_limbs(kayo_int_limbs(z))
+            {
+                return stop;
+            }
             if matches!(out, EvalFlow::Ok(_)) {
                 w.last_node_id.set(None);
             }
             out
         }
+    }
+}
+
+fn charge_binop_budget(op: BinOp, v1: &Val, v2: &Val, w: &World<'_>) -> Option<EvalFlow> {
+    w.budget.as_ref()?;
+    match (op, v1, v2) {
+        (BinOp::Concat, Val::List(a), Val::List(b)) => {
+            let elems = if a.is_unique() {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(elems.saturating_mul(std::mem::size_of::<Val>()))
+        }
+        (BinOp::Concat, Val::Bytes(a), Val::Bytes(b)) => {
+            let bytes = if Arc::strong_count(a) == 1 {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(bytes)
+        }
+        (BinOp::Concat, Val::Str(a), Val::Str(b)) => {
+            let bytes = if Arc::strong_count(a) == 1 {
+                b.len()
+            } else {
+                a.len().saturating_add(b.len())
+            };
+            w.charge_bytes(bytes)
+        }
+        (BinOp::Add | BinOp::Sub, Val::Z(a), Val::Z(b))
+            if matches!(a, kayo_native_rt::KayoInt::Big(_))
+                || matches!(b, kayo_native_rt::KayoInt::Big(_)) =>
+        {
+            w.charge_limbs(kayo_int_limbs(a).max(kayo_int_limbs(b)))
+        }
+        (BinOp::Mul, Val::Z(a), Val::Z(b))
+            if matches!(a, kayo_native_rt::KayoInt::Big(_))
+                || matches!(b, kayo_native_rt::KayoInt::Big(_)) =>
+        {
+            let (la, lb) = (kayo_int_limbs(a), kayo_int_limbs(b));
+            if la > 0 && lb > 0 {
+                w.charge_limbs(la.saturating_add(lb).saturating_sub(1))
+            } else {
+                None
+            }
+        }
+        (BinOp::Div | BinOp::Rem, Val::Z(a), Val::Z(_))
+            if matches!(a, kayo_native_rt::KayoInt::Big(_)) =>
+        {
+            w.charge_work(u64::try_from(kayo_int_limbs(a)).unwrap_or(u64::MAX))
+        }
+        _ => None,
     }
 }
 
@@ -2203,6 +2301,9 @@ pub(super) fn eval_call_fn_with_origins(
 }
 
 fn charge_call_fuel(w: &World<'_>) -> Option<EvalFlow> {
+    if let Some(stop) = w.charge_work(1) {
+        return Some(stop);
+    }
     let Some(left) = w.call_fuel.get().checked_sub(1) else {
         return Some(EvalFlow::Incomplete(
             w.limits.call_fuel_exhausted_reason().to_owned(),

@@ -17,10 +17,7 @@ mod stdlib;
 mod type_gen;
 mod wasm_hooks;
 
-pub use checkpoint::{
-    FiredStep, MachineCheckpoint, MachineSession, RunSuffix, SavedSession, SessionStep,
-    capture_checkpoint, restore_checkpoint, step_from_checkpoint,
-};
+pub use checkpoint::{FiredStep, MachineSession, RunSuffix, SavedSession, SessionStep};
 pub use crash_dst::{
     BarrierSite, CrashCoverageMode, CrashDiagnosis, CrashEpochTrace, CrashRefinementConfig,
     CrashRefinementFailure, CrashRefinementReport, CrashStatus, check_all_crash_refinements,
@@ -49,7 +46,7 @@ use crate::lang::coverage::{CoverageSchema, InstanceNames, RichCaseCoverage, Ric
 use crate::lang::ide_contract::CancelToken;
 use crate::lang::val::{Env, EvalFlow};
 use expr::{eval_call_fn, eval_expr, finish_fn_call};
-pub use kayo_budget::NormativeLimits;
+pub use kayo_budget::{Budget, HostBudgetLimits, NormativeLimits};
 use kayo_hooks::WasmHookRuntime;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -68,6 +65,8 @@ pub(super) struct StepResult {
     pub(super) state: Val,
     pub(super) event: Val,
     pub(super) fired_rule_id: Option<u32>,
+    /// Name of the rule that fired, recorded unconditionally.
+    pub fired_rule_name: Option<String>,
     /// Value of the rule's return expression.
     pub(super) returned: Option<Val>,
 }
@@ -306,6 +305,8 @@ pub(super) struct World<'a> {
     pub(super) call_fuel: Rc<Cell<u64>>,
     /// Normative machine-step, call-depth and call-fuel limits shared by every leg.
     pub(super) limits: NormativeLimits,
+    /// Optional leg-local host resource budget (`None` during normal evaluation = zero overhead).
+    pub budget: Option<Arc<Budget>>,
     /// Opt-in dense semantic coverage collector (`None` during normal evaluation = zero overhead).
     pub(super) rich_cov: Option<Rc<RefCell<crate::lang::coverage::RichCoverageCollector>>>,
     /// First [`World::observe_grammar_fault`] stop of the running grammar operation.
@@ -334,6 +335,38 @@ impl<'a> Deref for World<'a> {
 }
 
 impl World<'_> {
+    /// Attaches a leg-local host [`Budget`] to this world.
+    pub fn set_budget(&mut self, budget: Arc<Budget>) {
+        self.budget = Some(budget);
+    }
+
+    #[inline]
+    pub(super) fn charge_work(&self, n: u64) -> Option<EvalFlow> {
+        let budget = self.budget.as_ref()?;
+        budget
+            .charge_work(n)
+            .err()
+            .map(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
+    #[inline]
+    pub(super) fn charge_bytes(&self, n: usize) -> Option<EvalFlow> {
+        let budget = self.budget.as_ref()?;
+        budget
+            .charge_bytes(n)
+            .err()
+            .map(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
+    #[inline]
+    pub(super) fn charge_limbs(&self, result_limbs: usize) -> Option<EvalFlow> {
+        let budget = self.budget.as_ref()?;
+        budget
+            .charge_limbs(result_limbs)
+            .err()
+            .map(|err| EvalFlow::Incomplete(err.reason()))
+    }
+
     /// Attaches a cooperative [`CancelToken`] and expected generation snapshot to this world.
     pub fn set_cancel_token(&mut self, token: CancelToken, expected_gen: u64) {
         self.cancel = Some((token, expected_gen));
@@ -1000,8 +1033,36 @@ fn world_of<'a>(
         call_depth: Rc::new(Cell::new(0)),
         call_fuel: Rc::new(Cell::new(limits.call_fuel)),
         limits,
+        budget: None,
         rich_cov: None,
         grammar_fault: Rc::new(RefCell::new(None)),
+    }
+}
+
+/// Number of 64-bit magnitude limbs of `n` (`0` for zero).
+pub(super) fn kayo_int_limbs(n: &kayo_native_rt::KayoInt) -> usize {
+    match n {
+        kayo_native_rt::KayoInt::Small(0) => 0,
+        kayo_native_rt::KayoInt::Small(v) => {
+            if v.unsigned_abs() <= u128::from(u64::MAX) {
+                1
+            } else {
+                2
+            }
+        }
+        kayo_native_rt::KayoInt::Big(b) => {
+            use std::fmt::Write as _;
+            struct CommaCounter(usize);
+            impl std::fmt::Write for CommaCounter {
+                fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                    self.0 += s.bytes().filter(|&byte| byte == b',').count();
+                    Ok(())
+                }
+            }
+            let mut counter = CommaCounter(0);
+            let _ = write!(&mut counter, "{b:?}");
+            counter.0
+        }
     }
 }
 
@@ -1598,6 +1659,25 @@ mod cancel_tests {
             ),
             EvalOutcome::Finished(Val::Int(crate::lang::core_ir::IntWidth::U64, 999))
         );
+    }
+
+    #[test]
+    fn kayo_int_limbs_reports_exact_64bit_limb_counts() {
+        use kayo_native_rt::KayoInt;
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(0)), 0);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(1)), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(-1)), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::from(u64::MAX))), 1);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::MAX)), 2);
+        assert_eq!(super::kayo_int_limbs(&KayoInt::from_i128(i128::MIN)), 2);
+        let big2 = KayoInt::from_words([0, 1u64 << 63, 0, 0]);
+        assert_eq!(super::kayo_int_limbs(&big2), 2);
+        let big3 = KayoInt::from_words([0, 0, 1, 0]);
+        assert_eq!(super::kayo_int_limbs(&big3), 3);
+        let big4 = KayoInt::from_words([0, 0, 0, 1]);
+        assert_eq!(super::kayo_int_limbs(&big4), 4);
+        let big7 = big4.clone() * big4;
+        assert_eq!(super::kayo_int_limbs(&big7), 7);
     }
 }
 
