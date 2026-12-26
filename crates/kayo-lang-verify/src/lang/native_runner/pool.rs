@@ -8,14 +8,14 @@
 use super::super::compare::{CanonicalOutcome, RefusalPhase};
 use super::super::val::EvalFlow;
 use super::hooks::{Hooks, Reply as HookReply};
-use kayo_process::{ProcessSpec, StreamingChild};
+use kayo_process::{BoundedLineOutcome, ProcessSpec, StreamingChild, read_bounded_line};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufReader, Write as _};
 use std::path::Path;
 use std::process::ChildStdin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 /// before it. Host time spent on hook calls does not count; the hook fuel limit bounds it.
 const CASE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WORKERS: usize = 8;
+const MAX_WORKER_LINE_BYTES: usize = 64 * 1024 * 1024;
+const WORKER_LINE_CHANNEL_BOUND: usize = 64;
 pub(super) const HOOK_UNBOUND: &str = "hook-unbound";
 
 /// Result of one case as answered by a worker.
@@ -61,7 +63,7 @@ enum Failure {
 pub(super) struct Worker {
     child: StreamingChild,
     stdin: ChildStdin,
-    lines: Receiver<String>,
+    lines: Receiver<Result<String, String>>,
     next_id: u64,
 }
 
@@ -76,19 +78,28 @@ impl Worker {
         let mut child = StreamingChild::spawn(&spec).map_err(|e| e.to_string())?;
         let stdin = child.take_stdin().ok_or("native worker has no stdin")?;
         let stdout = child.take_stdout().ok_or("native worker has no stdout")?;
-        let (send, lines) = channel();
+        let (send, lines) = sync_channel(WORKER_LINE_CHANNEL_BOUND);
         std::thread::Builder::new()
             .name(format!("kayo-native-{}", child.id()))
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
+                let mut buf = Vec::new();
                 loop {
-                    let mut line = String::new();
-                    match reader.read_line(&mut line) {
-                        Ok(_) if line.ends_with('\n') => {}
+                    match read_bounded_line(&mut reader, &mut buf, MAX_WORKER_LINE_BYTES) {
+                        Ok(BoundedLineOutcome::Ok) if buf.ends_with(b"\n") => {
+                            let msg = String::from_utf8(std::mem::take(&mut buf))
+                                .map_err(|e| format!("native worker non-UTF-8 output: {e}"));
+                            if send.send(msg).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(BoundedLineOutcome::TooLong) => {
+                            let _ = send.send(Err(format!(
+                                "native worker output line exceeded {MAX_WORKER_LINE_BYTES} bytes"
+                            )));
+                            break;
+                        }
                         _ => break,
-                    }
-                    if send.send(line).is_err() {
-                        break;
                     }
                 }
             })
@@ -162,7 +173,8 @@ impl Worker {
                 .lines
                 .recv_timeout((timeout + in_hooks).saturating_sub(start.elapsed()))
             {
-                Ok(line) => line,
+                Ok(Ok(line)) => line,
+                Ok(Err(msg)) => return Err(Failure::Case(msg)),
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(Failure::Case(format!(
                         "native worker timed out after {timeout:?}"

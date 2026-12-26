@@ -785,11 +785,12 @@ pub enum ReplayError {
         /// Hook name.
         hook: String,
         /// First recorded mismatch.
+        #[source]
         mismatch: Box<TapeMismatch>,
     },
     /// Specification elaboration or resealing failed.
     #[error("language error: {0}")]
-    Lang(Box<LangError>),
+    Lang(#[source] Box<LangError>),
     /// Replayed trace produced a different number of states than recorded.
     #[error("state count mismatch: recorded {recorded} state(s), replayed {replayed} state(s)")]
     StateCountMismatch {
@@ -2336,5 +2337,30 @@ mod tests {
             err_inline,
             ReplayError::StaleDigest { diff: Some(_), .. }
         ));
+    }
+
+    #[test]
+    fn replay_error_wrappers_expose_error_source() {
+        use std::error::Error as _;
+
+        let lang = ReplayError::Lang(Box::new(LangError::Io {
+            context: "spec.kayo".to_owned(),
+            detail: "missing".to_owned(),
+        }));
+        assert!(lang.source().is_some(), "ReplayError::Lang must expose Error::source");
+
+        let mismatch = Box::new(TapeMismatch {
+            index: 0,
+            expected: kayo_hooks::tape::TapeValue::EndOfTape,
+            actual: kayo_hooks::tape::TapeValue::EndOfTape,
+        });
+        let hook_err = ReplayError::HookReplayMismatch {
+            hook: "Sensor".to_owned(),
+            mismatch,
+        };
+        assert!(
+            hook_err.source().is_some(),
+            "ReplayError::HookReplayMismatch must expose Error::source"
+        );
     }
 }

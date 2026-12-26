@@ -2455,120 +2455,21 @@ enum LspReadOutcome {
     InvalidFrame(String),
 }
 
-/// Reads a single line into `out` capped at `max_bytes`, returning `Ok(None)` on EOF,
-/// `Ok(Some(true))` when complete, or `Ok(Some(false))` if the line exceeded `max_bytes`.
-pub(crate) fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
-    out: &mut Vec<u8>,
-    max_bytes: usize,
-) -> io::Result<Option<bool>> {
-    out.clear();
-    let mut read_any = false;
-    loop {
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
-            return Ok(read_any.then_some(true));
-        }
-        read_any = true;
-        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            if out.len().saturating_add(take) > max_bytes {
-                reader.consume(take);
-                return Ok(Some(false));
-            }
-            out.extend_from_slice(&buf[..take]);
-            reader.consume(take);
-            return Ok(Some(true));
-        }
-        let len = buf.len();
-        if out.len().saturating_add(len) > max_bytes {
-            reader.consume(len);
-            // Drain remainder of oversized line until `\n` or EOF.
-            loop {
-                let rem = reader.fill_buf()?;
-                if rem.is_empty() {
-                    break;
-                }
-                if let Some(pos) = rem.iter().position(|&b| b == b'\n') {
-                    reader.consume(pos + 1);
-                    break;
-                }
-                let rlen = rem.len();
-                reader.consume(rlen);
-            }
-            return Ok(Some(false));
-        }
-        out.extend_from_slice(buf);
-        reader.consume(len);
-    }
-}
-
 fn read_lsp_outcome<R: BufRead>(reader: &mut R) -> Result<LspReadOutcome, CliError> {
-    let mut content_length: Option<usize> = None;
-    let mut header_bytes = Vec::new();
-    let mut saw_header = false;
-    loop {
-        match read_bounded_line(reader, &mut header_bytes, MAX_LSP_FRAME_BYTES)? {
-            None => {
-                return Ok(if saw_header {
-                    LspReadOutcome::InvalidFrame("truncated LSP headers".to_owned())
-                } else {
-                    LspReadOutcome::Eof
-                });
+    Ok(
+        match crate::jsonrpc_frame::read_content_length_frame(reader, "LSP", MAX_LSP_FRAME_BYTES)? {
+            crate::jsonrpc_frame::FrameReadOutcome::Eof
+            | crate::jsonrpc_frame::FrameReadOutcome::TruncatedBody => LspReadOutcome::Eof,
+            crate::jsonrpc_frame::FrameReadOutcome::Message(val) => LspReadOutcome::Message(val),
+            crate::jsonrpc_frame::FrameReadOutcome::ParseError(err) => {
+                LspReadOutcome::ParseError(err)
             }
-            Some(false) => {
-                return Ok(LspReadOutcome::InvalidFrame(format!(
-                    "LSP header line exceeds {MAX_LSP_FRAME_BYTES} bytes"
-                )));
+            crate::jsonrpc_frame::FrameReadOutcome::Oversized(msg)
+            | crate::jsonrpc_frame::FrameReadOutcome::InvalidFrame(msg) => {
+                LspReadOutcome::InvalidFrame(msg)
             }
-            Some(true) => {}
-        }
-        let Ok(header) = std::str::from_utf8(&header_bytes) else {
-            return Ok(LspReadOutcome::InvalidFrame(
-                "non-UTF-8 LSP header".to_owned(),
-            ));
-        };
-        let trimmed = header.trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        saw_header = true;
-        if let Some((name, rest)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            match rest.trim().parse::<usize>() {
-                Ok(len) if len <= MAX_LSP_FRAME_BYTES => content_length = Some(len),
-                Ok(len) => {
-                    return Ok(LspReadOutcome::InvalidFrame(format!(
-                        "Content-Length {len} exceeds maximum {MAX_LSP_FRAME_BYTES} bytes"
-                    )));
-                }
-                Err(_) => {
-                    return Ok(LspReadOutcome::InvalidFrame(
-                        "invalid Content-Length header".to_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    let Some(len) = content_length else {
-        return Ok(if saw_header {
-            LspReadOutcome::InvalidFrame("missing Content-Length header".to_owned())
-        } else {
-            LspReadOutcome::Eof
-        });
-    };
-    let mut buf = vec![0u8; len];
-    if let Err(err) = reader.read_exact(&mut buf) {
-        if err.kind() == io::ErrorKind::UnexpectedEof {
-            return Ok(LspReadOutcome::Eof);
-        }
-        return Err(CliError::Io(err));
-    }
-    Ok(match serde_json::from_slice::<Value>(&buf) {
-        Ok(val) => LspReadOutcome::Message(val),
-        Err(e) => LspReadOutcome::ParseError(e.to_string()),
-    })
+        },
+    )
 }
 
 #[cfg(test)]

@@ -50,9 +50,6 @@ pub struct MetaArgs {
     /// Build and audit via `lake check --json` and `leanexport`.
     #[arg(long)]
     audit: bool,
-    /// Print one JSON report instead of text. Lean output goes to stderr.
-    #[arg(long)]
-    json: bool,
 }
 
 /// `kayo lean meta --json` report.
@@ -107,7 +104,7 @@ fn parse_kind(s: &str) -> Result<MetaKind, String> {
     }
 }
 
-fn meta(args: &MetaArgs) -> Result<bool, CliError> {
+fn meta(args: &MetaArgs, json: bool) -> Result<bool, CliError> {
     let core = elaborate_project_or_path(&args.file)?;
     let cfg = MetaConfig {
         public_tapes: args.public.clone(),
@@ -154,22 +151,22 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
             std::fs::write(&lakefile_path, lakefile)?;
         }
     }
-    if !args.json {
+    if !json {
         println!("Wrote {}", path.display());
         if let Some(r) = module.reachability {
             println!("{}", reachability_line(r));
         }
-    }
-    if let Some(report) = verdict_report(args.kind, module.verdict) {
-        eprintln!("{report}");
+        if let Some(report) = verdict_report(args.kind, module.verdict) {
+            eprintln!("{report}");
+        }
     }
     let mode = if args.audit {
         Some(Mode::Audit { paranoid: false })
     } else {
         args.build.then_some(Mode::Build(false))
     };
-    let checked = mode.map(|mode| lake_step(&args.out, mode, &AuditPolicy::default(), args.json));
-    if args.json {
+    let checked = mode.map(|mode| lake_step(&args.out, mode, &AuditPolicy::default(), json).ok);
+    if json {
         let report = MetaReport {
             schema: "kayo-lean-meta",
             machine: args.machine.clone(),
@@ -185,8 +182,14 @@ fn meta(args: &MetaArgs) -> Result<bool, CliError> {
     Ok(checked != Some(false) && module.verdict == MetaVerdict::Proof)
 }
 
-/// Runs one Lake step and prints its log, on stderr when `quiet`.
-fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> bool {
+struct LakeStepResult {
+    ok: bool,
+    wall_ms: u64,
+    summary: String,
+}
+
+/// Runs one Lake step, printing its log only when `quiet` is `false`.
+fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> LakeStepResult {
     let start = Instant::now();
     let result = if let Mode::Audit { paranoid } = mode {
         let cache = crate::inspect_cmd::open_default_artifact_cache();
@@ -201,14 +204,14 @@ fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> b
     } else {
         audit::run_with_policy(dir, mode, policy).map_err(|e| e.to_string())
     };
-    let took = format!("Lake step took {:.3}s", start.elapsed().as_secs_f64());
+    let elapsed = start.elapsed();
+    let wall_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    let took = format!("Lake step took {:.3}s", elapsed.as_secs_f64());
     let (log, ok) = match result {
         Ok(summary) => (summary.summary_line, true),
         Err(e) => (e, false),
     };
-    if quiet {
-        eprintln!("{took}\n{log}");
-    } else {
+    if !quiet {
         println!("{took}");
         if ok {
             println!("{log}");
@@ -216,7 +219,11 @@ fn lake_step(dir: &Path, mode: Mode<'_>, policy: &AuditPolicy, quiet: bool) -> b
             eprintln!("{log}");
         }
     }
-    ok
+    LakeStepResult {
+        ok,
+        wall_ms,
+        summary: log,
+    }
 }
 
 fn meta_module_name(machine: &str, kind: MetaKind, verdict: MetaVerdict) -> String {
@@ -274,11 +281,21 @@ mod tests {
             (format!("kayo --json {tail}"), true),
         ] {
             let cli = <crate::Cli as clap::Parser>::parse_from(line.split(' '));
-            let crate::Command::Lean(LeanCommand::Meta(args)) = cli.command else {
-                panic!("{line}");
-            };
-            assert_eq!(args.json, want, "{line}");
+            assert!(
+                matches!(cli.command, crate::Command::Lean(LeanCommand::Meta(_))),
+                "{line}"
+            );
+            assert_eq!(cli.json, want, "{line}");
         }
+    }
+
+    #[test]
+    fn audit_axioms_long_flag_alias_is_removed() {
+        assert!(
+            <crate::Cli as clap::Parser>::try_parse_from(["kayo", "lean", "--audit-axioms", "d"])
+                .is_err(),
+            "legacy --audit-axioms subcommand alias must not parse"
+        );
     }
 
     #[test]
@@ -374,7 +391,6 @@ pub enum LeanCommand {
         heartbeats: bool,
     },
     /// Verify kernel proofs, axioms, and totality policy via `lake check --json` and `leanexport`.
-    #[command(long_flag = "audit-axioms")]
     Audit {
         /// Lake project directory.
         dir: PathBuf,
@@ -399,19 +415,29 @@ pub enum LeanCommand {
     },
 }
 
-pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
+pub(super) fn run(cmd: &LeanCommand, json: bool) -> Result<bool, CliError> {
     let dir = match cmd {
-        LeanCommand::Certify(args) => return crate::certify_cmd::run(args),
-        LeanCommand::Meta(args) => return meta(args),
+        LeanCommand::Certify(args) => return crate::certify_cmd::run(args, json),
+        LeanCommand::Meta(args) => return meta(args, json),
         LeanCommand::Obligations { file, out } => {
             let core = kayo_dsl::lang::elaborate_project_or_path(file)?;
             let report = kayo_dsl::lang::prove::prove_core_laws_with_z3(&core)?;
             kayo_dsl::lang::backend::lean::obligations::write(&core, &report, out)?;
-            println!(
-                "Wrote {} pending law(s) in {}",
-                report.unknown,
-                out.display()
-            );
+            if json {
+                let payload = serde_json::json!({
+                    "schema": "kayo-lean-obligations/1",
+                    "file": file,
+                    "out": out,
+                    "pending_laws": report.unknown,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "Wrote {} pending law(s) in {}",
+                    report.unknown,
+                    out.display()
+                );
+            }
             return Ok(true);
         }
         LeanCommand::Emit {
@@ -420,22 +446,35 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
             root,
             sources_only,
         } => {
+            let root_name = root.clone();
             let root = SpecRoot::new(root)?;
-            if *sources_only {
+            let count = if *sources_only {
                 let core = elaborate_project_or_path(file)?;
-                let count = LeanBackend::write_library(&core, root, out)?;
+                LeanBackend::write_library(&core, root, out)?
+            } else {
+                let prelude =
+                    kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
+                        .ok_or_else(|| {
+                            CliError::InvalidArgument(
+                                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
+                            )
+                        })?;
+                let core = elaborate_project_or_path(file)?;
+                LeanBackend::write_package(&core, &root, out, &prelude)?
+            };
+            if json {
+                let payload = serde_json::json!({
+                    "schema": "kayo-lean-emit/1",
+                    "file": file,
+                    "out": out,
+                    "root": root_name,
+                    "sources_only": sources_only,
+                    "changed_files": count,
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
                 println!("Wrote {count} changed files in {}", out.display());
-                return Ok(true);
             }
-            let prelude = kayo_process::find_repo_resource(Some("KAYO_PRELUDE_DIR"), "lean/kayo-prelude")
-        .ok_or_else(|| {
-            CliError::InvalidArgument(
-                "cannot locate lean/kayo-prelude (set KAYO_PRELUDE_DIR or KAYO_REPO_ROOT)".into(),
-            )
-        })?;
-            let core = elaborate_project_or_path(file)?;
-            let count = LeanBackend::write_package(&core, &root, out, &prelude)?;
-            println!("Wrote {count} changed files in {}", out.display());
             return Ok(true);
         }
         LeanCommand::Build { dir, .. }
@@ -465,5 +504,39 @@ pub(super) fn run(cmd: &LeanCommand) -> Result<bool, CliError> {
         },
         _ => AuditPolicy::default(),
     };
-    Ok(lake_step(dir, mode, &policy, false))
+    let step = lake_step(dir, mode, &policy, json);
+    if json {
+        let payload = match cmd {
+            LeanCommand::Build { heartbeats, .. } => serde_json::json!({
+                "schema": "kayo-lean-build/1",
+                "dir": dir,
+                "heartbeats": heartbeats,
+                "ok": step.ok,
+                "wall_ms": step.wall_ms,
+                "summary": step.summary,
+            }),
+            LeanCommand::Audit { paranoid, .. } => serde_json::json!({
+                "schema": "kayo-lean-audit/1",
+                "dir": dir,
+                "paranoid": paranoid,
+                "ok": step.ok,
+                "wall_ms": step.wall_ms,
+                "summary": step.summary,
+            }),
+            LeanCommand::Compare {
+                config, paranoid, ..
+            } => serde_json::json!({
+                "schema": "kayo-lean-compare/1",
+                "dir": dir,
+                "config": config,
+                "paranoid": paranoid,
+                "ok": step.ok,
+                "wall_ms": step.wall_ms,
+                "summary": step.summary,
+            }),
+            _ => unreachable!(),
+        };
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    }
+    Ok(step.ok)
 }

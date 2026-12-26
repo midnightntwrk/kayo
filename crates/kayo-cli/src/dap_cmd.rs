@@ -23,14 +23,14 @@ use serde_json::{Value, json};
 
 use crate::CliError;
 use crate::inspect_cmd::read_bounded_utf8;
-use crate::lsp_cmd::read_bounded_line;
 use crate::tools_cmd::ToolSandboxArg;
 
 const RULE_VAR: &str = "kayo::rule";
 const INPUTS_VAR: &str = "kayo::inputs";
 const EVENTS_VAR: &str = "kayo::events";
 const DEBUG_VIEW_EFFECT: &str = "DebugView";
-const MAX_DAP_HEADER_LINE_BYTES: usize = 8 * 1024;
+#[cfg(test)]
+const MAX_DAP_HEADER_LINE_BYTES: usize = crate::jsonrpc_frame::MAX_HEADER_LINE_BYTES;
 const MAX_DAP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 const VAR_REF_SCOPE_BITS: u32 = 2;
@@ -705,77 +705,22 @@ enum DapReadOutcome {
 }
 
 fn read_dap_message<R: BufRead>(reader: &mut R) -> Result<DapReadOutcome, CliError> {
-    let mut content_length: Option<usize> = None;
-    let mut saw_header = false;
-    let mut line_bytes = Vec::new();
-    loop {
-        match read_bounded_line(reader, &mut line_bytes, MAX_DAP_HEADER_LINE_BYTES)? {
-            None => {
-                return Ok(if saw_header {
-                    DapReadOutcome::InvalidFrame(
-                        "unexpected EOF while reading DAP headers".to_owned(),
-                    )
-                } else {
-                    DapReadOutcome::Eof
-                });
-            }
-            Some(false) => {
-                return Ok(DapReadOutcome::InvalidFrame(format!(
-                    "DAP header line exceeds maximum {MAX_DAP_HEADER_LINE_BYTES} bytes"
-                )));
-            }
-            Some(true) => {}
-        }
-        let Ok(line) = std::str::from_utf8(&line_bytes) else {
-            return Ok(DapReadOutcome::InvalidFrame(
-                "non-UTF-8 DAP header line".to_owned(),
-            ));
-        };
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        saw_header = true;
-        if let Some((name, value)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("Content-Length")
-        {
-            match value.trim().parse::<usize>() {
-                Ok(len) if len <= MAX_DAP_FRAME_BYTES => content_length = Some(len),
-                Ok(len) => {
-                    return Ok(DapReadOutcome::InvalidFrame(format!(
-                        "Content-Length {len} exceeds maximum {MAX_DAP_FRAME_BYTES} bytes"
-                    )));
-                }
-                Err(_) => {
-                    return Ok(DapReadOutcome::InvalidFrame(
-                        "invalid Content-Length header".to_owned(),
-                    ));
-                }
-            }
-        }
-    }
-    let Some(len) = content_length else {
-        return Ok(if saw_header {
-            DapReadOutcome::InvalidFrame("missing Content-Length header".to_owned())
-        } else {
-            DapReadOutcome::Eof
-        });
-    };
-    let mut buf = vec![0u8; len];
-    if let Err(err) = reader.read_exact(&mut buf) {
-        if err.kind() == io::ErrorKind::UnexpectedEof {
-            return Ok(DapReadOutcome::InvalidFrame(
+    Ok(
+        match crate::jsonrpc_frame::read_content_length_frame(reader, "DAP", MAX_DAP_FRAME_BYTES)? {
+            crate::jsonrpc_frame::FrameReadOutcome::Eof => DapReadOutcome::Eof,
+            crate::jsonrpc_frame::FrameReadOutcome::Message(msg) => DapReadOutcome::Message(msg),
+            crate::jsonrpc_frame::FrameReadOutcome::TruncatedBody => DapReadOutcome::InvalidFrame(
                 "unexpected EOF while reading DAP message body".to_owned(),
-            ));
-        }
-        return Err(CliError::Io(err));
-    }
-    match serde_json::from_slice::<Value>(&buf) {
-        Ok(msg) => Ok(DapReadOutcome::Message(msg)),
-        Err(err) => Ok(DapReadOutcome::ParseError(format!(
-            "invalid DAP JSON payload: {err}"
-        ))),
-    }
+            ),
+            crate::jsonrpc_frame::FrameReadOutcome::ParseError(err) => {
+                DapReadOutcome::ParseError(format!("invalid DAP JSON payload: {err}"))
+            }
+            crate::jsonrpc_frame::FrameReadOutcome::Oversized(msg)
+            | crate::jsonrpc_frame::FrameReadOutcome::InvalidFrame(msg) => {
+                DapReadOutcome::InvalidFrame(msg)
+            }
+        },
+    )
 }
 
 fn write_dap_message<W: Write>(writer: &mut W, msg: &Value) -> Result<(), CliError> {

@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader, BufWriter, Write as _};
+use std::io::{BufReader, BufWriter, Write as _};
 use std::process::{ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
@@ -3599,6 +3599,8 @@ impl Z3Worker {
 
     /// Sends `commands` followed by a unique `(echo ...)` tag and collects output up to the tag.
     fn exchange(&mut self, commands: &str) -> Exchange {
+        const MAX_Z3_LINE_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_Z3_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
         self.seq += 1;
         let tag = format!("{Z3_SYNC_TAG_PREFIX}-{:016x}-{}", self.nonce, self.seq);
         let sent = self
@@ -3610,10 +3612,11 @@ impl Z3Worker {
             return self.lost(&format!("failed to write to z3: {e}"));
         }
         let mut lines = Vec::new();
+        let mut total_bytes: usize = 0;
         let mut line = String::new();
         loop {
-            line.clear();
-            match self.stdout.read_line(&mut line) {
+            match kayo_process::read_bounded_utf8_line(&mut self.stdout, &mut line, MAX_Z3_LINE_BYTES)
+            {
                 Ok(0) => return self.lost("z3 closed stdout"),
                 Ok(_) => {}
                 Err(e) => return self.lost(&format!("failed to read from z3: {e}")),
@@ -3621,6 +3624,12 @@ impl Z3Worker {
             let text = line.trim_end_matches(['\n', '\r']);
             if text.trim() == tag {
                 return Exchange::Lines(lines);
+            }
+            total_bytes = total_bytes.saturating_add(text.len());
+            if total_bytes > MAX_Z3_RESPONSE_BYTES {
+                return self.lost(&format!(
+                    "z3 response exceeded maximum {MAX_Z3_RESPONSE_BYTES} bytes"
+                ));
             }
             lines.push(text.to_owned());
         }

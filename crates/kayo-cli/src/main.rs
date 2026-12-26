@@ -17,6 +17,7 @@ pub mod fmt_cmd;
 pub mod fuzz_cmd;
 pub mod inspect_cmd;
 pub mod inspect_diff;
+pub mod jsonrpc_frame;
 pub mod kore_corpus_cmd;
 pub mod lean_cmd;
 pub mod lsp_cmd;
@@ -108,37 +109,85 @@ pub enum CliError {
     Json(#[from] serde_json::Error),
     /// Frontend compilation error.
     #[error("frontend error: {0}")]
-    Frontend(Box<FrontendError>),
+    Frontend(#[source] Box<FrontendError>),
     /// Compiled bundle error.
     #[error("bundle error: {0}")]
-    Bundle(Box<BundleError>),
+    Bundle(#[source] Box<BundleError>),
     /// KORE parsing, printing, or validation error.
     #[error("KORE error: {0}")]
-    Kore(Box<KoreError>),
+    Kore(#[source] Box<KoreError>),
     /// Structural KORE-to-KAST bridge error.
     #[error("KAST bridge error: {0}")]
-    KastBridge(Box<KastBridgeError>),
+    KastBridge(#[source] Box<KastBridgeError>),
     /// Corpus checking, CAS, or lockfile error.
     #[error("check error: {0}")]
-    Check(Box<CheckError>),
+    Check(#[source] Box<CheckError>),
     /// On-disk content-addressed store error.
     #[error("{0}")]
-    Cas(Box<kayo_cas_core::store::StoreError>),
+    Cas(#[source] Box<kayo_cas_core::store::StoreError>),
     /// KORE-in-K corpus maintenance command error.
     #[error("{0}")]
-    Corpus(Box<kayo_kore_corpus::CorpusCommandError>),
+    Corpus(#[source] Box<kayo_kore_corpus::CorpusCommandError>),
     /// Standalone Kayo specification language compilation error.
     #[error("Kayo language error: {0}")]
-    Lang(Box<LangError>),
+    Lang(#[source] Box<LangError>),
     /// Native symbolic execution error.
     #[error("symbolic error: {0}")]
-    Symbolic(Box<SymbolicError>),
+    Symbolic(#[source] Box<SymbolicError>),
     /// Invalid CLI flag value or unsupported optional feature request.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
     /// Policy gate rejected the command (for example `--deny-assumed`).
     #[error("policy violation: {0}")]
     PolicyViolation(String),
+}
+
+impl CliError {
+    const fn wire_kind(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "io",
+            Self::Json(_) => "json",
+            Self::Frontend(_) => "frontend",
+            Self::Bundle(_) => "bundle",
+            Self::Kore(_) => "kore",
+            Self::KastBridge(_) => "kast-bridge",
+            Self::Check(_) => "check",
+            Self::Cas(_) => "cas",
+            Self::Corpus(_) => "corpus",
+            Self::Lang(_) => "lang",
+            Self::Symbolic(_) => "symbolic",
+            Self::InvalidArgument(_) => "invalid-argument",
+            Self::PolicyViolation(_) => "policy-violation",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct CliErrorEnvelope {
+    schema: &'static str,
+    kind: &'static str,
+    message: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CliLangErrorEnvelope {
+    schema: &'static str,
+    #[serde(flatten)]
+    diagnostic: kayo_dsl::lang::StructuredDiagnostic,
+}
+
+fn render_cli_error_json(err: &CliError) -> Result<String, serde_json::Error> {
+    match err {
+        CliError::Lang(lang_err) => serde_json::to_string_pretty(&CliLangErrorEnvelope {
+            schema: "kayo-error/1",
+            diagnostic: lang_err.to_diagnostic(),
+        }),
+        other => serde_json::to_string_pretty(&CliErrorEnvelope {
+            schema: "kayo-error/1",
+            kind: other.wire_kind(),
+            message: other.to_string(),
+        }),
+    }
 }
 
 impl From<FrontendError> for CliError {
@@ -802,8 +851,8 @@ pub struct CheckArgs {
     #[arg(long, value_parser = parse_positive_workers)]
     pub workers: Option<usize>,
     /// Free RAM headroom (in GiB) preserved when sizing worker threads from `/proc/meminfo` (capped at available CPUs).
-    #[arg(long, default_value_t = DEFAULT_RESERVE_RAM_GIB)]
-    pub reserve_ram_gib: u64,
+    #[arg(long)]
+    pub reserve_ram_gib: Option<u64>,
     /// Optional override for the baseline execution poll bound.
     #[arg(long)]
     pub max_polls: Option<u64>,
@@ -828,6 +877,31 @@ pub struct CheckArgs {
     /// Optional external JSONL oracle command override for `.kayo`-backed `FLOW.toml` manifests.
     #[arg(long)]
     pub oracle: Option<String>,
+}
+
+impl CheckArgs {
+    fn effective_reserve_ram_gib(&self) -> u64 {
+        self.reserve_ram_gib.unwrap_or(DEFAULT_RESERVE_RAM_GIB)
+    }
+
+    fn k_only_flags(&self) -> Vec<&'static str> {
+        [
+            ("--cache-dir", self.cache_dir.is_some()),
+            ("--no-cache", self.no_cache),
+            ("--resolve-only", self.resolve_only),
+            ("--parse", self.parse),
+            ("--profile", self.profile.is_some()),
+            ("--workers", self.workers.is_some()),
+            ("--reserve-ram-gib", self.reserve_ram_gib.is_some()),
+            ("--max-polls", self.max_polls.is_some()),
+            ("--work-factor", self.work_factor.is_some()),
+            ("--hints", self.hints.is_some()),
+            ("--report-html", self.report_html.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, given)| given.then_some(flag))
+        .collect()
+    }
 }
 
 /// Pure Core IR inspection.
@@ -1080,17 +1154,15 @@ fn run_cli() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
-            if let CliError::Lang(lang_err) = &err {
-                if cli.json {
-                    if let Ok(json) = serde_json::to_string_pretty(&lang_err.to_diagnostic()) {
-                        eprintln!("{json}");
-                        return ExitCode::FAILURE;
-                    }
-                } else {
-                    let styled = io::IsTerminal::is_terminal(&io::stderr());
-                    eprintln!("{}", render_lang_error(lang_err, styled));
+            if cli.json {
+                if let Ok(json) = render_cli_error_json(&err) {
+                    eprintln!("{json}");
                     return ExitCode::FAILURE;
                 }
+            } else if let CliError::Lang(lang_err) = &err {
+                let styled = io::IsTerminal::is_terminal(&io::stderr());
+                eprintln!("{}", render_lang_error(lang_err, styled));
+                return ExitCode::FAILURE;
             }
             eprintln!("kayo error: {err}");
             ExitCode::FAILURE
@@ -1105,10 +1177,19 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             let core = elaborate_project_or_path(file)?;
             let dump = kayo_dsl::lang::core_dump::dump_pure_core(&core)
                 .map_err(|reason| CliError::InvalidArgument(format!("pure core dump: {reason}")))?;
-            print!("{dump}");
+            if cli.json {
+                let report = serde_json::json!({
+                    "schema": "kayo-core-dump/1",
+                    "file": file,
+                    "core": dump,
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{dump}");
+            }
             Ok(true)
         }
-        Command::Lean(cmd) => lean_cmd::run(cmd),
+        Command::Lean(cmd) => lean_cmd::run(cmd, cli.json),
         Command::Hillclimb(args) => {
             let (clean, rendered) = audit_cmd::run_hillclimb(&audit_cmd::AuditCmdParams {
                 target: &args.target,
@@ -3088,7 +3169,7 @@ fn run_flow_check_mutations(
         _ => None,
     };
     let mut_opts = MutationGateOptions {
-        reserve_ram_gib: args.reserve_ram_gib,
+        reserve_ram_gib: args.effective_reserve_ram_gib(),
         max_workers: args.workers,
         full: args.full,
         filter_mutations: selected_ids,
@@ -3140,8 +3221,11 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     };
 
     // Validate explicit `--workers` / `KAYO_WORKERS` before compiling the specification.
-    let _resolved_workers =
-        resolve_worker_count(args.workers, args.reserve_ram_gib, DEFAULT_PER_WORKER_MIB)?;
+    let _resolved_workers = resolve_worker_count(
+        args.workers,
+        args.effective_reserve_ram_gib(),
+        DEFAULT_PER_WORKER_MIB,
+    )?;
 
     let cas = if profiling {
         None
@@ -3154,7 +3238,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
     let compile_ms = duration_millis_u64(compile_started.elapsed());
 
     let baseline_opts = FlowGateOptions {
-        reserve_ram_gib: args.reserve_ram_gib,
+        reserve_ram_gib: args.effective_reserve_ram_gib(),
         max_workers: args.workers,
         poll_limit_override: args.max_polls,
         profile_polls: profiling,
@@ -3514,6 +3598,14 @@ fn write_flow_check_html_report(
 }
 
 fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    let unsupported = args.k_only_flags();
+    if !unsupported.is_empty() {
+        return Err(CliError::InvalidArgument(format!(
+            "flag(s) {} apply only to legacy K manifests and are not supported for `.kayo` manifests (`{}`)",
+            unsupported.join(", "),
+            args.manifest.display()
+        )));
+    }
     let legs_override: Option<Vec<CompareLeg>> = match &args.legs {
         Some(csv) => {
             let mut out = Vec::new();
@@ -4102,7 +4194,7 @@ mod tests {
                 mutation_ids: None,
                 mutation_limit: None,
                 workers: None,
-                reserve_ram_gib: super::DEFAULT_RESERVE_RAM_GIB,
+                reserve_ram_gib: None,
                 max_polls: None,
                 work_factor: None,
                 hints: None,
@@ -5072,7 +5164,8 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
                 assert_eq!(args.mutation_ids.as_deref(), Some("m1,m2"));
                 assert_eq!(args.mutation_limit, Some(50));
                 assert_eq!(args.workers, None);
-                assert_eq!(args.reserve_ram_gib, 24);
+                assert_eq!(args.reserve_ram_gib, Some(24));
+                assert_eq!(args.effective_reserve_ram_gib(), 24);
                 assert_eq!(args.max_polls, Some(1_500_000));
                 assert_eq!(args.work_factor, Some(7));
                 assert_eq!(args.hints, Some(PathBuf::from(".kayo/hints.json")));
@@ -5274,5 +5367,128 @@ misunderstanding = "alpha again"
         .expect("boundary");
         let b_val: serde_json::Value = serde_json::from_str(&boundary_json).expect("boundary json");
         assert!(b_val["verdict"].is_string());
+    }
+
+    #[test]
+    fn cli_error_wrappers_expose_error_source() {
+        use std::error::Error as _;
+
+        let io_err: CliError = std::io::Error::other("disk").into();
+        let json_err: CliError =
+            serde_json::from_str::<serde_json::Value>("{").unwrap_err().into();
+        let frontend_err: CliError = kayo_k_frontend::FrontendError::Parse("bad".to_owned()).into();
+        let bundle_err: CliError =
+            kayo_bundle::BundleError::Io(std::io::Error::other("bundle")).into();
+        let kore_err: CliError = parse_definition("not kore").unwrap_err().into();
+        let kast_err: CliError =
+            kayo_kore::KastBridgeError::InvalidKast("bad".to_owned()).into();
+        let check_err: CliError = kayo_check::CheckError::Serialization("bad".to_owned()).into();
+        let cas_err: CliError =
+            kayo_cas_core::store::StoreError::Io(std::io::Error::other("cas")).into();
+        let corpus_err = CliError::Corpus(Box::new(kayo_kore_corpus::CorpusCommandError::Io(
+            std::io::Error::other("corpus"),
+        )));
+        let lang_err: CliError = kayo_dsl::lang::LangError::Io {
+            context: "spec.kayo".to_owned(),
+            detail: "missing".to_owned(),
+        }
+        .into();
+        let sym_err: CliError = kayo_symbolic::SymbolicError::Engine("boom".to_owned()).into();
+
+        let wrapped: [(&str, CliError); 11] = [
+            ("Io", io_err),
+            ("Json", json_err),
+            ("Frontend", frontend_err),
+            ("Bundle", bundle_err),
+            ("Kore", kore_err),
+            ("KastBridge", kast_err),
+            ("Check", check_err),
+            ("Cas", cas_err),
+            ("Corpus", corpus_err),
+            ("Lang", lang_err),
+            ("Symbolic", sym_err),
+        ];
+        for (label, err) in wrapped {
+            assert!(
+                err.source().is_some(),
+                "CliError::{label} must expose Error::source"
+            );
+        }
+        assert!(CliError::InvalidArgument("x".to_owned()).source().is_none());
+        assert!(CliError::PolicyViolation("x".to_owned()).source().is_none());
+    }
+
+    #[test]
+    fn cli_error_json_envelope_covers_all_variants() {
+        let cases: [(&str, CliError, &str); 4] = [
+            (
+                "invalid-arg",
+                CliError::InvalidArgument("bad flag".to_owned()),
+                "invalid-argument",
+            ),
+            (
+                "policy",
+                CliError::PolicyViolation("denied".to_owned()),
+                "policy-violation",
+            ),
+            ("io", CliError::Io(std::io::Error::other("io fail")), "io"),
+            (
+                "lang",
+                CliError::Lang(Box::new(kayo_dsl::lang::LangError::refusal(
+                    "readonly-tape-mutation",
+                    kayo_dsl::lang::Span::new(0, 1, 1, 1),
+                    "cannot write readonly tape",
+                ))),
+                "refusal",
+            ),
+        ];
+        for (name, err, expected_kind) in cases {
+            let rendered = super::render_cli_error_json(&err).expect("serialize error json");
+            let val: serde_json::Value =
+                serde_json::from_str(&rendered).expect("valid error JSON");
+            assert_eq!(val["schema"], "kayo-error/1", "{name}: {val}");
+            assert_eq!(val["kind"], expected_kind, "{name}: {val}");
+            assert!(val["message"].is_string(), "{name}: {val}");
+            if expected_kind == "refusal" {
+                assert_eq!(val["code"], "readonly-tape-mutation");
+                assert_eq!(val["explain"], "kayo explain readonly-tape-mutation");
+            }
+        }
+    }
+
+    #[test]
+    fn kayo_flow_check_rejects_all_11_k_only_flags() {
+        let dir = tempdir().expect("tempdir");
+        let manifest = dir.path().join("hillclimb.toml");
+        fs::write(&manifest, "[spec]\nentry = \"spec.kayo\"\n").expect("write manifest");
+        let m = manifest.to_str().expect("utf8 path");
+
+        let k_only_invocations: [(&str, Vec<&str>); 11] = [
+            ("--cache-dir", vec!["kayo", "check", m, "--cache-dir", "/tmp/c"]),
+            ("--no-cache", vec!["kayo", "check", m, "--no-cache"]),
+            ("--resolve-only", vec!["kayo", "check", m, "--resolve-only"]),
+            ("--parse", vec!["kayo", "check", m, "--parse"]),
+            ("--profile", vec!["kayo", "check", m, "--profile", "case1"]),
+            ("--workers", vec!["kayo", "check", m, "--workers", "2"]),
+            ("--reserve-ram-gib", vec!["kayo", "check", m, "--reserve-ram-gib", "4"]),
+            ("--max-polls", vec!["kayo", "check", m, "--max-polls", "100"]),
+            ("--work-factor", vec!["kayo", "check", m, "--work-factor", "3"]),
+            ("--hints", vec!["kayo", "check", m, "--hints", "hints.json"]),
+            ("--report-html", vec!["kayo", "check", m, "--report-html", "out.html"]),
+        ];
+        for (flag, argv) in k_only_invocations {
+            let Command::Check(args) = Cli::try_parse_from(argv).expect("parse").command else {
+                panic!("expected Command::Check");
+            };
+            let err = run_check(&args, false).expect_err("must reject K-only flag");
+            assert!(
+                matches!(err, CliError::InvalidArgument(_)),
+                "{flag}: expected InvalidArgument, got {err:?}"
+            );
+            assert!(
+                err.to_string().contains(flag),
+                "{flag}: error message should name the rejected flag, got {err}"
+            );
+        }
     }
 }

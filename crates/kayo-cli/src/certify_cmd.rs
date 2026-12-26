@@ -6,10 +6,32 @@ use kayo_dsl::lang::backend::lean::audit::{self, AuditPolicy, Mode};
 use kayo_dsl::lang::backend::lean::{certify, certify::CertificateEvidence};
 use kayo_dsl::lang::elaborate_project_or_path;
 use kayo_process::{ProcessSpec, run as run_process};
+use serde::Serialize;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+#[derive(Debug, Serialize)]
+struct CertifyReport {
+    schema: &'static str,
+    machine: String,
+    out: PathBuf,
+    evidence: String,
+    scope: &'static str,
+    steps: usize,
+    constructors: usize,
+    changed_files: usize,
+    built: bool,
+    audited: bool,
+    paranoid: bool,
+    ok: bool,
+    wall_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
 
 /// Options for certifying the first test run of a machine.
 #[derive(Debug, clap::Args)]
@@ -40,7 +62,7 @@ pub struct CertifyArgs {
     require_effect_composition: bool,
 }
 
-pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
+pub(super) fn run(args: &CertifyArgs, json: bool) -> Result<bool, CliError> {
     let start = Instant::now();
     let core = elaborate_project_or_path(&args.file)?;
     let bundle = certify(&core, &args.machine, None)?;
@@ -52,20 +74,59 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
             "kore-lean --verify trace plus conditional component effect-handler simulations"
         }
     };
-    println!("Evidence {:?} ({scope})", bundle.evidence);
+    let evidence_label = format!("{:?}", bundle.evidence);
+    if !json {
+        println!("Evidence {evidence_label} ({scope})");
+    }
+    let finish = |ok: bool,
+                  changed_files: usize,
+                  built: bool,
+                  audited: bool,
+                  summary: Option<String>,
+                  error: Option<String>|
+     -> Result<bool, CliError> {
+        let elapsed = start.elapsed();
+        if json {
+            let report = CertifyReport {
+                schema: "kayo-lean-certify/1",
+                machine: args.machine.clone(),
+                out: args.out.clone(),
+                evidence: evidence_label.clone(),
+                scope,
+                steps: bundle.steps,
+                constructors: bundle.constructors,
+                changed_files,
+                built,
+                audited,
+                paranoid: args.paranoid,
+                ok,
+                wall_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                summary,
+                error,
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Ok(ok)
+    };
     if args.require_effect_composition && bundle.evidence != CertificateEvidence::EffectComposition
     {
-        eprintln!("Compositional effect-handler certificate required");
-        return Ok(false);
+        let msg = "Compositional effect-handler certificate required".to_owned();
+        if !json {
+            eprintln!("{msg}");
+        }
+        return finish(false, 0, false, false, None, Some(msg));
     }
     let changed = bundle.write(&args.out)?;
-    println!(
-        "{} — steps = {}, checked constructor profiles = {}, changed files = {changed} in {}",
-        args.machine,
-        bundle.steps,
-        bundle.constructors,
-        args.out.display()
-    );
+    if !json {
+        println!(
+            "{} — steps = {}, checked constructor profiles = {}, changed files = {changed} in {}",
+            args.machine,
+            bundle.steps,
+            bundle.constructors,
+            args.out.display()
+        );
+    }
+    let mut built = false;
     if args.build || args.audit {
         let build = Instant::now();
         let spec = args.out.join("Spec");
@@ -78,8 +139,11 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
             )
             .map_err(|e| CliError::InvalidArgument(format!("lake update: {e}")))?;
             if !up.success() {
-                eprint!("{}", up.stderr_lossy());
-                return Ok(false);
+                let err = up.stderr_lossy();
+                if !json {
+                    eprint!("{err}");
+                }
+                return finish(false, changed, false, false, None, Some(err));
             }
         }
         let build_out = run_process(
@@ -89,12 +153,19 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
                 .timeout(Duration::from_secs(600)),
         )
         .map_err(|e| CliError::InvalidArgument(format!("lake build: {e}")))?;
-        println!("Lake build took {:.3}s", build.elapsed().as_secs_f64());
-        if !build_out.success() {
-            eprint!("{}", build_out.stderr_lossy());
-            return Ok(false);
+        if !json {
+            println!("Lake build took {:.3}s", build.elapsed().as_secs_f64());
         }
+        if !build_out.success() {
+            let err = build_out.stderr_lossy();
+            if !json {
+                eprint!("{err}");
+            }
+            return finish(false, changed, false, false, None, Some(err));
+        }
+        built = true;
     }
+    let mut audit_summary = None;
     if args.audit {
         let bridge = run_process(
             &ProcessSpec::new("lake")
@@ -104,10 +175,15 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
         )
         .map_err(|e| CliError::InvalidArgument(format!("lake audit bridge: {e}")))?;
         if !bridge.success() {
-            eprint!("{}", bridge.stderr_lossy());
-            return Ok(false);
+            let err = bridge.stderr_lossy();
+            if !json {
+                eprint!("{err}");
+            }
+            return finish(false, changed, built, false, None, Some(err));
         }
-        print!("{}", bridge.stdout_lossy());
+        if !json {
+            print!("{}", bridge.stdout_lossy());
+        }
         match audit::run_with_policy(
             &args.out,
             Mode::Audit {
@@ -118,15 +194,25 @@ pub(super) fn run(args: &CertifyArgs) -> Result<bool, CliError> {
                 ..AuditPolicy::default()
             },
         ) {
-            Ok(summary) => println!("{}", summary.summary_line),
+            Ok(summary) => {
+                if !json {
+                    println!("{}", summary.summary_line);
+                }
+                audit_summary = Some(summary.summary_line);
+            }
             Err(err) => {
-                eprintln!("{err}");
-                return Ok(false);
+                let msg = err.to_string();
+                if !json {
+                    eprintln!("{msg}");
+                }
+                return finish(false, changed, built, false, None, Some(msg));
             }
         }
     }
-    println!("Wall time {:.3}s", start.elapsed().as_secs_f64());
-    Ok(true)
+    if !json {
+        println!("Wall time {:.3}s", start.elapsed().as_secs_f64());
+    }
+    finish(true, changed, built, args.audit, audit_summary, None)
 }
 
 #[cfg(test)]

@@ -1266,6 +1266,108 @@ fn git_worktree_primary_root(dir: &Path) -> Option<PathBuf> {
     common_git.parent().map(Path::to_path_buf)
 }
 
+/// Outcome of reading a single newline-delimited line with a byte cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundedLineOutcome {
+    /// Clean end-of-stream before any byte was read.
+    Eof,
+    /// A complete line (or trailing bytes at EOF) fit within `max_bytes`.
+    Ok,
+    /// The line exceeded `max_bytes`; the remainder through `\n` (or EOF) was drained.
+    TooLong,
+}
+
+/// Reads a single line from `reader` into `out` (clearing `out` first), capping buffered bytes at
+/// `max_bytes` (including any trailing `\r\n`).
+///
+/// When a line exceeds `max_bytes`, the remainder through `\n` (or EOF) is drained without
+/// allocating and [`BoundedLineOutcome::TooLong`] is returned.
+///
+/// # Errors
+/// Returns any underlying I/O error from `reader`.
+pub fn read_bounded_line<R: std::io::BufRead + ?Sized>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineOutcome> {
+    out.clear();
+    let mut read_any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(if read_any {
+                BoundedLineOutcome::Ok
+            } else {
+                BoundedLineOutcome::Eof
+            });
+        }
+        read_any = true;
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                out.clear();
+                return Ok(BoundedLineOutcome::TooLong);
+            }
+            out.extend_from_slice(&buf[..take]);
+            reader.consume(take);
+            return Ok(BoundedLineOutcome::Ok);
+        }
+        let len = buf.len();
+        if out.len().saturating_add(len) > max_bytes {
+            reader.consume(len);
+            out.clear();
+            loop {
+                let rem = reader.fill_buf()?;
+                if rem.is_empty() {
+                    break;
+                }
+                if let Some(pos) = rem.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                let rlen = rem.len();
+                reader.consume(rlen);
+            }
+            return Ok(BoundedLineOutcome::TooLong);
+        }
+        out.extend_from_slice(buf);
+        reader.consume(len);
+    }
+}
+
+/// Reads a single UTF-8 line from `reader` into `out` (clearing `out` first), enforcing
+/// `max_bytes`.
+///
+/// Returns `Ok(0)` on clean EOF, `Ok(n)` with the byte length on success, or
+/// [`std::io::ErrorKind::InvalidData`] if the line exceeds `max_bytes` or is not valid UTF-8.
+///
+/// # Errors
+/// Returns an [`std::io::Error`] on I/O failure, line-length limit violation, or invalid UTF-8.
+pub fn read_bounded_utf8_line<R: std::io::BufRead + ?Sized>(
+    reader: &mut R,
+    out: &mut String,
+    max_bytes: usize,
+) -> std::io::Result<usize> {
+    out.clear();
+    let mut buf = Vec::new();
+    match read_bounded_line(reader, &mut buf, max_bytes)? {
+        BoundedLineOutcome::Eof => Ok(0),
+        BoundedLineOutcome::TooLong => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("line exceeds maximum {max_bytes} bytes"),
+        )),
+        BoundedLineOutcome::Ok => {
+            let text = String::from_utf8(buf).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid UTF-8: {e}"))
+            })?;
+            let n = text.len();
+            *out = text;
+            Ok(n)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1683,5 +1785,50 @@ mod tests {
         );
         assert_eq!(found.as_deref(), Some(resource.as_path()));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_bounded_line_caps_oversized_lines_and_resyncs() {
+        let input = b"short\n0123456789abcdef\nafter\n";
+        let mut cursor = std::io::Cursor::new(&input[..]);
+        let mut buf = Vec::new();
+
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 8).expect("first line"),
+            BoundedLineOutcome::Ok
+        );
+        assert_eq!(buf, b"short\n");
+
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 8).expect("oversized line"),
+            BoundedLineOutcome::TooLong
+        );
+        assert!(buf.is_empty());
+
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 8).expect("line after oversized"),
+            BoundedLineOutcome::Ok
+        );
+        assert_eq!(buf, b"after\n");
+
+        assert_eq!(
+            read_bounded_line(&mut cursor, &mut buf, 8).expect("eof"),
+            BoundedLineOutcome::Eof
+        );
+    }
+
+    #[test]
+    fn read_bounded_utf8_line_rejects_oversized_and_invalid_utf8() {
+        let mut cursor = std::io::Cursor::new(&b"ok\ntoolongline\n"[..]);
+        let mut line = String::new();
+        assert_eq!(read_bounded_utf8_line(&mut cursor, &mut line, 4).expect("ok"), 3);
+        assert_eq!(line, "ok\n");
+        let err = read_bounded_utf8_line(&mut cursor, &mut line, 4).expect_err("too long");
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+        assert!(err.to_string().contains("exceeds maximum 4 bytes"));
+
+        let mut bad = std::io::Cursor::new(&[0xff, b'\n'][..]);
+        let err = read_bounded_utf8_line(&mut bad, &mut line, 16).expect_err("bad utf8");
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
     }
 }
