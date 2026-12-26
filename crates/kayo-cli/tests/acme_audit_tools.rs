@@ -20,6 +20,7 @@ fn ide_fixture_dir(rel: &str) -> PathBuf {
 fn run_acme_audit_call(spec_arg: &str, payload_args: &str, sandbox: &str) -> kayo_process::ProcessOutput {
     ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
         .args([
+            "inspect",
             "tools",
             "call",
             "--spec",
@@ -45,7 +46,7 @@ fn acme_audit_third_party_tool_list_and_call_end_to_end() {
     let spec_arg = app_manifest.to_str().expect("utf8 path");
 
     let list_out = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
-        .args(["tools", "list", "--spec", spec_arg, "--json"])
+        .args(["inspect", "tools", "list", "--spec", spec_arg, "--json"])
         .timeout(Duration::from_secs(60))
         .run()
         .expect("run kayo tools list");
@@ -212,6 +213,7 @@ impl McpSubprocess {
     fn spawn(spec: &Path, sandbox: &str) -> Self {
         let proc_spec = ProcessSpec::new(env!("CARGO_BIN_EXE_kayo"))
             .args([
+                "serve",
                 "mcp",
                 "--stdio",
                 "--spec",

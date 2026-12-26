@@ -106,14 +106,14 @@ impl From<WatchDirectionArg> for WatchDirection {
     }
 }
 
-/// Command-line arguments for `kayo trace`.
+/// Command-line arguments for `kayo inspect trace`.
 #[derive(Debug, Clone, Args)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "direct CLI flag mapping for `kayo trace`"
+    reason = "direct CLI flag mapping for `kayo inspect trace`"
 )]
 pub struct TraceArgs {
-    /// Path to an ADR-015 `.itf.json` or Tier-2 `.ktrc` trace file.
+    /// Path to an `.itf.json` or `.ktrc` trace file.
     pub file: PathBuf,
     /// Inspect 0-based step index `N` (also used as query step for `--watch`, `--why-not`,
     /// `--why-value`, and `--slice`).
@@ -426,7 +426,12 @@ fn render_step_text(out: &mut String, step: &StepView, total: usize) {
 }
 
 fn render_json<T: Serialize>(value: &T) -> Result<String, CliError> {
-    let mut text = serde_json::to_string_pretty(value)?;
+    let mut val = serde_json::to_value(value)?;
+    if let Value::Object(ref mut map) = val {
+        map.entry("schema".to_owned())
+            .or_insert_with(|| Value::String("kayo-trace/1".to_owned()));
+    }
+    let mut text = serde_json::to_string_pretty(&val)?;
     text.push('\n');
     Ok(text)
 }
@@ -2135,9 +2140,21 @@ mod tests {
     }
 
     fn parse_and_run(cli_argv: &[&str]) -> (bool, String) {
-        let cli = Cli::try_parse_from(cli_argv).expect("parse cli");
-        let Command::Trace(args) = cli.command else {
-            panic!("expected Command::Trace");
+        let mut full = Vec::with_capacity(cli_argv.len() + 1);
+        if let Some((first, rest)) = cli_argv.split_first() {
+            full.push(*first);
+            if rest.first() == Some(&"trace") {
+                full.push("inspect");
+            }
+            full.extend_from_slice(rest);
+        }
+        let cli = Cli::try_parse_from(&full).expect("parse cli");
+        let Command::Inspect(inspect_args) = cli.command else {
+            panic!("expected Command::Inspect");
+        };
+        let Some(crate::inspect_cmd::InspectSubcommand::Trace(args)) = inspect_args.subcommand
+        else {
+            panic!("expected InspectSubcommand::Trace");
         };
         run(&args, cli.json).expect("run trace")
     }
@@ -2147,6 +2164,7 @@ mod tests {
         let (_dir, _spec_dir, itf_path, ktrc_path) = write_fixture_dir(SPEC);
         let cli = Cli::try_parse_from([
             "kayo",
+            "inspect",
             "trace",
             itf_path.to_str().expect("path"),
             "--at",
@@ -2155,8 +2173,12 @@ mod tests {
         ])
         .expect("parse cli");
         assert!(cli.json);
-        let Command::Trace(args) = cli.command else {
-            panic!("expected Command::Trace");
+        let Command::Inspect(inspect_args) = cli.command else {
+            panic!("expected Command::Inspect");
+        };
+        let Some(crate::inspect_cmd::InspectSubcommand::Trace(args)) = inspect_args.subcommand
+        else {
+            panic!("expected InspectSubcommand::Trace");
         };
         let (ok, rendered) = run(&args, cli.json).expect("trace --at 1 --json");
         assert!(ok);
@@ -2195,6 +2217,7 @@ mod tests {
         let (_dir, spec_dir, itf_path, ktrc_path) = write_fixture_dir(SPEC);
         let cli = Cli::try_parse_from([
             "kayo",
+            "inspect",
             "trace",
             itf_path.to_str().expect("itf"),
             "--replay",
@@ -2205,8 +2228,12 @@ mod tests {
             "--json",
         ])
         .expect("parse cli");
-        let Command::Trace(args) = cli.command else {
-            panic!("expected Command::Trace");
+        let Command::Inspect(inspect_args) = cli.command else {
+            panic!("expected Command::Inspect");
+        };
+        let Some(crate::inspect_cmd::InspectSubcommand::Trace(args)) = inspect_args.subcommand
+        else {
+            panic!("expected InspectSubcommand::Trace");
         };
         let (ok, rendered) = run(&args, cli.json).expect("trace --replay");
         assert!(ok, "{rendered}");
@@ -2612,6 +2639,7 @@ mod tests {
         let max_u64 = u64::MAX.to_string();
         let cli_overflow = Cli::try_parse_from([
             "kayo",
+            "inspect",
             "trace",
             itf_path.to_str().expect("itf"),
             "--fork-at",
@@ -2623,8 +2651,13 @@ mod tests {
             "--json",
         ])
         .expect("parse overflow cli");
-        let Command::Trace(overflow_args) = cli_overflow.command else {
-            panic!("expected Command::Trace");
+        let Command::Inspect(overflow_inspect) = cli_overflow.command else {
+            panic!("expected Command::Inspect");
+        };
+        let Some(crate::inspect_cmd::InspectSubcommand::Trace(overflow_args)) =
+            overflow_inspect.subcommand
+        else {
+            panic!("expected InspectSubcommand::Trace");
         };
         let overflow_err = run(&overflow_args, true).expect_err("must reject u64::MAX fork_at");
         assert!(

@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn json_is_accepted_before_and_after_the_subcommand() {
-        let tail = "lean meta a.kayo --machine M --kind invariant --out o";
+        let tail = "prove lean meta a.kayo --machine M --kind invariant --out o";
         for (line, want) in [
             (format!("kayo {tail}"), false),
             (format!("kayo {tail} --json"), true),
@@ -282,7 +282,10 @@ mod tests {
         ] {
             let cli = <crate::Cli as clap::Parser>::parse_from(line.split(' '));
             assert!(
-                matches!(cli.command, crate::Command::Lean(LeanCommand::Meta(_))),
+                matches!(
+                    cli.command,
+                    crate::Command::Prove(crate::ProveCommand::Lean(LeanCommand::Meta(_)))
+                ),
                 "{line}"
             );
             assert_eq!(cli.json, want, "{line}");
@@ -292,8 +295,14 @@ mod tests {
     #[test]
     fn audit_axioms_long_flag_alias_is_removed() {
         assert!(
-            <crate::Cli as clap::Parser>::try_parse_from(["kayo", "lean", "--audit-axioms", "d"])
-                .is_err(),
+            <crate::Cli as clap::Parser>::try_parse_from([
+                "kayo",
+                "prove",
+                "lean",
+                "--audit-axioms",
+                "d"
+            ])
+            .is_err(),
             "legacy --audit-axioms subcommand alias must not parse"
         );
     }
@@ -302,18 +311,20 @@ mod tests {
     fn audit_takes_repeated_kore_lean_roots() {
         let roots = |line: &str| {
             let cli = <crate::Cli as clap::Parser>::parse_from(line.split(' '));
-            let crate::Command::Lean(LeanCommand::Audit {
+            let crate::Command::Prove(crate::ProveCommand::Lean(LeanCommand::Audit {
                 allow_kore_lean_roots,
                 ..
-            }) = cli.command
+            })) = cli.command
             else {
                 panic!("{line}");
             };
             allow_kore_lean_roots
         };
-        assert!(roots("kayo lean audit d").is_empty());
+        assert!(roots("kayo prove lean audit d").is_empty());
         assert_eq!(
-            roots("kayo lean audit d --allow-kore-lean-root Equiv --allow-kore-lean-root Link.Kore"),
+            roots(
+                "kayo prove lean audit d --allow-kore-lean-root Equiv --allow-kore-lean-root Link.Kore"
+            ),
             ["Equiv", "Link.Kore"]
         );
     }
@@ -351,11 +362,9 @@ mod tests {
     }
 }
 
-/// Operations on a generated Lake package.
+/// Operations on a generated Lake package (`kayo prove lean`).
 #[derive(Debug, clap::Subcommand)]
 pub enum LeanCommand {
-    /// Generate and optionally audit a machine certification project.
-    Certify(crate::certify_cmd::CertifyArgs),
     /// Generate a determinism, invariant, confluence or noninterference proof or counterexample.
     Meta(Box<MetaArgs>),
     /// Emit typed statements and executable `KayoPlausible` checks for unresolved laws.
@@ -417,7 +426,6 @@ pub enum LeanCommand {
 
 pub(super) fn run(cmd: &LeanCommand, json: bool) -> Result<bool, CliError> {
     let dir = match cmd {
-        LeanCommand::Certify(args) => return crate::certify_cmd::run(args, json),
         LeanCommand::Meta(args) => return meta(args, json),
         LeanCommand::Obligations { file, out } => {
             let core = kayo_dsl::lang::elaborate_project_or_path(file)?;

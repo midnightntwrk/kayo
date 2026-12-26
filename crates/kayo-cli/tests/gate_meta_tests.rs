@@ -215,9 +215,14 @@ file = "c1.kayo"
     // Modify waived file -> waiver becomes stale!
     fs::write(&case_path, "test ok { 1 + 2 }\n").expect("mutate c1.kayo");
     let status_out = kayo_process::run(
-        &ProcessSpec::new(kayo_bin()).args(["review", &dir.path().display().to_string(), "status"]),
+        &ProcessSpec::new(kayo_bin()).args([
+            "certify",
+            "review",
+            &dir.path().display().to_string(),
+            "status",
+        ]),
     )
-    .expect("run kayo review status");
+    .expect("run kayo certify review status");
     assert!(
         !status_out.success(),
         "kayo review status must exit non-zero on stale waiver, stdout={}",
@@ -249,9 +254,9 @@ fn relocated_binary_runs_outside_workspace() {
     let explain_out = kayo_process::run(
         &ProcessSpec::new(&relocated)
             .current_dir(dir.path())
-            .args(["explain", "readonly-tape-mutation"]),
+            .args(["inspect", "explain", "readonly-tape-mutation"]),
     )
-    .expect("run relocated kayo explain");
+    .expect("run relocated kayo inspect explain");
     assert!(
         explain_out.success(),
         "relocated kayo explain failed: {}",

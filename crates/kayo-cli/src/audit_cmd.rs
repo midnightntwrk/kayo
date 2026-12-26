@@ -44,7 +44,7 @@ use crate::v2_pkg::load_package;
 /// Mutants on which `--check-law` checks a proposed law.
 const LAW_MUTANTS: usize = 64;
 
-/// Subcommands for `kayo review <FLOW.toml>`.
+/// Subcommands for `kayo certify review <target>`.
 #[derive(Debug, Subcommand)]
 pub enum ReviewAction {
     /// Show concise sign-off status (`approved / changed / new / waived / stale-waived`).
@@ -57,7 +57,7 @@ pub enum ReviewAction {
         #[arg(long)]
         all: bool,
         /// Re-hash only cases whose raw bytes changed (e.g. `kayo fmt`) while `semantic_blake3`
-        /// and `outcome_blake3` remained bit-identical (`FMT-6`).
+        /// and `outcome_blake3` remained bit-identical.
         #[arg(long)]
         format_only: bool,
         /// Bootstrap `REVIEW.toml` from a historical git commit (e.g. `1f507f0a`):
@@ -344,7 +344,15 @@ struct LawCheckView<'a> {
     verdict: &'a LawGateVerdict,
 }
 
-/// Executes `kayo hillclimb --check-law`; only an accepted law exits cleanly.
+/// Executes `kayo prove laws --check-law`; only an accepted law exits cleanly.
+///
+/// # Errors
+/// Returns [`CliError`] if the law or target cannot be read, elaborated, or validated.
+pub fn run_check_law(target: &Path, law: &Path, json: bool) -> Result<(bool, String), CliError> {
+    check_law(target, law, json)
+}
+
+/// Executes `kayo prove laws --check-law`; only an accepted law exits cleanly.
 fn check_law(target: &Path, law: &Path, json: bool) -> Result<(bool, String), CliError> {
     let source = std::fs::read_to_string(law).map_err(|e| {
         CliError::InvalidArgument(format!("--check-law: cannot read {}: {e}", law.display()))
@@ -396,6 +404,20 @@ fn render_report(p: &AuditCmdParams<'_>, report: &AuditReport) -> Result<String,
     render_report_with_tools(p, report, &[])
 }
 
+#[derive(Serialize)]
+struct HillclimbJsonReport<'a> {
+    schema: &'static str,
+    #[serde(flatten)]
+    report: &'a AuditReport,
+}
+
+#[derive(Serialize)]
+struct HillclimbPruneJsonReport<'a> {
+    schema: &'static str,
+    #[serde(flatten)]
+    prune: &'a kayo_dsl::lang::audit::CorpusPruneReport,
+}
+
 fn render_report_with_tools(
     p: &AuditCmdParams<'_>,
     report: &AuditReport,
@@ -403,7 +425,10 @@ fn render_report_with_tools(
 ) -> Result<String, CliError> {
     if let Some(prune) = &report.prune {
         return Ok(if p.json_output {
-            serde_json::to_string_pretty(prune)?
+            serde_json::to_string_pretty(&HillclimbPruneJsonReport {
+                schema: "kayo-hillclimb-prune/1",
+                prune,
+            })?
         } else {
             render_prune_text(prune)
         });
@@ -415,7 +440,10 @@ fn render_report_with_tools(
             p.next_limit,
         ))?,
         (true, false) => render_next_text(report, p.next_limit),
-        (false, true) => serde_json::to_string_pretty(report)?,
+        (false, true) => serde_json::to_string_pretty(&HillclimbJsonReport {
+            schema: "kayo-hillclimb/1",
+            report,
+        })?,
         (false, false) => {
             let mut s = render_summary_text(report);
             if let Some(hp) = p.html_out {
@@ -501,6 +529,7 @@ pub fn run_review(
             }
             if json_output {
                 let payload = serde_json::json!({
+                    "schema": "kayo-certify-review/1",
                     "ledger": ledger_path.display().to_string(),
                     "total": cases.len(),
                     "approved": approved,
@@ -639,6 +668,7 @@ pub fn run_review(
 
     if json_output {
         let payload = serde_json::json!({
+            "schema": "kayo-certify-review/1",
             "ok": true,
             "ledger": ledger_path.display().to_string(),
             "message": message,
@@ -744,11 +774,12 @@ fn read_http_request(stream: &mut impl Read) -> Result<(String, Vec<u8>), String
     if header_value(&head, "Transfer-Encoding").is_some() {
         return Err("Transfer-Encoding is not supported".to_owned());
     }
-    let content_length = match header_value(&head, "Content-Length") {
-        Some(v) => v
+    let content_length = match single_header_value(&head, "Content-Length") {
+        Ok(Some(v)) => v
             .parse::<usize>()
             .map_err(|_| "invalid Content-Length".to_owned())?,
-        None => 0,
+        Ok(None) => 0,
+        Err(()) => return Err("duplicate Content-Length header".to_owned()),
     };
     if content_length > SERVE_MAX_BODY_BYTES {
         return Err("request body too large".to_owned());
@@ -773,9 +804,13 @@ fn allowed_hosts(addr: SocketAddr) -> Vec<String> {
     vec![addr.to_string(), format!("localhost:{}", addr.port())]
 }
 
-/// Returns the request's `Host` header when it names this server, rejecting DNS-rebinding hosts.
+/// Returns the request's unique `Host` header when it names this server, rejecting DNS-rebinding
+/// hosts and duplicate `Host` headers.
 fn matched_host<'a>(head: &'a str, allowed: &[String]) -> Option<&'a str> {
-    header_value(head, "Host").filter(|h| allowed.iter().any(|a| a == h))
+    single_header_value(head, "Host")
+        .ok()
+        .flatten()
+        .filter(|h| allowed.iter().any(|a| a == h))
 }
 
 fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
@@ -790,13 +825,51 @@ fn header_value<'a>(req: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
+/// Returns `Ok(Some(v))` when header `name` appears exactly once, `Ok(None)` when absent, and
+/// `Err(())` when duplicated.
+fn single_header_value<'a>(req: &'a str, name: &str) -> Result<Option<&'a str>, ()> {
+    let head = req.split("\r\n\r\n").next().unwrap_or(req);
+    let mut found = None;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case(name)
+        {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(v.trim());
+        }
+    }
+    Ok(found)
+}
+
 fn validate_review_post_csrf(req: &str, expected_token: &str, expected_host: &str) -> bool {
-    let token_ok = header_value(req, "X-Kayo-Review-Token")
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected_token.as_bytes()));
-    let host_ok = header_value(req, "Host").is_some_and(|h| h == expected_host);
-    let origin_ok =
-        header_value(req, "Origin").is_none_or(|o| o == format!("http://{expected_host}"));
-    token_ok && host_ok && origin_ok
+    let Ok(Some(token)) = single_header_value(req, "X-Kayo-Review-Token") else {
+        return false;
+    };
+    let token_ok = constant_time_eq(token.as_bytes(), expected_token.as_bytes());
+    let Ok(Some(host)) = single_header_value(req, "Host") else {
+        return false;
+    };
+    let host_ok = host == expected_host;
+    let expected_origin = format!("http://{expected_host}");
+    let origin_ok = match single_header_value(req, "Origin") {
+        Ok(Some(o)) => o == expected_origin,
+        Ok(None) => match single_header_value(req, "Referer") {
+            Ok(Some(r)) => {
+                r == expected_origin || r.starts_with(&format!("{expected_origin}/"))
+            }
+            Ok(None) => true,
+            Err(()) => false,
+        },
+        Err(()) => false,
+    };
+    let fetch_site_ok = match single_header_value(req, "Sec-Fetch-Site") {
+        Ok(Some(site)) => site.eq_ignore_ascii_case("same-origin"),
+        Ok(None) => true,
+        Err(()) => false,
+    };
+    token_ok && host_ok && origin_ok && fetch_site_ok
 }
 
 fn serve_audit_http(
@@ -1040,7 +1113,7 @@ fn refresh_report_reviews(
 
 fn write_http(stream: &mut impl Write, status: &str, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -1331,6 +1404,26 @@ test run { (Count::run({ x: 0 }).last.tapes.x, weak(50)) }
             "POST /api/review HTTP/1.1\r\nHost: evil.example\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
         );
         assert!(!validate_review_post_csrf(&bad_host, token, host));
+
+        let dup_origin = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nOrigin: https://evil.example\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&dup_origin, token, host));
+
+        let dup_host = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nHost: evil.example\r\nOrigin: http://{host}\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&dup_host, token, host));
+
+        let cross_site = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nSec-Fetch-Site: cross-site\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&cross_site, token, host));
+
+        let bad_referer = format!(
+            "POST /api/review HTTP/1.1\r\nHost: {host}\r\nReferer: https://evil.example/p\r\nX-Kayo-Review-Token: {token}\r\n\r\n{{}}"
+        );
+        assert!(!validate_review_post_csrf(&bad_referer, token, host));
     }
 
     #[test]

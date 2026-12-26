@@ -86,9 +86,11 @@ pub struct SymbolImpact {
     pub new: Option<PinView>,
 }
 
-/// `kayo resolve` report.
+/// `kayo prove resolve` report.
 #[derive(Clone, Debug, Serialize)]
 pub struct ResolveReport {
+    /// Schema identifier.
+    pub schema: &'static str,
     /// Package name.
     pub package: String,
     /// Package compared against.
@@ -483,6 +485,7 @@ pub fn build(args: &ResolveArgs) -> Result<ResolveReport, CliError> {
         None
     };
     Ok(ResolveReport {
+        schema: "kayo-prove-resolve/1",
         package: new.name.clone(),
         against: old.map(|o| o.name),
         verdict,
@@ -537,6 +540,7 @@ fn unresolvable(
         ("Breaking".to_owned(), symbols.len()),
     ]);
     Ok(ResolveReport {
+        schema: "kayo-prove-resolve/1",
         package: old.name.clone(),
         against: Some(old.name),
         verdict: Impact::Breaking,

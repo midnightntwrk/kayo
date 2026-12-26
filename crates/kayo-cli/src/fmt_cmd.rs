@@ -112,6 +112,7 @@ pub struct FmtArgs {
 
 #[derive(Debug, Serialize)]
 struct FmtReport {
+    schema: &'static str,
     check_mode: bool,
     checked: usize,
     formatted: usize,
@@ -1888,6 +1889,7 @@ fn assemble_report(
     per_file: Vec<(PathBuf, FileOutcome)>,
 ) -> FmtReport {
     let mut report = FmtReport {
+        schema: "kayo-fmt/1",
         check_mode,
         checked,
         formatted: 0,

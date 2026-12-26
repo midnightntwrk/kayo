@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
-//! Unified Kayo CLI (`core`, `lean`, `hillclimb`, `review`, `check`, `explain`, `fmt`, `lsp`,
-//! `inspect`, `diff`, `run`, `kore`, `dsl`, `cache`, `selftest`, `resolve`, `refine`, and
-//! `sign-off`).
+//! Unified Kayo CLI (`check`, `run`, `prove`, `hillclimb`, `fuzz`, `build`, `fmt`, `diff`,
+//! `inspect`, `serve`, `certify`, `kore`, `cache`, and hidden `internal`).
 
 pub mod adequacy_cmd;
 pub mod audit_cmd;
@@ -53,19 +52,14 @@ use kayo_check::{
     resolve_worker_count, run_flow_gate, run_flow_mutations,
 };
 use kayo_dsl::lang::compare::{
-    CanonicalOutcome, CompareLeg, compare_cases, compare_core_all_tests_with_hooks, load_kayo_cases,
+    CanonicalOutcome, CompareLeg, compare_core_all_tests_with_hooks,
 };
 use kayo_dsl::lang::core_eval::EvalOutcome;
 use kayo_dsl::lang::flow::{
-    KayoFlowMutationInput, has_kayo_spec_entry, is_kayo_flow_manifest, load_manifest_toml,
-    load_mutations_toml, resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow,
-    run_kayo_flow_mutations,
+    KayoFlowMutationInput, has_kayo_spec_entry, load_manifest_toml, load_mutations_toml,
+    resolve_hillclimb_manifest, resolve_spec_root_dir, run_kayo_flow, run_kayo_flow_mutations,
 };
-use kayo_dsl::lang::hillclimb::{
-    DifferentialMutantReport, HillclimbReport, MutationKillReport, eval_outcome_to_canonical,
-    generate_core_mutants, run_core_ir_mutations, run_differential_mutants,
-    run_metamorphic_properties,
-};
+use kayo_dsl::lang::hillclimb::{eval_outcome_to_canonical, generate_core_mutants};
 use kayo_dsl::lang::project::{HookReplayError, WasmHooks, load_project};
 use kayo_dsl::lang::prove::prove_core_laws_with_z3;
 use kayo_dsl::lang::{
@@ -364,23 +358,31 @@ impl From<SearchModeArg> for SearchMode {
     }
 }
 
-/// Subverbs for `kayo dsl`.
+/// Subcommands for `kayo prove`.
 #[derive(Debug, Subcommand)]
-pub enum DslAction {
-    /// Parse a `.kayo` file, analyze overlaps and exhaustiveness, and validate lowered KORE.
-    Check {
-        /// Path to the `.kayo` specification file.
-        file: PathBuf,
-        /// Run frontend elaboration and overlap checks only (skips KORE and sibling backend checks,
-        /// omitting `kore_digest` and `sentence_count`).
-        #[arg(long, alias = "frontend-only")]
-        fast: bool,
+pub enum ProveCommand {
+    /// Discharge `law` declarations via Z3 SMT, or check a single proposed law against mutants (`--check-law`).
+    Laws {
+        /// Path to a `.kayo` file, `kayo.toml`, project directory, or `hillclimb.toml` manifest.
+        target: PathBuf,
+        /// Check that the single `law` in this file holds on the specification and fails on a mutant.
+        #[arg(long, value_name = "LAW_KAYO")]
+        check_law: Option<PathBuf>,
     },
-    /// Enumerate pre-guard IR mutations from a `.kayo` specification file.
-    Mutations {
-        /// Path to the `.kayo` specification file.
-        file: PathBuf,
-    },
+    /// Tree-shake, pin imports, check stutter refinement and adequacy, and verify Lean refinement obligations.
+    Refine(Box<refine_cmd::RefineArgs>),
+    /// Run standalone refinement and law adequacy checks on a `.kayo` package.
+    Adequacy(adequacy_cmd::AdequacyArgs),
+    /// Diff imported dependency symbols and classify each as `DropIn`, `Recheck`, or `Breaking` (optionally updating `kayo.lock`).
+    Resolve(resolve_cmd::ResolveArgs),
+    /// Emit, build, audit, generate meta-theorems, emit obligations, and compare Lean proof packages.
+    #[command(subcommand)]
+    Lean(lean_cmd::LeanCommand),
+}
+
+/// Subcommands for `kayo build`.
+#[derive(Debug, Subcommand)]
+pub enum BuildCommand {
     /// Compile a `.kayo` spec or `kayo.toml` project across Native, Symbolic KORE, Lean 4, and Tooling/WIT.
     Emit {
         /// Path to a `.kayo` file, `kayo.toml`, or project directory.
@@ -400,27 +402,8 @@ pub enum DslAction {
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
     },
-    /// Package generic VS Code & Neovim Tree-sitter editor bundles for every `grammar` in a spec.
-    EditorBundle {
-        /// Path to a `.kayo` file, `kayo.toml`, or project directory containing `grammar` blocks.
-        target: PathBuf,
-        /// Output directory where `vscode/<lang>/` and `nvim/<lang>/` bundles are written.
-        #[arg(long, short = 'o')]
-        out: PathBuf,
-        /// Optional file extension (e.g. `.kayo` or `.minik`; defaults to `.<grammar-slug>`).
-        #[arg(long)]
-        ext: Option<String>,
-    },
-    /// Wrap a `wit-bindgen` core `.wasm` module (`wasm32-unknown-unknown`) into a pure WebAssembly Component.
-    Componentize {
-        /// Input core `.wasm` file built with `wit-bindgen`.
-        input: PathBuf,
-        /// Output WebAssembly Component `.wasm` file path.
-        #[arg(long, short = 'o')]
-        out: PathBuf,
-    },
-    /// Compile a `.kayo` spec or `kayo.toml` project out to a composable WebAssembly Component.
-    BuildComponent {
+    /// Compile a `.kayo` spec or `kayo.toml` project to a composable WebAssembly Component.
+    Component {
         /// Path to a `.kayo` file, `kayo.toml`, or project directory.
         target: PathBuf,
         /// Output WebAssembly Component `.wasm` file path.
@@ -433,8 +416,17 @@ pub enum DslAction {
         #[arg(long)]
         strip_mocks: bool,
     },
+    /// Wrap a `wit-bindgen` core `.wasm` module (`wasm32-unknown-unknown`) into a pure WebAssembly Component.
+    Componentize {
+        /// Input core `.wasm` file built with `wit-bindgen`.
+        input: PathBuf,
+        /// Output WebAssembly Component `.wasm` file path.
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+    },
     /// Compile a `.kayo` spec or `kayo.toml` machine into a `kayo:step-driver@0.1.0` WebAssembly Component.
-    BuildStepDriver {
+    #[command(name = "step-driver")]
+    StepDriver {
         /// Path to a `.kayo` file, `kayo.toml`, or project directory.
         spec: PathBuf,
         /// Target machine name (required when the specification declares multiple machines).
@@ -444,54 +436,74 @@ pub enum DslAction {
         #[arg(long, short = 'o')]
         out: Option<PathBuf>,
     },
-    /// Execute a compiled `.kayo` spec WebAssembly Component, linking any pure hook provider Components.
-    RunComponent {
-        /// Path to the compiled spec `.component.wasm` file.
-        component: PathBuf,
-        /// Zero or more pure hook provider `.component.wasm` files satisfying imported WIT interfaces.
-        #[arg(long = "hook")]
-        hooks: Vec<PathBuf>,
-        /// Deterministic Wasmtime fuel ceiling for the spec component call.
-        #[arg(long, default_value_t = 1_000_000_000)]
-        fuel: u64,
-    },
-    /// Execute tests in a `.kayo` file or `kayo.toml` project (auto-loading `[hooks.*]` Wasm Components).
-    Run {
-        /// Path to a `.kayo` file, `kayo.toml`, or project directory.
+    /// Package VS Code and Neovim Tree-sitter editor bundles for every `grammar` in a spec.
+    Editors {
+        /// Path to a `.kayo` file, `kayo.toml`, or project directory containing `grammar` blocks.
         target: PathBuf,
-        /// Comma-separated legs to execute (`core-eval`, `symbolic`, `native`, `lean`).
-        #[arg(long, default_value = "core-eval")]
-        legs: String,
-    },
-    /// Run differential comparison & anti-shortcut hill-climb checks across `kayo-lang` legs.
-    Compare {
-        /// Path to a `.kayo` file, `kayo.toml` project, corpus directory, or `FLOW.toml` manifest.
-        target: PathBuf,
-        /// Comma-separated legs to compare against `core-eval` (`symbolic,native,lean,tooling`).
-        #[arg(long, default_value = "core-eval,symbolic,native,lean,tooling")]
-        legs: String,
-        /// Optional external JSONL reference-oracle command (`cmd arg1 ...`) for `FLOW.toml` targets.
+        /// Output directory where `vscode/<lang>/` and `nvim/<lang>/` bundles are written.
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        /// Optional file extension (e.g. `.kayo` or `.minik`; defaults to `.<grammar-slug>`).
         #[arg(long)]
-        oracle: Option<String>,
-        /// Run metamorphic anti-shortcut properties (World-2 isolation, decl-order, negative typestate).
-        #[arg(long)]
-        properties: bool,
-        /// Run Core-IR semantic mutation kill suite + differential anti-hardcoding mutant probes.
-        #[arg(long)]
-        mutations: bool,
-        /// Maximum Core-IR mutations generated per valid spec when `--mutations` is enabled.
-        #[arg(long, default_value_t = 8)]
-        per_spec_mutants: usize,
+        ext: Option<String>,
     },
-    /// Discharge `law` declarations in a `.kayo` spec or `kayo.toml` project via live Z3 SMT.
-    Prove {
-        /// Path to a `.kayo` file, `kayo.toml`, or project directory.
-        target: PathBuf,
-    },
-    /// Serve one evaluator leg as a `kayo-adapter/1` JSONL stdio adapter (`echo`, `step`, `run`).
+}
+
+/// Command-line arguments for `kayo serve review-ui`.
+#[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "direct CLI flag mapping for `kayo serve review-ui`")]
+pub struct ReviewUiArgs {
+    /// Path to a `hillclimb.toml` manifest, project directory, or `.kayo` file (default `.`).
+    #[arg(default_value = ".")]
+    pub target: PathBuf,
+    /// Localhost TCP port to listen on (default `7420`).
+    #[arg(long, default_value_t = 7420)]
+    pub port: u16,
+    /// Comma-separated backend subjects overriding the manifest (`core-eval,native,symbolic,kore-lean,lean,tooling`).
+    #[arg(long, alias = "subjects")]
+    pub legs: Option<String>,
+    /// Fast inner-loop mode (`core-eval` only + static coverage + mutations + Z3).
+    #[arg(long)]
+    pub fast: bool,
+    /// Bypass the shared artifact cache.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Skip surface AST + Core-IR mutation testing.
+    #[arg(long)]
+    pub no_mutations: bool,
+    /// Skip live Z3 `law` proving.
+    #[arg(long)]
+    pub no_prove: bool,
+    /// Skip deterministic generated & grammar differential fuzzing.
+    #[arg(long)]
+    pub no_fuzz: bool,
+    /// Maximum surface AST mutants generated per valid spec.
+    #[arg(long, default_value_t = 8)]
+    pub per_spec_mutants: usize,
+    /// Replay Lean proofs through every bundled external kernel checker.
+    #[arg(long)]
+    pub paranoid: bool,
+    /// Transparency log file (or directory) to check for revoked certificates or verdicts.
+    #[arg(long, value_name = "PATH")]
+    pub log: Option<PathBuf>,
+}
+
+/// Subcommands for `kayo serve`.
+#[derive(Debug, Subcommand)]
+pub enum ServeCommand {
+    /// Launch the Kayo LSP 3.17 language server over stdio (supports `--spec <spec.kayo>` for any user grammar DSL).
+    Lsp(lsp_cmd::LspArgs),
+    /// Launch the stateless MCP JSON-RPC 2.0 server over stdio backed by `kayo inspect` and trace tools.
+    Mcp(mcp_cmd::McpArgs),
+    /// Launch the Debug Adapter Protocol (DAP) time-travel trace stepper (`--stdio` or scripted `--steps`).
+    Dap(dap_cmd::DapArgs),
+    /// Start the localhost HTTP review server writing sign-offs directly to `REVIEW.toml`.
+    #[command(name = "review-ui")]
+    ReviewUi(Box<ReviewUiArgs>),
+    /// Serve one execution subject as a `kayo-adapter/1` JSONL stdio adapter (`echo`, `step`, `run`).
     Adapter {
-        /// Leg name (`core-eval`, `symbolic`, `native`, `lean`, `tooling`).
-        #[arg(long)]
+        /// Subject name (`core-eval`, `symbolic`, `native`, `lean`, `tooling`).
+        #[arg(long, alias = "subject")]
         leg: String,
         /// Specification whose machine `step` runs: a manifest, package or `.kayo` file.
         #[arg(long)]
@@ -502,12 +514,37 @@ pub enum DslAction {
     },
 }
 
-/// Command-line arguments for `kayo dsl`.
-#[derive(Debug, Args)]
-pub struct DslArgs {
-    /// DSL operation to perform.
+/// Subcommands for `kayo certify`.
+#[derive(Debug, Subcommand)]
+pub enum CertifyCommand {
+    /// Manage content-hashed corpus sign-offs and waivers in `REVIEW.toml` (`status`, `approve`, `waive`, `revoke`).
+    Review(Box<ReviewArgs>),
+    /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and an optional transparency-log sign-off.
+    #[command(name = "sign-off")]
+    SignOff(Box<signoff_cmd::SignOffArgs>),
+    /// Permanently revoke a certificate or verdict in the transparency log.
+    Revoke(revoke_cmd::RevokeArgs),
+    /// Generate, build, and audit a Stage-3 Lean machine trace certification project.
+    Trace(certify_cmd::CertifyArgs),
+}
+
+/// Hidden internal compiler inspection and self-test commands (`kayo internal`).
+#[derive(Debug, Subcommand)]
+pub enum InternalCommand {
+    /// Print canonical typed pure Core IR for a `.kayo` file.
+    #[command(name = "core-dump")]
+    CoreDump {
+        /// Input `.kayo` file.
+        file: PathBuf,
+    },
+    /// Built-in compiler self-tests (`prims`: 8-subject guarded-primitive parity; `frontend`: generated programs).
     #[command(subcommand)]
-    pub action: DslAction,
+    Selftest(selftest_cmd::SelftestCommand),
+    /// Enumerate Core-IR and grammar mutations from a `.kayo` specification file.
+    Mutations {
+        /// Path to the `.kayo` specification file.
+        file: PathBuf,
+    },
 }
 
 /// Sentence kind selector for `kayo kore replace-attributes`.
@@ -684,13 +721,13 @@ pub enum KoreAction {
 #[derive(Debug, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "direct CLI flag mapping for `kayo hillclimb`")]
 pub struct HillclimbArgs {
-    /// Path to a `hillclimb.toml` (or `FLOW.toml`) manifest, project directory, or `.kayo` file (default `.`).
+    /// Path to a `hillclimb.toml` manifest, project directory, or `.kayo` file (default `.`).
     #[arg(default_value = ".")]
     pub target: PathBuf,
-    /// Comma-separated backend subjects overriding the manifest (core-eval,native,symbolic,kore-lean,lean,tooling).
-    #[arg(long)]
+    /// Comma-separated backend subjects overriding the manifest (`core-eval,native,symbolic,kore-lean,lean,tooling`).
+    #[arg(long, alias = "subjects")]
     pub legs: Option<String>,
-    /// Comma-separated object backends, all, or none.
+    /// Comma-separated object backends, `all`, or `none`.
     #[arg(long)]
     pub object_legs: Option<String>,
     /// Maximum number of parallel object workers.
@@ -709,12 +746,12 @@ pub struct HillclimbArgs {
     #[arg(long, default_value_t = 15)]
     pub next_limit: usize,
     /// Report the corpus cases that no obligation needs; never modifies or deletes a file.
-    #[arg(long, conflicts_with_all = ["next", "serve"])]
+    #[arg(long, conflicts_with = "next")]
     pub prune: bool,
     /// Restrict the prune report to a domain (default `[coverage].domain`); implies `--prune`.
-    #[arg(long, value_name = "DOMAIN", conflicts_with_all = ["next", "serve"])]
+    #[arg(long, value_name = "DOMAIN", conflicts_with = "next")]
     pub prune_domain: Option<String>,
-    /// Fail on soundness violations or unmet gate requirements.
+    /// Fail on soundness violations or unmet admission requirements.
     #[arg(long)]
     pub gate: bool,
     /// Skip surface AST + Core-IR mutation testing.
@@ -732,33 +769,19 @@ pub struct HillclimbArgs {
     /// Replay Lean proofs through every bundled external kernel checker (`lake check --paranoid`).
     #[arg(long)]
     pub paranoid: bool,
-    /// Write a self-contained zero-lies Lighthouse HTML report to this path.
+    /// Write a self-contained Lighthouse HTML report to this path.
     #[arg(long)]
     pub html: Option<PathBuf>,
-    /// Start a local HTTP server for live review sign-offs writing directly to `REVIEW.toml`.
-    #[arg(long)]
-    pub serve: bool,
-    /// Port for `--serve` (default `7420`).
-    #[arg(long, default_value_t = 7420)]
-    pub port: u16,
-    /// Check that the one `law` of a file holds on the specification and fails on a mutant of it,
-    /// instead of running the audit.
-    #[arg(
-        long,
-        value_name = "LAW_KAYO",
-        conflicts_with_all = ["next", "prune", "prune_domain", "gate", "html", "serve"]
-    )]
-    pub check_law: Option<PathBuf>,
-    /// Transparency log file (or directory) to check for revoked v2 certificates/verdicts;
+    /// Transparency log file (or directory) to check for revoked certificates/verdicts;
     /// also auto-discovers `<target-dir>/transparency-log.ndjson` when present.
     #[arg(long, value_name = "PATH")]
     pub log: Option<PathBuf>,
 }
 
-/// Command-line arguments for `kayo review`.
+/// Command-line arguments for `kayo certify review`.
 #[derive(Debug, Args)]
 pub struct ReviewArgs {
-    /// Path to a `hillclimb.toml` (or `FLOW.toml`), project directory, or `.kayo` specification.
+    /// Path to a `hillclimb.toml` manifest, project directory, or `.kayo` specification.
     pub target: PathBuf,
     /// Review ledger operation (`status`, `approve`, `waive`, `revoke`).
     #[command(subcommand)]
@@ -775,13 +798,51 @@ pub struct KoreArgs {
 
 /// Command-line arguments for `kayo run`.
 ///
-/// The tape flags apply only to a `kayo.toml` project, and every other flag only to compiled
-/// bundle and `.kore` targets.
-#[derive(Debug, Args)]
+/// Dispatches cleanly by target kind: `.kayo`/`kayo.toml` specs (with `--legs` or hook tapes),
+/// compiled WebAssembly Components (`.wasm` / `--component` with `--hook` and `--fuel`), or
+/// `.kore` definitions / compiled KORE bundles.
+#[derive(Debug, Default, Args)]
 pub struct RunArgs {
-    /// Path to a compiled bundle directory, textual `.kore` definition, `.kayo` spec, or
-    /// `kayo.toml` project.
+    /// Path to a `.kayo` spec, `kayo.toml` project, `.wasm` component, `.kore` definition, or
+    /// compiled KORE bundle directory.
     pub bundle: PathBuf,
+    /// Comma-separated `.kayo` subjects to execute (`core-eval`, `symbolic`, `native`, `lean`).
+    #[arg(
+        long,
+        alias = "subjects",
+        conflicts_with_all = [
+            "module", "pattern", "search", "max_steps", "max_polls", "timeout", "coverage",
+            "wasm_hooks", "record_tape", "replay_tape", "rerun_hook", "component", "hooks", "fuel"
+        ]
+    )]
+    pub legs: Option<String>,
+    /// Treat the target as a compiled WebAssembly Component (inferred automatically for `.wasm`).
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "module", "pattern", "search", "max_steps", "max_polls", "timeout", "coverage",
+            "wasm_hooks", "record_tape", "replay_tape", "rerun_hook", "legs"
+        ]
+    )]
+    pub component: bool,
+    /// Pure hook provider `.component.wasm` file(s) linked when executing a WebAssembly Component.
+    #[arg(
+        long = "hook",
+        conflicts_with_all = [
+            "module", "pattern", "search", "max_steps", "max_polls", "timeout", "coverage",
+            "wasm_hooks", "record_tape", "replay_tape", "rerun_hook", "legs"
+        ]
+    )]
+    pub hooks: Vec<PathBuf>,
+    /// Deterministic Wasmtime fuel ceiling when executing a WebAssembly Component (default `1_000_000_000`).
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "module", "pattern", "search", "max_steps", "max_polls", "timeout", "coverage",
+            "wasm_hooks", "record_tape", "replay_tape", "rerun_hook", "legs"
+        ]
+    )]
+    pub fuel: Option<u64>,
     /// Optional main module name when running directly from a textual `.kore` definition file.
     #[arg(long)]
     pub module: Option<String>,
@@ -823,6 +884,17 @@ impl RunArgs {
         self.record_tape.is_some() || self.replay_tape.is_some() || !self.rerun_hook.is_empty()
     }
 
+    fn is_component_target(&self) -> bool {
+        self.component
+            || !self.hooks.is_empty()
+            || self.fuel.is_some()
+            || self
+                .bundle
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("wasm"))
+    }
+
     fn kore_only_flags(&self) -> Vec<&'static str> {
         [
             ("--module", self.module.is_some()),
@@ -847,8 +919,12 @@ impl RunArgs {
     reason = "CLI argument struct exposes independent boolean flags"
 )]
 pub struct CheckArgs {
-    /// Path to hillclimb manifest (`hillclimb.toml`, `FLOW.toml`, or project directory).
+    /// Path to a `.kayo` file, `kayo.toml` project, `hillclimb.toml` manifest, or project directory.
     pub manifest: PathBuf,
+    /// Run frontend elaboration and overlap checks only on a `.kayo` file or `kayo.toml` project
+    /// (skips KORE lowering and sibling backend checks).
+    #[arg(long, alias = "frontend-only")]
+    pub fast: bool,
     /// Optional unified CAS directory path (defaults to the per-user cache directory).
     #[arg(long)]
     pub cache_dir: Option<PathBuf>,
@@ -899,16 +975,16 @@ pub struct CheckArgs {
     /// Evaluate every case for each mutant instead of stopping at the first kill.
     #[arg(long)]
     pub full: bool,
-    /// Optional path to write a self-contained HTML gate report.
+    /// Optional path to write a self-contained HTML report.
     #[arg(long)]
     pub report_html: Option<PathBuf>,
     /// Fail if any reachable assumed-total or underspecified rules are present.
     #[arg(long)]
     pub deny_assumed: bool,
-    /// Optional comma-separated `.kayo` legs override for `.kayo`-backed `FLOW.toml` manifests.
-    #[arg(long)]
+    /// Optional comma-separated `.kayo` subjects override for manifest checks.
+    #[arg(long, alias = "subjects")]
     pub legs: Option<String>,
-    /// Optional external JSONL oracle command override for `.kayo`-backed `FLOW.toml` manifests.
+    /// Optional external JSONL oracle command override for manifest checks.
     #[arg(long)]
     pub oracle: Option<String>,
 }
@@ -937,79 +1013,70 @@ impl CheckArgs {
         .filter_map(|(flag, given)| given.then_some(flag))
         .collect()
     }
-}
 
-/// Pure Core IR inspection.
-#[derive(Debug, Subcommand)]
-pub enum CoreCommand {
-    /// Print canonical typed core for a pure Kayo file.
-    Dump {
-        /// Input .kayo file.
-        file: PathBuf,
-    },
+    fn manifest_only_flags(&self) -> Vec<&'static str> {
+        let mut flags = self.k_only_flags();
+        for (flag, given) in [
+            ("--lockfile", self.lockfile.is_some()),
+            ("--mutations", self.mutations.is_some()),
+            ("--mutation-filter", self.mutation_filter.is_some()),
+            ("--mutation-ids", self.mutation_ids.is_some()),
+            ("--mutation-limit", self.mutation_limit.is_some()),
+            ("--full", self.full),
+            ("--deny-assumed", self.deny_assumed),
+            ("--legs", self.legs.is_some()),
+            ("--oracle", self.oracle.is_some()),
+        ] {
+            if given {
+                flags.push(flag);
+            }
+        }
+        flags
+    }
 }
 
 /// Top-level Kayo subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Inspect the lowered pure core.
-    #[command(subcommand)]
-    Core(CoreCommand),
-    /// Emit, build, audit, certify and compare Lean proof projects.
-    #[command(subcommand)]
-    Lean(lean_cmd::LeanCommand),
-    /// Hillclimb a `hillclimb.toml` (or `FLOW.toml`) specification: parity, coverage, mutations, proofs, `--next`, `--gate`, and HTML report.
-    Hillclimb(Box<HillclimbArgs>),
-    /// Manage content-hashed corpus sign-offs and waivers in `REVIEW.toml`.
-    Review(Box<ReviewArgs>),
-    /// Fast check of a `hillclimb.toml` (or `FLOW.toml`) manifest against expectations and optional `--mutations`.
+    /// Typecheck, overlap-check, and verify a `.kayo` file, project, or manifest.
     Check(Box<CheckArgs>),
-    /// Explain a canonical Kayo diagnostic refusal code (or `--list` all registered codes).
-    Explain(explain_cmd::ExplainArgs),
-    /// Format `.kayo` source files with self-checking CST, token-spelling, comment, and idempotence verification.
-    Fmt(fmt_cmd::FmtArgs),
-    /// Launch the Kayo LSP 3.17 language server over stdio (supports `--spec <spec.kayo>` for any user grammar DSL).
-    Lsp(lsp_cmd::LspArgs),
-    /// 1-shot structured semantic, diagnostic, symbol, hover, blast-radius, and Z3 proof inspection for humans & AI agents.
-    Inspect(Box<inspect_cmd::InspectArgs>),
-    /// Launch a slim stateless MCP JSON-RPC server over stdio backed by `kayo inspect`.
-    Mcp(mcp_cmd::McpArgs),
-    /// Semantic declaration-level diff over `DefDigest { I, S, T }` and transitive reverse-cone blast radius.
-    Diff(diff_cmd::DiffArgs),
-    /// Execute a `.kayo` file, `kayo.toml` project, or compiled KORE bundle.
+    /// Execute a `.kayo` spec, project (with hook tapes), Wasm component, or `.kore` bundle.
     Run(Box<RunArgs>),
-    /// KORE & KORE-in-K corpus tools (`parse`, `validate`, `transform`, `census`, `corpus-boundary`, `coherence`, `rulings`, `expect`, …).
+    /// Verify specifications via Z3 laws, refinement, adequacy, import pins, and Lean proofs.
+    #[command(subcommand)]
+    Prove(ProveCommand),
+    /// Run specification conformance, coverage, mutation, and parity hillclimb checks.
+    Hillclimb(Box<HillclimbArgs>),
+    /// Fuzz specifications, replay findings, profile complexity cliffs, and test crash recovery.
+    Fuzz(Box<fuzz_cmd::FuzzArgs>),
+    /// Emit Native/Symbolic/Lean artifacts, WIT, WebAssembly Components, step drivers, and editor bundles.
+    #[command(subcommand)]
+    Build(BuildCommand),
+    /// Format `.kayo` and grammar-defined DSL source files.
+    Fmt(fmt_cmd::FmtArgs),
+    /// Compare semantic digests, imported symbols, reviewed contracts, or spec corpora.
+    #[command(subcommand)]
+    Diff(diff_cmd::DiffCommand),
+    /// Inspect diagnostics, symbols, hover, queries, refusal codes, traces, and `[tools]` handlers.
+    Inspect(Box<inspect_cmd::InspectArgs>),
+    /// Run protocol servers (`lsp`, `mcp`, `dap`, `review-ui`, `adapter`).
+    #[command(subcommand)]
+    Serve(ServeCommand),
+    /// Manage corpus reviews, mechanized sign-offs, revocations, and Lean trace certificates.
+    #[command(subcommand)]
+    Certify(CertifyCommand),
+    /// Low-level KORE wire tools and corpus utilities.
     Kore(Box<KoreArgs>),
-    /// Direct `.kayo` language commands (`check`, `emit`, `wit`, `prove`, `compare`, `build-component`, …).
-    Dsl(Box<DslArgs>),
     /// Maintain the content-addressed cache (`gc`, `verify`, `stats`, `pin`, `unpin`, `pins`).
     Cache(cache_adapter::CacheArgs),
-    /// Built-in self tests (`prims`: 8-leg guarded-primitive parity; `frontend`: generated
-    /// programs).
-    #[command(subcommand)]
-    Selftest(selftest_cmd::SelftestCommand),
-    /// Diff imported names only and classify each as `DropIn`, `Recheck`, or `Breaking`.
-    Resolve(resolve_cmd::ResolveArgs),
-    /// Tree-shake, pin, emit `kayo2lean v2`, and run a 6-kernel comparator gate.
-    Refine(Box<refine_cmd::RefineArgs>),
-    /// Stateful differential fuzzer (`kayo fuzz`) with key-reuse pools, complexity cliffs, and promotion.
-    Fuzz(Box<fuzz_cmd::FuzzArgs>),
-    /// Write `trust-ledger.toml`, `contract-diff.kayo`, `chain.html`, and an optional
-    /// transparency-log sign-off.
-    #[command(name = "sign-off")]
-    SignOff(Box<signoff_cmd::SignOffArgs>),
-    /// Permanently revoke a v2 certificate or verdict in the transparency log.
-    Revoke(revoke_cmd::RevokeArgs),
-    /// Inspect, query, slice, bisect, fork, pin, or replay `.itf.json` and `.ktrc` traces.
-    Trace(Box<trace_cmd::TraceArgs>),
-    /// Discover and invoke `[tools]` effect handler machines across `CoreEval`, Native, and Wasm.
-    Tools(tools_cmd::ToolsArgs),
-    /// Step through an ADR-015 `.itf.json` trace via a `kayo_dap::dap::DebugView` tool handler.
-    Dap(dap_cmd::DapArgs),
+    /// Internal compiler inspection and self-test commands.
+    #[command(subcommand, hide = true)]
+    Internal(InternalCommand),
 }
 
 #[derive(Debug, Serialize)]
 struct DslCheckReport {
+    schema: &'static str,
     file: PathBuf,
     module: String,
     world1_digest: String,
@@ -1035,6 +1102,7 @@ struct DslMutationEntry {
 
 #[derive(Debug, Serialize)]
 struct DslMutationsReport {
+    schema: &'static str,
     file: PathBuf,
     world1_digest: String,
     rule_count: usize,
@@ -1046,6 +1114,7 @@ struct DslMutationsReport {
 
 #[derive(Debug, Serialize)]
 struct KoreOperationReport {
+    schema: &'static str,
     action: &'static str,
     kind: &'static str,
     file: PathBuf,
@@ -1058,6 +1127,7 @@ struct KoreOperationReport {
 
 #[derive(Debug, Serialize)]
 struct RunSummaryReport {
+    schema: &'static str,
     bundle_dir: PathBuf,
     main_module: String,
     definition_digest: String,
@@ -1150,6 +1220,7 @@ fn resolve_check_cache(
 #[cfg(feature = "legacy-kore-k")]
 #[derive(Debug, Serialize)]
 struct FlowCheckCommandReport {
+    schema: &'static str,
     manifest: PathBuf,
     wall_ms: u64,
     compile_ms: u64,
@@ -1208,26 +1279,19 @@ fn run_cli() -> ExitCode {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per top-level command")]
 fn dispatch(cli: &Cli) -> Result<bool, CliError> {
     match &cli.command {
-        Command::Core(CoreCommand::Dump { file }) => {
-            let core = elaborate_project_or_path(file)?;
-            let dump = kayo_dsl::lang::core_dump::dump_pure_core(&core)
-                .map_err(|reason| CliError::InvalidArgument(format!("pure core dump: {reason}")))?;
-            if cli.json {
-                let report = serde_json::json!({
-                    "schema": "kayo-core-dump/1",
-                    "file": file,
-                    "core": dump,
-                });
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print!("{dump}");
-            }
-            Ok(true)
+        Command::Check(args) => {
+            let (clean, rendered) = run_check(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
         }
-        Command::Lean(cmd) => lean_cmd::run(cmd, cli.json),
+        Command::Run(args) => {
+            let (clean, rendered) = run_command(args, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        Command::Prove(cmd) => dispatch_prove(cmd, cli.json),
         Command::Hillclimb(args) => {
             let (clean, rendered) = audit_cmd::run_hillclimb(&audit_cmd::AuditCmdParams {
                 target: &args.target,
@@ -1247,42 +1311,22 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
                 per_spec_mutants: args.per_spec_mutants,
                 paranoid: args.paranoid,
                 html_out: args.html.as_deref(),
-                serve: args.serve,
-                port: args.port,
-                check_law: args.check_law.as_deref(),
+                serve: false,
+                port: 7420,
+                check_law: None,
                 log: args.log.as_deref(),
                 json_output: cli.json,
             })?;
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Review(args) => {
-            let (clean, rendered) = audit_cmd::run_review(&args.target, &args.action, cli.json)?;
+        Command::Fuzz(args) => {
+            let (clean, rendered) = fuzz_cmd::run(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Dsl(args) => {
-            let (clean, rendered) = run_dsl(args, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Kore(args) => {
-            let (clean, rendered) = dispatch_kore(args, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Run(args) => {
-            let (clean, rendered) = run_command(args, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Check(args) => {
-            let (clean, rendered) = run_check(args, cli.json)?;
-            print!("{rendered}");
-            Ok(clean)
-        }
-        Command::Explain(args) => {
-            let (clean, rendered) = explain_cmd::run(args, cli.json)?;
+        Command::Build(cmd) => {
+            let (clean, rendered) = dispatch_build(cmd, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1291,18 +1335,20 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Lsp(args) => lsp_cmd::run_lsp(args),
+        Command::Diff(cmd) => {
+            let (clean, rendered) = diff_cmd::run_command(cmd, cli.json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
         Command::Inspect(args) => {
             let (clean, rendered) = inspect_cmd::run_inspect(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Mcp(args) => {
-            mcp_cmd::run_mcp(args)?;
-            Ok(true)
-        }
-        Command::Diff(args) => {
-            let (clean, rendered) = diff_cmd::run(args, cli.json)?;
+        Command::Serve(cmd) => dispatch_serve(cmd, cli.json),
+        Command::Certify(cmd) => dispatch_certify(cmd, cli.json),
+        Command::Kore(args) => {
+            let (clean, rendered) = dispatch_kore(args, cli.json)?;
             print!("{rendered}");
             Ok(clean)
         }
@@ -1311,35 +1357,160 @@ fn dispatch(cli: &Cli) -> Result<bool, CliError> {
             print!("{rendered}");
             Ok(clean)
         }
-        Command::Selftest(_)
-        | Command::Resolve(_)
-        | Command::Refine(_)
-        | Command::Fuzz(_)
-        | Command::SignOff(_)
-        | Command::Revoke(_)
-        | Command::Trace(_)
-        | Command::Tools(_)
-        | Command::Dap(_) => {
-            let (clean, rendered) = dispatch_v2(&cli.command, cli.json)?;
+        Command::Internal(cmd) => dispatch_internal(cmd, cli.json),
+    }
+}
+
+fn dispatch_prove(cmd: &ProveCommand, json: bool) -> Result<bool, CliError> {
+    match cmd {
+        ProveCommand::Laws { target, check_law } => {
+            let (clean, rendered) = match check_law {
+                Some(law_path) => audit_cmd::run_check_law(target, law_path, json)?,
+                None => run_dsl_prove(target, json)?,
+            };
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ProveCommand::Refine(args) => {
+            let (clean, rendered) = refine_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ProveCommand::Adequacy(args) => {
+            let (clean, rendered) = adequacy_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ProveCommand::Resolve(args) => {
+            let (clean, rendered) = resolve_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ProveCommand::Lean(lean_cmd) => lean_cmd::run(lean_cmd, json),
+    }
+}
+
+fn dispatch_build(cmd: &BuildCommand, json_output: bool) -> Result<(bool, String), CliError> {
+    match cmd {
+        BuildCommand::Emit {
+            file,
+            out_dir,
+            mutants,
+        } => run_dsl_emit(file, out_dir.as_deref(), *mutants, json_output),
+        BuildCommand::Wit { target, out } => run_dsl_wit(target, out.as_deref(), json_output),
+        BuildCommand::Component {
+            target,
+            out,
+            test,
+            strip_mocks,
+        } => run_dsl_build_component(target, out, test.as_deref(), *strip_mocks, json_output),
+        BuildCommand::Componentize { input, out } => run_dsl_componentize(input, out, json_output),
+        BuildCommand::StepDriver { spec, machine, out } => {
+            run_dsl_build_step_driver(spec, machine.as_deref(), out.as_deref(), json_output)
+        }
+        BuildCommand::Editors { target, out, ext } => {
+            run_dsl_editor_bundle(target, out, ext.as_deref(), json_output)
+        }
+    }
+}
+
+fn dispatch_serve(cmd: &ServeCommand, json: bool) -> Result<bool, CliError> {
+    match cmd {
+        ServeCommand::Lsp(args) => lsp_cmd::run_lsp(args),
+        ServeCommand::Mcp(args) => {
+            mcp_cmd::run_mcp(args)?;
+            Ok(true)
+        }
+        ServeCommand::Dap(args) => {
+            let (clean, rendered) = dap_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ServeCommand::ReviewUi(args) => {
+            let (clean, rendered) = audit_cmd::run_hillclimb(&audit_cmd::AuditCmdParams {
+                target: &args.target,
+                legs: args.legs.as_deref(),
+                fast: args.fast,
+                object_legs: None,
+                jobs: None,
+                no_cache: args.no_cache,
+                next: false,
+                next_limit: 15,
+                prune: false,
+                prune_domain: None,
+                gate: false,
+                no_mutations: args.no_mutations,
+                no_prove: args.no_prove,
+                no_fuzz: args.no_fuzz,
+                per_spec_mutants: args.per_spec_mutants,
+                paranoid: args.paranoid,
+                html_out: None,
+                serve: true,
+                port: args.port,
+                check_law: None,
+                log: args.log.as_deref(),
+                json_output: json,
+            })?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        ServeCommand::Adapter { leg, spec, machine } => {
+            let (clean, rendered) = run_dsl_adapter(leg, spec.as_deref(), machine.as_deref())?;
             print!("{rendered}");
             Ok(clean)
         }
     }
 }
 
-/// v2 refinement and sign-off subcommands.
-fn dispatch_v2(command: &Command, json: bool) -> Result<(bool, String), CliError> {
-    match command {
-        Command::Selftest(cmd) => selftest_cmd::run(cmd, json),
-        Command::Resolve(args) => resolve_cmd::run(args, json),
-        Command::Refine(args) => refine_cmd::run(args, json),
-        Command::Fuzz(args) => fuzz_cmd::run(args, json),
-        Command::SignOff(args) => signoff_cmd::run(args, json),
-        Command::Revoke(args) => revoke_cmd::run(args, json),
-        Command::Trace(args) => trace_cmd::run(args, json),
-        Command::Tools(args) => tools_cmd::run(args, json),
-        Command::Dap(args) => dap_cmd::run(args, json),
-        _ => Err(CliError::InvalidArgument("not a v2 subcommand".to_owned())),
+fn dispatch_certify(cmd: &CertifyCommand, json: bool) -> Result<bool, CliError> {
+    match cmd {
+        CertifyCommand::Review(args) => {
+            let (clean, rendered) = audit_cmd::run_review(&args.target, &args.action, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        CertifyCommand::SignOff(args) => {
+            let (clean, rendered) = signoff_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        CertifyCommand::Revoke(args) => {
+            let (clean, rendered) = revoke_cmd::run(args, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        CertifyCommand::Trace(args) => certify_cmd::run(args, json),
+    }
+}
+
+fn dispatch_internal(cmd: &InternalCommand, json: bool) -> Result<bool, CliError> {
+    match cmd {
+        InternalCommand::CoreDump { file } => {
+            let core = elaborate_project_or_path(file)?;
+            let dump = kayo_dsl::lang::core_dump::dump_pure_core(&core)
+                .map_err(|reason| CliError::InvalidArgument(format!("pure core dump: {reason}")))?;
+            if json {
+                let report = serde_json::json!({
+                    "schema": "kayo-core-dump/1",
+                    "file": file,
+                    "core": dump,
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{dump}");
+            }
+            Ok(true)
+        }
+        InternalCommand::Selftest(sub) => {
+            let (clean, rendered) = selftest_cmd::run(sub, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
+        InternalCommand::Mutations { file } => {
+            let (clean, rendered) = run_dsl_mutations(file, json)?;
+            print!("{rendered}");
+            Ok(clean)
+        }
     }
 }
 
@@ -1452,58 +1623,15 @@ fn load_compiled_bundle_target(
     )))
 }
 
-fn run_dsl(args: &DslArgs, json_output: bool) -> Result<(bool, String), CliError> {
-    match &args.action {
-        DslAction::Check { file, fast } => run_dsl_check(file, *fast, json_output),
-        DslAction::Mutations { file } => run_dsl_mutations(file, json_output),
-        DslAction::Emit {
-            file,
-            out_dir,
-            mutants,
-        } => run_dsl_emit(file, out_dir.as_deref(), *mutants, json_output),
-        DslAction::Wit { target, out } => run_dsl_wit(target, out.as_deref(), json_output),
-        DslAction::EditorBundle { target, out, ext } => {
-            run_dsl_editor_bundle(target, out, ext.as_deref(), json_output)
-        }
-        DslAction::Componentize { input, out } => {
-            run_dsl_componentize(input, out, json_output)
-        }
-        DslAction::BuildComponent {
-            target,
-            out,
-            test,
-            strip_mocks,
-        } => run_dsl_build_component(target, out, test.as_deref(), *strip_mocks, json_output),
-        DslAction::BuildStepDriver { spec, machine, out } => {
-            run_dsl_build_step_driver(spec, machine.as_deref(), out.as_deref(), json_output)
-        }
-        DslAction::RunComponent {
-            component,
-            hooks,
-            fuel,
-        } => run_dsl_run_component(component, hooks, *fuel, json_output),
-        DslAction::Run { target, legs } => run_dsl_run(target, legs, json_output),
-        DslAction::Compare {
-            target,
-            legs,
-            oracle,
-            properties,
-            mutations,
-            per_spec_mutants,
-        } => run_dsl_compare(
-            target,
-            legs,
-            oracle.as_deref(),
-            *properties,
-            *mutations,
-            *per_spec_mutants,
-            json_output,
-        ),
-        DslAction::Prove { target } => run_dsl_prove(target, json_output),
-        DslAction::Adapter { leg, spec, machine } => {
-            run_dsl_adapter(leg, spec.as_deref(), machine.as_deref())
-        }
+fn render_json_with_schema<T: Serialize>(schema: &str, value: &T) -> Result<String, CliError> {
+    let mut val = serde_json::to_value(value)?;
+    if let serde_json::Value::Object(ref mut map) = val {
+        map.entry("schema".to_owned())
+            .or_insert_with(|| serde_json::Value::String(schema.to_owned()));
     }
+    let mut out = serde_json::to_string_pretty(&val)?;
+    out.push('\n');
+    Ok(out)
 }
 
 #[expect(
@@ -1575,6 +1703,7 @@ fn run_dsl_check(file: &Path, fast: bool, json_output: bool) -> Result<(bool, St
     let clean = unresolved_overlaps.is_empty();
 
     let report = DslCheckReport {
+        schema: "kayo-check/1",
         file: file.to_path_buf(),
         module,
         world1_digest: core.semantic_digest.clone(),
@@ -1657,6 +1786,7 @@ fn run_dsl_mutations(file: &Path, json_output: bool) -> Result<(bool, String), C
         .collect();
 
     let report = DslMutationsReport {
+        schema: "kayo-internal-mutations/1",
         file: file.to_path_buf(),
         world1_digest: core.semantic_digest.clone(),
         rule_count,
@@ -1700,9 +1830,7 @@ fn run_dsl_emit(
     let clean = report.unresolved_overlap_count == 0;
 
     if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok((clean, out));
+        return Ok((clean, render_json_with_schema("kayo-build-emit/1", &report)?));
     }
 
     let mut out = String::new();
@@ -1751,6 +1879,7 @@ fn run_dsl_editor_bundle(
     let files = emit_editor_bundles_for_path(target, out_dir, ext)?;
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-build-editors/1",
             "target": target.display().to_string(),
             "out_dir": out_dir.display().to_string(),
             "file_count": files.len(),
@@ -1805,6 +1934,7 @@ fn run_dsl_wit(
         fs::write(path, &wit)?;
         if json_output {
             let mut s = serde_json::to_string_pretty(&serde_json::json!({
+                "schema": "kayo-build-wit/1",
                 "target": target,
                 "out": path,
                 "bytes": wit.len(),
@@ -1816,6 +1946,7 @@ fn run_dsl_wit(
     }
     if json_output {
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-build-wit/1",
             "target": target,
             "wit": wit,
         }))?;
@@ -1852,6 +1983,7 @@ fn run_dsl_componentize(
         .collect();
     if json_output {
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-build-componentize/1",
             "input": input,
             "out": out_path,
             "bytes": comp_bytes.len(),
@@ -1907,6 +2039,7 @@ fn run_dsl_build_component(
     fs::write(out_path, &bytes)?;
     if json_output {
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-build-component/1",
             "target": target,
             "out": out_path,
             "bytes": bytes.len(),
@@ -1955,6 +2088,7 @@ fn run_dsl_build_step_driver(
         let describe: serde_json::Value = serde_json::from_str(&artifact.describe_json)
             .unwrap_or_else(|_| serde_json::Value::String(artifact.describe_json.clone()));
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-build-step-driver/1",
             "spec": spec,
             "out": out_path,
             "machine": artifact.machine,
@@ -2025,6 +2159,7 @@ fn run_dsl_run_component(
     let clean = result_str.starts_with("finished:");
     if json_output {
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-run/1",
             "component": component_path,
             "hooks_linked": hook_paths.len(),
             "digest": digest_str,
@@ -2103,6 +2238,7 @@ fn run_dsl_run(
     }
     if json_output {
         let mut s = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-run/1",
             "target": target,
             "hooks_loaded": wasm_hooks.keys().collect::<Vec<_>>(),
             "clean": clean,
@@ -2127,105 +2263,12 @@ fn run_dsl_run(
     Ok((clean, out))
 }
 
-fn run_dsl_compare(
-    target: &Path,
-    legs_csv: &str,
-    oracle_cmd: Option<&str>,
-    run_properties: bool,
-    run_mutations: bool,
-    per_spec_mutants: usize,
-    json_output: bool,
-) -> Result<(bool, String), CliError> {
-    let mut parsed_legs = Vec::new();
-    for raw in legs_csv.split(',').filter(|s| !s.trim().is_empty()) {
-        let leg = CompareLeg::parse_name(raw).map_err(CliError::InvalidArgument)?;
-        if !parsed_legs.contains(&leg) {
-            parsed_legs.push(leg);
-        }
-    }
-    let flags = [
-        ("--oracle", oracle_cmd.is_some()),
-        ("--properties", run_properties),
-        ("--mutations", run_mutations),
-    ];
-    if target.is_file() && is_kayo_flow_manifest(target)? {
-        reject_ignored_compare_flags("a FLOW.toml manifest", &flags[1..])?;
-        let oracle_argv: Option<Vec<String>> =
-            oracle_cmd.map(|s| s.split_whitespace().map(str::to_owned).collect());
-        let (_, _, report) = run_kayo_flow(target, Some(&parsed_legs), oracle_argv.as_deref())?;
-        let clean = report.is_clean();
-        if json_output {
-            let mut out = serde_json::to_string_pretty(&report)?;
-            out.push('\n');
-            return Ok((clean, out));
-        }
-        return Ok((clean, report.render_text()));
-    }
-    if (target.is_dir() && target.join("kayo.toml").is_file())
-        || target.file_name().is_some_and(|n| n == "kayo.toml")
-    {
-        reject_ignored_compare_flags("a kayo.toml project", &flags)?;
-        return run_dsl_run(target, legs_csv, json_output);
-    }
-    reject_ignored_compare_flags("a .kayo file or corpus", &flags[..1])?;
-    let cases = load_kayo_cases(target)?;
-    let compare = compare_cases(&cases, &parsed_legs);
-    let properties = if run_properties {
-        run_metamorphic_properties(&cases)
-    } else {
-        Vec::new()
-    };
-    let (core_mutations, diff_mutants) = if run_mutations {
-        (
-            run_core_ir_mutations(&cases, per_spec_mutants),
-            run_differential_mutants(&cases, &compare, &parsed_legs),
-        )
-    } else {
-        (
-            MutationKillReport::default(),
-            DifferentialMutantReport::default(),
-        )
-    };
-    let report = HillclimbReport {
-        compare,
-        properties,
-        core_mutations,
-        diff_mutants,
-    };
-    let clean = report.is_clean();
-    if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok((clean, out));
-    }
-    Ok((clean, report.render_text()))
-}
-
-/// Refuses `kayo dsl compare` flags that the selected target mode cannot honour, instead of
-/// silently dropping them.
-fn reject_ignored_compare_flags(mode: &str, flags: &[(&str, bool)]) -> Result<(), CliError> {
-    let set: Vec<&str> = flags
-        .iter()
-        .filter(|(_, on)| *on)
-        .map(|(flag, _)| *flag)
-        .collect();
-    if set.is_empty() {
-        return Ok(());
-    }
-    Err(CliError::InvalidArgument(format!(
-        "`kayo dsl compare` on {mode} does not support {}",
-        set.join(", ")
-    )))
-}
-
 fn run_dsl_prove(target: &Path, json_output: bool) -> Result<(bool, String), CliError> {
     let core = elaborate_project_or_path(target)?;
     let report = prove_core_laws_with_z3(&core)?;
     let clean = report.is_clean();
     if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok((clean, out));
+        return Ok((clean, render_json_with_schema("kayo-prove-laws/1", &report)?));
     }
     Ok((clean, report.render_text()))
 }
@@ -2329,6 +2372,7 @@ fn run_kore_sentences_equal(
     let equal = kore_sentences_equal_str_modulo(&text_a, &text_b, &drop_refs)?;
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
             "action": "sentences_equal",
             "equal": equal,
             "drop_attributes": drop_attrs,
@@ -2386,6 +2430,7 @@ fn run_kore_replace_attributes(
     }
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
             "action": "replace_attributes",
             "file": file,
             "output": out_path,
@@ -2405,6 +2450,7 @@ fn run_kore_decode_label(symbol: &str, json_output: bool) -> Result<String, CliE
     let decoded = decode_kore_label(symbol);
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
             "action": "decode_label",
             "symbol": symbol,
             "decoded": decoded,
@@ -2420,9 +2466,7 @@ fn run_kore_free_vars(input: &str, json_output: bool) -> Result<String, CliError
     let pat = parse_pattern(&text)?;
     let fv = free_variables(&pat);
     if json_output {
-        let mut out = serde_json::to_string_pretty(&fv)?;
-        out.push('\n');
-        return Ok(out);
+        return render_json_with_schema("kayo-kore/1", &fv);
     }
     let mut out = String::new();
     for var in fv.all() {
@@ -2457,6 +2501,7 @@ fn run_kore_kast_diff(
     let diff = kast_first_difference(&ka, &kb);
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
             "action": "kast_diff",
             "equal": diff.is_none(),
             "difference": diff,
@@ -2490,6 +2535,7 @@ fn run_kore_end_shape(
     };
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
             "action": "end_shape",
             "valid": violation.is_none(),
             "violation": violation,
@@ -2525,7 +2571,11 @@ fn run_kore_stated_facts(
     let def = parse_definition(&source)?;
     let facts = stated_fact_axioms(&def, main_module);
     if json_output {
-        let mut out = serde_json::to_string_pretty(&facts)?;
+        let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-kore/1",
+            "action": "stated_facts",
+            "facts": facts,
+        }))?;
         out.push('\n');
         return Ok(out);
     }
@@ -2559,9 +2609,7 @@ fn run_kore_boundary(
     let def = parse_definition(&source)?;
     let report = kompile_boundary(&def, main_module);
     if json_output {
-        let mut out = serde_json::to_string_pretty(&report)?;
-        out.push('\n');
-        return Ok(out);
+        return render_json_with_schema("kayo-kore/1", &report);
     }
     let mut out = String::new();
     let _ = writeln!(
@@ -2594,6 +2642,7 @@ fn run_kore_parse(file: &Path, is_pattern: bool, json_output: bool) -> Result<St
         let pat = parse_pattern(&source)?;
         let digest = digest_pattern(&pat).to_string();
         KoreOperationReport {
+            schema: "kayo-kore/1",
             action: "parse",
             kind: "pattern",
             file: file.to_path_buf(),
@@ -2608,6 +2657,7 @@ fn run_kore_parse(file: &Path, is_pattern: bool, json_output: bool) -> Result<St
         let digest = digest_definition(&def).to_string();
         let sentences: usize = def.modules.iter().map(|m| m.sentences.len()).sum();
         KoreOperationReport {
+            schema: "kayo-kore/1",
             action: "parse",
             kind: "definition",
             file: file.to_path_buf(),
@@ -2657,6 +2707,7 @@ fn run_kore_print(file: &Path, is_pattern: bool, json_output: bool) -> Result<St
 
     if json_output {
         let report = KoreOperationReport {
+            schema: "kayo-kore/1",
             action: "print",
             kind,
             file: file.to_path_buf(),
@@ -2695,6 +2746,7 @@ fn run_kore_validate(file: &Path, is_pattern: bool, json_output: bool) -> Result
     };
 
     let report = KoreOperationReport {
+        schema: "kayo-kore/1",
         action: "validate",
         kind,
         file: file.to_path_buf(),
@@ -2743,6 +2795,7 @@ fn run_kore_digest(
 
     if json_output {
         let report = KoreOperationReport {
+            schema: "kayo-kore/1",
             action: "digest",
             kind,
             file: file.to_path_buf(),
@@ -2945,9 +2998,17 @@ fn execute_native_pattern(
 
 /// Executes `kayo run`, returning `(clean, rendered)`.
 ///
-/// A `.kayo` or `kayo.toml` target runs under `core-eval` and rejects every KORE-only flag
-/// instead of silently ignoring it; any other target runs natively as a KORE bundle.
+/// Dispatches cleanly across `.wasm` components, `.kayo`/`kayo.toml` specs (with `--legs` or
+/// hook tapes), and `.kore` definitions / compiled bundles, rejecting mismatched flags.
 fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    if args.is_component_target() {
+        return run_dsl_run_component(
+            &args.bundle,
+            &args.hooks,
+            args.fuel.unwrap_or(1_000_000_000),
+            json_output,
+        );
+    }
     if !is_kayo_spec_target(&args.bundle) {
         if args.uses_tapes() {
             return Err(CliError::InvalidArgument(
@@ -2955,12 +3016,17 @@ fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliE
                     .to_owned(),
             ));
         }
+        if args.legs.is_some() {
+            return Err(CliError::InvalidArgument(
+                "`--legs` applies only to `.kayo` specs or `kayo.toml` projects".to_owned(),
+            ));
+        }
         return run_symbolic(args, json_output);
     }
     let unsupported = args.kore_only_flags();
     if !unsupported.is_empty() {
         return Err(CliError::InvalidArgument(format!(
-            "`kayo run {}` evaluates a Kayo spec with core-eval, which does not support {}; \
+            "`kayo run {}` evaluates a Kayo spec, which does not support {}; \
              these flags apply only to compiled bundle and `.kore` targets",
             args.bundle.display(),
             unsupported.join(", ")
@@ -2969,7 +3035,8 @@ fn run_command(args: &RunArgs, json_output: bool) -> Result<(bool, String), CliE
     if args.uses_tapes() {
         return run_hook_tapes(args, json_output);
     }
-    run_dsl_run(&args.bundle, "core-eval", json_output)
+    let legs = args.legs.as_deref().unwrap_or("core-eval");
+    run_dsl_run(&args.bundle, legs, json_output)
 }
 
 /// Records, replays or reruns the hook calls of a project. A run is clean when every test finishes.
@@ -3005,7 +3072,7 @@ fn run_hook_tapes(args: &RunArgs, json_output: bool) -> Result<(bool, String), C
             if json_output {
                 format!(
                     "{:#}\n",
-                    json!({ "mode": "rerun", "hook": hook, "reproduced": true })
+                    json!({ "schema": "kayo-run/1", "mode": "rerun", "hook": hook, "reproduced": true })
                 )
             } else {
                 format!("hook `{hook}`: {file} reproduces\n")
@@ -3038,7 +3105,7 @@ fn run_hook_tapes(args: &RunArgs, json_output: bool) -> Result<(bool, String), C
             .iter()
             .map(|(name, outcome)| json!({ "test": name, "outcome": outcome }))
             .collect();
-        let report = json!({ "mode": mode, "tapes": dir, "clean": clean, "tests": tests });
+        let report = json!({ "schema": "kayo-run/1", "mode": mode, "tapes": dir, "clean": clean, "tests": tests });
         return Ok((clean, format!("{report:#}\n")));
     }
     let mut out = format!("{mode} {}: {} test(s)\n", dir.display(), tests.len());
@@ -3127,6 +3194,7 @@ fn run_symbolic(args: &RunArgs, json_output: bool) -> Result<(bool, String), Cli
         };
 
     let report = RunSummaryReport {
+        schema: "kayo-run/1",
         bundle_dir: args.bundle.clone(),
         main_module: target.main_module,
         definition_digest: target.definition_digest.to_string(),
@@ -3365,6 +3433,7 @@ fn run_flow_check_resolve_only(
             .as_ref()
             .is_none_or(MutationParseReport::is_clean);
     let report = FlowCheckCommandReport {
+        schema: "kayo-check/1",
         manifest: args.manifest.clone(),
         wall_ms,
         compile_ms: 0,
@@ -3498,6 +3567,7 @@ fn run_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String),
 
     let wall_ms = duration_millis_u64(total_started.elapsed());
     let report = FlowCheckCommandReport {
+        schema: "kayo-check/1",
         manifest: args.manifest.clone(),
         wall_ms,
         compile_ms,
@@ -3906,6 +3976,7 @@ fn run_kayo_flow_check(args: &CheckArgs, json_output: bool) -> Result<(bool, Str
             .is_none_or(|selection| !selection.is_narrowed());
     if json_output {
         let mut out = serde_json::to_string_pretty(&serde_json::json!({
+            "schema": "kayo-check/1",
             "baseline": baseline,
             "mutation_selection": mutation_selection,
             "mutations": mut_report,
@@ -3960,7 +4031,35 @@ fn enforce_check_lockfile_policy(args: &CheckArgs) -> Result<(), CliError> {
     }
 }
 
+fn is_direct_kayo_check_target(path: &Path, fast: bool) -> bool {
+    if is_kayo_source(path) || path.file_name().is_some_and(|n| n == "kayo.toml") {
+        return true;
+    }
+    if path.is_dir() && path.join("kayo.toml").is_file() {
+        let has_manifest = path.join("hillclimb.toml").is_file() || path.join("FLOW.toml").is_file();
+        return fast || !has_manifest;
+    }
+    false
+}
+
 fn run_check(args: &CheckArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    if is_direct_kayo_check_target(&args.manifest, args.fast) {
+        let unsupported = args.manifest_only_flags();
+        if !unsupported.is_empty() {
+            return Err(CliError::InvalidArgument(format!(
+                "flag(s) {} apply only to manifest checks and are not supported for direct `.kayo`/`kayo.toml` checks (`{}`)",
+                unsupported.join(", "),
+                args.manifest.display()
+            )));
+        }
+        return run_dsl_check(&args.manifest, args.fast, json_output);
+    }
+    if args.fast {
+        return Err(CliError::InvalidArgument(format!(
+            "`--fast` applies only to direct `.kayo` files or `kayo.toml` projects (`{}`)",
+            args.manifest.display()
+        )));
+    }
     let resolved_manifest = resolve_hillclimb_manifest(&args.manifest);
     if resolved_manifest != args.manifest {
         let mut resolved_args = args.clone();
@@ -4071,11 +4170,12 @@ mod tests {
     #[cfg(feature = "legacy-kore-k")]
     use super::select_check_mutations;
     use super::{
-        CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command, DslAction, DslArgs,
-        KoreAction, KoreArgs, RunArgs, SearchModeArg, classify_check_manifest, dispatch,
-        dispatch_kore, enforce_check_lockfile_policy, native_run_is_clean, parse_human_duration,
-        parse_wasm_hook_spec, reject_ignored_compare_flags, resolve_check_cache, run_check,
-        run_command, run_dsl, run_dsl_compare, run_symbolic, select_kayo_mutations,
+        BuildCommand, CacheBypass, CheckArgs, CheckManifestKind, Cli, CliError, Command,
+        InternalCommand, KoreAction, KoreArgs, ProveCommand, RunArgs, SearchModeArg, ServeCommand,
+        classify_check_manifest, dispatch, dispatch_build, dispatch_kore,
+        enforce_check_lockfile_policy, lsp_cmd, native_run_is_clean, parse_human_duration,
+        parse_wasm_hook_spec, resolve_check_cache, run_check, run_command, run_dsl_check,
+        run_dsl_mutations, run_symbolic, select_kayo_mutations,
     };
 
     fn run_kore(args: &KoreArgs, json_output: bool) -> Result<String, CliError> {
@@ -4329,37 +4429,26 @@ mod tests {
     }
 
     #[test]
-    fn dsl_compare_refuses_flags_it_would_drop() {
+    fn direct_kayo_check_refuses_manifest_only_flags() {
         let dir = tempdir().expect("create tempdir");
-        fs::write(dir.path().join("kayo.toml"), "").expect("write kayo.toml");
-        let project = dir.path().join("kayo.toml");
-        for (oracle, properties, mutations) in [
-            (Some("oracle-cmd"), false, false),
-            (None, true, false),
-            (None, false, true),
-        ] {
-            let err = run_dsl_compare(
-                &project,
-                "core-eval",
-                oracle,
-                properties,
-                mutations,
-                1,
-                false,
-            )
-            .expect_err("project mode cannot honour the flag");
-            assert!(
-                matches!(&err, CliError::InvalidArgument(msg) if msg.contains("kayo.toml")),
-                "{err}"
-            );
-        }
-        let corpus = dir.path().join("case.kayo");
-        fs::write(&corpus, "test t { 1 }\n").expect("write case");
+        let spec = dir.path().join("case.kayo");
+        fs::write(&spec, "test t { 1 }\n").expect("write case");
+        let Command::Check(args) = Cli::try_parse_from([
+            "kayo",
+            "check",
+            spec.to_str().expect("utf8"),
+            "--oracle",
+            "oracle-cmd",
+        ])
+        .expect("parse check")
+        .command
+        else {
+            panic!("expected Command::Check");
+        };
         assert!(matches!(
-            run_dsl_compare(&corpus, "core-eval", Some("oracle-cmd"), false, false, 1, false),
+            run_check(&args, false),
             Err(CliError::InvalidArgument(msg)) if msg.contains("--oracle")
         ));
-        assert!(reject_ignored_compare_flags("x", &[("--oracle", false)]).is_ok());
     }
 
     #[test]
@@ -4427,6 +4516,7 @@ mod tests {
         let denied = run_check(
             &CheckArgs {
                 manifest: manifest_path,
+                fast: false,
                 cache_dir: Some(cas_dir),
                 no_cache: false,
                 lockfile: Some(lock_path),
@@ -4520,9 +4610,7 @@ mod tests {
                 timeout: None,
                 coverage: true,
                 wasm_hooks: Vec::new(),
-                record_tape: None,
-                replay_tape: None,
-                rerun_hook: Vec::new(),
+                ..RunArgs::default()
             },
             true,
         )
@@ -4553,9 +4641,7 @@ mod tests {
                 timeout: None,
                 coverage: false,
                 wasm_hooks: Vec::new(),
-                record_tape: None,
-                replay_tape: None,
-                rerun_hook: Vec::new(),
+                ..RunArgs::default()
             },
             false,
         )
@@ -4588,9 +4674,7 @@ mod tests {
                 timeout: None,
                 coverage: false,
                 wasm_hooks: Vec::new(),
-                record_tape: None,
-                replay_tape: None,
-                rerun_hook: Vec::new(),
+                ..RunArgs::default()
             },
             false,
         )
@@ -4630,16 +4714,7 @@ mod tests {
         let load_only = RunArgs {
             bundle: kore_file,
             module: Some("MAIN".to_owned()),
-            pattern: None,
-            search: None,
-            max_steps: None,
-            max_polls: None,
-            timeout: None,
-            coverage: false,
-            wasm_hooks: Vec::new(),
-            record_tape: None,
-            replay_tape: None,
-            rerun_hook: Vec::new(),
+            ..RunArgs::default()
         };
         let (clean, _) = run_command(&load_only, false).expect("bundle load succeeds");
         assert!(clean, "loading a bundle without a pattern exits zero");
@@ -4840,22 +4915,33 @@ mod tests {
     }
 
     #[test]
-    fn hillclimb_check_law_replaces_the_audit() {
-        let parse = |extra: &[&str]| {
-            let argv = [
+    fn prove_laws_check_law_parses_cleanly() {
+        let Command::Prove(ProveCommand::Laws { target, check_law }) = Cli::try_parse_from([
+            "kayo",
+            "prove",
+            "laws",
+            "hillclimb.toml",
+            "--check-law",
+            "law.kayo",
+        ])
+        .expect("parse prove laws --check-law")
+        .command
+        else {
+            panic!("expected Command::Prove(Laws)");
+        };
+        assert_eq!(target, PathBuf::from("hillclimb.toml"));
+        assert_eq!(check_law.as_deref(), Some(Path::new("law.kayo")));
+        assert!(
+            Cli::try_parse_from([
                 "kayo",
                 "hillclimb",
                 "--check-law",
                 "law.kayo",
                 "hillclimb.toml",
-            ];
-            Cli::try_parse_from(argv.into_iter().chain(extra.iter().copied()))
-        };
-        let Command::Hillclimb(args) = parse(&[]).expect("parse").command else {
-            panic!("expected Command::Hillclimb");
-        };
-        assert_eq!(args.check_law.as_deref(), Some(Path::new("law.kayo")));
-        assert!(parse(&["--gate"]).is_err());
+            ])
+            .is_err(),
+            "legacy hillclimb --check-law must not parse"
+        );
     }
 
     fn build_cli_test_oracle_wasm() -> Vec<u8> {
@@ -4965,9 +5051,7 @@ endmodule []
             timeout: None,
             coverage: false,
             wasm_hooks: vec![format!("WASM.oracle={}:0", wasm_path.display())],
-            record_tape: None,
-            replay_tape: None,
-            rerun_hook: Vec::new(),
+            ..RunArgs::default()
         };
 
         let result = run_symbolic(&run_args, true);
@@ -5035,41 +5119,28 @@ endmodule []
     ";
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "verifies plain, fast, and JSON dsl check outputs and independent KORE digest parity")]
     fn dsl_check_reports_clean_and_overlapping_kayo_specs() {
-        let parsed = Cli::try_parse_from(["kayo", "--json", "dsl", "check", "sample.kayo"])
-            .expect("parse kayo dsl check");
+        let parsed = Cli::try_parse_from(["kayo", "--json", "check", "sample.kayo"])
+            .expect("parse kayo check");
         assert!(parsed.json);
         match parsed.command {
-            Command::Dsl(args) => match args.action {
-                DslAction::Check { file, fast } => {
-                    assert_eq!(file, PathBuf::from("sample.kayo"));
-                    assert!(!fast);
-                }
-                other => {
-                    panic!("expected DslAction::Check, got {other:?}")
-                }
-            },
-            other => panic!("expected Command::Dsl, got {other:?}"),
+            Command::Check(args) => {
+                assert_eq!(args.manifest, PathBuf::from("sample.kayo"));
+                assert!(!args.fast);
+            }
+            other => panic!("expected Command::Check, got {other:?}"),
         }
 
         let dir = tempdir().expect("create tempdir");
         let clean_file = dir.path().join("clean.kayo");
         fs::write(&clean_file, SAMPLE_KAYO_CLEAN).expect("write clean.kayo");
 
-        let (is_clean, clean_json) = run_dsl(
-            &DslArgs {
-                action: DslAction::Check {
-                    file: clean_file.clone(),
-                    fast: false,
-                },
-            },
-            true,
-        )
-        .expect("dsl check clean succeeds");
+        let (is_clean, clean_json) =
+            run_dsl_check(&clean_file, false, true).expect("check clean succeeds");
         assert!(is_clean);
         let report: serde_json::Value =
-            serde_json::from_str(&clean_json).expect("parse dsl check JSON");
+            serde_json::from_str(&clean_json).expect("parse check JSON");
+        assert_eq!(report["schema"], "kayo-check/1");
         assert_eq!(report["clean"], true);
         assert_eq!(report["module"], "KAYO-SPEC");
         assert_eq!(report["type_count"], 1);
@@ -5083,16 +5154,8 @@ endmodule []
             "expected BLAKE3 hex digest"
         );
 
-        let (text_clean, clean_text) = run_dsl(
-            &DslArgs {
-                action: DslAction::Check {
-                    file: clean_file,
-                    fast: false,
-                },
-            },
-            false,
-        )
-        .expect("dsl check text succeeds");
+        let (text_clean, clean_text) =
+            run_dsl_check(&clean_file, false, false).expect("check text succeeds");
         assert!(text_clean);
         assert!(clean_text.contains("module KAYO-SPEC): ok"));
         assert!(clean_text.contains("KORE sentences)"));
@@ -5115,16 +5178,8 @@ endmodule []
 
         let overlap_file = dir.path().join("overlap.kayo");
         fs::write(&overlap_file, SAMPLE_KAYO_OVERLAP).expect("write overlap.kayo");
-        let (ov_clean, ov_json) = run_dsl(
-            &DslArgs {
-                action: DslAction::Check {
-                    file: overlap_file.clone(),
-                    fast: false,
-                },
-            },
-            true,
-        )
-        .expect("dsl check overlap reports diagnostics");
+        let (ov_clean, ov_json) =
+            run_dsl_check(&overlap_file, false, true).expect("check overlap reports diagnostics");
         assert!(!ov_clean);
         let ov_report: serde_json::Value =
             serde_json::from_str(&ov_json).expect("parse overlap JSON");
@@ -5134,47 +5189,29 @@ endmodule []
             Some(1)
         );
 
-        let (ov_text_clean, ov_text) = run_dsl(
-            &DslArgs {
-                action: DslAction::Check {
-                    file: overlap_file,
-                    fast: false,
-                },
-            },
-            false,
-        )
-        .expect("dsl check overlap text succeeds");
+        let (ov_text_clean, ov_text) =
+            run_dsl_check(&overlap_file, false, false).expect("check overlap text succeeds");
         assert!(!ov_text_clean);
         assert!(ov_text.contains("overlap:"));
     }
 
     #[test]
     fn dsl_check_fast_omits_kore_digest_and_sentences() {
-        let parsed = Cli::try_parse_from(["kayo", "dsl", "check", "--fast", "sample.kayo"])
+        let parsed = Cli::try_parse_from(["kayo", "check", "--fast", "sample.kayo"])
             .expect("parse --fast");
         match parsed.command {
-            Command::Dsl(args) => match args.action {
-                DslAction::Check { fast, .. } => assert!(fast),
-                other => panic!("expected Check, got {other:?}"),
-            },
-            other => panic!("expected Dsl, got {other:?}"),
+            Command::Check(args) => assert!(args.fast),
+            other => panic!("expected Check, got {other:?}"),
         }
         let dir = tempdir().expect("create tempdir");
         let clean_file = dir.path().join("clean.kayo");
         fs::write(&clean_file, SAMPLE_KAYO_CLEAN).expect("write clean.kayo");
-        let (fast_clean, fast_json) = run_dsl(
-            &DslArgs {
-                action: DslAction::Check {
-                    file: clean_file,
-                    fast: true,
-                },
-            },
-            true,
-        )
-        .expect("dsl check --fast succeeds");
+        let (fast_clean, fast_json) =
+            run_dsl_check(&clean_file, true, true).expect("check --fast succeeds");
         assert!(fast_clean);
         let fast_report: serde_json::Value =
             serde_json::from_str(&fast_json).expect("parse fast JSON");
+        assert_eq!(fast_report["schema"], "kayo-check/1");
         assert_eq!(fast_report["clean"], true);
         assert!(fast_report.get("kore_digest").is_none());
         assert!(fast_report.get("sentence_count").is_none());
@@ -5182,34 +5219,25 @@ endmodule []
 
     #[test]
     fn dsl_mutations_enumerates_core_ir_mutations_with_timing() {
-        let parsed = Cli::try_parse_from(["kayo", "dsl", "mutations", "sample.kayo"])
-            .expect("parse kayo dsl mutations");
+        let parsed = Cli::try_parse_from(["kayo", "internal", "mutations", "sample.kayo"])
+            .expect("parse kayo internal mutations");
         match parsed.command {
-            Command::Dsl(args) => match args.action {
-                DslAction::Mutations { file } => assert_eq!(file, PathBuf::from("sample.kayo")),
-                other => {
-                    panic!("expected DslAction::Mutations, got {other:?}")
-                }
-            },
-            other => panic!("expected Command::Dsl, got {other:?}"),
+            Command::Internal(InternalCommand::Mutations { file }) => {
+                assert_eq!(file, PathBuf::from("sample.kayo"));
+            }
+            other => panic!("expected Command::Internal(Mutations), got {other:?}"),
         }
 
         let dir = tempdir().expect("create tempdir");
         let kayo_file = dir.path().join("sample.kayo");
         fs::write(&kayo_file, SAMPLE_KAYO_CLEAN).expect("write sample.kayo");
 
-        let (ok, json_out) = run_dsl(
-            &DslArgs {
-                action: DslAction::Mutations {
-                    file: kayo_file.clone(),
-                },
-            },
-            true,
-        )
-        .expect("dsl mutations JSON succeeds");
+        let (ok, json_out) =
+            run_dsl_mutations(&kayo_file, true).expect("internal mutations JSON succeeds");
         assert!(ok);
         let report: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse dsl mutations JSON");
+            serde_json::from_str(&json_out).expect("parse mutations JSON");
+        assert_eq!(report["schema"], "kayo-internal-mutations/1");
         assert!(report["parse_micros"].is_u64());
         assert!(report["generation_micros"].is_u64());
         let mutations = report["mutations"].as_array().expect("mutations array");
@@ -5228,13 +5256,8 @@ endmodule []
                 .any(|m| m["id"].as_str().is_some_and(|s| s.contains("clamp_pos")))
         );
 
-        let (text_ok, text_out) = run_dsl(
-            &DslArgs {
-                action: DslAction::Mutations { file: kayo_file },
-            },
-            false,
-        )
-        .expect("dsl mutations text succeeds");
+        let (text_ok, text_out) =
+            run_dsl_mutations(&kayo_file, false).expect("internal mutations text succeeds");
         assert!(text_ok);
         assert!(text_out.contains("dsl mutations"));
         assert!(text_out.contains("generate:"));
@@ -5245,7 +5268,7 @@ endmodule []
         let parsed = Cli::try_parse_from([
             "kayo",
             "--json",
-            "dsl",
+            "build",
             "emit",
             "spec.kayo",
             "--out-dir",
@@ -5253,22 +5276,19 @@ endmodule []
             "--mutants",
             "4",
         ])
-        .expect("parse kayo dsl emit");
+        .expect("parse kayo build emit");
         assert!(parsed.json);
         match parsed.command {
-            Command::Dsl(args) => match args.action {
-                DslAction::Emit {
-                    file,
-                    out_dir,
-                    mutants,
-                } => {
-                    assert_eq!(file, PathBuf::from("spec.kayo"));
-                    assert_eq!(out_dir, Some(PathBuf::from("/tmp/out")));
-                    assert_eq!(mutants, 4);
-                }
-                other => panic!("expected DslAction::Emit, got {other:?}"),
-            },
-            other => panic!("expected Command::Dsl, got {other:?}"),
+            Command::Build(BuildCommand::Emit {
+                file,
+                out_dir,
+                mutants,
+            }) => {
+                assert_eq!(file, PathBuf::from("spec.kayo"));
+                assert_eq!(out_dir, Some(PathBuf::from("/tmp/out")));
+                assert_eq!(mutants, 4);
+            }
+            other => panic!("expected Command::Build(Emit), got {other:?}"),
         }
 
         let dir = tempdir().expect("create tempdir");
@@ -5286,20 +5306,19 @@ machine Counter {
         )
         .expect("write counter.kayo");
 
-        let (clean, json_out) = run_dsl(
-            &DslArgs {
-                action: DslAction::Emit {
-                    file: spec_file.clone(),
-                    out_dir: Some(out_dir.clone()),
-                    mutants: 4,
-                },
+        let (clean, json_out) = dispatch_build(
+            &BuildCommand::Emit {
+                file: spec_file.clone(),
+                out_dir: Some(out_dir.clone()),
+                mutants: 4,
             },
             true,
         )
-        .expect("dsl emit JSON succeeds");
+        .expect("build emit JSON succeeds");
         assert!(clean, "guard-disjoint rules must report clean");
         let report: serde_json::Value =
-            serde_json::from_str(&json_out).expect("parse dsl emit JSON");
+            serde_json::from_str(&json_out).expect("parse build emit JSON");
+        assert_eq!(report["schema"], "kayo-build-emit/1");
         assert_eq!(report["machine_count"], 1);
         assert_eq!(report["rule_count"], 2);
         assert_eq!(report["unresolved_overlap_count"], 0);
@@ -5318,17 +5337,15 @@ machine Counter {
         assert!(out_dir.join("symbolic").join(symbolic_file).exists());
         assert!(out_dir.join("lean").join(lean_file).exists());
 
-        let (text_clean, text_out) = run_dsl(
-            &DslArgs {
-                action: DslAction::Emit {
-                    file: spec_file,
-                    out_dir: None,
-                    mutants: 0,
-                },
+        let (text_clean, text_out) = dispatch_build(
+            &BuildCommand::Emit {
+                file: spec_file,
+                out_dir: None,
+                mutants: 0,
             },
             false,
         )
-        .expect("dsl emit text succeeds");
+        .expect("build emit text succeeds");
         assert!(text_clean);
         assert!(text_out.contains("dsl emit "));
         assert!(text_out.contains("0 unresolved, 1 proven-disjoint"));
@@ -5357,32 +5374,29 @@ test t_ok with { Hasher::hash_bytes(Bytes::empty()) => 7 } {
         .expect("write main.kayo");
 
         let wit_out = dir.path().join("wit/hooks.wit");
-        let (clean, msg) = run_dsl(
-            &DslArgs {
-                action: DslAction::Wit {
-                    target: dir.path().to_path_buf(),
-                    out: Some(wit_out.clone()),
-                },
+        let (clean, msg) = dispatch_build(
+            &BuildCommand::Wit {
+                target: dir.path().to_path_buf(),
+                out: Some(wit_out.clone()),
             },
             false,
         )
-        .expect("dsl wit succeeds");
+        .expect("build wit succeeds");
         assert!(clean);
         assert!(msg.contains("wrote "));
         let wit_src = fs::read_to_string(&wit_out).expect("read generated wit");
         assert!(wit_src.contains("package kayo:demo-hooks@0.1.0;"));
         assert!(wit_src.contains("hash-bytes: func(data: list<u8>) -> u256;"));
 
-        let (run_clean, run_out) = run_dsl(
-            &DslArgs {
-                action: DslAction::Run {
-                    target: dir.path().to_path_buf(),
-                    legs: "core-eval,native,symbolic".to_owned(),
-                },
+        let (run_clean, run_out) = run_command(
+            &RunArgs {
+                bundle: dir.path().to_path_buf(),
+                legs: Some("core-eval,native,symbolic".to_owned()),
+                ..RunArgs::default()
             },
             false,
         )
-        .expect("dsl run succeeds");
+        .expect("run --legs succeeds");
         assert!(run_clean);
         assert!(run_out.contains("[t_ok]"));
         assert!(run_out.contains("int(7)"));
@@ -5725,17 +5739,7 @@ misunderstanding = "alpha again"
         let err = run_symbolic(
             &RunArgs {
                 bundle: bundle_dir,
-                module: None,
-                pattern: None,
-                search: None,
-                max_steps: None,
-                max_polls: None,
-                timeout: None,
-                coverage: false,
-                wasm_hooks: Vec::new(),
-                record_tape: None,
-                replay_tape: None,
-                rerun_hook: Vec::new(),
+                ..RunArgs::default()
             },
             false,
         )
@@ -5874,6 +5878,130 @@ misunderstanding = "alpha again"
                 err.to_string().contains(flag),
                 "{flag}: error message should name the rejected flag, got {err}"
             );
+        }
+    }
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "verifies all 13 visible commands, hidden internal, and every subcommand route")]
+    fn consolidated_cli_exposes_exact_13_visible_commands_and_safe_defaults() {
+        use clap::CommandFactory as _;
+
+        let cmd = Cli::command();
+        let visible: Vec<&str> = cmd
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
+            .map(clap::Command::get_name)
+            .collect();
+        assert_eq!(
+            visible,
+            vec![
+                "check",
+                "run",
+                "prove",
+                "hillclimb",
+                "fuzz",
+                "build",
+                "fmt",
+                "diff",
+                "inspect",
+                "serve",
+                "certify",
+                "kore",
+                "cache",
+            ]
+        );
+        assert!(
+            cmd.get_subcommands()
+                .any(|sub| sub.get_name() == "internal" && sub.is_hide_set()),
+            "`internal` must be registered and hidden"
+        );
+        assert!(
+            Cli::try_parse_from(["kayo", "dsl", "check", "a.kayo"]).is_err(),
+            "`kayo dsl` must be dissolved"
+        );
+
+        let lsp = Cli::try_parse_from(["kayo", "serve", "lsp"]).expect("parse serve lsp");
+        let Command::Serve(ServeCommand::Lsp(lsp_args)) = lsp.command else {
+            panic!("expected Serve::Lsp");
+        };
+        assert_ne!(
+            lsp_args.sandbox,
+            lsp_cmd::IdeSandbox::Native,
+            "serve lsp must never default to unsandboxed native execution"
+        );
+
+        let mcp = Cli::try_parse_from(["kayo", "serve", "mcp"]).expect("parse serve mcp");
+        let Command::Serve(ServeCommand::Mcp(mcp_args)) = mcp.command else {
+            panic!("expected Serve::Mcp");
+        };
+        assert_ne!(
+            mcp_args.sandbox,
+            lsp_cmd::IdeSandbox::Native,
+            "serve mcp must never default to unsandboxed native execution"
+        );
+
+        for argv in [
+            vec!["kayo", "prove", "laws", "a.kayo"],
+            vec!["kayo", "prove", "laws", "a.kayo", "--check-law", "l.kayo"],
+            vec!["kayo", "prove", "refine", "a.kayo"],
+            vec!["kayo", "prove", "adequacy", "a.kayo"],
+            vec!["kayo", "prove", "resolve", "a.kayo"],
+            vec!["kayo", "prove", "lean", "audit", "dir"],
+            vec!["kayo", "build", "emit", "a.kayo"],
+            vec!["kayo", "build", "wit", "a.kayo"],
+            vec!["kayo", "build", "component", "a.kayo", "-o", "out.wasm"],
+            vec!["kayo", "build", "componentize", "in.wasm", "-o", "out.wasm"],
+            vec!["kayo", "build", "step-driver", "a.kayo"],
+            vec!["kayo", "build", "editors", "a.kayo", "-o", "out"],
+            vec!["kayo", "diff", "semantic", "a.kayo", "b.kayo"],
+            vec!["kayo", "diff", "imports", "a.kayo", "--against", "b.kayo"],
+            vec!["kayo", "diff", "contract", "a.kayo", "b.kayo"],
+            vec![
+                "kayo",
+                "diff",
+                "spec-corpus",
+                "--old-spec",
+                "a.kayo",
+                "--new-spec",
+                "b.kayo",
+                "--corpus",
+                "dir",
+            ],
+            vec!["kayo", "inspect", "a.kayo", "--diagnostics"],
+            vec!["kayo", "inspect", "explain", "--list"],
+            vec!["kayo", "inspect", "trace", "t.itf.json"],
+            vec!["kayo", "inspect", "tools", "list", "--spec", "kayo.toml"],
+            vec!["kayo", "serve", "lsp", "--sandbox", "native"],
+            vec!["kayo", "serve", "mcp", "--sandbox", "native"],
+            vec!["kayo", "serve", "dap", "--spec", "kayo.toml", "--trace", "t.itf.json"],
+            vec!["kayo", "serve", "review-ui", ".", "--port", "7421"],
+            vec!["kayo", "serve", "adapter", "--leg", "core-eval"],
+            vec!["kayo", "certify", "review", ".", "status"],
+            vec!["kayo", "certify", "sign-off", "a.kayo", "--out-dir", "out"],
+            vec![
+                "kayo",
+                "certify",
+                "revoke",
+                "blake3:00",
+                "--log",
+                "t.ndjson",
+                "--reason",
+                "test",
+            ],
+            vec![
+                "kayo",
+                "certify",
+                "trace",
+                "a.kayo",
+                "--machine",
+                "M",
+                "--out",
+                "out",
+            ],
+            vec!["kayo", "internal", "core-dump", "a.kayo"],
+            vec!["kayo", "internal", "selftest", "prims"],
+        ] {
+            Cli::try_parse_from(&argv).unwrap_or_else(|e| panic!("failed to parse {argv:?}: {e}"));
         }
     }
 }

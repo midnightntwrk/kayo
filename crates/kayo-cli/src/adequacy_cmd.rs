@@ -9,8 +9,10 @@
 //! single `verify_refine_challenge` execution in `comparator_gate` (no duplicate 6-kernel run).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
+use clap::Args;
 use kayo_dsl::lang::audit::adequacy_v2::non_vacuity_evidence;
 use kayo_dsl::lang::audit::connected::{UnifiedAdequacyRequest, evaluate_refinements_unified};
 use kayo_dsl::lang::audit::load_flow_audit_metadata;
@@ -26,6 +28,7 @@ use kayo_dsl::lang::prove::{
 use kayo_dsl::lang::slice::SliceProfile;
 use kayo_lang_verify::lang::adequacy::{
     DEFAULT_REFINEMENT_MUTANTS_PER_ORIGIN, MISSING_ADEQUACY_EVIDENCE, current_utc_iso_date,
+    resolve_as_of_date,
 };
 pub(crate) use kayo_lang_verify::lang::adequacy::machine_of;
 use kayo_lang_verify::lang::funnel_v2::{
@@ -507,6 +510,101 @@ pub fn law_q1(pkg: &LoadedPackage, roots: &[DeclKey]) -> LawQ1View {
         complete: failures.is_empty(),
         failures,
     }
+}
+
+/// Command-line arguments for `kayo prove adequacy`.
+#[derive(Debug, Args)]
+pub struct AdequacyArgs {
+    /// `.kayo` file, package directory, or `kayo.toml`.
+    pub path: PathBuf,
+    /// Restrict adequacy checks to one refinement.
+    #[arg(long, conflicts_with = "law")]
+    pub refinement: Option<String>,
+    /// Restrict adequacy checks to one standalone `law` or `law_group`.
+    #[arg(long, conflicts_with = "refinement")]
+    pub law: Option<String>,
+    /// Secret tape or field checked for constant-time noninterference.
+    #[arg(long = "secret", value_name = "NAME")]
+    pub secret: Vec<String>,
+    /// Public disclosure projection function for constant-time checks.
+    #[arg(long, value_name = "FN")]
+    pub disclosure: Option<String>,
+    /// Reference date (`YYYY-MM-DD`, UTC) for waiver expiry checks; defaults to today UTC.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AdequacyCommandReport {
+    schema: &'static str,
+    package: String,
+    passed: bool,
+    adequacy: Vec<AdequacyView>,
+    law_checks: LawQ1View,
+}
+
+/// Executes `kayo prove adequacy` and returns `(clean_exit, rendered_output)`.
+///
+/// # Errors
+/// Returns [`CliError`] on invalid dates, package loading errors, or JSON serialization failures.
+pub fn run(args: &AdequacyArgs, json_output: bool) -> Result<(bool, String), CliError> {
+    let as_of = resolve_as_of_date(args.as_of.as_deref())
+        .map_err(|e| CliError::InvalidArgument(format!("--as-of: {e}")))?;
+    let pkg = crate::v2_pkg::load_package(&args.path)?;
+    let roots = pkg.roots_for(args.refinement.as_deref(), args.law.as_deref())?;
+    let names: Vec<String> = roots
+        .iter()
+        .filter(|(ns, _)| *ns == kayo_dsl::lang::core_ir::DeclNamespace::Refinement)
+        .map(|(_, name)| name.clone())
+        .collect();
+    let ct = CtInputs::load(&args.path, &args.secret, args.disclosure.as_ref())?;
+    let adequacy = run_adequacy(&pkg, &roots, &names, &ct, &Q7Source::NoGate, Some(&as_of));
+    let law_checks = law_q1(&pkg, &roots);
+    let passed = adequacy.iter().all(|a| a.complete) && law_checks.complete;
+    let report = AdequacyCommandReport {
+        schema: "kayo-prove-adequacy/1",
+        package: pkg.name.clone(),
+        passed,
+        adequacy,
+        law_checks,
+    };
+    if json_output {
+        let mut out = serde_json::to_string_pretty(&report)?;
+        out.push('\n');
+        return Ok((passed, out));
+    }
+    let mut out = format!(
+        "adequacy {}: {}\n",
+        report.package,
+        if passed { "PASS" } else { "FAIL" }
+    );
+    for a in &report.adequacy {
+        let _ = writeln!(
+            out,
+            "  refinement {}: {}",
+            a.refinement,
+            if a.complete { "PASS" } else { "FAIL" }
+        );
+        for g in &a.gates {
+            let _ = writeln!(out, "    {}", g.line());
+        }
+    }
+    if report.law_checks.laws > 0 {
+        let _ = writeln!(
+            out,
+            "  laws ({}): {}",
+            report.law_checks.laws,
+            if report.law_checks.complete {
+                "PASS"
+            } else {
+                "FAIL"
+            }
+        );
+        for f in &report.law_checks.failures {
+            let _ = writeln!(out, "    FAIL: {f}");
+        }
+    }
+    Ok((passed, out))
 }
 
 #[cfg(test)]
