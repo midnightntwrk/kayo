@@ -869,6 +869,7 @@ version = "0.1.0"
 dependencies = [
  "kayo-hooks",
  "kayo-kore",
+ "kayo-kore-transforms",
  "kayo-lang-eval",
  "kayo-lang-flow",
  "kayo-lang-verify",
@@ -957,6 +958,7 @@ dependencies = [
  "kayo-check",
  "kayo-k-frontend",
  "kayo-kore",
+ "kayo-kore-transforms",
  "kayo-telemetry",
  "kayo-verify-kore",
  "rayon",
@@ -966,6 +968,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "kayo-kore-transforms"
+version = "0.1.0"
+dependencies = [
+ "kayo-kore",
+ "serde",
 ]
 
 [[package]]

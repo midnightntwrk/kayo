@@ -21,6 +21,7 @@ kayo-cas-core = { workspace = true }
 kayo-check = { workspace = true }
 kayo-k-frontend = { workspace = true }
 kayo-kore = { workspace = true }
+kayo-kore-transforms = { workspace = true }
 kayo-telemetry = { workspace = true }
 kayo-verify-kore = { workspace = true, default-features = false }
 rayon = { workspace = true }

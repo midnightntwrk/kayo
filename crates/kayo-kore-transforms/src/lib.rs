@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Semantics-preserving KORE equivalence transforms for differential and invariance testing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

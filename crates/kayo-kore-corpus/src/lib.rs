@@ -10,8 +10,8 @@ pub mod commands;
 pub mod control_gen;
 pub mod end_coherence;
 pub mod ruling_index;
-pub mod transforms;
 
+pub use kayo_kore_transforms as transforms;
 pub use kayo_verify_kore::{boundary, boundary_index, end_shape, flow_derivation};
 
 pub use boundary::{

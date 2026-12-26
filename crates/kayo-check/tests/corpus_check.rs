@@ -179,7 +179,12 @@ fn real_flow_and_legacy_flow_load_and_resolve_all_mutations() {
 /// Crates that legitimately hold corpus-specific identifiers (control ids, ticket names) and
 /// may depend on `kayo-kore-corpus`; every other workspace crate is a core crate.
 /// `kayo-verify-kore` is the corpus engine whose modules `kayo-kore-corpus` re-exports.
-const CORPUS_TOOLING_CRATES: [&str; 3] = ["kayo-kore-corpus", "kayo-verify-kore", "kayo-cli"];
+const CORPUS_TOOLING_CRATES: [&str; 4] = [
+    "kayo-kore-corpus",
+    "kayo-kore-transforms",
+    "kayo-verify-kore",
+    "kayo-cli",
+];
 
 fn crates_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

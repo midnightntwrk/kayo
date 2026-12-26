@@ -29,6 +29,7 @@ kayo-native-rt = { path = "crates/kayo-native-rt" }
 kayo-check = { path = "crates/kayo-check" }
 kayo-verify = { path = "crates/kayo-verify" }
 kayo-verify-kore = { path = "crates/kayo-verify-kore" }
+kayo-kore-transforms = { path = "crates/kayo-kore-transforms" }
 kayo-kore-corpus = { path = "crates/kayo-kore-corpus" }
 kayo-par = { path = "crates/kayo-par" }
 kayo-telemetry = { path = "crates/kayo-telemetry" }
