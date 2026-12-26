@@ -584,7 +584,25 @@ impl<'a> TypeGen<'a> {
         Val::List(files.into())
     }
 
+    fn gen_span(case_idx: usize) -> Val {
+        let start = (case_idx as u64).saturating_mul(4);
+        let end = start.saturating_add(4);
+        let line = (case_idx as u64) + 1;
+        Val::structure(
+            "Span",
+            BTreeMap::from([
+                ("start".to_owned(), Val::Int(IntWidth::U64, i128::from(start))),
+                ("end".to_owned(), Val::Int(IntWidth::U64, i128::from(end))),
+                ("line".to_owned(), Val::Int(IntWidth::U64, i128::from(line))),
+                ("col".to_owned(), Val::Int(IntWidth::U64, 1)),
+            ]),
+        )
+    }
+
     fn gen_named(&mut self, name: &str, args: &[TypeExpr], case_idx: usize, depth: usize) -> Val {
+        if name == "Span" {
+            return Self::gen_span(case_idx);
+        }
         if let Some(st) = self.core.structs.iter().find(|s| s.name == name) {
             let param_names = st.generic_param_names();
             let field_count = st.fields.len();

@@ -7,54 +7,6 @@ import kayo_dap::dap::{
     DapViewSpec,
 };
 
-enum RuleEntry {
-    Name(Str),
-}
-
-enum RuleTable {
-    Rows(List<RuleEntry>),
-}
-
-tokens StorageRuleLex {
-    #[skip] Ws = "[ \t\r\n]+",
-    Ident: Str = "[a-z][a-z0-9_]*",
-}
-
-grammar StorageRuleIndex: StorageRuleLex <-> RuleTable {
-    RuleTable {
-        rows:RuleEntry* <-> RuleTable::Rows(rows);
-    }
-    RuleEntry {
-        Ident(name) <-> RuleEntry::Name(name);
-    }
-}
-
-const STORAGE_RULE_TABLE: Str = "put\ndel\nget\nsync\nsync_all\ncrash_faults\npower_loss\nboot_scan\nboot_apply\nboot_sync\nboot_clear\nsync_wal\nwrite_data\nsync_a\nwrite_b\nsync_b\npin\nsync_blob_and_dir\nwrite_blob\nsync_blob_dir\nregister_root\nsync_root\nrelease_lease\nsync_release_lease\nboot_scan_lease\nboot_clear_lease\nboot_sync_lease\ngc_sweep\ngc_sweep_blob\ngc_sync_sweep\nread_pinned\n";
-
-fn find_rule_span(rows: List<RuleEntry>, target: Str) -> Option<Span> {
-    List::fold(rows, Option::None, |acc, entry| {
-        match acc {
-            Option::Some(_) => acc,
-            Option::None => match entry {
-                RuleEntry::Name(name) => if name == target {
-                    Option::Some(span_of(entry))
-                } else {
-                    Option::None
-                },
-            },
-        }
-    })
-}
-
-fn storage_rule_span(rule_name: Str) -> Option<Span> {
-    match StorageRuleIndex_parse_cst(STORAGE_RULE_TABLE) {
-        Option::Some(cst) => match cst.ast {
-            RuleTable::Rows(rows) => find_rule_span(rows, rule_name),
-        },
-        Option::None => Option::None,
-    }
-}
-
 fn rule_layer(rule_name: Str) -> Str {
     if rule_name == "put" || rule_name == "del" || rule_name == "get"
         || rule_name == "sync" || rule_name == "sync_all"
@@ -116,10 +68,32 @@ fn universe_label(u: Option<Str>) -> Str {
     }
 }
 
+fn resolve_frame_uri(rule_uri: Option<Str>, layer: Str) -> Option<Str> {
+    match rule_uri {
+        Option::Some(u) => if Str::len(u) > 0 {
+            Option::Some(u)
+        } else {
+            layer_uri(layer)
+        },
+        Option::None => layer_uri(layer),
+    }
+}
+
+fn sanitize_span(span: Option<Span>) -> Option<Span> {
+    match span {
+        Option::Some(sp) => if sp.start <= sp.end {
+            Option::Some(sp)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    }
+}
+
 fn storage_frames(step: DapStepInfo) -> List<DapFrame> {
     let label = safe_rule_label(step.rule);
     let layer = rule_layer(step.rule);
-    let uri = layer_uri(layer);
+    let uri = resolve_frame_uri(step.rule_uri, layer);
     let inc = incarnation_label(step.incarnation);
     let univ = universe_label(step.universe_id);
 
@@ -163,7 +137,7 @@ fn storage_frames(step: DapStepInfo) -> List<DapFrame> {
         name: layer ++ "::" ++ label,
         uri: uri,
         source_digest: Option::None,
-        span: storage_rule_span(step.rule),
+        span: sanitize_span(step.rule_span),
         locals: inner_locals,
         presentation: Option::Some("normal"),
     };
@@ -419,11 +393,10 @@ fn collect_unique_keys(
 fn safe_json_rule_token(rule_name: Str) -> Str {
     if rule_name == "kayo::init" || rule_name == "kayo::crash" || rule_name == "kayo::fork" {
         rule_name
+    } else if rule_layer(rule_name) != "storage" {
+        rule_name
     } else {
-        match storage_rule_span(rule_name) {
-            Option::Some(_) => rule_name,
-            Option::None => "other",
-        }
+        "other"
     }
 }
 

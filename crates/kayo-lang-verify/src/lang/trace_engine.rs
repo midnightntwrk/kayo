@@ -850,7 +850,12 @@ impl TraceEngine {
         Self::from_ktrc_reader(reader)
     }
 
-    fn from_ktrc_reader(reader: KayotrcReader) -> Result<Self, TraceEngineError> {
+    /// Constructs a [`TraceEngine`] from an already-opened and verified [`KayotrcReader`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TraceEngineError`] if incarnation metadata decoding fails.
+    pub fn from_ktrc_reader(reader: KayotrcReader) -> Result<Self, TraceEngineError> {
         let total_steps = reader.header().total_steps;
         let header_incarnations = reader.header().incarnations.clone();
         let crash_meta = reader

@@ -22,6 +22,8 @@ pub struct DapStepInfo {
     events_json: Option<Str>,
     incarnation: Option<U64>,
     universe_id: Option<Str>,
+    rule_uri: Option<Str>,
+    rule_span: Option<Span>,
 }
 
 pub enum StepKind {
@@ -83,6 +85,7 @@ pub effect DebugView {
     fn frames(step: DapStepInfo) -> List<DapFrame>;
     law deterministic_frames: forall s: DapStepInfo. frames(s) == frames(s);
     law all_frames_valid: forall s: DapStepInfo. all_frames_valid(frames(s));
+    law frames_non_empty: forall s: DapStepInfo. List::len(frames(s)) > 0;
 }
 
 pub effect DebugResugar {
@@ -96,6 +99,33 @@ pub effect DebugMoldableView {
     fn views(step: DapStepInfo) -> List<DapViewSpec>;
     law deterministic_views: forall s: DapStepInfo. views(s) == views(s);
     law all_views_valid: forall s: DapStepInfo. all_view_specs_valid(views(s));
+    law views_non_vacuous: {
+        let samples = [
+            new DapStepInfo {
+                index: 0,
+                rule: "kayo::init",
+                state_json: "{}",
+                inputs_json: "[]",
+                events_json: Option::None,
+                incarnation: Option::Some(0),
+                universe_id: Option::Some("default"),
+                rule_uri: Option::None,
+                rule_span: Option::None,
+            },
+            new DapStepInfo {
+                index: 1,
+                rule: "step",
+                state_json: "{}",
+                inputs_json: "[]",
+                events_json: Option::None,
+                incarnation: Option::Some(0),
+                universe_id: Option::Some("default"),
+                rule_uri: Option::None,
+                rule_span: Option::None,
+            },
+        ];
+        (exists s in samples. List::len(views(s)) > 0)
+    };
 }
 
 pub effect DebugMultiverse {

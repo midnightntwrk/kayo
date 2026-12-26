@@ -1793,10 +1793,10 @@ mod package_tests {
                      new DapLocal { name: \"inputs\", value: s.inputs_json, ty: Option::Some(\"Json\"), presentation: Option::Some(\"data\") },\n\
                  ];\n\
                  [new DapFrame {\n\
-                     name: s.rule,\n\
-                     uri: s.universe_id,\n\
+                     name: if Str::len(s.rule) == 0 { \"<unnamed>\" } else { s.rule },\n\
+                     uri: match s.rule_uri { Option::Some(u) => Option::Some(u), Option::None => s.universe_id },\n\
                      source_digest: s.events_json,\n\
-                     span: Option::None,\n\
+                     span: s.rule_span,\n\
                      locals: locals,\n\
                      presentation: Option::Some(\"normal\"),\n\
                  }]\n\
