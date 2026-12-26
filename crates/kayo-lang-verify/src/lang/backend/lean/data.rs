@@ -596,20 +596,23 @@ fn emit_direct_beq(out: &mut String, name: &str, item: &DataItem<'_>, cmp: &str)
             .map(|i| format!("a{i} == b{i}"))
             .collect::<Vec<_>>()
             .join(" && ");
+        let a_args = traversal_args(fields.len(), "a");
+        let b_args = traversal_args(fields.len(), "b");
         let _ = writeln!(
             out,
-            "def {cmp}.beq (x y : {name}) : Bool :=\n  match x, y with\n  | .{ctor}{}, .{ctor}{} => {checks}",
-            traversal_args(fields.len(), "a"),
-            traversal_args(fields.len(), "b")
+            "def {cmp}.beq (x y : {name}) : Bool :=\n  match x, y with\n  | .{ctor}{a_args}, .{ctor}{b_args} => {checks}"
         );
-        let extra = match fields.len() {
-            1 => "",
-            2 => ", kayoCompareAnd",
-            _ => ", kayoCompareAnd, Bool.and_assoc",
-        };
-        format!(
-            "by\n  cases x; cases y\n  simp only [{cmp}.beq, {cmp}, KayoCmp.kCmp, Std.compare_beq_eq_beq{extra}]"
-        )
+        let mut proof = format!(
+            "by\n  cases x with | {ctor}{a_args} =>\n  cases y with | {ctor}{b_args} =>\n  simp only [{cmp}.beq, {cmp}, KayoCmp.kCmp, ← Std.compare_beq_eq_beq]"
+        );
+        for i in 0..fields.len().saturating_sub(1) {
+            if i + 2 == fields.len() {
+                let _ = write!(proof, "\n  cases compare a{i} b{i} <;> rfl");
+            } else {
+                let _ = write!(proof, "\n  cases compare a{i} b{i} <;> try rfl");
+            }
+        }
+        proof
     } else {
         return false;
     };
