@@ -140,7 +140,7 @@ theorem evaluateWithRequest_request {text root initial : String} {rs : Readings}
 theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Option Nat}
     {replay : Bool} {mode : EvalMode} {e : End} (ok : evaluate text root initial rs limit replay mode = .answer e true) :
     SoundFor mode priority rules text root initial rs e := by
-  unfold evaluate evaluateWithRequest at ok
+  unfold evaluate at ok
   split at ok <;> try simp only [Id.run, pure] at ok
   next id read =>
     split at ok
@@ -230,7 +230,7 @@ theorem evaluate_stable {text root initial : String} {rs : Readings} {replay : B
     (ok : evaluate text root initial rs (some n) replay mode = .answer e replayed) :
     evaluate text root initial rs (some m) replay mode = .answer e replayed := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
-  unfold evaluate evaluateWithRequest at ok ⊢
+  unfold evaluate at ok ⊢
   cases hread : RuleAliases.read text root initial rs with
   | error _ => rw [hread] at ok; exact ok
   | ok parsed =>

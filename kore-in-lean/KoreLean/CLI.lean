@@ -98,6 +98,48 @@ def evaluateWithRequest (text root initial : String) (readings : Readings) (limi
 
 def evaluate (text root initial : String) (readings : Readings) (limit : Option Nat)
     (replay : Bool) (mode : EvalMode := .auto) : Result :=
-  (evaluateWithRequest text root initial readings limit replay mode).1
+  match Parser.RuleAliases.read text root initial readings with
+  | .error e =>
+    if e.startsWith "kk:" then
+      .answer (.refused e) (replay && replayRefusal text root initial readings e)
+    else .error "parse_error" e
+  | .ok (.unsupported why) => .error "unsupported_surface" why
+  | .ok (.refused id) =>
+    let checked := replay && Exec.verifySourceWith Backend.runtimeCompiler text root initial readings ⟨.refused id,.diagnostic⟩
+    .answer (.refused id) checked
+  | .ok (.halted _ e) =>
+    .answer e (replay && Parser.RuleAliases.replay text root initial readings e)
+  | .ok (.accepted _ request) =>
+    let x := { request with evalMode := mode }
+    Id.run do
+      if !Registry.accepts Registry.parameters x.readings then
+        let r : Exec.Report := ⟨.unsupported "unsupported:readings-inadmissible", .inadmissible⟩
+        return .answer r.answer (replay && Exec.verify Backend.runtimeCompiler x r)
+      let some budget := limit <|> Exec.Ground.budget? x
+        | return .error "option_error" "no ground bound for this request and readings, use a numeric budget"
+      let cache := Builtin.Equality.prepare x.signature x.readings
+      let host := (Backend.runtimePlugin x cache).host
+      if budget == 0 then
+        let ctx := Exec.Context.make x host
+        if !ctx.info.equations.all (fun key es => es.all (·.head.name == key)) then
+          return .error "input_error" "inconsistent equation index"
+        if (ctx.sig.result? x.start).isNone then return .error "input_error" "missing start sort"
+        return .exhausted
+      if let some e := Rulings.Structural.beforeSearch Backend.runtimeCompiler x then
+        return .answer e (replay && Rulings.Structural.replay host x e)
+      let detect := Rulings.Structural.detector ⟨text, initial⟩ cache host
+      let some r := Exec.concludeValid detect Backend.runtimeCompiler x budget | return .exhausted
+      let r := if (Exec.gate x).isSome then r else Exec.refineEnd Backend.runtimeCompiler x r
+      let r := Exec.retry Backend.runtimeCompiler x budget r
+      return .answer r.answer (replay && Exec.confirm detect Backend.runtimeCompiler x r)
+
+theorem evaluateWithRequest_fst (text root initial : String) (readings : Readings) (limit : Option Nat)
+    (replay : Bool) (mode : EvalMode := .auto) :
+    (evaluateWithRequest text root initial readings limit replay mode).1 =
+      evaluate text root initial readings limit replay mode := by
+  unfold evaluateWithRequest evaluate
+  cases Parser.RuleAliases.read text root initial readings with
+  | error e => by_cases h : e.startsWith "kk:" <;> simp [h]
+  | ok p => cases p <;> rfl
 
 end KoreLean.CLI
