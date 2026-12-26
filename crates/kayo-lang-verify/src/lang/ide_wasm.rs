@@ -1655,7 +1655,6 @@ fn emit_ide_component_shim(core: &CoreProgram) -> String {
     }
     out.push_str("        _ => None,\n    }\n}\n\n");
 
-    let _ = ide;
     out.push_str("struct KayoIdeProviderComponent;\n\n");
     out.push_str("impl Guest for KayoIdeProviderComponent {\n");
 
