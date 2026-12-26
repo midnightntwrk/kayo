@@ -8,49 +8,94 @@ namespace KoreLean.Builtin.Equality
 
 open Collections (item)
 
+private def runCached (roles : Resolver) (u : Collections.Runtime) (k : Collections.Kind)
+    (c : Call) : Result :=
+  if c.key = "LIST.sizeMInt" ∨ c.key = k.sizeKey ∨ c.key = k.memberKey ∨
+      c.key = "LIST.get" ∨ c.key = "MAP.lookup" then u.run k c
+  else u.normalizeUsing roles.val k c
+
+private theorem runCached_eq (roles : Resolver) :
+    runCached roles = Collections.Runtime.run := by
+  funext u k c
+  unfold runCached
+  split
+  · rfl
+  next no =>
+    simp only [not_or] at no
+    simp only [Collections.Runtime.run,no.1,no.2.1,no.2.2.1,no.2.2.2.1,no.2.2.2.2,
+      ite_false,roles.property,Collections.Runtime.normalize]
+
+private def cachedHost (roles : Resolver) (reader : Collections.Reader) : Host := fun sig rs c =>
+  let run := fun k => runCached roles
+    ⟨sig,rs,reader.accept sig rs,reader.compare sig rs,reader.index sig rs⟩ k c
+  if c.key.startsWith "LIST." then run .list
+  else if c.key.startsWith "SET." then run .set
+  else if c.key.startsWith "MAP." then run .map
+  else .unknown
+
+private theorem cachedHost_eq (roles : Resolver) : cachedHost roles = Collections.host := by
+  funext reader sig rs c
+  simp only [cachedHost,runCached_eq]
+  rfl
+
+private def isSingleton : Result → Bool
+  | .singleton _ => true
+  | _ => false
+
 /-- The ordinary item reader suffices for flat collections. At each further
     depth a singleton reply from the previous collection reader can also
     establish a value, e.g. for a map stored as an item in a second map. -/
 def nestedAtom (u : Runtime) (inner : Collections.Reader) (h : Head) (ps : List Pat) : Bool :=
-  (call? u.sig h ps).any fun c => match Collections.host inner u.sig u.rs c with
-    | .singleton _ => true
-    | _ => false
+  (call? u.sig h ps).any fun c => isSingleton (cachedHost u.cache.roles inner u.sig u.rs c)
 
-private def payload (h : Head) (s : KSort) : Pat → Option String
-  | .app g [.dv t x] => if h == g && s == t then some x else none
-  | _ => none
+private def singletonRun (roles : Resolver) (u : Collections.Runtime) (k : Collections.Kind)
+    (c : Call) : Bool :=
+  if c.key = "LIST.sizeMInt" ∨ c.key = k.sizeKey ∨ c.key = k.memberKey ∨
+      c.key = "LIST.get" ∨ c.key = "MAP.lookup" then isSingleton (u.run k c)
+  else
+    match roles.val u.sig k c.op.result with
+    | none => false
+    | some r =>
+      match Collections.read k r u.accept (.app c.op.head c.args) with
+      | none => false
+      | some xs => u.checkKeys k xs == some true
 
-private theorem payload_eq {h : Head} {s : KSort} {p : Pat} {x : String}
-    (ok : payload h s p = some x) : p = .app h [.dv s x] := by
-  unfold payload at ok
-  split at ok
-  · split at ok
-    next same =>
-      obtain ⟨rfl, rfl⟩ := by simpa using same
-      cases ok
-      rfl
-    · contradiction
-  · contradiction
+private theorem singletonRun_eq (roles : Resolver) (u : Collections.Runtime)
+    (k : Collections.Kind) (c : Call) :
+    singletonRun roles u k c = isSingleton (runCached roles u k c) := by
+  unfold singletonRun runCached Collections.Runtime.normalizeUsing
+  split
+  · rfl
+  cases roles.val u.sig k c.op.result with
+  | none => rfl
+  | some r =>
+    simp only
+    cases Collections.read k r u.accept (.app c.op.head c.args) with
+    | none => rfl
+    | some xs =>
+      simp only
+      rcases u.checkKeys k xs with _ | (_ | _) <;> rfl
 
-private def tokenIndex (u : Runtime) : Collections.Indexer (Deep.compare u)
-  | .app h [.dv s _] =>
-    if valid : u.cache.injectiveEvidence h = true ∧ u.scalar.unrestricted h = true ∧
-        domainName? u.sig s = none ∧ Text.hookless u.sig s = true ∧
-        u.rs.contains (Text.tokenPoint.key, "distinct-elements") = true then
-      some ⟨payload h s, by
-        intro p q x y left right ne
-        rw [payload_eq left, payload_eq right]
-        obtain ⟨inj,free,hook,tok,sel⟩ := valid
-        have diff : (Pat.app h [.dv s x] == Pat.app h [.dv s y]) = false := by simp [ne]
-        have neq : u.agree (.app h [.dv s x]) (.app h [.dv s y]) = false := by
-          have miss : domainName? u.scalar.sig s = none := hook
-          simp [Runtime.agree, Runtime.agreeArgs, Exec.Context.scalar?, miss]
-          split <;> simp [Ne.symm ne]
-        have separate : u.apart (.app h [.dv s x]) (.app h [.dv s y]) = true := by
-          simp [Runtime.apart, Runtime.apartArgs, inj, free, Runtime.tokenApart, tok, List.contains_iff_mem.mp sel, ne]
-        simp [Deep.compare, diff, neq, Deep.apart, separate]⟩
-    else none
-  | _ => none
+private def singletonAtom (u : Runtime) (inner : Collections.Reader) (h : Head) (ps : List Pat) :=
+  (call? u.sig h ps).any fun c =>
+    let run := fun k => singletonRun u.cache.roles
+      ⟨u.sig,u.rs,inner.accept u.sig u.rs,inner.compare u.sig u.rs,inner.index u.sig u.rs⟩ k c
+    if c.key.startsWith "LIST." then run .list
+    else if c.key.startsWith "SET." then run .set
+    else if c.key.startsWith "MAP." then run .map
+    else false
+
+@[csimp] private theorem nestedAtom_eq : nestedAtom = singletonAtom := by
+  funext u inner h ps
+  unfold nestedAtom singletonAtom
+  congr 1
+  funext c
+  simp only [cachedHost,singletonRun_eq]
+  split
+  · rfl
+  split
+  · rfl
+  split <;> rfl
 
 def nestedReader (cache : Cache) : Nat → Collections.Reader
   | 0 => reader cache
@@ -61,7 +106,7 @@ def nestedReader (cache : Cache) : Nat → Collections.Reader
         sig.result? p == some item && p.every (P1.nodeOK sig []) &&
           Deep.singleWith u (nestedAtom u inner) p
       compare := fun sig rs => Deep.compare ⟨sig,rs,cache⟩
-      index := fun sig rs => tokenIndex ⟨sig,rs,cache⟩
+      index := fun sig rs => Deep.index ⟨sig,rs,cache⟩
       spec := fun sig c M => Laws cache sig c M ∧ Collections.Laws sig c M ∧ M.InjectionLaws sig }
 
 theorem nestedSpec (cache : Cache) (n : Nat) {sig : Signature} {c : Choice} {M : Model}
@@ -77,10 +122,11 @@ theorem nestedAtom_sound {u : Runtime} {choice : Choice} {M : Model} {ρ : Valua
     ∃ x, Collections.Value M ρ (.app h ps) x := by
   intro h ps ok
   unfold nestedAtom at ok
+  rw [cachedHost_eq] at ok
   cases ask : call? u.sig h ps with
   | none => simp [ask] at ok
   | some c =>
-    simp only [ask,Option.any_some] at ok
+    simp only [ask,Option.any_some,isSingleton] at ok
     have sound := Collections.plugin_sound ih u.sig u.rs choice f.basis.selected M f.basis.sorted
       ⟨f.library,nestedSpec u.cache n ⟨f.basis.laws,f.library,f.casts⟩⟩ h ps c ask ρ f.basis.typed
     obtain ⟨head,args⟩ := CheckedCall.call_head_args ask
@@ -168,12 +214,14 @@ theorem nestedEquality_sound (cache : Cache) : (nestedEquality cache).Sound := b
 def nestedPlugin (cache : Cache) : Plugin :=
   let r := nestedReader cache 4
   (nestedEquality cache).combine <|
-    (Collections.plugin r).combine <| (Collections.More.plugin r).combine <|
+    ({ Collections.plugin r with host := cachedHost cache.roles r }).combine <| (Collections.More.plugin r).combine <|
       (Collections.Sequence.plugin r).combine (Collections.Meet.plugin r)
 
-theorem nestedPlugin_sound (cache : Cache) : (nestedPlugin cache).Sound :=
+theorem nestedPlugin_sound (cache : Cache) : (nestedPlugin cache).Sound := by
+  unfold nestedPlugin
+  rw [cachedHost_eq]
   let sound := nestedSound cache 4
-  Plugin.combine_sound (nestedEquality_sound _) <|
+  exact Plugin.combine_sound (nestedEquality_sound _) <|
     Plugin.combine_sound (Collections.plugin_sound sound)
       (Plugin.combine_sound (Collections.More.plugin_sound sound)
         (Plugin.combine_sound (Collections.Sequence.plugin_sound sound) (Collections.Meet.plugin_sound sound)))

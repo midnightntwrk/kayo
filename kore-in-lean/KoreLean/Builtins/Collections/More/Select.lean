@@ -89,6 +89,54 @@ def select (cmp : Pat → Pat → Option Bool) (byWhat : MatchBy) (keep : Bool) 
     let tail ← select cmp byWhat keep ys ps
     return if found = keep then p :: tail else tail
 
+private def selectBy (cmp : Pat → Pat → Option Bool)
+    (query : Pat → Option (Option Pat)) (mode : MatchBy) (keep : Bool) :
+    Rows Pat → Option (Rows Pat)
+  | [] => some []
+  | p :: ps => do
+    let found ← (match query p.1 with
+      | none => none
+      | some none => some false
+      | some (some v) => match mode with
+        | .key => some true
+        | .pair => cmp p.2 v)
+    let tail ← selectBy cmp query mode keep ps
+    return if found = keep then p :: tail else tail
+
+private def prepare (index : Indexer cmp) (ys : Rows Pat) : Pat → Option (Option Pat) :=
+  match ys with
+  | (p,_) :: _ =>
+    match index p with
+    | some i =>
+      match KeyBuckets.build i ys with
+      | some b => b.query
+      | none => fun q => find cmp q ys
+    | none => fun q => find cmp q ys
+  | [] => fun _ => some none
+
+private theorem prepare_eq (index : Indexer cmp) (ys : Rows Pat) :
+    prepare index ys = fun q => find cmp q ys := by
+  unfold prepare
+  split
+  · split
+    · split
+      next b _ => exact funext b.query_eq
+      · rfl
+    · rfl
+  · rfl
+
+def selectIndexed (index : Indexer cmp) (mode : MatchBy) (keep : Bool) (ys : Rows Pat) :=
+  selectBy cmp (prepare index ys) mode keep
+
+theorem selectIndexed_eq (index : Indexer cmp) (mode : MatchBy) (keep : Bool) (ys : Rows Pat) :
+    selectIndexed index mode keep ys = select cmp mode keep ys := by
+  unfold selectIndexed
+  rw [prepare_eq]
+  funext xs
+  induction xs with
+  | nil => rfl
+  | cons p ps ih => rw [selectBy, select, ih]; rfl
+
 theorem select_correct (a : Items M ρ accept cmp)
     (good : Ready j (fun q => accept q = true) ys)
     (distinct : ((liftRows a.value ys).map Prod.fst).Nodup)

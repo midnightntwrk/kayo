@@ -13,6 +13,16 @@ def dedup (cmp : Pat → Pat → Option Bool) : Rows Pat → Option (Rows Pat)
     let rest ← dedup cmp xs
     return if found.isSome then rest else row :: rest
 
+def dedupIndexed {cmp : Pat → Pat → Option Bool} (index : Indexer cmp) :=
+  KeyBuckets.fold index (fun row hit tail => do
+    let found ← hit
+    let rest ← tail
+    return if found.isSome then rest else row :: rest) (some []) (dedup cmp)
+
+theorem dedupIndexed_eq {cmp : Pat → Pat → Option Bool} (index : Indexer cmp) :
+    dedupIndexed index = dedup cmp :=
+  KeyBuckets.fold_eq _ _ _ _ rfl (fun _ _ => by rw [dedup])
+
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
 
 theorem dedup_correct (b : Basis u choice M ρ c)
@@ -68,7 +78,7 @@ def list2set (u : Runtime) (c : Call) : Result :=
     withRole u .list s fun r =>
     withRole u .set c.op.result fun t =>
     input u .list r p fun xs =>
-      match dedup u.cmp xs with
+      match dedupIndexed u.index xs with
       | none => .unknown
       | some ys => emit u .set t ys
   | _, _ => .unknown
@@ -85,6 +95,7 @@ theorem list2set_correct (b : Basis u choice M ρ c) (laws : TransformLaws u.sig
     intro t out a
     apply input_correct b g
     intro xs ready good val
+    rw [dedupIndexed_eq]
     cases runEq : dedup u.cmp xs with
     | none => exact True.intro
     | some ys =>
