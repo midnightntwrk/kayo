@@ -47,6 +47,15 @@ def noEarlier (rs : Readings) (f g : Formula) : Bool :=
     | some p, some q => decide (p ≤ q)
     | _, _ => decide (f = g)
 
+def noEarlierAt (rs : Readings) (f : Formula) (rank : Option Int) (g : Formula) : Bool :=
+  if simplificationAttr g.attrs then true
+  else if bare g.attrs "non-executable" &&
+      selected rs Point.equationNonexec == some "outside-order" then true
+  else
+    match rank, number? rs g with
+    | some p, some q => decide (p ≤ q)
+    | _, _ => decide (f = g)
+
 def Family.first (b : Family) (rs : Readings) (f : Formula) : Bool :=
   (number? rs f).any fun n =>
     b.runs.all fun attrs => (Priority.resolve (selected rs) .equation attrs).any (n ≤ ·)

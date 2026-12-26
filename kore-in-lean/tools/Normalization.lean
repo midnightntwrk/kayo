@@ -183,7 +183,79 @@ private def equationSelectionChecks : IO Unit := do
     check id duplicate "MAIN" start [] fun e =>
       e matches .finals [.app ⟨"Lblk",_⟩ [.dv _ "1.0p1x8"]]
 
+private def normalized (x : Request) (e : End) : IO End := do
+  let some out := Comparison.normalizeEnd? x e
+    | throw (IO.userError s!"refused normal form for {repr e}")
+  unless Comparison.normalizeEnd? x out == some out && Comparison.agrees? x e out == some true do
+    throw (IO.userError s!"unstable normal form {repr out}")
+  return out
+
+private def checkRename (x : Request) (p q : Pat) : IO End := do
+  let a := End.finals [p]
+  let b := End.finals [q]
+  let l ← normalized x a
+  let r ← normalized x b
+  unless l == r && Comparison.agrees? x a b == some true do
+    throw (IO.userError s!"binder-dependent order {repr l} vs {repr r}")
+  return l
+
+private def binderOrderChecks : IO Unit := do
+  let text := r#"[]
+module ORDER
+  sort S{} []
+  symbol st{}(S{},S{}) : S{} []
+  symbol f{}(S{}) : S{} []
+  sort SortKItem{} []
+  hooked-sort C{} [hook{}("SET.Set"), concat{}(cat{}()), element{}(el{}()), unit{}(nil{}())]
+  hooked-symbol cat{}(C{},C{}) : C{} [function{}(), hook{}("SET.concat")]
+  hooked-symbol el{}(SortKItem{}) : C{} [function{}(), hook{}("SET.element")]
+  hooked-symbol nil{}() : C{} [function{}(), hook{}("SET.unit")]
+endmodule []"#
+  let x ← IO.ofExcept (Parser.request text "ORDER" "M:S{}" (← readings []))
+  unless (P1.refusal x).isNone do throw (IO.userError "invalid comparison fixture")
+  let s := KSort.app "S" []
+  let v := fun n => Var.mk n s false
+  let var := fun n => Pat.var (v n)
+  let bind := fun n => Pat.bind .ex s (v n)
+  let st := fun a b => Pat.app ⟨"st",[]⟩ [var a,var b]
+  let f := fun a => Pat.app ⟨"f",[]⟩ [var a]
+  let both := Pat.bin .conj s
+  let eq := Pat.cmp .eq s s
+  let pair := fun a b => bind a (bind b (both (st a b) (eq (f a) (f b))))
+  let single := fun a => bind a (both (var a) (eq (var a) (var "M")))
+  let _ ← checkRename x (pair "X" "Y") (pair "Y" "X")
+  let _ ← checkRename x (single "A") (single "Z")
+  let ceil := Pat.test .ceil s s
+  let nested := fun a b => bind a (both (var a) (ceil (bind b (eq (var b) (var "M")))))
+  let _ ← checkRename x (nested "A" "A") (nested "X" "Z")
+  let conditions := fun a => both (eq (f a) (var "M")) (eq (f "M") (var a))
+  let _ ← checkRename x (bind "A" (both (var "A") (conditions "A")))
+    (bind "Z" (both (var "Z") (conditions "Z")))
+  let tied := fun a => ceil (bind a (f a))
+  let ties ← normalized x (.finals [both (var "M") (both (tied "Z") (tied "A"))])
+  unless ties == .finals [both (var "M") (both (tied "VarAlpha0") (tied "VarAlpha1"))] do
+    throw (IO.userError "alpha-equivalent operands lost multiplicity")
+  let reserved := { x with start := st "M" "VarAlpha0" }
+  let .finals [.bind _ _ fresh _] ← checkRename reserved (single "A") (single "Z")
+    | throw (IO.userError "missing outer binder")
+  unless fresh.name == "VarAlpha1" &&
+      Comparison.agrees? reserved (.finals [var "M"]) (.finals [var "VarAlpha0"]) == some false do
+    throw (IO.userError "free start variable captured or renamed")
+  let item := KSort.app "SortKItem" []
+  let set := KSort.app "C" []
+  let el := fun n => Pat.app ⟨"el",[]⟩ [.var ⟨n,item,false⟩]
+  let cat := fun a b => Pat.app ⟨"cat",[]⟩ [a,b]
+  let collection := fun a b => Pat.bind .ex set ⟨a,item,false⟩
+    (.bind .ex set ⟨b,item,false⟩ (cat (el a) (cat (el b) (el a))))
+  let sets := { x with start := Pat.app ⟨"nil",[]⟩ [] }
+  let out ← checkRename sets (collection "A" "Z") (collection "Z" "A")
+  let expected := cat (el "VarAlpha1") (cat (el "VarAlpha0") (el "VarAlpha0"))
+  unless out == .finals [.bind .ex set ⟨"VarAlpha0",item,false⟩
+      (.bind .ex set ⟨"VarAlpha1",item,false⟩ expected)] do
+    throw (IO.userError "incorrect set order or multiplicity")
+
 def normalizationChecks : IO Unit := do
+  binderOrderChecks
   equationSelectionChecks
   let (text,root,start) ← readControl "c794-resid-dropped-by-ite"
   check "partial dropped operand" text root start [] fun e =>

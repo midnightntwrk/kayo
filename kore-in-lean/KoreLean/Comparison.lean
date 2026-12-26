@@ -2,7 +2,6 @@ import KoreLean.Proofs.OutputSet
 import KoreLean.Builtins.Float
 import KoreLean.Builtins.MInt.Tokens
 import KoreLean.Builtins.Collections.Cells
-import KoreLean.Builtins.Equality.Prepare
 
 namespace KoreLean
 
@@ -141,12 +140,12 @@ private def alpha (fixed : List String) (p : Pat) : Pat :=
     (fun name => !fixed.contains name)
   ((p.fold renameNode []) names).1
 
-open Collections.PatternOrder (key before)
+open KoreLean.PatternOrder (alphaKey before)
 
-private def order (fixed : List String) (ps : List Pat) (rests := false) : List Pat :=
+private def order (env : List Var) (ps : List Pat) (rests := false) : List Pat :=
   let tagged := ps.map fun p =>
     let rest := rests && (p matches .var _)
-    ((rest,key (alpha fixed p)),p)
+    ((rest,alphaKey env p),p)
   (tagged.mergeSort (fun a b => if a.1.1 == b.1.1 then !before b.1.2 a.1.2 else b.1.1)).map Prod.snd
 
 private def nest (join : Pat → Pat → Pat) (unit : Pat) : List Pat → Pat
@@ -166,7 +165,7 @@ private def term : Pat → Bool := Pat.fold fun p children =>
   | .dv .. => true
   | _ => false
 
-private def boolean (fixed : List String) (op : Binary) (s : KSort) (args : List Pat) : Pat :=
+private def boolean (env : List Var) (op : Binary) (s : KSort) (args : List Pat) : Pat :=
   let isAnd := op == .conj
   let unit := if isAnd then Pat.top s else Pat.bot s
   let zero := if isAnd then Pat.bot s else Pat.top s
@@ -176,7 +175,7 @@ private def boolean (fixed : List String) (op : Binary) (s : KSort) (args : List
   let kept := ps.filter fun
     | .test .ceil _ _ t => !isAnd || !terms.any (Equality.requiresTerm t)
     | _ => true
-  nest (.bin op s) unit (order fixed kept).eraseDups
+  nest (.bin op s) unit (order env kept).eraseDups
 
 private def entries (sig : Signature) (s : KSort) (k : Collections.Kind) (cat : Head) :
     Pat → List Pat
@@ -185,35 +184,48 @@ private def entries (sig : Signature) (s : KSort) (k : Collections.Kind) (cat : 
     if h == cat then entries sig s k cat l ++ entries sig s k cat t else [p]
   | p => [p]
 
-private def collection? (sig : Signature) (rs : Readings) (fixed : List String)
+private def collection? (sig : Signature) (rs : Readings) (env : List Var)
     (h : Head) (ps : List Pat) : Option Pat := do
   let (_,s) ← sig.profile? h
   let k ← [Collections.Kind.list,.map,.set].find? fun k =>
     domainName? sig s == some k.hook && Collections.named sig h [s,s] s (k.tag ++ ".concat")
   if !Collections.libraryElement sig k s then
-    let u : Equality.Runtime := ⟨sig,rs,Equality.prepare sig rs⟩
-    let cell ← Collections.Cells.shape? u k s
+    let cell ← Collections.Cells.shapeFor? sig rs k s
     guard (h == cell.roles.concat)
   let xs := ps.flatMap (entries sig s k h)
   -- After bottom-up normalization an empty result has only unit operands.
   let first ← ps.head?
   return nest (fun a b => .app h [a,b]) first
-    (if k = .list then xs else order fixed xs true)
+    (if k = .list then xs else order env xs true)
 
-private def node (x : Request) (sig : Signature) (fixed : List String) (p : Pat) (ps : List Pat) : Pat :=
+private def node (x : Request) (sig : Signature) (env : List Var) (p : Pat) (ps : List Pat) : Pat :=
   match rebuild p ps with
   | .dv s t => literal x sig s t
-  | a@(.app h [_,_]) => (collection? sig x.readings fixed h ps).getD a
-  | .bin .conj s .. => boolean fixed .conj s ps
-  | .bin .disj s .. => boolean fixed .disj s ps
+  | a@(.app h [_,_]) => (collection? sig x.readings env h ps).getD a
+  | .bin .conj s .. => boolean env .conj s ps
+  | .bin .disj s .. => boolean env .disj s ps
   | .un .neg _ (.un .neg _ t) => t
   | .un .neg s (.bot _) => .top s
   | .un .neg s (.top _) => .bot s
   | .cmp .eq a s l r =>
     if l == r then .top s
-    else if before (key (alpha fixed r)) (key (alpha fixed l)) then .cmp .eq a s r l
+    else if before (alphaKey env r) (alphaKey env l) then .cmp .eq a s r l
     else .cmp .eq a s l r
   | t => t
+
+mutual
+  private def normalize (x : Request) (sig : Signature) (env : List Var) (p : Pat) : Pat :=
+    node x sig env p (match p with
+      | .app _ ps => normalizeArgs x sig env ps
+      | .bind _ _ v a => [normalize x sig (v :: env) a]
+      | .un _ _ a | .test _ _ _ a => [normalize x sig env a]
+      | .bin _ _ a b | .cmp _ _ _ a b => [normalize x sig env a, normalize x sig env b]
+      | _ => [])
+
+  private def normalizeArgs (x : Request) (sig : Signature) (env : List Var) : List Pat → List Pat
+    | [] => []
+    | p :: ps => normalize x sig env p :: normalizeArgs x sig env ps
+end
 
 private def predicate : Pat → Bool
   | .top _ | .bot _ | .test .. | .cmp .. => true
@@ -251,7 +263,7 @@ private def normalizeWith? (x : Request) (signature : Thunk Signature) (e : End)
   guard (fs.all fun p => p.finalForm && P1.patternOK sig [] p &&
     sig.result? p == some s && p.freeVars.all vars.contains)
   let fixed := vars.map Var.name
-  let parts := fs.flatMap fun p => operands .disj s (p.fold (node x sig fixed))
+  let parts := fs.flatMap fun p => operands .disj s (normalize x sig [] p)
   let finals := ((parts.filter (· != .bot s)).map (alpha fixed)).eraseDups
   guard (finals.all fun p => (state? s p).isSome)
   return .finals finals
