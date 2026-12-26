@@ -251,7 +251,7 @@ inductive FastToken where
   | literal (s : String)
   deriving Inhabited
 
-def FastToken.erase : FastToken → Token
+@[inline] def FastToken.erase : FastToken → Token
   | .lbrace => .word "{" | .rbrace => .word "}"
   | .lparen => .word "(" | .rparen => .word ")"
   | .lbracket => .word "[" | .rbracket => .word "]"
@@ -302,28 +302,51 @@ private def ofList (ts : List Token) : TokenBuffer :=
 
 end TokenBuffer
 
+private structure Scanner where
+  out : TokenBuffer
+  words : Std.HashSet String
+
+@[inline] private def Scanner.push (acc : Scanner) (t : FastToken) : Scanner :=
+  { acc with out := acc.out.push t }
+
+private def pushWord (out : TokenBuffer) (words : Std.HashSet String) (word : String) : Scanner :=
+  ⟨out.push (.word word), if words.contains word then words else words.insert word⟩
+
+@[noinline] private def pushShared (out : TokenBuffer) (words : Std.HashSet String)
+    (word : String) : Scanner :=
+  match words.get? word with
+  | some shared => ⟨out.push (.word shared), words⟩
+  | none => ⟨out.push (.word word), words.insert word⟩
+
+@[csimp] private theorem pushWord_eq_shared : @pushWord = @pushShared := by
+  funext out words word
+  unfold pushWord pushShared
+  cases h : words.contains word with
+  | false => rw [Std.HashSet.get?_eq_none_of_contains_eq_false h]; rfl
+  | true => rw [Std.HashSet.get?_eq_some_of_contains h]; rfl
+
 @[inline] private def flushBuffer {s : String} (first pos : s.Pos) (ordered : first ≤ pos)
-    (acc : TokenBuffer) : TokenBuffer :=
-  if first == pos then acc else acc.push (.word (s.slice first pos ordered).copy)
+    (acc : Scanner) : Scanner :=
+  if first == pos then acc else pushWord acc.out acc.words (s.slice first pos ordered).copy
 
 private theorem flushBuffer_eq {s : String} (first pos : s.Pos) (ordered : first ≤ pos)
-    (acc : TokenBuffer) :
-    (flushBuffer first pos ordered acc).tokens.reverse =
-    flushRange first pos ordered acc.tokens.reverse := by
+    (acc : Scanner) :
+    (flushBuffer first pos ordered acc).out.tokens.reverse =
+    flushRange first pos ordered acc.out.tokens.reverse := by
   unfold flushBuffer flushRange
   split
   · rfl
   · exact TokenBuffer.tokens_push ..
 
 private def scanBuffer (emit : List Char → Except String String) {s : String}
-    (first pos : s.Pos) (ordered : first ≤ pos) (acc : TokenBuffer) (mode : Mode) :
+    (first pos : s.Pos) (ordered : first ≤ pos) (acc : Scanner) (mode : Mode) :
     Nat → Except String (TokenBuffer)
-  | 0 => (scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.tokens.reverse mode
+  | 0 => (scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.out.tokens.reverse mode
       (s.sliceFrom pos).copy.toList).map TokenBuffer.ofList
   | n+1 =>
     if h : pos = s.endPos then
       match mode with
-      | .normal | .line => .ok (flushBuffer first pos ordered acc)
+      | .normal | .line => .ok (flushBuffer first pos ordered acc).out
       | .block => .error "unclosed block comment"
       | .quoted | .escaped => .error "unclosed string literal"
     else
@@ -360,13 +383,13 @@ private def scanBuffer (emit : List Char → Except String String) {s : String}
         else scanBuffer emit first next (Std.le_trans ordered String.Pos.le_next) acc .normal n
 
 private theorem scanBuffer_eq (emit : List Char → Except String String) {s : String}
-    (first pos : s.Pos) (ordered : first ≤ pos) (acc : TokenBuffer) (mode : Mode) (n : Nat) :
+    (first pos : s.Pos) (ordered : first ≤ pos) (acc : Scanner) (mode : Mode) (n : Nat) :
     (scanBuffer emit first pos ordered acc mode n).map TokenBuffer.tokens =
-      scanPos emit first pos ordered acc.tokens.reverse mode n := by
+      scanPos emit first pos ordered acc.out.tokens.reverse mode n := by
   induction n generalizing first pos acc mode with
   | zero =>
     rw [scanBuffer, scanPos]
-    cases scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.tokens.reverse mode
+    cases scanWith emit (s.slice first pos ordered).copy.toList.reverse acc.out.tokens.reverse mode
         (s.sliceFrom pos).copy.toList with
     | error => rfl
     | ok ts => exact congrArg Except.ok (TokenBuffer.roundtrip ts)
@@ -379,12 +402,12 @@ private theorem scanBuffer_eq (emit : List Char → Except String String) {s : S
     · cases mode <;> dsimp only
       case quoted =>
         split
-        · cases emit (s.slice first pos ordered).copy.toList <;> simp only [bind, Except.bind] <;> first | rfl | rw [ih, TokenBuffer.tokens_push]; rfl
+        · cases emit (s.slice first pos ordered).copy.toList <;> simp only [bind, Except.bind] <;> first | rfl | rw [ih, Scanner.push, TokenBuffer.tokens_push]; rfl
         · exact ih ..
-      all_goals repeat' first | apply ih | (rw [ih]; simp only [TokenBuffer.tokens_push, erase_punct, flushBuffer_eq]) | split
+      all_goals repeat' first | apply ih | (rw [ih]; simp only [Scanner.push, TokenBuffer.tokens_push, erase_punct, flushBuffer_eq]) | split
 
 def tokenize (emit : List Char → Except String String) (text : String) :=
-  scanBuffer emit text.startPos text.startPos (Std.le_refl _) ⟨#[],false,rfl⟩
+  scanBuffer emit text.startPos text.startPos (Std.le_refl _) ⟨⟨#[],false,rfl⟩, {}⟩
     .normal (text.utf8ByteSize + 1)
 
 theorem tokenize_erase (emit : List Char → Except String String) (text : String) :
