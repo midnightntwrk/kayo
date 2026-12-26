@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use clap::Args;
 use kayo_dsl::lang::core_eval::{HostBudgetLimits, NormativeLimits};
-use kayo_dsl::lang::core_ir::{CoreMachine, CoreProgram, IfaceKind, TypeExpr};
+use kayo_dsl::lang::core_ir::{CoreProgram, IfaceKind, TypeExpr};
 use kayo_dsl::lang::manifest::KayoManifest;
 use kayo_dsl::lang::tool_contract::{EffectContractId, ToolRuleInfo, extract_tool_handlers};
 use kayo_dsl::lang::{LoadMode, load_and_elaborate_with_mode_confined};
@@ -67,6 +67,8 @@ const SPEC_DRIFT_MESSAGE: &str = "spec digest mismatch or drift detected";
 const MAX_MCP_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum cached `TraceEngine` instances per MCP server session.
 const MAX_TRACE_CACHE_ENTRIES: usize = 16;
+/// Maximum cached elaborated `CoreProgram` instances per MCP server session.
+const MAX_SPEC_CACHE_ENTRIES: usize = 8;
 /// Maximum estimated RAM bytes retained across cached `TraceEngine` instances (128 MiB).
 const MAX_TRACE_CACHE_RAM_BYTES: usize = 128 * 1024 * 1024;
 /// Head and tail sample window size for O(1) trace cache fingerprint hashing.
@@ -217,6 +219,7 @@ pub fn serve_mcp_loop<R: BufRead, W: Write>(
         custom_tool_files: WatchedToolFiles::default(),
         pending_notifications: Vec::new(),
         trace_cache: TraceEngineCache::default(),
+        spec_cache: SpecCache::default(),
     };
 
     loop {
@@ -497,6 +500,173 @@ impl TraceEngineCache {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct SpecCacheKey {
+    canonical_path: PathBuf,
+    fingerprint: [u8; 32],
+}
+
+struct SpecCacheEntry {
+    core: Arc<CoreProgram>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct SpecCache {
+    entries: BTreeMap<SpecCacheKey, SpecCacheEntry>,
+    access_clock: u64,
+}
+
+impl SpecCache {
+    fn hash_file_meta_and_content(hasher: &mut blake3::Hasher, path: &Path) -> Result<(), io::Error> {
+        const MAX_CONTENT_HASH_BYTES: u64 = 1024 * 1024;
+        let canon = fs::canonicalize(path)?;
+        let meta = fs::metadata(&canon)?;
+        let file_len = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        let path_bytes = canon.as_os_str().as_encoded_bytes();
+        hasher.update(&(path_bytes.len() as u64).to_le_bytes());
+        hasher.update(path_bytes);
+        hasher.update(&file_len.to_le_bytes());
+        hasher.update(&mtime_nanos.to_le_bytes());
+        if meta.is_file() && file_len <= MAX_CONTENT_HASH_BYTES {
+            let bytes = fs::read(&canon)?;
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+        Ok(())
+    }
+
+    fn collect_spec_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), io::Error> {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(cur) = stack.pop() {
+            for entry in fs::read_dir(&cur)? {
+                let entry = entry?;
+                let path = entry.path();
+                let ftype = entry.file_type()?;
+                if ftype.is_dir() {
+                    let skip = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.starts_with('.') || n == "target" || n == "node_modules"
+                    });
+                    if !skip {
+                        stack.push(path);
+                    }
+                } else if ftype.is_file() {
+                    let keep = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.eq_ignore_ascii_case("kayo.toml")
+                            || Path::new(n)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("kayo"))
+                    });
+                    if keep {
+                        out.push(fs::canonicalize(&path)?);
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(())
+    }
+
+    fn fingerprint(path: &Path) -> Result<SpecCacheKey, io::Error> {
+        let canonical_path = fs::canonicalize(path)?;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kayo-mcp:spec-fp:v1\0");
+
+        let is_manifest_root = canonical_path.is_dir()
+            || canonical_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("kayo.toml"));
+        if is_manifest_root {
+            let root_dir = if canonical_path.is_dir() {
+                canonical_path.as_path()
+            } else {
+                canonical_path.parent().unwrap_or_else(|| Path::new("."))
+            };
+            let mut files = Vec::new();
+            Self::collect_spec_files(root_dir, &mut files)?;
+            for file in &files {
+                Self::hash_file_meta_and_content(&mut hasher, file)?;
+            }
+        } else {
+            Self::hash_file_meta_and_content(&mut hasher, &canonical_path)?;
+        }
+
+        Ok(SpecCacheKey {
+            canonical_path,
+            fingerprint: *hasher.finalize().as_bytes(),
+        })
+    }
+
+    fn evict_path_stale(&mut self, canonical_path: &Path) {
+        let stale: Vec<SpecCacheKey> = self
+            .entries
+            .keys()
+            .filter(|k| k.canonical_path == canonical_path)
+            .cloned()
+            .collect();
+        for key in stale {
+            self.entries.remove(&key);
+        }
+    }
+
+    fn evict_lru_one(&mut self) -> bool {
+        let victim = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(k, _)| k.clone());
+        let Some(key) = victim else {
+            return false;
+        };
+        self.entries.remove(&key).is_some()
+    }
+
+    fn get_or_load(
+        &mut self,
+        spec_path: &Path,
+        confined_root: Option<&Path>,
+    ) -> Result<Arc<CoreProgram>, RpcError> {
+        let key = Self::fingerprint(spec_path).map_err(|e| {
+            RpcError::new(
+                JSONRPC_INTERNAL_ERROR,
+                format!("failed to stat spec `{}`: {e}", spec_path.display()),
+            )
+        })?;
+        self.access_clock = self.access_clock.wrapping_add(1);
+        let tick = self.access_clock;
+
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = tick;
+            return Ok(Arc::clone(&entry.core));
+        }
+
+        self.evict_path_stale(&key.canonical_path);
+        let core = Arc::new(load_trace_spec_confined(spec_path, confined_root)?);
+
+        while self.entries.len() >= MAX_SPEC_CACHE_ENTRIES {
+            if !self.evict_lru_one() {
+                break;
+            }
+        }
+        self.entries.insert(
+            key,
+            SpecCacheEntry {
+                core: Arc::clone(&core),
+                last_used: tick,
+            },
+        );
+        Ok(core)
+    }
+}
+
 struct McpSession<'a> {
     args: &'a McpArgs,
     workspace_root: Option<PathBuf>,
@@ -509,6 +679,7 @@ struct McpSession<'a> {
     custom_tool_files: WatchedToolFiles,
     pending_notifications: Vec<Value>,
     trace_cache: TraceEngineCache,
+    spec_cache: SpecCache,
 }
 
 impl McpSession<'_> {
@@ -1109,17 +1280,32 @@ impl McpSession<'_> {
     }
 
     fn load_trace_spec(
-        &self,
+        &mut self,
         spec_arg: Option<PathBuf>,
-    ) -> Result<Option<CoreProgram>, RpcError> {
-        let (raw_spec, confined_root) = if let Some(p) = spec_arg {
-            (self.confine_path(p)?, self.workspace_root.as_deref())
-        } else if let Some(pinned) = self.args.spec.as_deref() {
-            (pinned.to_path_buf(), self.pinned_spec_confined_root.as_deref())
-        } else {
-            return Ok(None);
-        };
-        load_trace_spec_confined(&raw_spec, confined_root).map(Some)
+    ) -> Result<Option<Arc<CoreProgram>>, RpcError> {
+        if let Some(raw) = spec_arg {
+            let confined = self.confine_path(raw)?;
+            if let (Some(pinned), Some(loaded)) =
+                (self.args.spec.as_deref(), self.loaded_spec.as_ref())
+                && paths_refer_to_same_spec(pinned, &confined)
+            {
+                return Ok(Some(Arc::clone(&loaded.core)));
+            }
+            return self
+                .spec_cache
+                .get_or_load(&confined, self.workspace_root.as_deref())
+                .map(Some);
+        }
+        if let Some(loaded) = self.loaded_spec.as_ref() {
+            return Ok(Some(Arc::clone(&loaded.core)));
+        }
+        if let Some(pinned) = self.args.spec.as_deref() {
+            return self
+                .spec_cache
+                .get_or_load(pinned, self.pinned_spec_confined_root.as_deref())
+                .map(Some);
+        }
+        Ok(None)
     }
 
     fn handle_trace_tool_call(
@@ -1212,7 +1398,7 @@ impl McpSession<'_> {
                 (None, None) => None,
             };
             let res = engine
-                .bisect_with_program(mode, &predicate, range, spec_core.as_ref())
+                .bisect_with_program(mode, &predicate, range, spec_core.as_deref())
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }))
@@ -1243,6 +1429,10 @@ impl McpSession<'_> {
         }))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles step inspection plus optional why_value, why_not, and thin_slice diagnostics"
+    )]
     fn call_trace_step(
         &mut self,
         trace_path: &Path,
@@ -1283,9 +1473,14 @@ impl McpSession<'_> {
 
             if let Some(obj) = payload.as_object_mut() {
                 if let Some(dim) = why_value_dim.as_deref() {
-                    if let Some(core) = spec_core.as_ref() {
-                        let m =
-                            resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    if let Some(core) = spec_core.as_deref() {
+                        let m = engine
+                            .resolve_target_machine_with_fallback(
+                                core,
+                                machine_override.as_deref(),
+                                true,
+                            )
+                            .map_err(|e| e.to_string())?;
                         let wv = why_value(engine, core, &m.name, step_usize, dim)
                             .map_err(|e| e.to_string())?;
                         obj.insert(
@@ -1311,10 +1506,16 @@ impl McpSession<'_> {
                 }
 
                 if let Some(rule_name) = why_not.as_deref() {
-                    let core = spec_core.as_ref().ok_or_else(|| {
+                    let core = spec_core.as_deref().ok_or_else(|| {
                         "`why_not_rule` requires `spec_path` (or server `--spec`)".to_owned()
                     })?;
-                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let m = engine
+                        .resolve_target_machine_with_fallback(
+                            core,
+                            machine_override.as_deref(),
+                            true,
+                        )
+                        .map_err(|e| e.to_string())?;
                     let wn = why_not_rule(engine, core, &m.name, step_usize, rule_name)
                         .map_err(|e| e.to_string())?;
                     obj.insert(
@@ -1324,10 +1525,16 @@ impl McpSession<'_> {
                 }
 
                 if let Some(dim) = slice_dim.as_deref() {
-                    let core = spec_core.as_ref().ok_or_else(|| {
+                    let core = spec_core.as_deref().ok_or_else(|| {
                         "`slice_dim` requires `spec_path` (or server `--spec`)".to_owned()
                     })?;
-                    let m = resolve_trace_machine(engine, core, machine_override.as_deref())?;
+                    let m = engine
+                        .resolve_target_machine_with_fallback(
+                            core,
+                            machine_override.as_deref(),
+                            true,
+                        )
+                        .map_err(|e| e.to_string())?;
                     let opts = ThinSliceOptions {
                         max_depth,
                         max_nodes,
@@ -1420,8 +1627,13 @@ impl McpSession<'_> {
             ..HostBudgetLimits::default()
         };
         Ok(self.trace_cache.with_engine(trace_path, |engine| {
-            let resolved_machine =
-                resolve_trace_machine(engine, &spec_core, machine_override.as_deref())?;
+            let resolved_machine = engine
+                .resolve_target_machine_with_fallback(
+                    &spec_core,
+                    machine_override.as_deref(),
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
             let opts = ReplayProbeOptions {
                 fork_at,
                 machine: Some(resolved_machine.name.clone()),
@@ -1503,22 +1715,6 @@ fn load_trace_spec_confined(
     )
     .map_err(|e| map_err(e.to_string()))?;
     Ok(core)
-}
-
-fn resolve_trace_machine<'a>(
-    engine: &TraceEngine,
-    core: &'a CoreProgram,
-    machine_override: Option<&str>,
-) -> Result<&'a CoreMachine, String> {
-    if let Ok(m) = engine.resolve_target_machine(core, machine_override) {
-        return Ok(m);
-    }
-    if machine_override.is_none() && core.machines.len() == 1 {
-        return Ok(&core.machines[0]);
-    }
-    engine
-        .resolve_target_machine(core, machine_override)
-        .map_err(|e| e.to_string())
 }
 
 fn bound_trace_payload(payload: Value, max_bytes: usize) -> Result<Value, RpcError> {
@@ -2735,6 +2931,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         let params = json!({"protocolVersion": "2024-11-05"});
         assert!(session.handle_initialize(Some(&params)).is_err());
@@ -2759,6 +2956,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         steps(&mut session);
     }
@@ -3668,6 +3866,7 @@ mod tests {
             custom_tool_files: WatchedToolFiles::default(),
             pending_notifications: Vec::new(),
             trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
         };
         let _ = session.handle_message(&json!({
             "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
@@ -3856,6 +4055,209 @@ mod tests {
             encoded.len() <= 512,
             "fallback envelope len {} exceeded max_bytes 512: {encoded}",
             encoded.len()
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "end-to-end spec cache reuse, edit invalidation, and pinned fast-path test"
+    )]
+    fn mcp_spec_cache_reuses_arc_across_trace_step_calls_and_invalidates_on_edit() {
+        use kayo_dsl::lang::core_eval::{MachineTraceRecorder, TraceAction};
+        use kayo_dsl::lang::core_ir::IntWidth;
+        use kayo_dsl::lang::elaborate_spec;
+        use kayo_dsl::lang::val::Val;
+        use kayo_lang_verify::lang::itf_replay::{
+            ReplayAction, ReplayItfMeta, export_replay_itf_string,
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(&ws).expect("mkdir ws");
+
+        let spec_v1 = "
+            machine Vault {
+                tapes { bal: U8, }
+                states { Open, Sealed, }
+                rule dep(k: U8): Open -> Open { bal: b => b + k, }
+                rule seal(): Open -> Sealed { bal: b, } where { requires b == 0; }
+            }
+        ";
+        let spec_path = ws.join("vault.kayo");
+        fs::write(&spec_path, spec_v1).expect("write v1");
+
+        let core_v1 = elaborate_spec(spec_v1).expect("elaborate v1");
+        let init_tapes = BTreeMap::from([("bal".to_owned(), Val::Int(IntWidth::U8, 5))]);
+        let actions = vec![ReplayAction::invoke("dep", vec![Val::Int(IntWidth::U8, 3)])];
+        let trace_actions: Vec<TraceAction<'_>> =
+            actions.iter().map(ReplayAction::to_trace_action).collect();
+        let rec = MachineTraceRecorder::record(
+            &core_v1,
+            "Vault",
+            init_tapes.clone(),
+            &trace_actions,
+            &BTreeMap::new(),
+            NormativeLimits::DEFAULT,
+        );
+        let meta = ReplayItfMeta::from_run(
+            &core_v1,
+            "Vault",
+            init_tapes,
+            None,
+            NormativeLimits::DEFAULT,
+            actions,
+            BTreeMap::new(),
+        )
+        .expect("meta");
+        let trace_path = ws.join("vault.itf.json");
+        fs::write(
+            &trace_path,
+            export_replay_itf_string(&rec, &meta).expect("itf"),
+        )
+        .expect("write trace");
+
+        let trace_s = trace_path.to_str().expect("trace");
+        let spec_s = spec_path.to_str().expect("spec");
+
+        let args = McpArgs {
+            workspace_root: Some(ws.clone()),
+            ..McpArgs::default()
+        };
+        let mut session = McpSession {
+            args: &args,
+            workspace_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            pinned_spec_confined_root: None,
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: WatchedToolFiles::default(),
+            pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
+        };
+        let _ = session.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
+        }));
+
+        // First call populates SpecCache.
+        let r1 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 1");
+        assert_eq!(r1["result"]["isError"], json!(false), "{r1}");
+        assert_eq!(
+            r1["result"]["structuredContent"]["why_not"]["verdict"]["kind"],
+            json!("guard_false")
+        );
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_before = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+
+        // Second call with identical spec_path reuses the exact cached Arc<CoreProgram>.
+        let r2 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 2");
+        assert_eq!(r2["result"]["isError"], json!(false), "{r2}");
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_reused = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+        assert!(
+            Arc::ptr_eq(&arc_before, &arc_reused),
+            "repeated kayo_trace_step must reuse cached Arc<CoreProgram>"
+        );
+
+        // Edit .kayo file on disk (change guard `b == 0` -> `b == 8`, same byte length!) -> auto-invalidates!
+        let spec_v2 = spec_v1.replace("requires b == 0;", "requires b == 8;");
+        fs::write(&spec_path, spec_v2).expect("write v2");
+        let r3 = session
+            .handle_message(&json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"kayo_trace_step","arguments":{"trace_path":trace_s,"step":1,"why_not_rule":"seal","spec_path":spec_s}}
+            }))
+            .expect("call 3");
+        assert_eq!(r3["result"]["isError"], json!(false), "{r3}");
+        assert_eq!(
+            r3["result"]["structuredContent"]["why_not"]["verdict"]["kind"],
+            json!("rule_enabled"),
+            "edited spec must invalidate SpecCache and re-elaborate: {r3}"
+        );
+        assert_eq!(session.spec_cache.entries.len(), 1);
+        let arc_after = Arc::clone(
+            &session
+                .spec_cache
+                .entries
+                .values()
+                .next()
+                .expect("cached spec")
+                .core,
+        );
+        assert!(
+            !Arc::ptr_eq(&arc_before, &arc_after),
+            "edited spec must produce a freshly elaborated Arc<CoreProgram>"
+        );
+        assert_ne!(
+            arc_before.semantic_digest, arc_after.semantic_digest,
+            "edited spec must have a distinct semantic digest"
+        );
+
+        // Also verify fast-path reuse of Arc::clone(&loaded_spec.core) when spec_path matches server --spec!
+        let pinned_args = McpArgs {
+            spec: Some(spec_path.clone()),
+            workspace_root: Some(ws.clone()),
+            ..McpArgs::default()
+        };
+        let mut pinned_session = McpSession {
+            args: &pinned_args,
+            workspace_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            pinned_spec_confined_root: Some(fs::canonicalize(&ws).expect("canon ws")),
+            initialized: false,
+            protocol_version: DEFAULT_MCP_PROTOCOL_VERSION,
+            pinned_digest: None,
+            loaded_spec: None,
+            custom_tools: Vec::new(),
+            custom_tool_files: WatchedToolFiles::default(),
+            pending_notifications: Vec::new(),
+            trace_cache: TraceEngineCache::default(),
+            spec_cache: SpecCache::default(),
+        };
+        let _ = pinned_session.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}
+        }));
+        let pinned_ptr = Arc::as_ptr(&pinned_session.loaded_spec.as_ref().expect("loaded").core);
+        let resolved = pinned_session
+            .load_trace_spec(Some(spec_path))
+            .expect("load pinned")
+            .expect("some");
+        assert_eq!(
+            pinned_ptr,
+            Arc::as_ptr(&resolved),
+            "spec_path matching server --spec must fast-path Arc::clone(&loaded_spec.core)"
+        );
+        assert!(
+            pinned_session.spec_cache.entries.is_empty(),
+            "pinned fast-path must not populate SpecCache"
         );
     }
 }
