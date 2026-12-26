@@ -71,6 +71,34 @@ def buildOverloads (sig : Signature) (rs : Readings) (groups : EquationOrder.Fam
   (sig.axioms.filter fun f => p.retained f && EquationOrder.direct rs groups f).foldl
     (overloadStep sig (selected rs)) {}
 
+private def singletonOverload (f : Formula) : Bool :=
+  match overloadPairs f with
+  | [_] => true
+  | _ => false
+
+private theorem overloadStep_inert (sig : Signature) (q : Priority.Consult) (m : OverloadIndex)
+    (f : Formula) (h : singletonOverload f = false) : overloadStep sig q m f = m := by
+  unfold overloadStep singletonOverload at *
+  split <;> simp_all
+
+private def buildOverloadsFast (sig : Signature) (rs : Readings) (groups : EquationOrder.Families) :
+    OverloadIndex :=
+  let p := CellErratum.plan sig
+  (sig.axioms.filter fun f => singletonOverload f && p.retained f && EquationOrder.direct rs groups f).foldl
+    (overloadStep sig (selected rs)) {}
+
+@[csimp] theorem buildOverloads_eq_fast : @buildOverloads = @buildOverloadsFast := by
+  funext sig rs groups
+  unfold buildOverloads buildOverloadsFast
+  generalize sig.axioms = fs
+  generalize ({} : OverloadIndex) = m
+  induction fs generalizing m with
+  | nil => rfl
+  | cons f fs ih =>
+    cases mark : singletonOverload f <;>
+      cases keep : ((CellErratum.plan sig).retained f && EquationOrder.direct rs groups f) <;>
+      simp [Bool.and_assoc, overloadStep_inert, *]
+
 def overloadIndex (sig : Signature) (rs : Readings) : OverloadIndex :=
   buildOverloads sig rs (EquationOrder.families sig)
 

@@ -21,12 +21,34 @@ def expect (s : String) : P Unit := do
   let actual ← word
   unless actual == s do throw s!"expected '{s}', got '{actual}'"
 
+private def identTail (c : Char) : Bool := c.isAlphanum || c == '\'' || c == '-'
+
+private def reserved (s : String) : Bool :=
+  ["module","endmodule","import","sort","hooked-sort","symbol","hooked-symbol",
+    "axiom","claim","alias","where"].contains s
+
 def identOK (s : String) : Bool :=
   match s.toList with
   | [] => false
   | c :: cs => c.isAlpha && cs.all (fun x => x.isAlphanum || x == '\'' || x == '-') &&
     !["module","endmodule","import","sort","hooked-sort","symbol","hooked-symbol",
       "axiom","claim","alias","where"].contains s
+
+private def identSlice (s : String.Slice) : Bool :=
+  match s.front? with
+  | none => false
+  | some c => c.isAlpha && (s.drop 1).all identTail && !reserved s.copy
+
+private theorem identSlice_eq (s : String.Slice) : identSlice s = identOK s.copy := by
+  unfold identSlice identOK
+  simp only [String.Slice.front?_eq, String.Slice.all_bool_eq, String.Slice.toList_copy_drop]
+  cases s.copy.toList <;> rfl
+
+private def identFast (s : String) := identSlice s.toSlice
+
+@[csimp] theorem identOK_eq_fast : @identOK = @identFast := by
+  funext s
+  simp [identFast, identSlice_eq]
 
 def ident : P String := do
   let s ← word
@@ -37,6 +59,24 @@ def symbolOK (s : String) : Bool :=
   match s.toList with
   | '\\' :: cs => identOK (String.ofList cs)
   | _ => identOK s
+
+private def symbolFast (s : String) : Bool :=
+  identSlice (if s.front? == some '\\' then s.drop 1 else s.toSlice)
+
+@[csimp] theorem symbolOK_eq_fast : @symbolOK = @symbolFast := by
+  funext s
+  unfold symbolOK symbolFast
+  rw [String.front?_eq]
+  cases h : s.toList with
+  | nil => simp [identSlice_eq]
+  | cons c cs =>
+    by_cases hc : c = '\\'
+    · subst c
+      simp [identSlice_eq]
+      congr 1
+      apply String.toList_inj.mp
+      simp [String.toList_copy_drop, h]
+    · simp [hc, identSlice_eq]
 
 def symbol : P String := do
   let s ← word
@@ -144,6 +184,27 @@ def readArguments (name : String) (n : Nat) (p : P Pat) : P (List Pat) := do
   unless argumentShape name (← get) do throw s!"malformed arguments of '{name}'"
   bracket (n+1) "(" ")" p
 
+private def variableName (name : String) : String × Bool :=
+  match name.toList with
+  | '@' :: cs => (String.ofList cs, true)
+  | _ => (name, false)
+
+private def variableNameFast (name : String) : String × Bool :=
+  if name.front? == some '@' then ((name.drop 1).copy, true) else (name, false)
+
+@[csimp] theorem variableName_eq_fast : @variableName = @variableNameFast := by
+  funext name
+  unfold variableName variableNameFast
+  rw [String.front?_eq]
+  cases h : name.toList with
+  | nil => rfl
+  | cons c cs =>
+    by_cases hc : c = '@'
+    · subst c
+      simp
+      apply String.toList_inj.mp
+      simp [String.toList_copy_drop, h]
+    · simp [hc]
 /-- A callback selects how a written application enters the result.
     The ordinary parser desugars here. Surface validation can retain
     selected heads without a second implementation of the grammar. -/
@@ -155,9 +216,7 @@ def readPatWith (build : String → List KSort → List Pat → P Pat) : Nat →
     | .word name =>
       if ← atWord ":" then
         expect ":"
-        let (v, isSet) := match name.toList with
-          | '@' :: cs => (String.ofList cs, true)
-          | _ => (name, false)
+        let (v, isSet) := variableName name
         unless identOK v do throw "invalid variable name"
         return .var ⟨v, ← readSort n, isSet⟩
       unless symbolOK name do throw s!"invalid symbol '{name}'"

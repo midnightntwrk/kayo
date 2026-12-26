@@ -73,6 +73,19 @@ def indexedCallable (sig : Signature) (h : Head) : Bool :=
 def rewritten (sig : Signature) (h : Head) : Bool :=
   callable sig h || sig.declarations.any fun d => d.name == h.name && hasAttr d.attrs "anywhere"
 
+private def rewrittenFast (sig : Signature) (h : Head) : Bool :=
+  (sig.named h.name).any fun d => bare d.attrs "function" || hasAttr d.attrs "anywhere"
+
+@[csimp] theorem rewritten_eq_fast : @rewritten = @rewrittenFast := by
+  funext sig h
+  rw [rewritten, ← sig.any_named, callable_eq_indexed, indexedCallable, rewrittenFast]
+  generalize sig.named h.name = ds
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [List.any_cons, ← ih]
+    ac_rfl
+
 /-- An equality written with its only call on the right. -/
 def reversed (sig : Signature) : Pat → Bool
   | .cmp .eq _ _ (.dv ..) (.app ..) => true
@@ -87,21 +100,41 @@ def orient (sig : Signature) (a t : KSort) (l r : Pat) : Pat :=
 def marked (sig : Signature) (h : Head) (attr : String) : Bool :=
   sig.declarations.any fun d => d.name == h.name && hasAttr d.attrs attr
 
-/-- A term of non-function symbols, element variables and domain values. -/
-def plainTerm (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id &&
-  match p with
+private def markedFast (sig : Signature) (h : Head) (attr : String) : Bool :=
+  (sig.named h.name).any fun d => hasAttr d.attrs attr
+
+@[csimp] theorem marked_eq_fast : @marked = @markedFast := by
+  funext sig h attr
+  exact (sig.any_named h.name _).symm
+
+private def plainNode (sig : Signature) : Pat → Bool
   | .app h _ => !rewritten sig h
   | .var x => !x.isSet
   | .dv .. => true
   | _ => false
 
-/-- Built only from constructors, injections and domain values. -/
-def ctorOnly (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id &&
-  match p with
+/-- A term of non-function symbols, element variables and domain values. -/
+def plainTerm (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id && plainNode sig p
+
+private def ctorNode (sig : Signature) : Pat → Bool
   | .app h ps => marked sig h "constructor" || (marked sig h "sortInjection" && ps.length == 1)
   | .var _ => true
   | .dv .. => true
   | _ => false
+
+/-- Built only from constructors, injections and domain values. -/
+def ctorOnly (sig : Signature) : Pat → Bool := Pat.fold fun p xs => xs.all id && ctorNode sig p
+
+private def plainTermFast (sig : Signature) : Pat → Bool := Pat.every (plainNode sig)
+private def ctorOnlyFast (sig : Signature) : Pat → Bool := Pat.every (ctorNode sig)
+
+@[csimp] theorem plainTerm_eq_fast : @plainTerm = @plainTermFast := by
+  funext sig
+  simp only [plainTerm, plainTermFast, Pat.every, Bool.and_comm (plainNode sig _)]
+
+@[csimp] theorem ctorOnly_eq_fast : @ctorOnly = @ctorOnlyFast := by
+  funext sig
+  simp only [ctorOnly, ctorOnlyFast, Pat.every, Bool.and_comm (ctorNode sig _)]
 
 def sideNodes : Pat → Nat := Pat.fold fun _ ns => ns.sum + 1
 

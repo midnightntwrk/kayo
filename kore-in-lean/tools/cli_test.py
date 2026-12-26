@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 from check_report import validate_report
 
@@ -60,8 +61,9 @@ def check_reports():
 check_reports()
 
 
-def run(cmd, *args, status=0):
-    p = subprocess.run([Path(".lake/build/bin") / cmd[0], *cmd[1:], *args], text=True, capture_output=True)
+def run(cmd, *args, status=0, stdin=None):
+    p = subprocess.run([Path(".lake/build/bin") / cmd[0], *cmd[1:], *args],
+                       text=True, input=stdin, capture_output=True)
     assert p.returncode == status, (cmd, args, p)
     return p
 
@@ -85,4 +87,33 @@ p = subprocess.run([".lake/build/bin/kore-lean", "model", *inputs, "--json", "--
 assert p.returncode in (0, 3) and json.loads(p.stdout)["p3"] in ("yes", "no", "unknown")
 assert "--eval-mode" in run(main, *inputs, "--eval-mode=other", status=2).stderr
 assert "--eval-mode" in run(model, *inputs, "--eval-mode=cbv", status=2).stderr
+
+
+def corpus_rows(stdout):
+    fields = [row.split("\t") for row in stdout.splitlines()]
+    return [row[:5] + row[6:] for row in fields]
+
+
+def check_corpus():
+    definition, root, start = map(str, inputs)
+    refusal = "kk:t462-requested-module-absent"
+    rows = [
+        "\t".join(["refusal", definition, "MISSING", start, "default", "", "200", "refused", refusal]),
+        "\t".join(["finals", definition, root, start, "default", "", "200", "finals", "Lblb{}()"]),
+    ]
+    failing = "\t".join(["mismatch", definition, "MISSING", start, "default", "", "200", "refused", "wrong"])
+    with TemporaryDirectory() as directory:
+        manifest = Path(directory) / "batch.tsv"
+        for separator in ("\n", "\r\n"):
+            for expected_status, cases in ((0, rows), (1, [failing, *rows])):
+                payload = separator.join([*cases[:1], "", *cases[1:]])
+                manifest.write_bytes(payload.encode())
+                file_out = corpus_rows(run(batch, manifest, status=expected_status).stdout)
+                stdin_out = corpus_rows(run(batch, status=expected_status, stdin=payload).stdout)
+                assert file_out == stdin_out, (file_out, stdin_out)
+                assert [row[1] for row in file_out] == ["mismatch"] * expected_status + ["pass", "pass"], file_out
+                assert all(row[4:6] == ["true", row[1]] for row in file_out), file_out
+
+
+check_corpus()
 print("CLI regressions passed")
