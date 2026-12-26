@@ -1,6 +1,31 @@
+import KoreLean.Proofs.ContextSeparation
+import KoreLean.Proofs.Normalize.Tokens
 import KoreLean.Builtins.Equality.Cache
 
 namespace KoreLean.Builtin.Equality
+
+variable {x : Request} {host : Host} {std : Standard} {w : Frame}
+
+theorem direct_sound (valid : P1.Answerable x) (hw : w.Realizes std x)
+    {op : Operation} (typed : Written.Profiled x.signature op)
+    (yes : direct (Exec.Context.make x host) op.head = true) :
+    w.M.Injective op :=
+  Exec.Context.directInjection_sound (host := host) valid hw typed yes
+
+/-- This discharges every head test from P1 and the source theory.
+    Changing the selected signature or readings requires a fresh context. -/
+theorem Cache.ofContext_sound (valid : P1.Answerable x) (hw : w.Realizes std x) :
+    (Cache.ofContext (Exec.Context.make x host)).Sound x.signature w.M := by
+  refine ⟨?_,?_,?_,?_,fun _ _ => Exec.Context.strictlyBelow_sound (host := host) valid⟩
+  · intro f prof yes
+    exact Exec.Context.functional_sound (host := host) valid hw (by rw [hw.2.1]; exact prof) yes
+  · intro f prof yes
+    exact Exec.Context.injectiveEvidence_sound (host := host) valid hw (by rw [hw.2.1]; exact prof) yes
+  · intro f g left right same apart
+    exact Exec.Context.separated_sound (host := host) valid hw (by rw [hw.2.1]; exact left)
+      (by rw [hw.2.1]; exact right) same apart
+  · intro f prof ps qs yes
+    exact Exec.Context.injectiveOn_sound (host := host) valid hw (by rw [hw.2.1]; exact prof) yes
 
 open Collections (Value)
 

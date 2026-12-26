@@ -30,6 +30,7 @@ structure Roles where
   unit : Head
   elem : Head
   concat : Head
+  deriving DecidableEq
 
 def Named (sig : Signature) (h : Head) (args : List KSort) (out : KSort)
     (key : String) : Prop :=
@@ -136,6 +137,38 @@ def roles? (sig : Signature) (k : Kind) (s : KSort) : Option Roles := do
   guard (named sig e k.args s (k.tag ++ ".element"))
   guard (named sig c [s,s] s (k.tag ++ ".concat"))
   return ⟨s, u, e, c⟩
+
+/-- The host can be invoked on a different signature. Check the sort profile
+    and sentences before reusing a resolved role, including negative answers. -/
+private def profile (sig : Signature) (n : String) :=
+  sig.sorts[n]?.map fun d => (d.params, d.attrs)
+
+private theorem roles_congr {a b : Signature} {n : String} (k : Kind)
+    (sort : profile a n = profile b n) (ss : a.sentences = b.sentences) :
+    roles? a k (.app n []) = roles? b k (.app n []) := by
+  have domain : domainName? a (.app n []) = domainName? b (.app n []) := by
+    unfold profile at sort
+    cases ha : a.sorts[n]? <;> cases hb : b.sorts[n]? <;>
+      simp [ha,hb] at sort
+    · simp [domainName?,ha,hb]
+    · simp [domainName?,ha,hb,sort]
+  have attrs : attributes? a (.app n []) = attributes? b (.app n []) := by
+    simpa [profile,attributes?,Option.map_map,Function.comp_def] using
+      congrArg (Option.map Prod.snd) sort
+  simp only [roles?,domain,attrs,resolveRole,writer?,Signature.declarations,named,ss]
+  rfl
+
+def checkedRoles (base sig : Signature) (k : Kind) (n : String)
+    (answer : Option Roles) (correct : answer = roles? base k (.app n [])) :
+    {r // r = roles? sig k (.app n [])} :=
+  let fresh := Thunk.mk fun _ => roles? sig k (.app n [])
+  if h : withPtrEq sig.sorts base.sorts (fun _ => decide (profile sig n = profile base n))
+      (by intro eq; simp [profile,eq]) = true then
+    if same : withPtrEq sig.sentences base.sentences (fun _ => decide (fresh.get = answer))
+        (by intro eq; rw [correct]; exact decide_eq_true (roles_congr k (of_decide_eq_true h) eq)) then
+      ⟨answer, (of_decide_eq_true same).symm⟩
+    else ⟨fresh.get,rfl⟩
+  else ⟨fresh.get,rfl⟩
 
 open CheckedCall
 

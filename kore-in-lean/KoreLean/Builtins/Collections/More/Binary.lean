@@ -79,7 +79,7 @@ def run (op : Merge) (u : Runtime) (c : Call) : Result :=
       withRole u op.rhs t fun a =>
       input u op.lhs r p fun xs =>
       input u op.rhs a q fun ys =>
-        match select u.cmp op.mode op.keep ys xs with
+        match selectIndexed u.index op.mode op.keep ys xs with
         | none => .unknown
         | some zs => emit u op.lhs r (op.finish zs ys)
     else .unknown
@@ -105,6 +105,7 @@ theorem run_correct (op : Merge) (b : Basis u choice M ρ c) (laws : op.Law u.si
       intro xs ready valid val
       apply input_correct b lib
       intro ys ready' valid' val'
+      rw [selectIndexed_eq]
       cases check : select u.cmp op.mode op.keep ys xs with
       | none => exact True.intro
       | some zs =>
@@ -151,7 +152,7 @@ def run (op : Inclusion) (u : Runtime) (c : Call) : Result :=
       withRole u op.kind s fun r =>
       input u op.kind r p fun xs =>
       input u op.kind r q fun ys =>
-        match select u.cmp .pair false ys xs with
+        match selectIndexed u.index .pair false ys xs with
         | none => .unknown
         | some zs => .value (.dv c.op.result (toString zs.isEmpty))
     else .unknown
@@ -190,6 +191,7 @@ theorem run_correct (op : Inclusion) (b : Basis u choice M ρ c) (laws : op.Law 
       intro xs ready valid val
       apply input_correct b g
       intro ys ready' valid' val'
+      rw [selectIndexed_eq]
       cases check : select u.cmp .pair false ys xs with
       | none => exact True.intro
       | some zs =>
