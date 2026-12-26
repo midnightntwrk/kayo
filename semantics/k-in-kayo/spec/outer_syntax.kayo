@@ -1,0 +1,440 @@
+pub enum OuterRunMode {
+    Direct,
+    ViaKore,
+    EmitKore,
+    ParseOnly,
+}
+
+pub enum OuterProfileOpt {
+    Default,
+    Concrete,
+    Haskell,
+}
+
+pub enum OuterBinding {
+    StrKey(Str, Str),
+    WordKey(Str, Str),
+}
+
+pub enum OuterBindingsOpt {
+    None,
+    Some(List<OuterBinding>),
+}
+
+pub enum OuterPgmTok {
+    Braces(List<OuterPgmTok>),
+    StrLit(Str),
+    Chunk(Str),
+}
+
+pub enum OuterReqPgm {
+    Block(List<OuterPgmTok>),
+}
+
+pub enum OuterAttrValPart {
+    Chunk(Str),
+    Parens(List<OuterAttrValPart>),
+}
+
+pub enum OuterAttrVal {
+    StrLit(Str),
+    Raw(List<OuterAttrValPart>),
+}
+
+pub enum OuterAttrValOpt {
+    None,
+    Some(OuterAttrVal),
+}
+
+pub enum OuterAttr {
+    Attr(Str, OuterAttrValOpt),
+}
+
+pub enum OuterOptAttrs {
+    None,
+    Some(List<OuterAttr>),
+}
+
+pub enum OuterImportVis {
+    Default,
+    Public,
+    Private,
+}
+
+pub enum OuterOptSortParams {
+    None,
+    Some(List<OuterSort>),
+}
+
+pub enum OuterSort {
+    Sort(Str, OuterOptSortParams),
+}
+
+pub enum OuterSortOrNamedTail {
+    Simple,
+    Named(OuterSort),
+    Params(List<OuterSort>),
+}
+
+pub enum OuterNamedOrSort {
+    NamedOrSort(Str, OuterSortOrNamedTail),
+}
+
+pub enum OuterBraceTail {
+    SingleSort,
+    ListSep(Str),
+    MoreSorts(List<OuterSort>),
+}
+
+pub enum OuterNonCallWordTail {
+    Plain,
+    Named(OuterSort),
+    Brace(OuterSort, OuterBraceTail),
+}
+
+pub enum OuterNonWordItem {
+    Terminal(Str),
+    Regex(Str),
+    Paren(List<OuterNamedOrSort>),
+}
+
+pub enum OuterProdItem {
+    Terminal(Str),
+    Regex(Str),
+    Paren(List<OuterNamedOrSort>),
+    Word(Str, OuterNonCallWordTail),
+}
+
+pub enum OuterAfterBareWord {
+    End,
+    Str(Str, List<OuterProdItem>),
+    Regex(Str, List<OuterProdItem>),
+    Word(Str, OuterNonCallWordTail, List<OuterProdItem>),
+}
+
+pub enum OuterFirstWordTail {
+    Func(List<OuterNamedOrSort>),
+    Named(OuterSort, List<OuterProdItem>),
+    Brace(OuterSort, OuterBraceTail, List<OuterProdItem>),
+    Bare(OuterAfterBareWord),
+}
+
+pub enum OuterProd {
+    WordFirst(Str, OuterFirstWordTail, OuterOptAttrs),
+    OtherFirst(OuterNonWordItem, List<OuterProdItem>, OuterOptAttrs),
+}
+
+pub enum OuterMoreProds {
+    Nil,
+    Cons(List<OuterProd>),
+}
+
+pub enum OuterAssocBlockTail {
+    WithAssoc(List<OuterProd>),
+    FuncProd(List<OuterNamedOrSort>, OuterOptAttrs, OuterMoreProds),
+}
+
+pub enum OuterPrioBlock {
+    Plain(List<OuterProd>),
+    NonAssoc(List<OuterProd>),
+    FromLeft(OuterAssocBlockTail),
+    FromRight(OuterAssocBlockTail),
+}
+
+pub enum OuterSyntaxTail {
+    Productions(List<OuterPrioBlock>),
+    Synonym(OuterNamedOrSort, OuterOptAttrs),
+    SortDecl(OuterOptAttrs),
+}
+
+pub enum OuterTagList {
+    Tags(List<Str>),
+}
+
+pub enum OuterSyntaxSentence {
+    Priority(List<OuterTagList>),
+    Left(List<Str>),
+    Right(List<Str>),
+    NonAssoc(List<Str>),
+    Lexical(Str, Str),
+    Decl(OuterNamedOrSort, OuterSyntaxTail),
+    ParamDecl(List<OuterSort>, OuterNamedOrSort, OuterSyntaxTail),
+}
+
+pub enum OuterBubbleTok {
+    StrLit(Str),
+    RegexLit(Str),
+    Chunk(Str),
+}
+
+pub enum OuterContextTail {
+    Plain(List<OuterBubbleTok>),
+    Alias(List<OuterBubbleTok>),
+}
+
+pub enum OuterSentence {
+    Import(OuterImportVis, Str),
+    Syntax(OuterSyntaxSentence),
+    Rule(List<OuterBubbleTok>),
+    Claim(List<OuterBubbleTok>),
+    Configuration(List<OuterBubbleTok>),
+    Context(OuterContextTail),
+}
+
+pub enum OuterMod {
+    Module(Str, OuterOptAttrs, List<OuterSentence>),
+}
+
+pub enum OuterTopItem {
+    Require(Str),
+    Module(OuterMod),
+}
+
+pub enum OuterKDoc {
+    Def(List<OuterTopItem>),
+    Request(Str, OuterRunMode, OuterProfileOpt, OuterBindingsOpt, OuterReqPgm, List<OuterTopItem>),
+}
+
+tokens OuterKLex {
+    #[skip] Ws = "[ \\t\\n\\x0B\\x0C\\r]+",
+    #[skip] #[highlight(comment)] LineComment: Str = "//[^\\n]*",
+    #[skip] #[highlight(block_comment)] BlockComment: Str = "/\\*(?:[^*]|\\*+[^*/])*\\*+/",
+    #[highlight(string)] KRegex: Str = "r\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"",
+    #[highlight(string)] KStr: Str = "\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"",
+    KWord: Str = "[#$]?[A-Za-z0-9_][A-Za-z0-9_-]*",
+    KAttrKey: Str = "[a-z1-9][a-zA-Z0-9._-]*(?:<[a-zA-Z0-9-]+>)?",
+    KAttrChunk: Str = "(?:[^ \\t\\n\\x0B\\x0C\\r\"()/]|/[^ \\t\\n\\x0B\\x0C\\r\"()/*])+/?|/",
+    KPgmChunk: Str = "(?:[^ \\t\\n\\x0B\\x0C\\r\"{}/]|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|/(?:[^ \\t\\n\\x0B\\x0C\\r\"{}/*]|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"))+/?|/",
+    KChunk: Str = "(?:[^ \\t\\n\\x0B\\x0C\\r\"/]|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|/(?:[^ \\t\\n\\x0B\\x0C\\r\"/*]|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"))+/?|/",
+}
+
+pub grammar OuterK: OuterKLex <-> OuterKDoc {
+    OuterKDoc {
+        items:OuterTopItem* <-> OuterKDoc::Def(items);
+        "#run" m:OuterModName mode:OuterRunMode prof:OuterProfileOpt binds:OuterBindingsOpt pgm:OuterReqPgm items:OuterTopItem* <-> OuterKDoc::Request(m, mode, prof, binds, pgm, items);
+    }
+
+    OuterRunMode {
+        "#direct" <-> OuterRunMode::Direct;
+        "#kore" <-> OuterRunMode::ViaKore;
+        "#emit" <-> OuterRunMode::EmitKore;
+        "#parse" <-> OuterRunMode::ParseOnly;
+    }
+
+    OuterProfileOpt {
+        <-> OuterProfileOpt::Default;
+        "#concrete" <-> OuterProfileOpt::Concrete;
+        "#haskell" <-> OuterProfileOpt::Haskell;
+    }
+
+    OuterBindingsOpt {
+        <-> OuterBindingsOpt::None;
+        "(" bs:{OuterBinding ","}* ")" <-> OuterBindingsOpt::Some(bs);
+    }
+
+    OuterBinding {
+        KStr(k) "=" KStr(v) <-> OuterBinding::StrKey(k, v);
+        KWord(k) "=" KStr(v) <-> OuterBinding::WordKey(k, v);
+    }
+
+    OuterReqPgm {
+        "{" ts:OuterPgmTok* "}" <-> OuterReqPgm::Block(ts);
+    }
+
+    OuterPgmTok {
+        "{" inner:OuterPgmTok* "}" <-> OuterPgmTok::Braces(inner);
+        KStr(s) <-> OuterPgmTok::StrLit(s);
+        KPgmChunk(c) <-> OuterPgmTok::Chunk(c);
+    }
+
+    OuterTopItem {
+        "requires" KStr(path) <-> OuterTopItem::Require(path);
+        m:OuterMod <-> OuterTopItem::Module(m);
+    }
+
+    OuterModName -> Str {
+        KWord(n) <-> n;
+    }
+
+    OuterMod {
+        "module" n:OuterModName attrs:OuterOptAttrs ss:OuterSentence* "endmodule" <-> OuterMod::Module(n, attrs, ss);
+    }
+
+    OuterOptAttrs {
+        <-> OuterOptAttrs::None;
+        "[" as:{OuterAttr ","}* "]" <-> OuterOptAttrs::Some(as);
+    }
+
+    OuterAttr {
+        KAttrKey(k) val:OuterAttrValOpt <-> OuterAttr::Attr(k, val);
+    }
+
+    OuterAttrValOpt {
+        <-> OuterAttrValOpt::None;
+        "(" v:OuterAttrVal ")" <-> OuterAttrValOpt::Some(v);
+    }
+
+    OuterAttrVal {
+        KStr(s) <-> OuterAttrVal::StrLit(s);
+        ps:OuterAttrValPart* <-> OuterAttrVal::Raw(ps);
+    }
+
+    OuterAttrValPart {
+        KAttrChunk(c) <-> OuterAttrValPart::Chunk(c);
+        "(" inner:OuterAttrValPart* ")" <-> OuterAttrValPart::Parens(inner);
+    }
+
+    OuterImportVis {
+        <-> OuterImportVis::Default;
+        "public" <-> OuterImportVis::Public;
+        "private" <-> OuterImportVis::Private;
+    }
+
+    OuterSentence {
+        "imports" vis:OuterImportVis m:OuterModName <-> OuterSentence::Import(vis, m);
+        "syntax" s:OuterSyntaxSentence <-> OuterSentence::Syntax(s);
+        "rule" ts:OuterBubbleTok* <-> OuterSentence::Rule(ts);
+        "claim" ts:OuterBubbleTok* <-> OuterSentence::Claim(ts);
+        "configuration" ts:OuterBubbleTok* <-> OuterSentence::Configuration(ts);
+        "context" tail:OuterContextTail <-> OuterSentence::Context(tail);
+    }
+
+    OuterContextTail {
+        "alias" ts:OuterBubbleTok* <-> OuterContextTail::Alias(ts);
+        ts:OuterBubbleTok* <-> OuterContextTail::Plain(ts);
+    }
+
+    OuterBubbleTok {
+        KStr(s) <-> OuterBubbleTok::StrLit(s);
+        KRegex(r) <-> OuterBubbleTok::RegexLit(r);
+        KChunk(c) <-> OuterBubbleTok::Chunk(c);
+    }
+
+    OuterTag -> Str {
+        KChunk(t) <-> t;
+    }
+
+    OuterTagList {
+        ts:OuterTag* <-> OuterTagList::Tags(ts);
+    }
+
+    OuterSyntaxSentence {
+        "priority" gs:{OuterTagList ">"}+ <-> OuterSyntaxSentence::Priority(gs);
+        "priorities" gs:{OuterTagList ">"}+ <-> OuterSyntaxSentence::Priority(gs);
+        "left" ts:OuterTag* <-> OuterSyntaxSentence::Left(ts);
+        "right" ts:OuterTag* <-> OuterSyntaxSentence::Right(ts);
+        "non-assoc" ts:OuterTag* <-> OuterSyntaxSentence::NonAssoc(ts);
+        "lexical" KWord(n) "=" KRegex(r) <-> OuterSyntaxSentence::Lexical(n, r);
+        "{" ps:{OuterSort ","}+ "}" lhs:OuterNamedOrSort tail:OuterSyntaxTail <-> OuterSyntaxSentence::ParamDecl(ps, lhs, tail);
+        lhs:OuterNamedOrSort tail:OuterSyntaxTail <-> OuterSyntaxSentence::Decl(lhs, tail);
+    }
+
+    OuterSort {
+        KWord(n) ps:OuterOptSortParams <-> OuterSort::Sort(n, ps);
+    }
+
+    OuterOptSortParams {
+        <-> OuterOptSortParams::None;
+        "{" ps:{OuterSort ","}+ "}" <-> OuterOptSortParams::Some(ps);
+    }
+
+    OuterNamedOrSort {
+        KWord(w) tail:OuterSortOrNamedTail <-> OuterNamedOrSort::NamedOrSort(w, tail);
+    }
+
+    OuterSortOrNamedTail {
+        <-> OuterSortOrNamedTail::Simple;
+        ":" s:OuterSort <-> OuterSortOrNamedTail::Named(s);
+        "{" ps:{OuterSort ","}+ "}" <-> OuterSortOrNamedTail::Params(ps);
+    }
+
+    OuterSyntaxTail {
+        "::=" bs:{OuterPrioBlock ">"}+ <-> OuterSyntaxTail::Productions(bs);
+        "=" t:OuterNamedOrSort attrs:OuterOptAttrs <-> OuterSyntaxTail::Synonym(t, attrs);
+        attrs:OuterOptAttrs <-> OuterSyntaxTail::SortDecl(attrs);
+    }
+
+    OuterPrioBlock {
+        "left" tail:OuterAssocBlockTail <-> OuterPrioBlock::FromLeft(tail);
+        "right" tail:OuterAssocBlockTail <-> OuterPrioBlock::FromRight(tail);
+        "non-assoc" ":" ps:{OuterProd "|"}+ <-> OuterPrioBlock::NonAssoc(ps);
+        ps:{OuterProd "|"}+ <-> OuterPrioBlock::Plain(ps);
+    }
+
+    OuterAssocBlockTail {
+        ":" ps:{OuterProd "|"}+ <-> OuterAssocBlockTail::WithAssoc(ps);
+        "(" args:{OuterNamedOrSort ","}* ")" attrs:OuterOptAttrs rest:OuterMoreProds <-> OuterAssocBlockTail::FuncProd(args, attrs, rest);
+    }
+
+    OuterMoreProds {
+        <-> OuterMoreProds::Nil;
+        "|" ps:{OuterProd "|"}+ <-> OuterMoreProds::Cons(ps);
+    }
+
+    OuterProd {
+        KWord(w) tail:OuterFirstWordTail attrs:OuterOptAttrs <-> OuterProd::WordFirst(w, tail, attrs);
+        first:OuterNonWordItem rest:OuterProdItem* attrs:OuterOptAttrs <-> OuterProd::OtherFirst(first, rest, attrs);
+    }
+
+    OuterFirstWordTail {
+        "(" args:{OuterNamedOrSort ","}* ")" <-> OuterFirstWordTail::Func(args);
+        ":" s:OuterSort rest:OuterProdItem* <-> OuterFirstWordTail::Named(s, rest);
+        "{" first:OuterSort brace:OuterBraceTail "}" rest:OuterProdItem* <-> OuterFirstWordTail::Brace(first, brace, rest);
+        rest:OuterAfterBareWord <-> OuterFirstWordTail::Bare(rest);
+    }
+
+    OuterAfterBareWord {
+        <-> OuterAfterBareWord::End;
+        KStr(s) rest:OuterProdItem* <-> OuterAfterBareWord::Str(s, rest);
+        KRegex(r) rest:OuterProdItem* <-> OuterAfterBareWord::Regex(r, rest);
+        KWord(w) tail:OuterNonCallWordTail rest:OuterProdItem* <-> OuterAfterBareWord::Word(w, tail, rest);
+    }
+
+    OuterNonWordItem {
+        KStr(s) <-> OuterNonWordItem::Terminal(s);
+        KRegex(r) <-> OuterNonWordItem::Regex(r);
+        "(" args:{OuterNamedOrSort ","}+ ")" <-> OuterNonWordItem::Paren(args);
+    }
+
+    OuterProdItem {
+        KStr(s) <-> OuterProdItem::Terminal(s);
+        KRegex(r) <-> OuterProdItem::Regex(r);
+        "(" args:{OuterNamedOrSort ","}+ ")" <-> OuterProdItem::Paren(args);
+        KWord(w) tail:OuterNonCallWordTail <-> OuterProdItem::Word(w, tail);
+    }
+
+    OuterNonCallWordTail {
+        <-> OuterNonCallWordTail::Plain;
+        ":" s:OuterSort <-> OuterNonCallWordTail::Named(s);
+        "{" first:OuterSort brace:OuterBraceTail "}" <-> OuterNonCallWordTail::Brace(first, brace);
+    }
+
+    OuterBraceTail {
+        <-> OuterBraceTail::SingleSort;
+        "," KStr(sep) <-> OuterBraceTail::ListSep(sep);
+        "," more:{OuterSort ","}+ <-> OuterBraceTail::MoreSorts(more);
+    }
+
+    format {
+        blank_line OuterKDoc::Def.items, OuterKDoc::Request.items;
+        line OuterMod::Module.ss;
+
+        in OuterSort, OuterOptSortParams, OuterSortOrNamedTail, OuterFirstWordTail, OuterNonCallWordTail {
+            tight_before "{";
+            tight_inside "{" "}";
+        }
+        in OuterOptAttrs {
+            tight_inside "[" "]";
+        }
+        in OuterAttrValOpt, OuterFirstWordTail::Func, OuterAssocBlockTail::FuncProd {
+            tight_before "(";
+            tight_inside "(" ")";
+        }
+        in OuterSortOrNamedTail::Named, OuterFirstWordTail::Named, OuterNonCallWordTail::Named {
+            tight_around ":";
+        }
+        in OuterAssocBlockTail::WithAssoc, OuterPrioBlock::NonAssoc {
+            tight_before ":";
+        }
+    }
+}

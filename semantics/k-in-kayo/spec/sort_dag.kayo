@@ -1,0 +1,709 @@
+import k_ast::{KAttr, KModule, KPriorityBlock, KProd, KSentence, KSortRef, KSyntaxBody, KSyntaxItem, ok_str};
+
+pub struct SortAttrs {
+    hook: Option<Str>,
+    token: Bool,
+    unit: Option<Str>,
+    element: Option<Str>,
+    concat: Option<Str>,
+    update: Option<Str>,
+    extra: List<KAttr>,
+}
+
+pub struct SortDag {
+    sorts: List<Str>,
+    sort_set: Set<Str>,
+    attrs: Map<Str, SortAttrs>,
+    synonyms: Map<Str, Str>,
+    direct_edges: List<(Str, Str)>,
+    supersorts: Map<Str, Set<Str>>,
+    closed: Bool,
+}
+
+pub struct ParametricExpansion {
+    instantiated_sentences: List<KSentence>,
+    nat_sorts: List<Str>,
+    instantiated_sorts: List<Str>,
+}
+
+pub fn empty_sort_attrs() -> SortAttrs {
+    new SortAttrs {
+        hook: Option::None,
+        token: false,
+        unit: Option::None,
+        element: Option::None,
+        concat: Option::None,
+        update: Option::None,
+        extra: [],
+    }
+}
+
+pub fn empty_sort_dag() -> SortDag {
+    new SortDag {
+        sorts: [],
+        sort_set: Set::empty(),
+        attrs: Map::empty(),
+        synonyms: Map::empty(),
+        direct_edges: [],
+        supersorts: Map::empty(),
+        closed: false,
+    }
+}
+
+pub fn is_ascii_digit_byte(b: Int) -> Bool {
+    b >= 48 && b <= 57
+}
+
+law ascii_digit_range_exact: forall b: Int. is_ascii_digit_byte(b) == (b >= 48 && b <= 57);
+
+pub fn should_auto_subsort_kitem(is_k: Bool, is_kitem: Bool, is_sup_of_kitem: Bool, is_sub_of_kitem: Bool) -> Bool {
+    !is_k && !is_kitem && !is_sup_of_kitem && !is_sub_of_kitem
+}
+
+law auto_subsort_kitem_excludes_top_and_related: forall is_k: Bool, is_kitem: Bool, is_sup: Bool, is_sub: Bool. (is_k || is_kitem || is_sup || is_sub) ==> !should_auto_subsort_kitem(is_k, is_kitem, is_sup, is_sub);
+
+law auto_subsort_kitem_accepts_unrelated_user_sort: should_auto_subsort_kitem(false, false, false, false);
+
+pub fn edge_emitted_to_kore(is_self: Bool, to_is_k: Bool) -> Bool {
+    !is_self && !to_is_k
+}
+
+law kore_subsort_edge_never_targets_k_or_self: forall is_self: Bool, to_is_k: Bool. edge_emitted_to_kore(is_self, to_is_k) ==> !is_self && !to_is_k;
+
+pub fn is_internal_sort(name: Str) -> Bool {
+    name == "#Layout" || Str::starts_with(name, "$")
+}
+
+#[decreases(Str::len(s) - i)]
+fn all_digits_from(s: Str, i: U64) -> Bool {
+    if i >= Str::len(s) {
+        true
+    } else {
+        match Str::byte_at(s, i) {
+            Option::Some(b) => is_ascii_digit_byte(U8::to_int(b)) && all_digits_from(s, i + 1),
+            Option::None => false,
+        }
+    }
+}
+
+pub fn is_numeric_sort_param(s: Str) -> Bool {
+    Str::len(s) > 0 && all_digits_from(s, 0)
+}
+
+fn join_strs(xs: List<Str>, sep: Str) -> Str {
+    match xs {
+        [] => "",
+        [hd, rest @ ..] => List::fold(rest, hd, |acc, y| acc ++ sep ++ y),
+    }
+}
+
+pub partial fn canonical_sort_name(r: KSortRef) -> Str {
+    match r.params {
+        [] => r.name,
+        _ => r.name ++ "{" ++ join_strs(List::map(r.params, |p| canonical_sort_name(p)), ",") ++ "}",
+    }
+}
+
+fn opt_override(cur: Option<Str>, next: Option<Str>) -> Option<Str> {
+    match next {
+        Option::Some(v) => Option::Some(v),
+        Option::None => cur,
+    }
+}
+
+fn has_kattr_exact(xs: List<KAttr>, target: KAttr) -> Bool {
+    List::fold(xs, false, |acc, a| acc || (a.key == target.key && a.value == target.value))
+}
+
+pub fn sort_attrs_from_kattrs(kattrs: List<KAttr>) -> SortAttrs {
+    List::fold(kattrs, empty_sort_attrs(), |acc, a| if a.key == "hook" {
+        new SortAttrs { ..acc, hook: opt_override(acc.hook, a.value) }
+    } else if a.key == "token" {
+        new SortAttrs { ..acc, token: true }
+    } else if a.key == "unit" {
+        new SortAttrs { ..acc, unit: opt_override(acc.unit, a.value) }
+    } else if a.key == "element" {
+        new SortAttrs { ..acc, element: opt_override(acc.element, a.value) }
+    } else if a.key == "concat" {
+        new SortAttrs { ..acc, concat: opt_override(acc.concat, a.value) }
+    } else if a.key == "update" {
+        new SortAttrs { ..acc, update: opt_override(acc.update, a.value) }
+    } else if has_kattr_exact(acc.extra, a) {
+        acc
+    } else {
+        new SortAttrs { ..acc, extra: List::push(acc.extra, a) }
+    })
+}
+
+pub fn merge_sort_attrs(a: SortAttrs, b: SortAttrs) -> SortAttrs {
+    let extra = List::fold(b.extra, a.extra, |acc, attr| if has_kattr_exact(acc, attr) {
+        acc
+    } else {
+        List::push(acc, attr)
+    });
+    new SortAttrs {
+        hook: opt_override(a.hook, b.hook),
+        token: a.token || b.token,
+        unit: opt_override(a.unit, b.unit),
+        element: opt_override(a.element, b.element),
+        concat: opt_override(a.concat, b.concat),
+        update: opt_override(a.update, b.update),
+        extra: extra,
+    }
+}
+
+pub fn sort_attrs_of(dag: SortDag, s: Str) -> SortAttrs {
+    let canonical = match resolve_synonym(dag, s) {
+        Result::Ok(c) => c,
+        Result::Err(_) => s,
+    };
+    Map::get_or(dag.attrs, canonical, empty_sort_attrs())
+}
+
+#[decreases(fuel)]
+fn resolve_synonym_step(synonyms: Map<Str, Str>, cur: Str, seen: Set<Str>, fuel: U64) -> Result<Str, Str> {
+    if Set::contains(seen, cur) {
+        Result::Err("k:sort-synonym-cycle: " ++ cur)
+    } else {
+        match Map::get(synonyms, cur) {
+            Option::None => Result::Ok(cur),
+            Option::Some(next) => if fuel == 0 {
+                Result::Err("k:sort-synonym-cycle: " ++ cur)
+            } else {
+                resolve_synonym_step(synonyms, next, Set::insert(seen, cur), fuel - 1)
+            },
+        }
+    }
+}
+
+pub fn resolve_synonym(dag: SortDag, s: Str) -> Result<Str, Str> {
+    let max_hops = List::len(Map::entries(dag.synonyms)) + 1;
+    resolve_synonym_step(dag.synonyms, s, Set::empty(), max_hops)
+}
+
+fn ensure_sort_registered(dag: SortDag, name: Str) -> SortDag {
+    if Set::contains(dag.sort_set, name) {
+        dag
+    } else {
+        new SortDag {
+            ..dag,
+            sorts: List::push(dag.sorts, name),
+            sort_set: Set::insert(dag.sort_set, name),
+            closed: false,
+        }
+    }
+}
+
+pub fn add_sort(dag: SortDag, name: Str, kattrs: List<KAttr>) -> SortDag {
+    let d1 = ensure_sort_registered(dag, name);
+    let parsed = sort_attrs_from_kattrs(kattrs);
+    let prev = Map::get_or(d1.attrs, name, empty_sort_attrs());
+    let merged = merge_sort_attrs(prev, parsed);
+    new SortDag {
+        ..d1,
+        attrs: Map::insert(d1.attrs, name, merged),
+        closed: false,
+    }
+}
+
+pub fn add_synonym(dag: SortDag, alias: Str, target: Str) -> SortDag {
+    let d1 = ensure_sort_registered(dag, target);
+    new SortDag {
+        ..d1,
+        synonyms: Map::insert(d1.synonyms, alias, target),
+        closed: false,
+    }
+}
+
+fn has_edge(edges: List<(Str, Str)>, sub: Str, sup: Str) -> Bool {
+    List::fold(edges, false, |acc, (a, b)| acc || (a == sub && b == sup))
+}
+
+pub fn add_subsort(dag: SortDag, sub: Str, sup: Str) -> SortDag {
+    let d1 = ensure_sort_registered(ensure_sort_registered(dag, sub), sup);
+    if sub == sup || has_edge(d1.direct_edges, sub, sup) {
+        d1
+    } else {
+        new SortDag {
+            ..d1,
+            direct_edges: List::push(d1.direct_edges, (sub, sup)),
+            closed: false,
+        }
+    }
+}
+
+fn validate_all_synonyms(dag: SortDag) -> Result<Map<Str, Str>, Str> {
+    List::fold(Map::entries(dag.synonyms), ok_str(Map::empty()), |acc, (alias, _)| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(resolved) => match resolve_synonym(dag, alias) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(target) => Result::Ok(Map::insert(resolved, alias, target)),
+        },
+    })
+}
+
+fn resolve_name_with_map(resolved_syns: Map<Str, Str>, s: Str) -> Str {
+    Map::get_or(resolved_syns, s, s)
+}
+
+fn build_strict_adj(edges: List<(Str, Str)>) -> Map<Str, Map<Str, Bool>> {
+    List::fold(edges, Map::empty(), |adj, (sub, sup)| if sub == sup {
+        adj
+    } else {
+        let row = Map::get_or(adj, sub, Map::empty());
+        Map::insert(adj, sub, Map::insert(row, sup, true))
+    })
+}
+
+fn floyd_warshall_strict(sorts: List<Str>, adj: Map<Str, Map<Str, Bool>>) -> Map<Str, Map<Str, Bool>> {
+    List::fold(sorts, adj, |cur, k| {
+        let k_entries = Map::entries(Map::get_or(cur, k, Map::empty()));
+        match k_entries {
+            [] => cur,
+            _ => List::fold(sorts, cur, |acc, i| {
+                let i_row = Map::get_or(acc, i, Map::empty());
+                if Map::contains(i_row, k) {
+                    let next_row = List::fold(k_entries, i_row, |r, (t, _)| Map::insert(r, t, true));
+                    Map::insert(acc, i, next_row)
+                } else {
+                    acc
+                }
+            }),
+        }
+    })
+}
+
+fn find_cycle_sort(sorts: List<Str>, strict_closure: Map<Str, Map<Str, Bool>>) -> Option<Str> {
+    List::fold(sorts, Option::None, |acc, s| match acc {
+        Option::Some(found) => Option::Some(found),
+        Option::None => if Map::contains(Map::get_or(strict_closure, s, Map::empty()), s) {
+            Option::Some(s)
+        } else {
+            Option::None
+        },
+    })
+}
+
+fn strict_or_eq(strict_closure: Map<Str, Map<Str, Bool>>, sub: Str, sup: Str) -> Bool {
+    sub == sup || Map::contains(Map::get_or(strict_closure, sub, Map::empty()), sup)
+}
+
+fn materialize_supersorts(sorts: List<Str>, strict_closure: Map<Str, Map<Str, Bool>>) -> Map<Str, Set<Str>> {
+    List::fold(sorts, Map::empty(), |acc, s| {
+        let row = Map::entries(Map::get_or(strict_closure, s, Map::empty()));
+        let base = Set::insert(Set::empty(), s);
+        let full = List::fold(row, base, |st, (sup, _)| Set::insert(st, sup));
+        Map::insert(acc, s, full)
+    })
+}
+
+pub fn finalize_sort_dag(dag: SortDag) -> Result<SortDag, Str> {
+    match validate_all_synonyms(dag) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(resolved_syns) => {
+            let (canon_sorts, canon_set) = List::fold(dag.sorts, ([], Set::empty()), |(xs, st), s| {
+                let c = resolve_name_with_map(resolved_syns, s);
+                if Set::contains(st, c) {
+                    (xs, st)
+                } else {
+                    (List::push(xs, c), Set::insert(st, c))
+                }
+            });
+            let (canon_sorts2, canon_set2) = List::fold(Map::entries(resolved_syns), (canon_sorts, canon_set), |(xs, st), (_, target)| if Set::contains(st, target) {
+                (xs, st)
+            } else {
+                (List::push(xs, target), Set::insert(st, target))
+            });
+            let canon_attrs = List::fold(Map::entries(dag.attrs), Map::empty(), |acc, (k, v)| {
+                let c = resolve_name_with_map(resolved_syns, k);
+                let prev = Map::get_or(acc, c, empty_sort_attrs());
+                Map::insert(acc, c, merge_sort_attrs(prev, v))
+            });
+            let canon_edges = List::fold(dag.direct_edges, [], |acc, (sub, sup)| {
+                let csub = resolve_name_with_map(resolved_syns, sub);
+                let csup = resolve_name_with_map(resolved_syns, sup);
+                if csub == csup || has_edge(acc, csub, csup) {
+                    acc
+                } else {
+                    List::push(acc, (csub, csup))
+                }
+            });
+            let initial_strict = floyd_warshall_strict(canon_sorts2, build_strict_adj(canon_edges));
+            match find_cycle_sort(canon_sorts2, initial_strict) {
+                Option::Some(cyc) => Result::Err("k:subsort-cycle: " ++ cyc),
+                Option::None => {
+                    let final_edges = if Set::contains(canon_set2, "KItem") {
+                        List::fold(canon_sorts2, canon_edges, |acc, s| {
+                            let is_k = s == "K";
+                            let is_kitem = s == "KItem";
+                            let is_sup_of_kitem = strict_or_eq(initial_strict, "KItem", s);
+                            let is_sub_of_kitem = strict_or_eq(initial_strict, s, "KItem");
+                            if !is_internal_sort(s) && should_auto_subsort_kitem(is_k, is_kitem, is_sup_of_kitem, is_sub_of_kitem) && !has_edge(acc, s, "KItem") {
+                                List::push(acc, (s, "KItem"))
+                            } else {
+                                acc
+                            }
+                        })
+                    } else {
+                        canon_edges
+                    };
+                    let final_strict = floyd_warshall_strict(canon_sorts2, build_strict_adj(final_edges));
+                    match find_cycle_sort(canon_sorts2, final_strict) {
+                        Option::Some(cyc) => Result::Err("k:subsort-cycle: " ++ cyc),
+                        Option::None => Result::Ok(new SortDag {
+                            sorts: canon_sorts2,
+                            sort_set: canon_set2,
+                            attrs: canon_attrs,
+                            synonyms: dag.synonyms,
+                            direct_edges: final_edges,
+                            supersorts: materialize_supersorts(canon_sorts2, final_strict),
+                            closed: true,
+                        }),
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn canonical_lookup(dag: SortDag, s: Str) -> Str {
+    match resolve_synonym(dag, s) {
+        Result::Ok(c) => c,
+        Result::Err(_) => s,
+    }
+}
+
+pub fn is_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {
+    let csub = canonical_lookup(dag, sub);
+    let csup = canonical_lookup(dag, sup);
+    if csub == csup {
+        true
+    } else {
+        Set::contains(Map::get_or(dag.supersorts, csub, Set::empty()), csup)
+    }
+}
+
+pub fn is_strict_subsort(dag: SortDag, sub: Str, sup: Str) -> Bool {
+    let csub = canonical_lookup(dag, sub);
+    let csup = canonical_lookup(dag, sup);
+    csub != csup && is_subsort(dag, csub, csup)
+}
+
+pub fn least_upper_bounds(dag: SortDag, a: Str, b: Str) -> List<Str> {
+    let ca = canonical_lookup(dag, a);
+    let cb = canonical_lookup(dag, b);
+    if is_subsort(dag, ca, cb) {
+        [cb]
+    } else if is_subsort(dag, cb, ca) {
+        [ca]
+    } else {
+        let common = List::filter(dag.sorts, |s| is_subsort(dag, ca, s) && is_subsort(dag, cb, s));
+        List::filter(common, |cand| !List::fold(common, false, |dom, other| dom || (other != cand && is_subsort(dag, other, cand))))
+    }
+}
+
+pub fn least_upper_bound(dag: SortDag, a: Str, b: Str) -> Option<Str> {
+    match least_upper_bounds(dag, a, b) {
+        [only] => Option::Some(only),
+        _ => Option::None,
+    }
+}
+
+pub fn greatest_lower_bounds(dag: SortDag, a: Str, b: Str) -> List<Str> {
+    let ca = canonical_lookup(dag, a);
+    let cb = canonical_lookup(dag, b);
+    if is_subsort(dag, ca, cb) {
+        [ca]
+    } else if is_subsort(dag, cb, ca) {
+        [cb]
+    } else {
+        let common = List::filter(dag.sorts, |s| is_subsort(dag, s, ca) && is_subsort(dag, s, cb));
+        List::filter(common, |cand| !List::fold(common, false, |dom, other| dom || (other != cand && is_subsort(dag, cand, other))))
+    }
+}
+
+pub fn greatest_lower_bound(dag: SortDag, a: Str, b: Str) -> Option<Str> {
+    match greatest_lower_bounds(dag, a, b) {
+        [only] => Option::Some(only),
+        _ => Option::None,
+    }
+}
+
+pub fn direct_subsort_edges(dag: SortDag) -> List<(Str, Str)> {
+    List::filter(dag.direct_edges, |(sub, sup)| edge_emitted_to_kore(sub == sup, sup == "K"))
+}
+
+fn list_has_str(xs: List<Str>, target: Str) -> Bool {
+    List::fold(xs, false, |acc, x| acc || x == target)
+}
+
+fn push_unique_str(xs: List<Str>, s: Str) -> List<Str> {
+    if list_has_str(xs, s) {
+        xs
+    } else {
+        List::push(xs, s)
+    }
+}
+
+struct ConcreteDomainsState {
+    by_base: Map<Str, Map<Int, List<Str>>>,
+    nat_sorts: List<Str>,
+}
+
+fn record_concrete_sort_ref(st: ConcreteDomainsState, sref: KSortRef, bound: List<Str>) -> ConcreteDomainsState {
+    match sref.params {
+        [] => st,
+        params => {
+            let all_concrete = List::fold(params, true, |ok, p| ok && match p.params {
+                [] => !list_has_str(bound, p.name),
+                _ => false,
+            });
+            if !all_concrete {
+                st
+            } else {
+                let base_entry = Map::get_or(st.by_base, sref.name, Map::empty());
+                let (next_base, next_nats, _) = List::fold(params, (base_entry, st.nat_sorts, 0), |(bm, nats, idx), arg| {
+                    let prev_vals = Map::get_or(bm, idx, []);
+                    let next_vals = push_unique_str(prev_vals, arg.name);
+                    let next_nats2 = if is_numeric_sort_param(arg.name) {
+                        push_unique_str(nats, arg.name)
+                    } else {
+                        nats
+                    };
+                    (Map::insert(bm, idx, next_vals), next_nats2, idx + 1)
+                });
+                new ConcreteDomainsState {
+                    by_base: Map::insert(st.by_base, sref.name, next_base),
+                    nat_sorts: next_nats,
+                }
+            }
+        },
+    }
+}
+
+fn collect_concrete_domains(modules: List<KModule>) -> ConcreteDomainsState {
+    let init = new ConcreteDomainsState { by_base: Map::empty(), nat_sorts: [] };
+    List::fold(modules, init, |st0, m| List::fold(m.sentences, st0, |st1, sent| match sent {
+        KSentence::Syntax(bound, lhs, body) => {
+            let st2 = record_concrete_sort_ref(st1, lhs, bound);
+            match body {
+                KSyntaxBody::Productions(blocks) => List::fold(blocks, st2, |sb, blk| List::fold(blk.prods, sb, |sp, prod| List::fold(prod.items, sp, |si, item| match item {
+                    KSyntaxItem::NonTerminal(_, sref) => record_concrete_sort_ref(si, sref, bound),
+                    KSyntaxItem::UserList(sref, _, _) => record_concrete_sort_ref(si, sref, bound),
+                    _ => si,
+                }))),
+                KSyntaxBody::SortSynonym(target, _) => record_concrete_sort_ref(st2, target, bound),
+                KSyntaxBody::SortDecl(_) => st2,
+            }
+        },
+        _ => st1,
+    }))
+}
+
+fn index_of_str(xs: List<Str>, target: Str) -> Option<Int> {
+    let (found, _) = List::fold(xs, (Option::None, 0), |(res, idx), x| match res {
+        Option::Some(p) => (Option::Some(p), idx + 1),
+        Option::None => if x == target {
+            (Option::Some(idx), idx + 1)
+        } else {
+            (Option::None, idx + 1)
+        },
+    });
+    found
+}
+
+fn visit_sort_for_domains(params: List<Str>, by_base: Map<Str, Map<Int, List<Str>>>, domains: Map<Int, List<Str>>, sref: KSortRef) -> Map<Int, List<Str>> {
+    match sref.params {
+        [] => domains,
+        args => match Map::get(by_base, sref.name) {
+            Option::None => domains,
+            Option::Some(by_idx) => {
+                let (next_doms, _) = List::fold(args, (domains, 0), |(dm, arg_idx), arg| {
+                    let dm2 = match index_of_str(params, arg.name) {
+                        Option::None => dm,
+                        Option::Some(ppos) => match Map::get(by_idx, arg_idx) {
+                            Option::None => dm,
+                            Option::Some(vals) => {
+                                let cur = Map::get_or(dm, ppos, []);
+                                let merged = List::fold(vals, cur, |acc, v| push_unique_str(acc, v));
+                                Map::insert(dm, ppos, merged)
+                            },
+                        },
+                    };
+                    (dm2, arg_idx + 1)
+                });
+                next_doms
+            },
+        },
+    }
+}
+
+fn infer_param_domains(params: List<Str>, lhs: KSortRef, body: KSyntaxBody, by_base: Map<Str, Map<Int, List<Str>>>) -> Option<List<List<Str>>> {
+    let d0 = visit_sort_for_domains(params, by_base, Map::empty(), lhs);
+    let d1 = match body {
+        KSyntaxBody::Productions(blocks) => List::fold(blocks, d0, |db, blk| List::fold(blk.prods, db, |dp, prod| List::fold(prod.items, dp, |di, item| match item {
+            KSyntaxItem::NonTerminal(_, sref) => visit_sort_for_domains(params, by_base, di, sref),
+            KSyntaxItem::UserList(sref, _, _) => visit_sort_for_domains(params, by_base, di, sref),
+            _ => di,
+        }))),
+        KSyntaxBody::SortSynonym(target, _) => visit_sort_for_domains(params, by_base, d0, target),
+        KSyntaxBody::SortDecl(_) => d0,
+    };
+    let (res, _) = List::fold(params, (Option::Some([]), 0), |(acc, idx), _| match acc {
+        Option::None => (Option::None, idx + 1),
+        Option::Some(xs) => match Map::get(d1, idx) {
+            Option::None => (Option::None, idx + 1),
+            Option::Some(vals) => match vals {
+                [] => (Option::None, idx + 1),
+                _ => (Option::Some(List::push(xs, vals)), idx + 1),
+            },
+        },
+    });
+    res
+}
+
+fn cartesian_domains(domains: List<List<Str>>) -> List<List<Str>> {
+    List::fold(domains, [[]], |combos, vals| List::fold(combos, [], |acc, prefix| List::fold(vals, acc, |acc2, v| List::push(acc2, List::push(prefix, v)))))
+}
+
+pub partial fn substitute_sort_ref(sref: KSortRef, subst: Map<Str, Str>) -> KSortRef {
+    match sref.params {
+        [] => match Map::get(subst, sref.name) {
+            Option::Some(rep) => new KSortRef { name: rep, params: [] },
+            Option::None => sref,
+        },
+        params => new KSortRef {
+            name: sref.name,
+            params: List::map(params, |p| substitute_sort_ref(p, subst)),
+        },
+    }
+}
+
+fn has_attr_key(attrs: List<KAttr>, key: Str) -> Bool {
+    List::fold(attrs, false, |acc, a| acc || a.key == key)
+}
+
+fn attr_val_opt(attrs: List<KAttr>, key: Str) -> Option<Str> {
+    List::fold(attrs, Option::None, |acc, a| match acc {
+        Option::Some(v) => Option::Some(v),
+        Option::None => if a.key == key {
+            a.value
+        } else {
+            Option::None
+        },
+    })
+}
+
+fn derive_param_default_label(module_name: Str, lhs_base: Str, items: List<KSyntaxItem>) -> Option<Str> {
+    let (ok, has_term, txt, args) = List::fold(items, (true, false, "", []), |(ok, ht, t, args), it| if !ok {
+        (false, ht, t, args)
+    } else {
+        match it {
+            KSyntaxItem::Terminal(lit) => (true, true, t ++ lit, args),
+            KSyntaxItem::NonTerminal(_, sref) => (true, ht, t ++ "_", List::push(args, sref.name)),
+            KSyntaxItem::Regex(_) => (false, ht, t, args),
+            KSyntaxItem::UserList(_, _, _) => (false, ht, t, args),
+        }
+    });
+    if !ok || (!has_term && List::len(items) < 2) {
+        Option::None
+    } else {
+        let suffix = List::fold(args, "", |acc, a| acc ++ "_" ++ a);
+        Option::Some(txt ++ "_" ++ module_name ++ "_" ++ lhs_base ++ suffix)
+    }
+}
+
+fn build_subst_map(params: List<Str>, combo: List<Str>) -> Map<Str, Str> {
+    let (m, _) = List::fold(params, (Map::empty(), 0), |(acc, idx), p| {
+        let v = List::get_or(combo, idx, p);
+        (Map::insert(acc, p, v), idx + 1)
+    });
+    m
+}
+
+fn specialize_token_regex(rx: Str, combo: List<Str>) -> Str {
+    match combo {
+        [width] => match Str::strip_suffix(rx, "[pP][0-9]+") {
+            Option::Some(prefix) => prefix ++ "[pP]" ++ width,
+            Option::None => rx,
+        },
+        _ => rx,
+    }
+}
+
+fn instantiate_prod(module_name: Str, lhs_base: Str, subst: Map<Str, Str>, combo: List<Str>, prod: KProd) -> KProd {
+    let is_token = has_attr_key(prod.attrs, "token");
+    let raw_label = if is_token {
+        Option::None
+    } else {
+        match attr_val_opt(prod.attrs, "symbol") {
+            Option::Some(v) => Option::Some(v),
+            Option::None => match attr_val_opt(prod.attrs, "klabel") {
+                Option::Some(v) => Option::Some(v),
+                Option::None => derive_param_default_label(module_name, lhs_base, prod.items),
+            },
+        }
+    };
+    let inst_items = List::map(prod.items, |it| match it {
+        KSyntaxItem::NonTerminal(name, sref) => KSyntaxItem::NonTerminal(name, substitute_sort_ref(sref, subst)),
+        KSyntaxItem::UserList(sref, sep, ne) => KSyntaxItem::UserList(substitute_sort_ref(sref, subst), sep, ne),
+        KSyntaxItem::Regex(rx) => if is_token {
+            KSyntaxItem::Regex(specialize_token_regex(rx, combo))
+        } else {
+            KSyntaxItem::Regex(rx)
+        },
+        KSyntaxItem::Terminal(lit) => KSyntaxItem::Terminal(lit),
+    });
+    let attrs1 = match raw_label {
+        Option::Some(lbl) => if !has_attr_key(prod.attrs, "symbol") && !has_attr_key(prod.attrs, "klabel") {
+            List::push(prod.attrs, new KAttr { key: "symbol", value: Option::Some(lbl) })
+        } else {
+            prod.attrs
+        },
+        Option::None => prod.attrs,
+    };
+    let attrs2 = if !is_token {
+        List::push(attrs1, new KAttr { key: "$param_inst", value: Option::Some(join_strs(combo, ",")) })
+    } else {
+        attrs1
+    };
+    new KProd { items: inst_items, attrs: attrs2 }
+}
+
+pub fn monomorphize_parametric_sorts(modules: List<KModule>) -> ParametricExpansion {
+    let dom_state = collect_concrete_domains(modules);
+    let (sentences, inst_sorts) = List::fold(modules, ([], []), |(acc_s, acc_sorts), m| List::fold(m.sentences, (acc_s, acc_sorts), |(as1, so1), sent| match sent {
+        KSentence::Syntax(params, lhs, body) => match params {
+            [] => (as1, so1),
+            _ => match infer_param_domains(params, lhs, body, dom_state.by_base) {
+                Option::None => (as1, so1),
+                Option::Some(param_doms) => {
+                    let combos = cartesian_domains(param_doms);
+                    List::fold(combos, (as1, so1), |(as2, so2), combo| {
+                        let subst = build_subst_map(params, combo);
+                        let inst_lhs = substitute_sort_ref(lhs, subst);
+                        let inst_name = canonical_sort_name(inst_lhs);
+                        let so3 = push_unique_str(so2, inst_name);
+                        match body {
+                            KSyntaxBody::SortDecl(attrs) => (List::push(as2, KSentence::Syntax([], inst_lhs, KSyntaxBody::SortDecl(attrs))), so3),
+                            KSyntaxBody::SortSynonym(target, attrs) => (List::push(as2, KSentence::Syntax([], inst_lhs, KSyntaxBody::SortSynonym(substitute_sort_ref(target, subst), attrs))), so3),
+                            KSyntaxBody::Productions(blocks) => {
+                                let inst_blocks = List::map(blocks, |blk| new KPriorityBlock {
+                                    assoc: blk.assoc,
+                                    prods: List::map(blk.prods, |p| instantiate_prod(m.name, lhs.name, subst, combo, p)),
+                                });
+                                (List::push(as2, KSentence::Syntax([], inst_lhs, KSyntaxBody::Productions(inst_blocks))), so3)
+                            },
+                        }
+                    })
+                },
+            },
+        },
+        _ => (as1, so1),
+    }));
+    new ParametricExpansion {
+        instantiated_sentences: sentences,
+        nat_sorts: dom_state.nat_sorts,
+        instantiated_sorts: inst_sorts,
+    }
+}

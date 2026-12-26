@@ -1,0 +1,20 @@
+{
+  "backend": "llvm",
+  "cache_key": "2cbc659e8c3b890d139404e99a8887081ff7073302391093afcff7885bff1d9c",
+  "definition_kore_bytes": null,
+  "definition_kore_saved": null,
+  "definition_kore_sha256": null,
+  "exec_wall_s": 0.0,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 2.915,
+  "main_module": "SIMP-ANY",
+  "mode": "run",
+  "output_kore": null,
+  "output_pretty": null,
+  "peak_rss_mb": 331.05,
+  "status": "kompile-err",
+  "stderr_tail": "[Error] Compiler: Simplification rules expect function/functional/mlOp symbols\nat the top of the left hand side term.\n\tSource(/tmp/test13.k)\n\tLocation(5,8,5,25)\n\t5 |\t  rule zero + X:Int => X [simplification]\n\t  .\t       ^~~~~~~~~~~~~~~~~\n[Warning] Compiler: Could not find main syntax module with name SIMP-ANY-SYNTAX\nin definition.  Use --syntax-module to specify one. Using SIMP-ANY as default.",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T02:03:32Z",
+  "wall_s": 2.915
+}

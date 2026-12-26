@@ -1,0 +1,191 @@
+[[mutation]]
+id = "k-import-after-sentence-accepted"
+misunderstanding = "an `imports` sentence may appear after a non-import sentence in a module"
+  [[mutation.edit]]
+  file = "outer_parse.kayo"
+  find = "            OuterSentence::Import(vis, mod_name) => if seen_non_import {\n                Result::Err(\"k:import-after-sentence\")"
+  replace = "            OuterSentence::Import(vis, mod_name) => if false {\n                Result::Err(\"k:import-after-sentence\")"
+
+[[mutation]]
+id = "k-duplicate-module-accepted"
+misunderstanding = "two modules with the same name silently overwrite rather than refusing with `k:duplicate-module`"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "        Result::Ok(by_name) => if Map::contains(by_name, m.name) {\n            Result::Err(\"k:duplicate-module: \" ++ m.name)"
+  replace = "        Result::Ok(by_name) => if false {\n            Result::Err(\"k:duplicate-module: \" ++ m.name)"
+
+[[mutation]]
+id = "k-missing-module-ignored"
+misunderstanding = "importing an undefined module is silently ignored rather than refusing with `k:missing-module`"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "                            match Map::get(by_name, imp.module_name) {\n                                Option::None => Result::Err(\"k:missing-module: \" ++ imp.module_name),"
+  replace = "                            match Map::get(by_name, imp.module_name) {\n                                Option::None => Result::Ok((q, vis)),"
+
+[[mutation]]
+id = "k-subsort-cycle-accepted"
+misunderstanding = "cyclic subsort declarations are accepted without refusing `k:subsort-cycle`"
+  [[mutation.edit]]
+  file = "sort_dag.kayo"
+  find = "            match find_cycle_sort(canon_sorts2, initial_strict) {\n                Option::Some(cyc) => Result::Err(\"k:subsort-cycle: \" ++ cyc),"
+  replace = "            match find_cycle_sort(canon_sorts2, initial_strict) {\n                Option::Some(_) => Result::Ok(empty_sort_dag()),"
+
+[[mutation]]
+id = "k-sort-synonym-cycle-accepted"
+misunderstanding = "cyclic sort synonyms return the current sort instead of refusing `k:sort-synonym-cycle`"
+  [[mutation.edit]]
+  file = "sort_dag.kayo"
+  find = "    if Set::contains(seen, cur) {\n        Result::Err(\"k:sort-synonym-cycle: \" ++ cur)"
+  replace = "    if Set::contains(seen, cur) {\n        Result::Ok(cur)"
+
+[[mutation]]
+id = "k-conflicting-symbol-klabel-accepted"
+misunderstanding = "a production with conflicting `symbol(...)` and `klabel(...)` attributes is accepted"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "                        Result::Err(\"k:conflicting-symbol-klabel: \" ++ sv ++ \" vs \" ++ kv)"
+  replace = "                        Result::Ok(seen)"
+
+[[mutation]]
+id = "k-lexical-cycle-accepted"
+misunderstanding = "cyclic `syntax lexical` macro definitions terminate silently instead of refusing `k:lexical-cycle`"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "        if still_has_ref {\n            Result::Err(\"k:lexical-cycle: \" ++ pat)"
+  replace = "        if false {\n            Result::Err(\"k:lexical-cycle: \" ++ pat)"
+
+[[mutation]]
+id = "k-profile-filter-inverted"
+misunderstanding = "Concrete and Haskell backend profiles do not filter `[concrete]`/`[haskell]` semantic modules"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "    let is_c = match profile {\n        KBackendProfile::Concrete => true,\n        KBackendProfile::Haskell => false,\n    };"
+  replace = "    let is_c = match profile {\n        KBackendProfile::Concrete => false,\n        KBackendProfile::Haskell => true,\n    };"
+
+[[mutation]]
+id = "k-left-assoc-disabled"
+misunderstanding = "`left` associativity does not forbid left-associative right recursion"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "pub fn assoc_forbids_left(assoc: KAssoc) -> Bool {\n    match assoc {\n        KAssoc::Left => true,"
+  replace = "pub fn assoc_forbids_left(assoc: KAssoc) -> Bool {\n    match assoc {\n        KAssoc::Left => false,"
+
+[[mutation]]
+id = "k-right-assoc-disabled"
+misunderstanding = "`right` associativity does not forbid right-associative left recursion"
+  [[mutation.edit]]
+  file = "module_resolve.kayo"
+  find = "pub fn assoc_forbids_right(assoc: KAssoc) -> Bool {\n    match assoc {\n        KAssoc::Right => true,"
+  replace = "pub fn assoc_forbids_right(assoc: KAssoc) -> Bool {\n    match assoc {\n        KAssoc::Right => false,"
+
+[[mutation]]
+id = "k-ambiguous-parse-reported-as-parse-error"
+misunderstanding = "ambiguous inner parses report `k:parse-error` instead of `k:ambiguous-parse`"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "        DisambigResult::Ambiguous(n) => Result::Err(\"k:ambiguous-parse: \" ++ Int::to_str(n) ++ \" parses\"),"
+  replace = "        DisambigResult::Ambiguous(n) => Result::Err(\"k:parse-error: \" ++ Int::to_str(n) ++ \" parses\"),"
+
+[[mutation]]
+id = "k-var-sort-mismatch-ignored"
+misunderstanding = "conflicting explicit sort annotations on the same variable in a rule are accepted"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "                        Result::Err(\"k:var-sort-mismatch: variable \" ++ u.name ++ \" has conflicting explicit sorts \" ++ es ++ \" and \" ++ cs)"
+  replace = "                        Result::Ok(m)"
+
+[[mutation]]
+id = "k-multiple-configurations-allowed"
+misunderstanding = "a second `configuration` declaration silently replaces the first instead of refusing `k:multiple-configurations`"
+  [[mutation.edit]]
+  file = "main.kayo"
+  find = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Err(\"k:multiple-configurations\"),"
+  replace = "                KBubbleKind::Configuration => match cfg_opt {\n                    Option::Some(_) => Result::Ok((Option::Some(body), rbubbles)),"
+
+[[mutation]]
+id = "k-owise-attr-ignored"
+misunderstanding = "the `[owise]` attribute on rules is ignored (treated as default priority 50)"
+  [[mutation.edit]]
+  file = "inner_parse.kayo"
+  find = "    let owise = has_attr(attrs, \"owise\");"
+  replace = "    let owise = false;"
+
+[[mutation]]
+id = "k-direct-requires-cond-ignored"
+misunderstanding = "`requires` side conditions are always treated as true in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "            match strip_inj(evaluated) {\n                KTerm::Dv(\"Bool\", v) => bool_literal(v) == Option::Some(true),\n                _ => false,\n            }"
+  replace = "            match strip_inj(evaluated) {\n                KTerm::Dv(\"Bool\", _) => true,\n                _ => true,\n            }"
+
+[[mutation]]
+id = "k-direct-seqstrict-treated-as-strict"
+misunderstanding = "`[seqstrict]` heats all non-result arguments nondeterministically like `[strict]` instead of left-to-right"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "                    let arity = U64::to_int(List::len(args));\n                    if prod.is_seqstrict {"
+  replace = "                    let arity = U64::to_int(List::len(args));\n                    if false {"
+
+[[mutation]]
+id = "k-direct-anywhere-not-evaluated"
+misunderstanding = "`[anywhere]` rules are ignored during function/equational evaluation in direct mode"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "fn is_func_role(role: KRuleRole) -> Bool {\n    match role {\n        KRuleRole::FunctionEq => true,\n        KRuleRole::Anywhere => true,"
+  replace = "fn is_func_role(role: KRuleRole) -> Bool {\n    match role {\n        KRuleRole::FunctionEq => true,\n        KRuleRole::Anywhere => false,"
+
+[[mutation]]
+id = "k-direct-multi-cell-fragment-unwrapped"
+misunderstanding = "multi-cell rule fragments wrapped in `generatedTop` are not unwrapped for nested cell matching"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "        KTerm::Cell(\"generatedTop\", items, true, true) => if is_container_items(items) {\n            Option::Some(items)"
+  replace = "        KTerm::Cell(\"generatedTop\", items, true, true) => if false {\n            Option::Some(items)"
+
+[[mutation]]
+id = "k-direct-cooling-disabled"
+misunderstanding = "frozen KItem terms never cool back into their freezer frames in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "fn step_cool_config(env: ResolvedEnv, cfg: KTerm) -> Option<KTerm> {\n    let k_cells = find_cells_named_in(cfg, \"k\", [], []);"
+  replace = "fn step_cool_config(env: ResolvedEnv, cfg: KTerm) -> Option<KTerm> {\n    let k_cells = [];"
+
+[[mutation]]
+id = "k-direct-ite-branches-swapped"
+misunderstanding = "`#if #then #else #fi` returns the `else` branch when the condition is `true` in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "                    KTerm::Dv(\"Bool\", \"true\") => eval_k_functions_fuel(env, func_rules, th, fuel - 1),\n                    KTerm::Dv(\"Bool\", \"false\") => eval_k_functions_fuel(env, func_rules, el, fuel - 1),"
+  replace = "                    KTerm::Dv(\"Bool\", \"true\") => eval_k_functions_fuel(env, func_rules, el, fuel - 1),\n                    KTerm::Dv(\"Bool\", \"false\") => eval_k_functions_fuel(env, func_rules, th, fuel - 1),"
+
+[[mutation]]
+id = "k-kore-k-cell-sort-not-k"
+misunderstanding = "the `<k>` leaf cell infers its `$PGM` sort instead of `K` during KORE lowering"
+  [[mutation.edit]]
+  file = "kore_lower_config.kayo"
+  find = "partial fn infer_leaf_content_sort(dag: SortDag, cell: KConfigCell) -> Str {\n    if cell.name == \"k\" {\n        \"K\""
+  replace = "partial fn infer_leaf_content_sort(dag: SortDag, cell: KConfigCell) -> Str {\n    if false {\n        \"K\""
+
+[[mutation]]
+id = "k-kore-anywhere-head-kept-constructor"
+misunderstanding = "symbols targeted by `[anywhere]` rules retain `constructor` in KORE lowering"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "        KRuleRole::Anywhere => match term_head_label_opt(r.lhs) {\n            Option::Some(lbl) => Set::insert(acc, lbl),"
+  replace = "        KRuleRole::Anywhere => match term_head_label_opt(r.lhs) {\n            Option::Some(_) => acc,"
+
+[[mutation]]
+id = "k-kore-macro-rec-not-expanded"
+misunderstanding = "`[macro-rec]` rules are excluded from macro expansion in KORE lowering"
+  [[mutation.edit]]
+  file = "kore_lower.kayo"
+  find = "fn is_macro_role(role: KRuleRole) -> Bool {\n    match role {\n        KRuleRole::Macro => true,\n        KRuleRole::MacroRec => true,"
+  replace = "fn is_macro_role(role: KRuleRole) -> Bool {\n    match role {\n        KRuleRole::Macro => true,\n        KRuleRole::MacroRec => false,"
+
+[[mutation]]
+id = "k-kore-generated-counter-omitted"
+misunderstanding = "`generatedCounter` cell is omitted from `generatedTop` in direct evaluation"
+  [[mutation.edit]]
+  file = "direct_eval.kayo"
+  find = "    let has_int = Set::contains(env.sort_dag.sort_set, \"Int\");"
+  replace = "    let has_int = false;"

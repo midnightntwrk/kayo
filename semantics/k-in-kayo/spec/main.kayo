@@ -1,0 +1,373 @@
+import outer_syntax::{OuterK};
+import k_ast::{
+    KAttr,
+    KBackendProfile,
+    KBubbleKind,
+    KConfigCell,
+    KFile,
+    KModule,
+    KRequest,
+    KRule,
+    KRunMode,
+    KSentence,
+    KTerm,
+    ok_str,
+};
+import outer_parse::{maybe_extract_literate_k, parse_k_source, parse_outer_k};
+import module_resolve::{ResolvedEnv, resolve_modules};
+import inner_parse::{build_rule_grammar, parse_config_bubble, parse_program_term, parse_rule_bubble_with_grammar};
+import direct_eval::{render_direct_end, run_direct_eval};
+import kore_lower::{emit_k_as_kore_text, lower_k_to_kore_request_text};
+import kore::main::{check_kore_source, eval_kore_source};
+
+const DEFAULT_DIRECT_STEP_FUEL: Int = 256;
+
+pub struct PreparedK {
+    req: KRequest,
+    is_request: Bool,
+    env: ResolvedEnv,
+    config: Option<KConfigCell>,
+    rules: List<KRule>,
+    pgm: Option<KTerm>,
+    config_vars: List<(Str, KTerm)>,
+}
+
+partial fn collect_config_var_sorts_term(t: KTerm, acc: Map<Str, Str>) -> Map<Str, Str> {
+    match t {
+        KTerm::Var(name, sort) => if Str::starts_with(name, "$") {
+            let bare = match Str::strip_prefix(name, "$") {
+                Option::Some(b) => b,
+                Option::None => name,
+            };
+            let s = if Str::len(sort) > 0 {
+                sort
+            } else {
+                "K"
+            };
+            Map::insert(Map::insert(acc, name, s), bare, s)
+        } else {
+            acc
+        },
+        KTerm::App(_, _, args) => List::fold(args, acc, |m, a| collect_config_var_sorts_term(a, m)),
+        KTerm::Inj(_, _, inner) => collect_config_var_sorts_term(inner, acc),
+        KTerm::KSeq(a, b) => collect_config_var_sorts_term(b, collect_config_var_sorts_term(a, acc)),
+        KTerm::Cell(_, items, _, _) => List::fold(items, acc, |m, it| collect_config_var_sorts_term(it, m)),
+        KTerm::Rewrite(l, r) => collect_config_var_sorts_term(r, collect_config_var_sorts_term(l, acc)),
+        KTerm::Ite(_, c, th, el) => collect_config_var_sorts_term(el, collect_config_var_sorts_term(th, collect_config_var_sorts_term(c, acc))),
+        KTerm::Cast(_, inner) => collect_config_var_sorts_term(inner, acc),
+        KTerm::Proj(_, inner) => collect_config_var_sorts_term(inner, acc),
+        _ => acc,
+    }
+}
+
+partial fn collect_config_var_sorts_cell(cell: KConfigCell, acc: Map<Str, Str>) -> Map<Str, Str> {
+    let acc1 = match cell.init_expr {
+        Option::Some(expr) => collect_config_var_sorts_term(expr, acc),
+        Option::None => acc,
+    };
+    List::fold(cell.children, acc1, |m, ch| collect_config_var_sorts_cell(ch, m))
+}
+
+fn config_var_sorts(config: Option<KConfigCell>) -> Map<Str, Str> {
+    match config {
+        Option::Some(c) => collect_config_var_sorts_cell(c, Map::empty()),
+        Option::None => Map::empty(),
+    }
+}
+
+fn target_sort_for_var(var_sorts: Map<Str, Str>, key: Str) -> Str {
+    match Map::get(var_sorts, key) {
+        Option::Some(s) => s,
+        Option::None => match Map::get(var_sorts, "$" ++ key) {
+            Option::Some(s) => s,
+            Option::None => "K",
+        },
+    }
+}
+
+fn extract_config_and_rule_bubbles(
+    mods: List<KModule>,
+) -> Result<(Option<Str>, List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)>), Str> {
+    let none_str: Option<Str> = Option::None;
+    let empty_rb: List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)> = [];
+    List::fold(mods, ok_str((none_str, empty_rb)), |acc, m| List::fold(m.sentences, acc, |acc2, sent| match acc2 {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok((cfg_opt, rbubbles)) => match sent {
+            KSentence::Bubble(kind, lbl, body, req, ens, attrs) => match kind {
+                KBubbleKind::Configuration => match cfg_opt {
+                    Option::Some(_) => Result::Err("k:multiple-configurations"),
+                    Option::None => Result::Ok((Option::Some(body), rbubbles)),
+                },
+                _ => Result::Ok((cfg_opt, List::push(rbubbles, (m.name, kind, lbl, body, req, ens, attrs)))),
+            },
+            _ => Result::Ok((cfg_opt, rbubbles)),
+        },
+    }))
+}
+
+fn parse_all_rule_bubbles(
+    env: ResolvedEnv,
+    rbubbles: List<(Str, KBubbleKind, Option<Str>, Str, Option<Str>, Option<Str>, List<KAttr>)>,
+) -> Result<List<KRule>, Str> {
+    match rbubbles {
+        [] => Result::Ok([]),
+        _ => {
+            let ig_root = build_rule_grammar(env, "$KRuleRoot")?;
+            List::fold(rbubbles, ok_str([]), |acc, (mname, kind, lbl, body, req, ens, attrs)| match acc {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(rs) => match parse_rule_bubble_with_grammar(ig_root, env, mname, kind, lbl, body, req, ens, attrs) {
+                    Result::Err(e) => Result::Err(e),
+                    Result::Ok(r) => Result::Ok(List::push(rs, r)),
+                },
+            })
+        },
+    }
+}
+
+fn parse_config_vars_terms(
+    env: ResolvedEnv,
+    var_sorts: Map<Str, Str>,
+    raw_vars: List<(Str, Str)>,
+) -> Result<List<(Str, KTerm)>, Str> {
+    List::fold(raw_vars, ok_str([]), |acc, (k, v_src)| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(xs) => {
+            let sort = target_sort_for_var(var_sorts, k);
+            match parse_program_term(env, sort, v_src) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(term) => Result::Ok(List::push(xs, (k, term))),
+            }
+        },
+    })
+}
+
+fn prepare_from_parsed(req: KRequest, is_request: Bool) -> Result<PreparedK, Str> {
+    let env = resolve_modules(req.files, req.main_module, req.syntax_module, req.profile)?;
+    let (cfg_body_opt, rbubbles) = extract_config_and_rule_bubbles(env.semantic_modules)?;
+    let config = match cfg_body_opt {
+        Option::None => Option::None,
+        Option::Some(body) => Option::Some(parse_config_bubble(env, body)?),
+    };
+    let rules = parse_all_rule_bubbles(env, rbubbles)?;
+    let var_sorts = config_var_sorts(config);
+    let pgm = match req.pgm {
+        Option::None => if is_request {
+            Option::Some(KTerm::DotK)
+        } else {
+            Option::None
+        },
+        Option::Some(pgm_src) => {
+            let pgm_sort = target_sort_for_var(var_sorts, "$PGM");
+            Option::Some(parse_program_term(env, pgm_sort, pgm_src)?)
+        },
+    };
+    let config_vars = parse_config_vars_terms(env, var_sorts, req.config_vars)?;
+    Result::Ok(new PreparedK {
+        req: req,
+        is_request: is_request,
+        env: env,
+        config: config,
+        rules: rules,
+        pgm: pgm,
+        config_vars: config_vars,
+    })
+}
+
+pub fn prepare_k_request(src: Str) -> Result<PreparedK, Str> {
+    let cleaned = maybe_extract_literate_k(src);
+    let (req, is_request) = parse_k_source(cleaned)?;
+    prepare_from_parsed(req, is_request)
+}
+
+pub fn check_k_source(src: Str) -> Result<Str, Str> {
+    match prepare_k_request(src) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(_) => Result::Ok("ok"),
+    }
+}
+
+pub fn eval_k_direct(src: Str) -> Result<Str, Str> {
+    let prep = prepare_k_request(src)?;
+    if !prep.is_request {
+        Result::Ok("valid-def")
+    } else {
+        let pgm = match prep.pgm {
+            Option::Some(t) => t,
+            Option::None => KTerm::DotK,
+        };
+        let end = run_direct_eval(prep.env, prep.config, prep.rules, pgm, prep.config_vars, DEFAULT_DIRECT_STEP_FUEL);
+        render_direct_end(prep.env, end)
+    }
+}
+
+pub fn eval_k_via_kore(src: Str) -> Result<Str, Str> {
+    let prep = prepare_k_request(src)?;
+    if !prep.is_request {
+        let kore_text = emit_k_as_kore_text(prep.env, prep.config, prep.rules, prep.req.profile)?;
+        match check_kore_source(kore_text) {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(_) => Result::Ok("valid-def"),
+        }
+    } else {
+        let pgm = match prep.pgm {
+            Option::Some(t) => t,
+            Option::None => KTerm::DotK,
+        };
+        let kore_req = lower_k_to_kore_request_text(prep.env, prep.config, prep.rules, pgm, prep.config_vars, prep.req.profile)?;
+        eval_kore_source(kore_req)
+    }
+}
+
+pub fn emit_kore_source(src: Str) -> Result<Str, Str> {
+    let prep = prepare_k_request(src)?;
+    let kore_text = emit_k_as_kore_text(prep.env, prep.config, prep.rules, prep.req.profile)?;
+    match check_kore_source(kore_text) {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(_) => Result::Ok("kore-valid"),
+    }
+}
+
+pub fn compile_k_to_kore_text(src: Str) -> Result<Str, Str> {
+    let prep = prepare_k_request(src)?;
+    emit_k_as_kore_text(prep.env, prep.config, prep.rules, prep.req.profile)
+}
+
+fn is_builtin_require_path(path: Str) -> Bool {
+    path == "domains.md"
+        || path == "domains.k"
+        || path == "kast.md"
+        || path == "kore.md"
+        || path == "substitution.md"
+        || path == "ffi.md"
+        || path == "json.md"
+        || path == "rat.md"
+        || path == "mint.md"
+        || path == "bytes.md"
+        || path == "string.md"
+        || path == "int.md"
+        || path == "bool.md"
+        || path == "map.md"
+        || path == "list.md"
+        || path == "set.md"
+        || path == "k-equal.md"
+        || path == "k-io.md"
+        || path == "float.md"
+}
+
+fn path_matches_require(file_path: Str, req_path: Str) -> Bool {
+    file_path == req_path || Str::ends_with(file_path, "/" ++ req_path)
+}
+
+fn check_requires_resolved(kfiles: List<KFile>) -> Result<Bool, Str> {
+    List::fold(kfiles, ok_str(true), |acc, f| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(_) => List::fold(f.req_files, ok_str(true), |acc2, rp| match acc2 {
+            Result::Err(e) => Result::Err(e),
+            Result::Ok(_) => if is_builtin_require_path(rp) {
+                Result::Ok(true)
+            } else {
+                let found = List::fold(kfiles, false, |ok, cand| ok || path_matches_require(cand.path, rp));
+                if found {
+                    Result::Ok(true)
+                } else {
+                    Result::Err("k:missing-require-file")
+                }
+            },
+        }),
+    })
+}
+
+fn last_module_across_files(kfiles: List<KFile>) -> Option<Str> {
+    List::fold(kfiles, Option::None, |acc, f| List::fold(f.modules, acc, |_, m| Option::Some(m.name)))
+}
+
+pub fn eval_k_modules(files: List<(Str, Str)>) -> Result<Str, Str> {
+    let parsed_res = List::fold(files, ok_str([]), |acc, (path, src)| match acc {
+        Result::Err(e) => Result::Err(e),
+        Result::Ok(xs) => {
+            let cleaned = maybe_extract_literate_k(src);
+            match parse_outer_k(cleaned) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(kf) => Result::Ok(List::push(xs, new KFile { ..kf, path: path })),
+            }
+        },
+    });
+    let kfiles = parsed_res?;
+    let _ = check_requires_resolved(kfiles)?;
+    match last_module_across_files(kfiles) {
+        Option::None => Result::Err("k:empty-definition"),
+        Option::Some(main_mod) => {
+            let req = new KRequest {
+                main_module: main_mod,
+                syntax_module: Option::None,
+                profile: KBackendProfile::Concrete,
+                mode: KRunMode::Direct,
+                pgm: Option::None,
+                config_vars: [],
+                files: kfiles,
+            };
+            let prep = prepare_from_parsed(req, false)?;
+            let kore_text = emit_k_as_kore_text(prep.env, prep.config, prep.rules, prep.req.profile)?;
+            match check_kore_source(kore_text) {
+                Result::Err(e) => Result::Err(e),
+                Result::Ok(_) => Result::Ok("valid-def"),
+            }
+        },
+    }
+}
+
+test check_pure_def {
+    let src = "module M\n  syntax S ::= \"a\" | \"b\"\nendmodule\n";
+    assert(check_k_source(src) == Result::Ok("ok"));
+    assert(eval_k_direct(src) == Result::Ok("valid-def"));
+    true
+}
+
+test direct_step_minimal {
+    let src = "#run M #direct { a }\nmodule M\n  syntax S ::= \"a\" | \"b\"\n  configuration <k> $PGM:S </k>\n  rule a => b\nendmodule\n";
+    let d = eval_k_direct(src);
+    assert(d == Result::Ok("finals:[Lbl'-LT-'generatedTop'-GT-'{}(Lbl'-LT-'k'-GT-'{}(kseq{}(inj{SortS{},SortKItem{}}(Lblb'Unds'M'Unds'S{}()),dotk{}())),Lbl'-LT-'generatedCounter'-GT-'{}(\\dv{SortInt{}}(\"0\")))]"));
+    true
+}
+
+test emit_kore_minimal {
+    let src = "module M\n  syntax S ::= \"a\" | \"b\"\nendmodule\n";
+    assert(emit_kore_source(src) == Result::Ok("kore-valid"));
+    true
+}
+
+test via_kore_pure_def_eq_direct {
+    let src = "module M\n  syntax S ::= \"a\" | \"b\"\nendmodule\n";
+    assert(eval_k_direct(src) == Result::Ok("valid-def"));
+    assert(eval_k_via_kore(src) == Result::Ok("valid-def"));
+    true
+}
+
+test compile_kore_text_valid {
+    let src = "module M\n  syntax S ::= \"a\"\nendmodule\n";
+    let ok = match compile_k_to_kore_text(src) {
+        Result::Ok(txt) => Str::len(txt) > 0,
+        Result::Err(_) => false,
+    };
+    assert(ok);
+    true
+}
+
+test multi_file_eval_k_modules_ok {
+    let f1 = ("base.k", "module BASE\n  syntax Tok ::= \"ok\"\nendmodule\n");
+    let f2 = ("main.k", "requires \"base.k\"\nmodule MAIN\n  imports BASE\nendmodule\n");
+    assert(eval_k_modules([f1, f2]) == Result::Ok("valid-def"));
+    true
+}
+
+test literate_markdown_check {
+    let md = "# Spec\n\n```k\nmodule LIT\n  syntax S ::= \"a\"\nendmodule\n```\n";
+    assert(check_k_source(md) == Result::Ok("ok"));
+    true
+}
+
+test multi_file_requires_refusal {
+    let bad = ("bad.k", "requires \"missing.k\"\nmodule BAD\n  syntax X ::= \"x\"\nendmodule\n");
+    assert(eval_k_modules([bad]) == Result::Err("k:missing-require-file"));
+    true
+}

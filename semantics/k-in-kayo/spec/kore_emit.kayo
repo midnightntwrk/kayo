@@ -1,0 +1,472 @@
+import k_ast::{KSortRef};
+import kore::ast::{KoreApp, KoreDoc, KoreElemVar, KoreHead, KoreMode, KoreModule, KorePattern, KoreReading, KoreSentence, KoreSetVar, KoreSort};
+import kore::helpers::{join};
+import kore::pretty::{escape_code, hex_value, print_app, print_lit, print_pat, print_sort, utf8_width};
+
+fn byte_at_int(s: Str, i: U64) -> Int {
+    match Str::byte_at(s, i) {
+        Option::Some(b) => U8::to_int(b),
+        Option::None => 0,
+    }
+}
+
+#[decreases(count)]
+fn utf8_tail(s: Str, i: U64, count: U64, acc: Int) -> Int {
+    if count == 0 {
+        acc
+    } else {
+        utf8_tail(s, i + 1, count - 1, acc * 64 + byte_at_int(s, i) % 64)
+    }
+}
+
+fn utf8_codepoint(s: Str, i: U64, width: U64) -> Int {
+    let lead = byte_at_int(s, i);
+    let head = if width == 2 {
+        lead % 32
+    } else if width == 3 {
+        lead % 16
+    } else if width == 4 {
+        lead % 8
+    } else {
+        lead
+    };
+    utf8_tail(s, i + 1, width - 1, head)
+}
+
+pub fn is_ascii_alpha(b: Int) -> Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+pub fn is_plain_kore_byte(b: Int) -> Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45
+}
+
+pub fn has_kore_mnemonic(unit: Int) -> Bool {
+    (unit >= 32 && unit <= 44) || unit == 46 || unit == 47 || (unit >= 58 && unit <= 64) || (unit >= 91 && unit <= 96) || (unit >= 123 && unit <= 126)
+}
+
+pub fn hex_nibble_byte(n: Int) -> Int {
+    if n < 10 {
+        48 + n
+    } else {
+        87 + n
+    }
+}
+
+pub fn utf16_high_surrogate(cp: Int) -> Int {
+    55296 + (cp - 65536) / 1024
+}
+
+pub fn utf16_low_surrogate(cp: Int) -> Int {
+    56320 + (cp - 65536) % 1024
+}
+
+law plain_kore_byte_exact: forall b: Int. is_plain_kore_byte(b) == (is_ascii_alpha(b) || (b >= 48 && b <= 57) || b == 45);
+
+law plain_kore_byte_is_safe_ascii: forall b: Int. is_plain_kore_byte(b) ==> b >= 45 && b <= 122 && b != 39 && utf8_width(b) == 1;
+
+law mnemonic_partitions_printable_ascii: forall b: Int. has_kore_mnemonic(b) == (b >= 32 && b <= 126 && !is_plain_kore_byte(b));
+
+law hex_nibble_byte_roundtrips_with_hex_value: forall n: Int. (hex_value(hex_nibble_byte(n)) == n) == (n >= 0 && n < 16);
+
+law utf16_surrogates_in_range: forall cp: Int. cp >= 65536 && cp <= 1114111 ==> utf16_high_surrogate(cp) >= 55296 && utf16_high_surrogate(cp) <= 56319 && utf16_low_surrogate(cp) >= 56320 && utf16_low_surrogate(cp) <= 57343;
+
+law utf16_surrogates_roundtrip: forall cp: Int. cp >= 65536 && cp <= 1114111 ==> 65536 + (utf16_high_surrogate(cp) - 55296) * 1024 + (utf16_low_surrogate(cp) - 56320) == cp;
+
+pub fn hex_digit_char(n: Int) -> Str {
+    match n {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+fn hex4(unit: Int) -> Str {
+    let d3 = (unit / 4096) % 16;
+    let d2 = (unit / 256) % 16;
+    let d1 = (unit / 16) % 16;
+    let d0 = unit % 16;
+    hex_digit_char(d3) ++ hex_digit_char(d2) ++ hex_digit_char(d1) ++ hex_digit_char(d0)
+}
+
+pub fn is_kore_keyword(s: Str) -> Bool {
+    s == "module" || s == "endmodule" || s == "import" || s == "sort" || s == "hooked-sort" || s == "symbol" || s == "hooked-symbol" || s == "axiom" || s == "claim" || s == "alias" || s == "where"
+}
+
+pub fn kore_mnemonic(unit: Int) -> Option<Str> {
+    match unit {
+        32 => Option::Some("Spce"),
+        33 => Option::Some("Bang"),
+        34 => Option::Some("Quot"),
+        35 => Option::Some("Hash"),
+        36 => Option::Some("Dolr"),
+        37 => Option::Some("Perc"),
+        38 => Option::Some("And-"),
+        39 => Option::Some("Apos"),
+        40 => Option::Some("LPar"),
+        41 => Option::Some("RPar"),
+        42 => Option::Some("Star"),
+        43 => Option::Some("Plus"),
+        44 => Option::Some("Comm"),
+        46 => Option::Some("Stop"),
+        47 => Option::Some("Slsh"),
+        58 => Option::Some("Coln"),
+        59 => Option::Some("SCln"),
+        60 => Option::Some("-LT-"),
+        61 => Option::Some("Eqls"),
+        62 => Option::Some("-GT-"),
+        63 => Option::Some("Ques"),
+        64 => Option::Some("-AT-"),
+        91 => Option::Some("LSqB"),
+        92 => Option::Some("Bash"),
+        93 => Option::Some("RSqB"),
+        94 => Option::Some("Xor-"),
+        95 => Option::Some("Unds"),
+        96 => Option::Some("BQuo"),
+        123 => Option::Some("LBra"),
+        124 => Option::Some("Pipe"),
+        125 => Option::Some("RBra"),
+        126 => Option::Some("Tild"),
+        _ => Option::None,
+    }
+}
+
+#[decreases(stop - i)]
+fn plain_ident_run(s: Str, i: U64, stop: U64) -> U64 {
+    if i >= stop || !is_plain_kore_byte(byte_at_int(s, i)) {
+        i
+    } else {
+        plain_ident_run(s, i + 1, stop)
+    }
+}
+
+fn encode_non_plain_codepoint(cp: Int) -> Str {
+    if cp >= 65536 {
+        hex4(utf16_high_surrogate(cp)) ++ hex4(utf16_low_surrogate(cp))
+    } else {
+        match kore_mnemonic(cp) {
+            Option::Some(code) => code,
+            Option::None => hex4(cp),
+        }
+    }
+}
+
+#[decreases(stop - i)]
+fn encode_kore_ident_loop(s: Str, i: U64, stop: U64, in_ident: Bool, acc: Str) -> Str {
+    if i >= stop {
+        if in_ident {
+            acc
+        } else {
+            acc ++ "'"
+        }
+    } else {
+        let b = byte_at_int(s, i);
+        if is_plain_kore_byte(b) {
+            let j = plain_ident_run(s, i + 1, stop);
+            let prefix = if in_ident {
+                acc
+            } else {
+                acc ++ "'"
+            };
+            encode_kore_ident_loop(s, j, stop, true, prefix ++ Str::slice(s, i, j))
+        } else {
+            let prefix = if in_ident {
+                acc ++ "'"
+            } else {
+                acc
+            };
+            if b >= 128 {
+                let w = utf8_width(b);
+                let cp = utf8_codepoint(s, i, w);
+                encode_kore_ident_loop(s, i + w, stop, false, prefix ++ encode_non_plain_codepoint(cp))
+            } else {
+                encode_kore_ident_loop(s, i + 1, stop, false, prefix ++ encode_non_plain_codepoint(b))
+            }
+        }
+    }
+}
+
+pub fn encode_kore_ident(s: Str) -> Str {
+    if is_kore_keyword(s) {
+        s ++ "'Kywd'"
+    } else {
+        encode_kore_ident_loop(s, 0, Str::len(s), true, "")
+    }
+}
+
+pub fn encode_sort_name(s: Str) -> Str {
+    "Sort" ++ encode_kore_ident(s)
+}
+
+pub fn encode_symbol_name(s: Str) -> Str {
+    "Lbl" ++ encode_kore_ident(s)
+}
+
+pub fn encode_variable_name(s: Str) -> Str {
+    "Var" ++ encode_kore_ident(s)
+}
+
+fn starts_with_ascii_alpha(s: Str) -> Bool {
+    match Str::byte_at(s, 0) {
+        Option::Some(b) => is_ascii_alpha(U8::to_int(b)),
+        Option::None => false,
+    }
+}
+
+pub fn encode_module_name(s: Str) -> Str {
+    let encoded = encode_kore_ident(s);
+    if starts_with_ascii_alpha(encoded) {
+        encoded
+    } else {
+        "Mod" ++ encoded
+    }
+}
+
+pub fn encode_attr_key(s: Str) -> Str {
+    let encoded = encode_kore_ident(s);
+    if starts_with_ascii_alpha(encoded) {
+        encoded
+    } else {
+        "attr" ++ encoded
+    }
+}
+
+pub partial fn kore_sort_from_ref(r: KSortRef) -> KoreSort {
+    KoreSort::App(encode_sort_name(r.name), List::map(r.params, |p| kore_sort_from_ref(p)))
+}
+
+#[decreases(stop - i)]
+fn encode_str_lit_body(s: Str, i: U64, stop: U64, acc: Str) -> Str {
+    if i >= stop {
+        acc
+    } else {
+        let b = byte_at_int(s, i);
+        if b >= 128 {
+            let w = utf8_width(b);
+            encode_str_lit_body(s, i + w, stop, acc ++ escape_code(utf8_codepoint(s, i, w)))
+        } else {
+            encode_str_lit_body(s, i + 1, stop, acc ++ escape_code(b))
+        }
+    }
+}
+
+pub fn encode_kore_str_lit(s: Str) -> Str {
+    "\"" ++ encode_str_lit_body(s, 0, Str::len(s), "") ++ "\""
+}
+
+pub fn print_kore_attrs(attrs: List<KoreApp>) -> Str {
+    "[" ++ join(List::map(attrs, |a| print_app(a)), ", ") ++ "]"
+}
+
+pub fn print_kore_head(h: KoreHead) -> Str {
+    match h {
+        KoreHead::Head(n, vs) => n ++ "{" ++ join(vs, ", ") ++ "}",
+    }
+}
+
+pub fn print_kore_sentence(s: KoreSentence) -> Str {
+    match s {
+        KoreSentence::Import(n, attrs) => "import " ++ n ++ " " ++ print_kore_attrs(attrs),
+        KoreSentence::SortDecl(n, vs, attrs) => "sort " ++ n ++ "{" ++ join(vs, ", ") ++ "} " ++ print_kore_attrs(attrs),
+        KoreSentence::HookedSortDecl(n, vs, attrs) => "hooked-sort " ++ n ++ "{" ++ join(vs, ", ") ++ "} " ++ print_kore_attrs(attrs),
+        KoreSentence::SymbolDecl(h, args, r, attrs) => "symbol " ++ print_kore_head(h) ++ "(" ++ join(List::map(args, |x| print_sort(x)), ", ") ++ ") : " ++ print_sort(r) ++ " " ++ print_kore_attrs(attrs),
+        KoreSentence::HookedSymbolDecl(h, args, r, attrs) => "hooked-symbol " ++ print_kore_head(h) ++ "(" ++ join(List::map(args, |x| print_sort(x)), ", ") ++ ") : " ++ print_sort(r) ++ " " ++ print_kore_attrs(attrs),
+        KoreSentence::AliasDecl(h, args, r, l, p, attrs) => "alias " ++ print_kore_head(h) ++ "(" ++ join(List::map(args, |x| print_sort(x)), ", ") ++ ") : " ++ print_sort(r) ++ " where " ++ print_app(l) ++ " := " ++ print_pat(p) ++ " " ++ print_kore_attrs(attrs),
+        KoreSentence::Axiom(vs, p, attrs) => "axiom{" ++ join(vs, ", ") ++ "} " ++ print_pat(p) ++ " " ++ print_kore_attrs(attrs),
+        KoreSentence::Claim(vs, p, attrs) => "claim{" ++ join(vs, ", ") ++ "} " ++ print_pat(p) ++ " " ++ print_kore_attrs(attrs),
+    }
+}
+
+pub fn print_kore_module(m: KoreModule) -> Str {
+    match m {
+        KoreModule::Module(n, ss, attrs) => {
+            let body = List::fold(ss, "", |acc, s| acc ++ "  " ++ print_kore_sentence(s) ++ "\n");
+            "module " ++ n ++ "\n" ++ body ++ "endmodule " ++ print_kore_attrs(attrs)
+        },
+    }
+}
+
+fn print_kore_mode(mode: KoreMode) -> Str {
+    match mode {
+        KoreMode::Default => "#default",
+        KoreMode::Explicit => "#explicit",
+    }
+}
+
+fn print_kore_reading(r: KoreReading) -> Str {
+    match r {
+        KoreReading::Reading(k, v) => print_lit(k) ++ " = " ++ print_lit(v),
+    }
+}
+
+pub fn print_kore_doc(doc: KoreDoc) -> Str {
+    match doc {
+        KoreDoc::Def(attrs, mods) => print_kore_attrs(attrs) ++ "\n\n" ++ join(List::map(mods, |m| print_kore_module(m)), "\n\n") ++ "\n",
+        KoreDoc::Request(m, mode, rs, start, attrs, mods) => "#run " ++ m ++ " " ++ print_kore_mode(mode) ++ "(" ++ join(List::map(rs, |r| print_kore_reading(r)), ", ") ++ ") { " ++ print_pat(start) ++ " } " ++ print_kore_attrs(attrs) ++ "\n\n" ++ join(List::map(mods, |md| print_kore_module(md)), "\n\n") ++ "\n",
+    }
+}
+
+pub fn kore_attr0(name: Str) -> KoreApp {
+    KoreApp::App(name, [], [])
+}
+
+pub fn kore_attr_str(name: Str, val: Str) -> KoreApp {
+    KoreApp::App(name, [], [KorePattern::StrLit(encode_kore_str_lit(val))])
+}
+
+pub fn kore_attr_sym(name: Str, sym: Str) -> KoreApp {
+    KoreApp::App(name, [], [KorePattern::App(KoreApp::App(sym, [], []))])
+}
+
+pub fn kore_simple_sort(name: Str) -> KoreSort {
+    KoreSort::App(name, [])
+}
+
+pub fn kore_var(name: Str, sort: KoreSort) -> KorePattern {
+    KorePattern::ElemVar(KoreElemVar::ElemVar(name, sort))
+}
+
+pub fn kore_dv(sort: KoreSort, val: Str) -> KorePattern {
+    KorePattern::Dv(sort, encode_kore_str_lit(val))
+}
+
+pub fn kore_app(sym: Str, sorts: List<KoreSort>, args: List<KorePattern>) -> KorePattern {
+    KorePattern::App(KoreApp::App(sym, sorts, args))
+}
+
+pub fn kore_inj(from_sort: KoreSort, to_sort: KoreSort, arg: KorePattern) -> KorePattern {
+    KorePattern::App(KoreApp::App("inj", [from_sort, to_sort], [arg]))
+}
+
+pub fn kore_kseq(head: KorePattern, tail: KorePattern) -> KorePattern {
+    KorePattern::App(KoreApp::App("kseq", [], [head, tail]))
+}
+
+pub fn kore_dotk() -> KorePattern {
+    KorePattern::App(KoreApp::App("dotk", [], []))
+}
+
+pub fn basic_k_module() -> KoreModule {
+    KoreModule::Module("BASIC-K", [KoreSentence::SortDecl("SortK", [], []), KoreSentence::SortDecl("SortKItem", [], [])], [])
+}
+
+fn kseq_append_axiom(first_pat: KorePattern, rhs_pat: KorePattern) -> KoreSentence {
+    let sort_k = kore_simple_sort("SortK");
+    let sort_r = KoreSort::Var("R");
+    KoreSentence::Axiom(
+        ["R"],
+        KorePattern::Implies(
+            sort_r,
+            KorePattern::And(
+                sort_r,
+                [
+                    KorePattern::Top(sort_r),
+                    KorePattern::And(
+                        sort_r,
+                        [
+                            KorePattern::In(sort_k, sort_r, kore_var("X0", sort_k), first_pat),
+                            KorePattern::And(
+                                sort_r,
+                                [
+                                    KorePattern::In(sort_k, sort_r, kore_var("X1", sort_k), kore_var("TAIL", sort_k)),
+                                    KorePattern::Top(sort_r),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+            KorePattern::Equals(
+                sort_k,
+                sort_r,
+                kore_app("append", [], [kore_var("X0", sort_k), kore_var("X1", sort_k)]),
+                KorePattern::And(sort_k, [rhs_pat, KorePattern::Top(sort_k)]),
+            ),
+        ),
+        [],
+    )
+}
+
+pub fn kseq_module() -> KoreModule {
+    let sort_k = kore_simple_sort("SortK");
+    let sort_kitem = kore_simple_sort("SortKItem");
+    let ctor_attrs = [kore_attr0("constructor"), kore_attr0("functional"), kore_attr0("injective")];
+    let append_dotk = kseq_append_axiom(kore_dotk(), kore_var("TAIL", sort_k));
+    let append_kseq = kseq_append_axiom(
+        kore_kseq(kore_var("K", sort_kitem), kore_var("KS", sort_k)),
+        kore_kseq(kore_var("K", sort_kitem), kore_app("append", [], [kore_var("KS", sort_k), kore_var("TAIL", sort_k)])),
+    );
+    KoreModule::Module(
+        "KSEQ",
+        [
+            KoreSentence::Import("BASIC-K", []),
+            KoreSentence::SymbolDecl(KoreHead::Head("kseq", []), [sort_kitem, sort_k], sort_k, ctor_attrs),
+            KoreSentence::SymbolDecl(KoreHead::Head("dotk", []), [], sort_k, ctor_attrs),
+            KoreSentence::SymbolDecl(KoreHead::Head("append", []), [sort_k, sort_k], sort_k, [kore_attr0("function"), kore_attr0("functional")]),
+            append_dotk,
+            append_kseq,
+        ],
+        [],
+    )
+}
+
+pub fn inj_module() -> KoreModule {
+    let s1 = KoreSort::Var("S1");
+    let s2 = KoreSort::Var("S2");
+    let s3 = KoreSort::Var("S3");
+    let sort_r = KoreSort::Var("R");
+    KoreModule::Module(
+        "INJ",
+        [
+            KoreSentence::SymbolDecl(KoreHead::Head("inj", ["From", "To"]), [KoreSort::Var("From")], KoreSort::Var("To"), [kore_attr0("sortInjection")]),
+            KoreSentence::Axiom(
+                ["S1", "S2", "S3", "R"],
+                KorePattern::Equals(
+                    s3,
+                    sort_r,
+                    kore_inj(s2, s3, kore_inj(s1, s2, kore_var("T", s1))),
+                    kore_inj(s1, s3, kore_var("T", s1)),
+                ),
+                [kore_attr0("simplification")],
+            ),
+        ],
+        [],
+    )
+}
+
+fn reach_alias(name: Str) -> KoreSentence {
+    let sort_a = KoreSort::Var("A");
+    let set_x = KorePattern::SetVar(KoreSetVar::SetVar("@X", sort_a));
+    KoreSentence::AliasDecl(KoreHead::Head(name, ["A"]), [sort_a], sort_a, KoreApp::App(name, [sort_a], [set_x]), set_x, [])
+}
+
+pub fn k_module() -> KoreModule {
+    KoreModule::Module(
+        "K",
+        [
+            KoreSentence::Import("KSEQ", []),
+            KoreSentence::Import("INJ", []),
+            reach_alias("weakExistsFinally"),
+            reach_alias("weakAlwaysFinally"),
+            reach_alias("allPathGlobally"),
+        ],
+        [],
+    )
+}
+
+pub fn standard_kore_prelude() -> List<KoreModule> {
+    [basic_k_module(), kseq_module(), inj_module(), k_module()]
+}

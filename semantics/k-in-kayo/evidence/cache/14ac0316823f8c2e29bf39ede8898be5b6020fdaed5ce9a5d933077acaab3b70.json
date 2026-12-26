@@ -1,0 +1,20 @@
+{
+  "backend": "llvm",
+  "cache_key": "14ac0316823f8c2e29bf39ede8898be5b6020fdaed5ce9a5d933077acaab3b70",
+  "definition_kore_bytes": 171834,
+  "definition_kore_saved": "14ac0316823f8c2e29bf39ede8898be5b6020fdaed5ce9a5d933077acaab3b70.definition.kore.gz",
+  "definition_kore_sha256": "1df0c917dec8f143404deba726ef91af7f8cab0ae373c190a8571a548662d9a5",
+  "exec_wall_s": 2.628,
+  "k_version": "7.1.337",
+  "kompile_wall_s": 7.316,
+  "main_module": "SIMP-ANY",
+  "mode": "run",
+  "output_kore": null,
+  "output_pretty": null,
+  "peak_rss_mb": 423.8,
+  "status": "krun-err",
+  "stderr_tail": "[Error] krun: /tmp/ref-k-harness-w53m_ovp/kompiled/interpreter \n/tmp/ref-k-harness-w53m_ovp/k-tmp-krun/.krun-2026-12-26-11-04-05-yx9wh53qIZ/tmp.\nin.1ekFRUa6pp -1 \n/tmp/ref-k-harness-w53m_ovp/k-tmp-krun/.krun-2026-12-26-11-04-05-yx9wh53qIZ/resu\nlt.kore",
+  "syntax_module": null,
+  "timestamp": "2026-12-26T02:04:08Z",
+  "wall_s": 9.944
+}
