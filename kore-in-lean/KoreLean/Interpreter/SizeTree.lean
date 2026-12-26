@@ -1,4 +1,5 @@
 import KoreLean.Interpreter.Rounds
+import Std.Data.HashMap.Lemmas
 
 namespace KoreLean.Pat
 
@@ -61,20 +62,70 @@ def children : SizeTree → List SizeTree | .node _ _ _ cs => cs
 theorem exactSize (t : SizeTree) : t.nodes = t.term.nodeCount := by
   cases t with | node _ _ h _ => exact h
 
+private def key : Nat → Pat → UInt64
+  | 0, _ => 0
+  | n + 1, .app h ps => (ps.take 4).foldl (fun k p => mixHash k (key n p)) (hash h.name)
+  | _, .var x => hash x.name
+  | _, .lit t | _, .dv _ t => hash t
+  | _, _ => 0
+
+local instance : Hashable Pat := ⟨key 3⟩
+
+def lookup (cache : List SizeTree) (p : Pat) : Option SizeTree :=
+  cache.find? (·.term == p)
+
+private def index (cache : List SizeTree) : Std.HashMap Pat SizeTree :=
+  cache.foldr (fun t acc => acc.insert t.term t) {}
+
+private theorem index_lookup (cache : List SizeTree) (p : Pat) :
+    (index cache)[p]? = lookup cache p := by
+  induction cache with
+  | nil => simp [index, lookup]
+  | cons t ts ih =>
+    change ((index ts).insert t.term t)[p]? = (t :: ts).find? (·.term == p)
+    rw [Std.HashMap.getElem?_insert, List.find?_cons, ih]
+    cases t.term == p <;> rfl
+
+theorem lookup_term {cache : List SizeTree} {p : Pat} {t : SizeTree}
+    (hit : lookup cache p = some t) : t.term = p := by
+  change cache.find? (·.term == p) = some t at hit
+  have matched : (t.term == p) = true := List.find?_some (p := fun x : SizeTree => x.term == p) hit
+  exact eq_of_beq matched
+
+abbrev Lookup := { f : Pat → Option SizeTree // ∀ p t, f p = some t → t.term = p }
+
+def Lookup.linear (cache : List SizeTree) : Lookup :=
+  ⟨lookup cache, fun _ _ => lookup_term⟩
+
+def Lookup.ofList (cache : List SizeTree) : Lookup :=
+  if (cache.drop 8).isEmpty then .linear cache
+  else
+    let table := index cache
+    ⟨fun p => table[p]?, fun p t hit => by
+      change (index cache)[p]? = some t at hit
+      rw [index_lookup] at hit
+      exact lookup_term hit⟩
+
+theorem Lookup.ofList_eq (cache : List SizeTree) : Lookup.ofList cache = Lookup.linear cache := by
+  by_cases small : (cache.drop 8).isEmpty = true
+  · rw [Lookup.ofList, ite_eq_left small]
+  · rw [Lookup.ofList, ite_eq_right small]
+    exact Subtype.ext (funext (index_lookup cache))
+
 mutual
-  def measure (cache : List SizeTree) (p : Pat) (limit : Nat) :
+  def measureWith (cache : Lookup) (p : Pat) (limit : Nat) :
       Option {t : SizeTree // t.nodes = p.nodeCount ∧ t.nodes ≤ limit} :=
     match p with
     | .app h args =>
-      match he : cache.find? (·.term == Pat.app h args) with
+      match he : cache.val (.app h args) with
       | some hit =>
-        have matched := List.find?_some he
+        have matched := cache.property _ _ he
         if ok : hit.nodes ≤ limit then
-          some ⟨hit, hit.exactSize.trans (congrArg Pat.nodeCount (eq_of_beq matched)), ok⟩
+          some ⟨hit, hit.exactSize.trans (congrArg Pat.nodeCount matched), ok⟩
         else none
       | none => do
         if hpos : 0 < limit then
-          let ⟨(left,cs),count⟩ ← measureArgs cache args (limit - 1)
+          let ⟨(left,cs),count⟩ ← measureArgsWith cache args (limit - 1)
           have eq : limit - left = (Pat.app h args).nodeCount := by
             change limit - left = Pat.argsCount args + 1
             dsimp at count
@@ -89,19 +140,41 @@ mutual
       | none => none
   termination_by structural p
 
-  def measureArgs (cache : List SizeTree) (ps : List Pat) (limit : Nat) :
+  def measureArgsWith (cache : Lookup) (ps : List Pat) (limit : Nat) :
       Option {res : Nat × List SizeTree // Pat.argsCount ps + res.1 = limit} :=
     match ps with
     | [] => some ⟨(limit, []), Nat.zero_add _⟩
     | p :: rest => do
-      let ⟨child,eq,le⟩ ← measure cache p limit
-      let ⟨(left, cs),count⟩ ← measureArgs cache rest (limit - child.nodes)
+      let ⟨child,eq,le⟩ ← measureWith cache p limit
+      let ⟨(left, cs),count⟩ ← measureArgsWith cache rest (limit - child.nodes)
       return ⟨(left, child :: cs), by
         change p.nodeCount + Pat.argsCount rest + left = limit
         dsimp at count
         omega⟩
   termination_by structural ps
 end
+def measure (cache : List SizeTree) (p : Pat) (limit : Nat) :
+    Option {t : SizeTree // t.nodes = p.nodeCount ∧ t.nodes ≤ limit} :=
+  measureWith (Lookup.linear cache) p limit
+
+def measureArgs (cache : List SizeTree) (ps : List Pat) (limit : Nat) :
+    Option {res : Nat × List SizeTree // Pat.argsCount ps + res.1 = limit} :=
+  measureArgsWith (Lookup.linear cache) ps limit
+
+private def measureIndexed (cache : List SizeTree) := measureWith (Lookup.ofList cache)
+
+@[csimp] private theorem measure_eq_indexed : @measure = @measureIndexed := by
+  funext cache p limit
+  rw [measureIndexed, Lookup.ofList_eq]
+  rfl
+
+private def measureArgsIndexed (cache : List SizeTree) := measureArgsWith (Lookup.ofList cache)
+
+@[csimp] private theorem measureArgs_eq_indexed : @measureArgs = @measureArgsIndexed := by
+  funext cache ps limit
+  rw [measureArgsIndexed, Lookup.ofList_eq]
+  rfl
+
 end SizeTree
 
 end KoreLean.Exec.Context

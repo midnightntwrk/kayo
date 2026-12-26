@@ -116,6 +116,23 @@ def prepare (x : Request) (host : Builtin.Host) : Except End Stepper :=
       if Ground.supports x s then .ok (Ground.step x)
       else symbolic x host s
 
+private def prepareShared (x : Request) (host : Builtin.Host) : Except End Stepper :=
+  let sig := x.signature
+  if sig.rules.isEmpty then
+    let ctx := Thunk.mk fun _ => Context.make x host
+    .ok (stationaryStepPrepared x ctx)
+  else
+    match sig.result? x.start with
+    | none => .error (.unsupported "unsupported:invariant-off-sort")
+    | some s =>
+      if Ground.supports x s then .ok (Ground.step x)
+      else symbolic x host s
+
+@[csimp] private theorem prepare_eq_shared : @prepare = @prepareShared := by
+  funext x host
+  simp only [prepare, prepareShared]
+  rw [stationaryStepPrepared_eq x host _ rfl]
+
 def outputGap : End := .unsupported "unsupported:unbuilt"
 
 /-- Even an exact denotation is not always an admissible answer. This
@@ -136,6 +153,30 @@ def runValid (compile : HostCompiler) (x : Request) (budget : Nat) : Option Repo
       match prepare x (compile x) with
       | .error e => some (diagnostic e)
       | .ok step => (explore step x.start budget).map (summarize x)
+
+structure Preparation (compile : HostCompiler) (x : Request) where
+  step : Thunk (Except End Stepper)
+  step_eq : step.get = prepare x (compile x)
+
+def preparation (compile : HostCompiler) (x : Request) : Preparation compile x :=
+  ⟨Thunk.mk fun _ => prepare x (compile x), rfl⟩
+
+def runValidPrepared {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (budget : Nat) : Option Report :=
+  match inconsistent? x.signature with
+  | some f => some ⟨.noModel { first := Rulings.emptyId }, .contradiction f⟩
+  | none =>
+    match refute? compile x with
+    | some r => some ⟨.noModel r.ids, .clash r.cause⟩
+    | none =>
+      match prepared.step.get with
+      | .error e => some (diagnostic e)
+      | .ok step => (explore step x.start budget).map (summarize x)
+
+theorem runValidPrepared_eq {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (budget : Nat) :
+    runValidPrepared prepared budget = runValid compile x budget := by
+  simp only [runValidPrepared, runValid, prepared.step_eq]
 
 def run (compile : HostCompiler) (x : Request) (budget : Nat) : Option Report :=
   match P1.refusal x with
@@ -212,6 +253,35 @@ def verify (compile : HostCompiler) (x : Request) (r : Report) : Bool :=
     | .error _ => false
   | _, _, _ => false
 
+private def verifyGraph {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (ps : List Pat) (rows : Certificate) : Bool :=
+  match P1.refusal x with
+  | some _ => false
+  | none =>
+    match prepared.step.get with
+    | .ok step => writable x ps && check step x.start rows
+    | .error _ => false
+
+def verifyPrepared {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (r : Report) : Bool :=
+  match r.answer, r.evidence with
+  | .finals ps, .graph rows => verifyGraph prepared ps rows && ps == outputs rows
+  | .unsupported _, .retry n | .openPoints _, .retry n =>
+    if (P1.refusal x).isNone then
+      (runValidPrepared prepared n).any fun observed => (retry compile x n observed).answer == r.answer
+    else false
+  | _, _ => verify compile x r
+
+theorem verifyPrepared_eq {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (r : Report) :
+    verifyPrepared prepared r = verify compile x r := by
+  obtain ⟨a, ev⟩ := r
+  cases a <;> cases ev <;> try rfl
+  all_goals
+    cases h : P1.refusal x <;>
+      simp [verifyPrepared, verify, verifyGraph, h, runValidPrepared_eq, prepared.step_eq]
+  all_goals split <;> simp [Bool.and_assoc]
+
 /-- A reading of finished finals as another end of the catalogue. -/
 abbrev Detector := Request → List Pat → Option End
 
@@ -228,6 +298,15 @@ def settle (detect : Detector) (x : Request) (r : Report) : Report :=
 def concludeValid (detect : Detector) (compile : HostCompiler) (x : Request) (budget : Nat) :
     Option Report :=
   (runValid compile x budget).map (settle detect x)
+
+def concludeValidPrepared (detect : Detector) {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (budget : Nat) : Option Report :=
+  (runValidPrepared prepared budget).map (settle detect x)
+
+theorem concludeValidPrepared_eq (detect : Detector) {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (budget : Nat) :
+    concludeValidPrepared detect prepared budget = concludeValid detect compile x budget := by
+  simp only [concludeValidPrepared, concludeValid, runValidPrepared_eq]
 
 def conclude (detect : Detector) (compile : HostCompiler) (x : Request) (budget : Nat) :
     Option Report :=
@@ -247,5 +326,34 @@ def confirm (detect : Detector) (compile : HostCompiler) (x : Request) (r : Repo
   | e, .graph rows =>
     verify compile x ⟨.finals (outputs rows), .graph rows⟩ && detect x (outputs rows) == some e
   | _, _ => verify compile x r
+
+def confirmPrepared (detect : Detector) {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (r : Report) : Bool :=
+  match r.evidence with
+  | .graph rows =>
+    let source := outputs rows
+    verifyGraph prepared source rows &&
+      match r.answer with
+      | .finals fs => (detect x source).getD (.finals source) == .finals fs
+      | e => detect x source == some e
+  | _ => verifyPrepared prepared r
+
+theorem confirmPrepared_eq (detect : Detector) {compile : HostCompiler} {x : Request}
+    (prepared : Preparation compile x) (r : Report) :
+    confirmPrepared detect prepared r = confirm detect compile x r := by
+  have graph (rows : Certificate) :
+      verifyGraph prepared (outputs rows) rows =
+        verify compile x ⟨.finals (outputs rows), .graph rows⟩ := by
+    rw [← verifyPrepared_eq prepared]
+    simp only [verifyPrepared, beq_self_eq_true, Bool.and_true]
+  obtain ⟨a, ev⟩ := r
+  cases ev <;> cases a <;> simp only [confirmPrepared, confirm, verifyPrepared_eq, graph]
+
+private def confirmShared (detect : Detector) (compile : HostCompiler) (x : Request) (r : Report) : Bool :=
+  confirmPrepared detect (preparation compile x) r
+
+@[csimp] theorem confirm_eq_shared : @confirm = @confirmShared := by
+  funext detect compile x r
+  exact (confirmPrepared_eq detect (preparation compile x) r).symm
 
 end KoreLean.Exec
