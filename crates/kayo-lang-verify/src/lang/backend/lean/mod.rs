@@ -164,8 +164,8 @@ fn emit_lean_manifest_json(
     })
 }
 
-/// Declarations of `KayoPrelude.Rule` for a package that declares the rule monad in its own
-/// namespace.
+/// The comparison sharder recognizes this block in legacy standalone sources.
+/// New sources include it once in the shared prelude.
 pub(crate) const RULE_MONAD: &str = {
     const MODULE: &str =
         include_str!("../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean");
@@ -210,24 +210,9 @@ fn emit_world(
     support: &LeanSupport,
 ) -> Result<(), LangError> {
     let LeanSupport { planned: types, order, .. } = support;
-    let query_needs_err_try = core
-        .queries
-        .iter()
-        .any(|q| matches!(q.ret_ty, TypeExpr::Result(..)) && expr_contains_try(&q.body));
-    let query_needs_opt_try = core
-        .queries
-        .iter()
-        .any(|q| matches!(q.ret_ty, TypeExpr::Option(_)) && expr_contains_try(&q.body));
-    if !types.timeout.is_empty() || query_needs_err_try {
-        project.shared.push_str(include_str!("Fuel.lean"));
-        project.shared.push_str(functions::FUEL_API);
-    }
     let deferred = emit_data_decls_topo(project, core);
     project.flush_shared_types();
     let early_types = !deferred.is_empty();
-    if !core.machines.is_empty() || query_needs_opt_try {
-        project.shared.push_str(RULE_MONAD);
-    }
     emit_lean_tape_groups(&mut project.shared, core);
     if early_types {
         for m in topo_sort_machines(&core.machines) {

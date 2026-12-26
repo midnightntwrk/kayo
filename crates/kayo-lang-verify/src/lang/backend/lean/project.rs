@@ -908,9 +908,10 @@ mod tests {
                 .as_str()
         };
         let types = source("Spec/Types.lean");
-        assert!(types.contains("def defaultFuel : Nat := 4096"));
-        assert!(types.contains("def irMachineStepLimit : Nat := 10000"));
-        assert!(types.contains("def irMachineDispatcherFuel : Nat := irMachineStepLimit + 1"));
+        assert!(types.contains("public import KayoPrelude"));
+        assert!(!types.contains("inductive KayoProg"));
+        assert!(!types.contains("def defaultFuel"));
+        assert!(!types.contains("def irMachineDispatcherFuel"));
         let body = source("Spec/EvalFull.lean");
         let entry = "__kayo_fn_run_machine_loop_fuel irMachineDispatcherFuel m (__kayo_fn_machine_steps_limit )";
         assert!(body.contains(entry));
