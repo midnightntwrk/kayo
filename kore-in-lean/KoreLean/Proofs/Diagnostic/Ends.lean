@@ -22,9 +22,6 @@ namespace KoreLean
 
 open Rulings
 
-def Exec.diagnosticStandard (base : Standard) : Exec.Evidence → Standard
-  | _ => Structural.standard base
-
 theorem Exec.verified_undetermined {x : Request} {id : String} {host : Exec.HostCompiler}
     {e : Exec.Evidence} {ps : Registry.Table} {priority : Choice → Formula → Option Nat}
     (rules : Judgments) (ok : Exec.verify host x ⟨.undetermined id,e⟩ = true) :

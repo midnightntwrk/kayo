@@ -1,4 +1,3 @@
-import KoreLean.Proofs.ContextLower
 import KoreLean.Proofs.WrittenFacts
 import KoreLean.Proofs.ContextMeet
 

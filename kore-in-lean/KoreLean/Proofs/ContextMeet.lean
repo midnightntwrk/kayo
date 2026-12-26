@@ -1,4 +1,5 @@
-import KoreLean.Proofs.ContextLower
+import KoreLean.Theory.Lower
+import KoreLean.Interpreter.Facts
 import KoreLean.Proofs.WrittenProfiles
 
 namespace KoreLean

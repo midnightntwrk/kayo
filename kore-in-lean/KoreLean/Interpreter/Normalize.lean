@@ -5,7 +5,6 @@ import KoreLean.Builtins.Collections.Spine
 import KoreLean.Builtins.Float
 import KoreLean.Builtins.MInt.Tokens
 import KoreLean.Builtins.Text.TokenSort
-import KoreLean.Interpreter.Certificate
 import KoreLean.Interpreter.Meter
 import KoreLean.Interpreter.SizeTree
 import KoreLean.Interpreter.Witness
@@ -2091,27 +2090,6 @@ def normalizePass (ctx : Context) (check : Pat → Pat) (cap : Nat) : Pat → Pa
     let p := ctx.tieRoot (ctx.liftTest (ctx.dropArgument cap p))
     let p := ctx.ownDefined (ctx.definedValue (ctx.emptyCall (ctx.constantImage p)))
     ctx.definedArgument (ctx.meetArgument p)
-
-/-- Interpret a `NormTag` witness tag locally inside one `Pat.bottomUp` pass with
-    node `cap` and guard checker `check`. -/
-def normalizePassTagged (ctx : Context) (check : Pat → Pat) (cap : Nat)
-    (tag : NormTag) : Pat → Pat :=
-  match tag with
-  | .values =>
-    Pat.bottomUp fun p =>
-      let p := ctx.boundedConstant (ctx.excludedValue (ctx.closedMember (ctx.hookValue p)))
-      ctx.twinEquality (ctx.fixedCall (ctx.sortValue p))
-  | .simplifyRoot =>
-    Pat.bottomUp fun p =>
-      ctx.projectGuard (ctx.fuse (ctx.simplifyRoot (ctx.emptyAll (ctx.logicRoot p))))
-  | .equationRoot =>
-    Pat.bottomUp fun p =>
-      ctx.equationRoot check cap (ctx.narrowScope (ctx.openWitness cap p))
-  | .definedAndMeet =>
-    Pat.bottomUp fun p =>
-      ctx.definedArgument (ctx.meetArgument p)
-  | .fullPass =>
-    ctx.normalizePass check cap
 
 /-- Premises can themselves call functions. Recursive descent is on a
     separate depth. At depth zero only builtin and logical rules fire. -/
