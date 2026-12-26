@@ -1212,14 +1212,15 @@ test t { 0 }",
         let start = lakefile
             .find(&format!("lean_lib {name} where"))
             .unwrap();
-        lakefile[start..].split("@[default_target]").next().unwrap()
+        lakefile[start..].split("\nlean_lib ").next().unwrap()
     }
 
     #[test]
     fn bridge_targets_split_core_certificates_and_examples() {
         let dir = root().join("lean/kayo-bridge");
         let lakefile = fs::read_to_string(dir.join("lakefile.lean")).unwrap();
-        assert_eq!(lakefile.matches("@[default_target]").count(), 3);
+        assert_eq!(lakefile.matches("@[default_target]").count(), 2);
+        assert!(!lakefile.contains("@[default_target]\nlean_lib KayoBridgeExamples"));
         assert_eq!(lakefile.matches("lean_lib ").count(), 3);
 
         let outside = ["Certificates", "RuleOutcome"];
