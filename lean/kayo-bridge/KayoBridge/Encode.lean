@@ -74,6 +74,17 @@ def encodeList (f : α → Pat) : List α → Pat
   | [] => listNil
   | a :: l => listCons (f a) (encodeList f l)
 
+private def encodeListFast (f : α → Pat) (l : List α) : Pat :=
+  l.reverse.foldl (fun acc a => listCons (f a) acc) listNil
+
+@[csimp] theorem encodeList_eq_fast : @encodeList = @encodeListFast := by
+  funext α f l
+  unfold encodeListFast
+  rw [← List.foldr_eq_foldl_reverse]
+  induction l with
+  | nil => rfl
+  | cons a l ih => rw [encodeList, List.foldr_cons, ih]
+
 def encodePair (f : α → Pat) (g : β → Pat) (p : α × β) := valTuple (f p.1) (g p.2)
 
 variable [ToKore α] [ToKore β]

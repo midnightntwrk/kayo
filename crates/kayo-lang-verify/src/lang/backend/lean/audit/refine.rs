@@ -695,19 +695,20 @@ const PACKAGE_OWNED_PROBE: &str = r#"
 #eval show IO Unit from do
   let some text ← IO.getEnv "KAYO_OWNED_MODULE"
     | throw <| IO.userError "KAYO_OWNED_MODULE is not set"
+  let some path ← IO.getEnv "KAYO_OWNED_SEARCH_PATH"
+    | throw <| IO.userError "KAYO_OWNED_SEARCH_PATH is not set"
+  initSearchPath (← getBuildDir) (System.SearchPath.parse path)
   let root := text.toName
   let lib ← IO.FS.realPath ((← IO.currentDir) / ".lake" / "build" / "lib" / "lean")
   let libPrefix := lib.toString ++ System.FilePath.pathSeparator.toString
   let env ← importModules #[{ module := root }] {} 0 (loadExts := false)
-  kayoCheckOrigins env
+  let origins ← kayoCheckOrigins env
   let mut rootOwned := false
   let mut constants : Array Json := #[]
-  for i in [0:env.header.moduleNames.size] do
-    let m := env.header.moduleNames[i]!
-    let olean ← IO.FS.realPath (← findOLean m)
-    if olean.toString.startsWith libPrefix then
+  for m in env.header.moduleNames, data in env.header.moduleData, origin in origins do
+    if origin.canonical.toString.startsWith libPrefix then
       rootOwned := rootOwned || m == root
-      for c in env.header.moduleData[i]!.constNames do
+      for c in data.constNames do
         constants := constants.push (Json.arr (kayoNameParts c))
   IO.println ("KAYO_PACKAGE_OWNED " ++
     (Json.mkObj [("root_owned", toJson rootOwned), ("constants", Json.arr constants)]).compress)
@@ -719,8 +720,8 @@ const PACKAGE_OWNED_PROBE: &str = r#"
 /// a dependency, whose artifacts live in their own package directories.
 ///
 /// The probe runs the pinned `lean` inside the read-only `bwrap` profile of the v2 harness with
-/// nothing writable and the `LEAN_PATH` that [`export_chain_gate_digests`] uses, and loads no
-/// environment extension, so neither `initialize` nor any other package code runs.
+/// nothing writable. It installs the package search path after the toolchain header is loaded
+/// and imports the package without environment extensions, so no package code runs.
 ///
 /// # Errors
 /// Fails closed when the sandbox is required and unavailable, the probe fails, or `module`
@@ -734,7 +735,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let dir = dir.canonicalize()?;
     let mounts = LakeMounts {
         env: vec![
-            ("LEAN_PATH".to_owned(), package_lean_path(&dir)?),
+            ("KAYO_OWNED_SEARCH_PATH".to_owned(), package_lean_path(&dir)?),
             ("KAYO_OWNED_MODULE".to_owned(), module.into()),
         ],
         ..LakeMounts::default()
@@ -742,6 +743,7 @@ fn collect_package_owned_constants(dir: &Path, module: &str) -> io::Result<BTree
     let lean = toolchain_bin()?.join("lean");
     let (spec, _) = sandboxed_tool(&dir, &lean, &["--stdin".to_owned()], &mounts)?;
     let out = spec
+        .env_remove("LEAN_PATH")
         .stdin_bytes([NAME_PARTS_HEADER, super::PROVENANCE, PACKAGE_OWNED_PROBE].concat())
         .timeout(std::time::Duration::from_secs(600))
         .run()
