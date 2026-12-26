@@ -47,4 +47,25 @@ def stationaryStep (x : Request) (host : Builtin.Host) : Stepper := fun p =>
   else if p == x.start then (stationaryTerms? x host).map fun qs => ⟨qs, []⟩
   else .ok ⟨[p], []⟩
 
+private def stationaryTermsPrepared (x : Request) (ctx : Thunk Context) : Except End (List Pat) :=
+  if !x.start.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if x.start.closed && !inert x then
+    match ctx.get.normalizeChecked x.start with
+    | none => .error (.unsupported "unsupported:search-bound")
+    | some norm =>
+      let qs := collectFinals norm []
+      .ok (if writable x qs then qs else [x.start])
+  else .ok [x.start]
+
+def stationaryStepPrepared (x : Request) (ctx : Thunk Context) : Stepper := fun p =>
+  if !p.finalForm then .error (.unsupported "unsupported:fixpoint")
+  else if p == x.start then (stationaryTermsPrepared x ctx).map fun qs => ⟨qs, []⟩
+  else .ok ⟨[p], []⟩
+
+theorem stationaryStepPrepared_eq (x : Request) (host : Builtin.Host) (ctx : Thunk Context)
+    (prepared : ctx.get = Context.make x host) :
+    stationaryStepPrepared x ctx = stationaryStep x host := by
+  funext p
+  simp only [stationaryStepPrepared, stationaryStep, stationaryTermsPrepared, stationaryTerms?, prepared]
+
 end KoreLean.Exec

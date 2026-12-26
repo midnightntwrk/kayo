@@ -120,12 +120,28 @@ inductive SoundFor (mode : EvalMode) (priority : Choice → Formula → Option N
 
 abbrev Sound := SoundFor .auto
 
+theorem evaluateWithRequest_request {text root initial : String} {rs : Readings}
+    {limit : Option Nat} {replay : Bool} {mode : EvalMode} {x : Request} :
+    (evaluateWithRequest text root initial rs limit replay mode).2 = some x ↔
+      ∃ written request, RuleAliases.read text root initial rs = .ok (.accepted written request) ∧
+        x = {request with evalMode := mode} := by
+  unfold evaluateWithRequest
+  cases RuleAliases.read text root initial rs with
+  | error e => by_cases tag : e.startsWith "kk:" <;> simp [tag]
+  | ok parsed =>
+    cases parsed <;> simp [eq_comm]
+    rename_i written request
+    constructor
+    · intro same
+      exact ⟨written, request, ⟨rfl, rfl⟩, same⟩
+    · rintro ⟨_, _, ⟨rfl, rfl⟩, same⟩
+      exact same
+
 theorem evaluate_sound {text root initial : String} {rs : Readings} {limit : Option Nat}
     {replay : Bool} {mode : EvalMode} {e : End} (ok : evaluate text root initial rs limit replay mode = .answer e true) :
     SoundFor mode priority rules text root initial rs e := by
   unfold evaluate at ok
-  simp only [Id.run,pure] at ok
-  split at ok
+  split at ok <;> try simp only [Id.run, pure] at ok
   next id read =>
     split at ok
     next tag =>
@@ -215,9 +231,8 @@ theorem evaluate_stable {text root initial : String} {rs : Readings} {replay : B
     evaluate text root initial rs (some m) replay mode = .answer e replayed := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hle
   unfold evaluate at ok ⊢
-  simp only [Id.run, pure] at ok ⊢
   cases hread : RuleAliases.read text root initial rs with
-  | error err => rw [hread] at ok; exact ok
+  | error _ => rw [hread] at ok; exact ok
   | ok parsed =>
     rw [hread] at ok
     cases parsed with
@@ -225,7 +240,7 @@ theorem evaluate_stable {text root initial : String} {rs : Readings} {replay : B
     | refused id => exact ok
     | halted req ans => exact ok
     | accepted src request =>
-      dsimp only at ok ⊢
+      simp only [Id.run, pure] at ok ⊢
       split at ok
       · next inad => simp only [inad, ite_true]; exact ok
       · next inad =>

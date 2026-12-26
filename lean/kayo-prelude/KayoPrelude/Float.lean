@@ -328,6 +328,19 @@ def ieeeLt (a b : KayoF32) : Bool :=
   else a.totalOrderKey < b.totalOrderKey
 
 def ieeeLe (a b : KayoF32) : Bool := a.ieeeLt b || a.ieeeEq b
+
+def ieeeLeFast (a b : KayoF32) : Bool :=
+  if a.isNaN || b.isNaN then false
+  else if ((a.bits ||| b.bits) &&& BitVec.ofNat 32 0x7FFFFFFF) == 0#32 then true
+  else a.totalOrderKey < b.totalOrderKey || a.bits == b.bits
+
+@[csimp] theorem ieeeLe_eq_fast : ieeeLe = ieeeLeFast := by
+  funext a b
+  unfold ieeeLe ieeeLt ieeeEq ieeeLeFast
+  split
+  · rfl
+  · split <;> rfl
+
 def ieeeGt (a b : KayoF32) : Bool := b.ieeeLt a
 def ieeeGe (a b : KayoF32) : Bool := b.ieeeLe a
 
@@ -394,6 +407,19 @@ def ieeeLt (a b : KayoF64) : Bool :=
   else a.totalOrderKey < b.totalOrderKey
 
 def ieeeLe (a b : KayoF64) : Bool := a.ieeeLt b || a.ieeeEq b
+
+def ieeeLeFast (a b : KayoF64) : Bool :=
+  if a.isNaN || b.isNaN then false
+  else if ((a.bits ||| b.bits) &&& BitVec.ofNat 64 0x7FFFFFFFFFFFFFFF) == 0#64 then true
+  else a.totalOrderKey < b.totalOrderKey || a.bits == b.bits
+
+@[csimp] theorem ieeeLe_eq_fast : ieeeLe = ieeeLeFast := by
+  funext a b
+  unfold ieeeLe ieeeLt ieeeEq ieeeLeFast
+  split
+  · rfl
+  · split <;> rfl
+
 def ieeeGt (a b : KayoF64) : Bool := b.ieeeLt a
 def ieeeGe (a b : KayoF64) : Bool := b.ieeeLe a
 

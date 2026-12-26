@@ -988,37 +988,97 @@ theorem storedChild (prior : ReadyValues ctx known) {p : Pat}
       ⟨Pat.closed_app_children hv.1.1 p entry, List.all_eq_true.mp hv.1.2.2 p entry⟩,
       ((Pat.every_app_iff _ _ _).mp hv.2).2 p entry⟩
 
-theorem reuseValue (prior : ReadyValues ctx known) (p : Pat)
-    (ok : ctx.checkedValue known p = true) : ctx.readyValue p = true := by
-  revert ok
-  cases hp : p <;> intro ok <;> simp only [Context.checkedValue, Bool.or_eq_true] at ok <;>
-    rcases ok with ((hit | child) | result) <;>
-    first | exact prior _ (List.contains_iff_mem.mp hit) | exact storedChild prior child | exact result | skip
-  case app.inr h ps =>
-    split at result
-    next good =>
-      have children := fun q hq => reuseValue prior q (List.all_eq_true.mp result q hq)
-      simp only [Context.readyValue, Bool.and_eq_true] at children ⊢
-      refine ⟨⟨?_,?_⟩, (Pat.every_app_iff _ _ _).mpr
-        ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).2,
-          fun q hq => (children q hq).2⟩⟩
-      · rw [Pat.closed, List.isEmpty_iff, Pat.freeVars_app, List.eq_nil_iff_forall_not_mem]
-        intro x hx
-        obtain ⟨_,hm,hx⟩ := List.mem_flatten.mp hx
-        obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hm
-        rw [List.isEmpty_iff.mp (children q hq).1.1] at hx
-        exact List.not_mem_nil hx
-      · rw [Context.singleton]
-        exact Bool.or_eq_true_iff.mpr (.inl (Bool.and_eq_true_iff.mpr
-          ⟨(Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp good).1).1,
-            List.all_eq_true.mpr fun q hq => (children q hq).1.2⟩))
-    · exact result
+private theorem readyApp (fn : ctx.functional h = true)
+    {ps : List Pat} (node : P1.nodeOK ctx.sig [] (.app h ps) = true)
+    (children : ReadyValues ctx ps) : ctx.readyValue (.app h ps) = true := by
+  simp only [ReadyValues, Context.readyValue, Bool.and_eq_true] at children
+  simp only [Context.readyValue, Bool.and_eq_true, Pat.every_app_iff]
+  refine ⟨⟨?_, ?_⟩, node, fun q mem => (children q mem).2⟩
+  · rw [Pat.closed, List.isEmpty_iff, Pat.freeVars_app, List.eq_nil_iff_forall_not_mem]
+    intro x hx
+    obtain ⟨_,hm,hx⟩ := List.mem_flatten.mp hx
+    obtain ⟨q,hq,rfl⟩ := List.mem_map.mp hm
+    rw [List.isEmpty_iff.mp (children q hq).1.1] at hx
+    exact List.not_mem_nil hx
+  · rw [Context.singleton, fn, Bool.true_and]
+    exact Bool.or_eq_true_iff.mpr (.inl (List.all_eq_true.mpr fun q mem => (children q mem).1.2))
+
+private theorem readyApp_children {ps : List Pat}
+    (miss : Builtin.call? ctx.sig h ps = none)
+    (ready : ctx.readyValue (.app h ps) = true) : ReadyValues ctx ps := by
+  simp only [Context.readyValue, Bool.and_eq_true, Context.singleton, Context.hostSingleton,
+    miss, Bool.false_and, Bool.or_false, Pat.every_app_iff] at ready
+  intro q mem
+  simp only [Context.readyValue, Bool.and_eq_true]
+  exact ⟨⟨Pat.closed_app_children ready.1.1 q mem,
+    List.all_eq_true.mp ready.1.2.2 q mem⟩, ready.2.2 q mem⟩
+
+private theorem storedChild_checks (prior : ReadyValues ctx known) {p : Pat}
+    (hit : known.any (Context.appChild p) = true) :
+    p.closed = true ∧ p.every (P1.nodeOK ctx.sig []) = true := by
+  obtain ⟨parent, mem, hit⟩ := List.any_eq_true.mp hit
+  have ready := prior parent mem
+  cases parent <;> try contradiction
+  next h ps =>
+    have child := List.contains_iff_mem.mp hit
+    simp only [Context.readyValue, Bool.and_eq_true, Pat.every_app_iff] at ready
+    exact ⟨Pat.closed_app_children ready.1.1 p child, ready.2.2 p child⟩
+
+theorem checkedValueWith_eq_readyValue (prior : ReadyValues ctx known) (reuseHooks : Bool)
+    (p : Pat) : ctx.checkedValueWith reuseHooks known p = ctx.readyValue p := by
+  by_cases hit : (known.contains p || known.any (ctx.storedChild p)) = true
+  · have ready : ctx.readyValue p = true := by
+      rcases Bool.or_eq_true_iff.mp hit with mem | child
+      · exact prior p (List.contains_iff_mem.mp mem)
+      · exact storedChild prior child
+    cases p <;> simp only [Context.checkedValueWith, hit, Bool.true_or, ready]
+  have miss := Bool.eq_false_iff.mpr hit
+  by_cases child : (reuseHooks && known.any (Context.appChild p)) = true
+  · obtain ⟨closed, nodes⟩ := storedChild_checks prior (Bool.and_eq_true_iff.mp child).2
+    have same : ctx.readyValue p = ctx.singleton p := by simp [Context.readyValue, closed, nodes]
+    cases p <;> simp only [Context.checkedValueWith, miss, Bool.false_or, child, ↓reduceIte, same]
+  have noChild := Bool.eq_false_iff.mpr child
+  cases p <;> rw [Context.checkedValueWith.eq_def, miss, Bool.false_or, noChild,
+    ite_eq_right Bool.false_ne_true]
+  case app h ps =>
+    dsimp only
+    split
+    next ok =>
+      obtain ⟨fn,node⟩ := Bool.and_eq_true_iff.mp ok
+      have children : ps.all (ctx.checkedValueWith reuseHooks known) = ps.all ctx.readyValue := by
+        apply Bool.eq_iff_iff.mpr
+        simp only [List.all_eq_true]
+        constructor
+        · intro all q mem
+          rw [← checkedValueWith_eq_readyValue prior reuseHooks q]
+          exact all q mem
+        · intro all q mem
+          rw [checkedValueWith_eq_readyValue prior reuseHooks q]
+          exact all q mem
+      rw [children]
+      split
+      next no =>
+        exact Bool.eq_iff_iff.mpr ⟨fun ok => readyApp fn node (List.all_eq_true.mp ok),
+          fun ok => List.all_eq_true.mpr (readyApp_children (Option.isNone_iff_eq_none.mp no) ok)⟩
+      · apply Bool.or_eq_right_iff_imp.mpr
+        intro good
+        exact readyApp fn node (List.all_eq_true.mp (Bool.and_eq_true_iff.mp good).2)
+    · rfl
 termination_by sizeOf p
 decreasing_by
-  have := List.sizeOf_lt_of_mem hq
-  subst_vars
-  simp_wf
-  omega
+  all_goals
+    have := List.sizeOf_lt_of_mem mem
+    subst_vars
+    simp_wf
+    omega
+
+theorem checkedGroundValue_eq_checkedValue (prior : ReadyValues ctx known) (p : Pat) :
+    ctx.checkedGroundValue known p = ctx.checkedValue known p :=
+  (checkedValueWith_eq_readyValue prior true p).trans (checkedValueWith_eq_readyValue prior false p).symm
+
+theorem reuseValue (prior : ReadyValues ctx known) (p : Pat)
+    (ok : ctx.checkedValue known p = true) : ctx.readyValue p = true :=
+  (checkedValueWith_eq_readyValue prior false p).symm.trans ok
 
 theorem checkedValue (prior : ReadyValues ctx known) {p : Pat} (ok : ctx.checkedValue known p = true) :
     p.closed = true ∧ ctx.singleton p = true ∧ p.every (P1.nodeOK ctx.sig []) = true := by
@@ -1057,7 +1117,7 @@ private theorem expose (prior : ReadyValues ctx known.values) (p : Pat) :
     ReadyValues ctx (ctx.expose known p).values := by
   cases p <;> try exact prior
   case app h ps =>
-    rw [Context.expose]
+    simp only [Context.expose]
     split
     next ok =>
       obtain ⟨mem,miss⟩ := Bool.and_eq_true_iff.mp ok
@@ -1097,6 +1157,7 @@ theorem groundCall (b : Basis ctx M) (prior : ReadyValues ctx known.values)
   cases Option.some.inj ret
   simp only [List.all_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at ok
   have opened := unpack prior eqn.args args
+  simp only [checkedGroundValue_eq_checkedValue opened] at ok
   have ready : ReadyValues ctx (env.map Prod.snd) := by
     intro p mem
     obtain ⟨pair,h,rfl⟩ := List.mem_map.mp mem

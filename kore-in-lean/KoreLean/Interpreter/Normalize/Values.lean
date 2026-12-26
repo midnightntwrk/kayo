@@ -172,6 +172,47 @@ def statedAt (ctx : Context) (s : KSort) (p : Pat) :=
     (ctx.sig.result? f.body).any (fun t => (t.subst fun _ => s) == s) &&
     f.body.instantiate (fun _ => s) == p
 
+private theorem rank_instantiate (p : Pat) (σ : SortEnv) :
+    Arrange.rank (p.instantiate σ) = Arrange.rank p := by
+  cases p <;> first
+    | rfl
+    | cases ‹Unary› <;> rfl
+    | cases ‹Binary› <;> rfl
+    | cases ‹Binder› <;> rfl
+    | cases ‹TestOp› <;> rfl
+    | cases ‹CompareOp› <;> rfl
+
+def statedAtFast (ctx : Context) (s : KSort) (p : Pat) : Bool :=
+  ctx.sig.sortOK [] s &&
+    let rank := Arrange.rank p
+    let families : Thunk EquationOrder.Families := ⟨fun _ => EquationOrder.families ctx.sig⟩
+    let plan : Thunk CellErratum.Plan := ⟨fun _ => CellErratum.plan ctx.sig⟩
+    ctx.sig.axioms.any fun f =>
+      Arrange.rank f.body == rank && asserted f &&
+      (ctx.sig.result? f.body).any (fun t => (t.subst fun _ => s) == s) &&
+      f.body.instantiate (fun _ => s) == p &&
+      P1.patternOK ctx.sig f.params f.body &&
+      (match plan.get.inspect f with | .ok (some _) => false | _ => true) &&
+      EquationOrder.direct ctx.readings families.get f
+
+@[csimp] theorem statedAt_eq_fast : @statedAt = @statedAtFast := by
+  funext ctx s p
+  unfold statedAt statedAtFast
+  congr 2
+  funext f
+  change (_ && CellErratum.kept ctx.sig f && _ && _ && _ &&
+      (f.body.instantiate (fun _ => s) == p)) =
+    (_ && _ && _ && (f.body.instantiate (fun _ => s) == p) && _ &&
+      CellErratum.kept ctx.sig f && _)
+  rw [Bool.eq_iff_iff]
+  simp only [Bool.and_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨written, kept⟩, direct⟩, typed⟩, sort⟩, body⟩
+    have rank := (rank_instantiate f.body (fun _ => s)).symm.trans (congrArg Arrange.rank body)
+    exact ⟨⟨⟨⟨⟨⟨rank, written⟩, sort⟩, body⟩, typed⟩, kept⟩, direct⟩
+  · rintro ⟨⟨⟨⟨⟨⟨_, written⟩, sort⟩, body⟩, typed⟩, kept⟩, direct⟩
+    exact ⟨⟨⟨⟨⟨written, kept⟩, direct⟩, typed⟩, sort⟩, body⟩
+
 /-- A written sentence equating a closed pattern with the application of
     a unary head at every argument, with the sort of that argument. -/
 def constantHead? (ctx : Context) (h : Head) : Option (Pat × KSort) :=

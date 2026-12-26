@@ -40,6 +40,32 @@ def rowsApart (k : Kind) (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) 
     (decide (k = .list) && (xs.zip ys).any fun e => cmp e.1.1 e.2.1 == some false) ||
     xs.any fun e => ys.all fun f => cmp e.1 f.1 == some false || cmp e.2 f.2 == some false
 
+private def diagonalApart (cmp : Pat → Pat → Option Bool) : Rows Pat → Rows Pat → Bool
+  | [], [] => false
+  | (x, _) :: xs, (y, _) :: ys => cmp x y == some false || diagonalApart cmp xs ys
+  | _, _ => true
+
+private theorem diagonalApart_eq (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) :
+    diagonalApart cmp xs ys =
+      (xs.length != ys.length || (xs.zip ys).any (fun e => cmp e.1.1 e.2.1 == some false)) := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> rfl
+  | cons x xs ih =>
+    cases ys with
+    | nil => rfl
+    | cons y ys =>
+      obtain ⟨x, v⟩ := x
+      obtain ⟨y, w⟩ := y
+      simp [diagonalApart, ih, Bool.or_left_comm]
+
+def rowsApartFast (k : Kind) (cmp : Pat → Pat → Option Bool) (xs ys : Rows Pat) : Bool :=
+  (if k = .list then diagonalApart cmp xs ys else xs.length != ys.length) ||
+    xs.any fun e => ys.all fun f => cmp e.1 f.1 == some false || cmp e.2 f.2 == some false
+
+@[csimp] theorem rowsApart_eq_fast : rowsApart = rowsApartFast := by
+  funext k cmp xs ys
+  cases k <;> simp [rowsApart, rowsApartFast, diagonalApart_eq]
+
 def collApart (u : Runtime) (p q : Pat) : Bool :=
   match literal? u p with
   | some (k, r, xs) =>

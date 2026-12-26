@@ -1334,33 +1334,35 @@ def main (args : List String) : IO Unit := do
   let inside (dir file : System.FilePath) : Bool :=
     file.toString.startsWith (dir.toString ++ System.FilePath.pathSeparator.toString)
   let audited := modules.toArray.map String.toName
-  let mut own := path.filter fun lib => inside dir lib && !inside fetched lib
-  for m in audited do
-    let olean ← findOLean m
-    own := own ++ path.filter fun lib => inside lib olean && !own.contains lib
-  let stdlib ← IO.FS.realPath (toolchain / "lib" / "lean")
   let env ← importModules (audited.map ({ module := · })) {} (loadExts := false)
+  let origins ← kayoCheckOrigins env
+  let auditedSet := Std.HashSet.ofArray audited
+  let mut own := path.filter fun lib => inside dir lib && !inside fetched lib
+  for m in env.header.moduleNames, origin in origins do
+    if auditedSet.contains m then
+      own := own ++ path.filter fun lib => inside lib origin.path && !own.contains lib
+  let koreLib ← if env.header.moduleNames.any (·.getRoot == `KoreLean) then
+    IO.FS.realPath koreLib
+  else pure (System.FilePath.mk koreLib)
   let mut constants := #[]
-  kayoCheckOrigins env
   let mut opaques := #[]
   let mut koreReprs := #[]
   let mut foreignKore := #[]
   let mut reachesKore : Std.HashMap Name Bool := {}
   let mut koreImporters := #[]
   let mut unselected := #[]
-  for m in env.header.moduleNames, data in env.header.moduleData do
+  for m in env.header.moduleNames, data in env.header.moduleData, origin in origins do
     let mut reaches := m.getRoot == `KoreLean
     for imp in data.imports do
       let some importReaches := reachesKore[imp.module]?
         | throw <| IO.userError s!"import {imp.module} of {m} does not precede it"
       reaches := reaches || importReaches
     reachesKore := reachesKore.insert m reaches
-    let olean ← findOLean m
     if m.getRoot == `KoreLean then
-      unless inside (← IO.FS.realPath koreLib) (← IO.FS.realPath olean) do
+      unless inside koreLib origin.canonical do
         foreignKore := foreignKore.push m
-    if own.any (inside · olean) then
-      unless audited.contains m do
+    if own.any (inside · origin.path) then
+      unless auditedSet.contains m do
         unselected := unselected.push m
       if reaches then
         koreImporters := koreImporters.push m
@@ -1369,7 +1371,7 @@ def main (args : List String) : IO Unit := do
           | throw <| IO.userError s!"{name} is not in the environment"
         unless info.isUnsafe || (info.isPartial && name.isInternal) do
           constants := constants.push name
-    else if [`Init, `Std, `Lean].contains m.getRoot && inside stdlib (← IO.FS.realPath olean) then
+    else if [`Init, `Std, `Lean].contains m.getRoot && origin.standard then
       for info in data.constants do
         if info matches .opaqueInfo _ then
           opaques := opaques.push info.name

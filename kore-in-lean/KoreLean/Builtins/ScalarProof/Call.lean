@@ -28,6 +28,21 @@ theorem guard_some {α : Type} {p : Prop} [Decidable p]
   · change (none : Option α) = some a at ok
     cases ok
 
+/-- An actual call uses the original argument list in order. The check on
+    the result sort is separate from the model law for the returned value. -/
+theorem call_head_args {h : Head} {ps : List Pat}
+    (ok : Builtin.call? sig h ps = some c) : c.op.head = h ∧ c.args = ps := by
+  unfold Builtin.call? at ok
+  obtain ⟨d, _, rest⟩ := bind_some ok
+  obtain ⟨key, _, rest⟩ := bind_some rest
+  obtain ⟨_, rest⟩ := guard_some rest
+  obtain ⟨⟨ts, out⟩, _, rest⟩ := bind_some rest
+  obtain ⟨_, rest⟩ := guard_some rest
+  obtain ⟨_, result⟩ := guard_some rest
+  have eq : (⟨key, ⟨h, ts, out⟩, ps⟩ : Builtin.Call) = c := Option.some.inj result
+  subst c
+  exact ⟨rfl, rfl⟩
+
 private theorem subst_map (σ : SortEnv) (ts : List KSort) :
     KSort.substList σ ts = ts.map (KSort.subst σ) := by
   induction ts with

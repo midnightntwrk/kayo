@@ -47,7 +47,7 @@ def find (i : Input) : Option Finding :=
     match Backend.runtimeModel? Registry.parameters i.request with
     | some true => if i.views.additions = [] then some .realized else none
     | some false => some .inconsistentProfile
-    | none => (Exec.Conflict.audit (Backend.runtime.host i.request) i.request
+    | none => (Exec.Conflict.audit (Backend.runtimeCompiler i.request) i.request
         (Exec.Refute.queries i.request)).map Finding.clash
 
 def dataNode : Pat → Bool
@@ -74,7 +74,7 @@ def deployed (x : Request) : Option Bool :=
     | none => none
     | some false => some false
     | some true =>
-      match Conditional.citations (Exec.Context.make x (Backend.runtime.host x)) with
+      match Conditional.citations (Exec.Context.make x (Backend.runtimeCompiler x)) with
       | some _ => some false
       | none => if deploymentSupported x then some true else none
 

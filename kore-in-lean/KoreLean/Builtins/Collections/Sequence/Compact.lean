@@ -57,6 +57,36 @@ def parse (u : Runtime) (r : Roles) : Nat → Pat → Option Runs
         | _ => none
     | _ => none
 
+private def parseLeaf (u : Runtime) (r : Roles) : Pat → Option Runs
+  | .app h [] => if h = r.unit then some [] else none
+  | .app h [a] => if h = r.elem ∧ u.accept a = true then some [(1,a)] else none
+  | .app h [.dv s t,b] => do
+    guard (named u.sig h [s,item] r.sort "LIST.make" = true ∧
+      u.sig.sortOK [] s = true ∧ domainName? u.sig s = some integers.hook ∧ u.accept b = true)
+    let n ← intToken? t
+    guard (0 ≤ n)
+    return [(n.toNat,b)]
+  | _ => none
+
+def parseFast (u : Runtime) (r : Roles) : Nat → Pat → Option Runs :=
+  unpackSpine r.concat (parseLeaf u r)
+
+@[csimp] theorem parse_eq_fast : parse = parseFast := by
+  funext u r n p
+  symm
+  apply unpackSpine_eq _ _ _ (fun _ => rfl) _ n p
+  intro fuel p
+  cases p with
+  | app h ps =>
+    rcases ps with _ | ⟨a, _ | ⟨b, _ | ⟨c, ps⟩⟩⟩
+    · rfl
+    · rfl
+    · by_cases eq : h = r.concat
+      · simp [parse, spineChildren, eq]
+      · cases a <;> simp [parse, spineChildren, parseLeaf, eq]
+    · rfl
+  | _ => rfl
+
 variable {u : Runtime} {choice : Choice} {M : Model} {ρ : Valuation M} {c : Call}
   {r : Roles} {xs : Runs} {p : Pat}
 

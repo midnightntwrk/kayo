@@ -182,7 +182,7 @@ private theorem groundPremiseM_refines (hf : ∀ p, Refines (f p) (g p))
   cases p with
   | none => exact ret _
   | some p =>
-    rw [groundPremiseM, groundPremise]
+    rw [groundPremiseM, groundPremiseCachedM, groundPremise, fitsTemplateCached_eq]
     refine (charge cap p).bind ?_
     dsimp only
     cases fitsTemplate cache cap env p
@@ -210,6 +210,7 @@ private theorem groundCallM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
     | some env =>
       simp only [guard, ↓reduceIte, pure_bind, Option.bind_eq_bind, Option.bind_some, he]
       refine (charge cap _).bind ?_
+      simp only [fitsTemplateCached_eq, groundPremiseCachedM_eq]
       let opened := ctx.unpack known e.args args
       let done := opened.bind (env.map Prod.snd) cap
       cases fitsTemplate done.sizes cap env (.app e.head e.args)
@@ -217,7 +218,7 @@ private theorem groundCallM_refines (hf : ∀ ds p, Refines (check ds p) (spec d
       cases (Pat.subst KSort.var (fun x => env.lookup x) (.app e.head e.args) == .app h args)
       · exact ret _
       cases env.all (fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
-        ctx.checkedValue opened.values b.2)
+        ctx.checkedGroundValue opened.values b.2)
       · exact ret _
       refine (groundPremiseM_refines (hf done) done.sizes (cap * 8) env e.premise).bind ?_
       cases groundPremise (spec done) done.sizes (cap * 8) env e.premise

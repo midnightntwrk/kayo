@@ -27,11 +27,27 @@ def read (text root start : String) (rs : Readings := []) : Except String Input 
     let written ← Parser.Disjunction.definition text
     Input.check ⟨request, written⟩
 
-open Parser.Disjunction (formula) in
+open Parser.Disjunction (formula)
+
 /-- Executable list of exactly the obligations an existing model must
     additionally satisfy. Repetitions remain visible in source order. -/
 def Views.additions (v : Views) : List Formula :=
   (v.written.axioms.filter fun f => asserted (formula f) && v.restored f).map formula
+
+private def Views.additionsFast (v : Views) : List Formula :=
+  let norm := plan v.normal
+  let raw := { norm with aliases := (plan v.written).aliases }
+  v.written.axioms.filterMap fun f =>
+    let normalized := formula f
+    if asserted normalized && Views.keptBy raw f && !Views.keptBy norm normalized then
+      some normalized
+    else none
+
+@[csimp] private theorem Views.additions_eq_fast : @Views.additions = @Views.additionsFast := by
+  funext v
+  simp only [Views.additions, Views.additionsFast, Views.restored, Views.rawPlan,
+    Bool.and_assoc, ← List.filterMap_eq_map', List.filterMap_filter]
+  rfl
 
 structure FromText (text root start : String) (rs : Readings) (x : Input) : Prop where
   normal : Parser.surfaceRequest text root start rs = .ok (.accepted x.request)

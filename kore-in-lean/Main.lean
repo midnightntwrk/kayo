@@ -114,7 +114,7 @@ private def runCase (line : String) : IO String := do
       return s!"{cid}\texpect_parse_error\terror\t{sanitize e}\tfalse\t{dt / 1000}"
   let text ← CLI.readFile defPath
   let initial ← CLI.readFile startPath
-  let result := CLI.evaluate text root initial readings limit true evalMode
+  let (result, request) := CLI.evaluateWithRequest text root initial readings limit true evalMode
   let dt := (← IO.monoNanosNow) - t0
   match result with
   | .error st msg =>
@@ -127,9 +127,7 @@ private def runCase (line : String) : IO String := do
     let raw := Agreement.agrees act expected
     let normalized := match act, expected with
       | .finals _, .finals _ =>
-        match Parser.RuleAliases.read text root initial readings with
-        | .ok (.accepted _ x) => Comparison.agrees? {x with evalMode} act expected
-        | _ => none
+        request.bind fun x => Comparison.agrees? x act expected
       | _, _ => some raw
     let failure := match act with
       | .unsupported _ => "ticket"
@@ -150,33 +148,28 @@ private def isPassRow (row : String) : Bool :=
 
 def run (args : List String) : IO UInt32 := CLI.command "kore-lean corpus" args do
   let stdout ← IO.getStdout
+  let writeRow := fun line : String => do
+    let trimmed := (line.dropEndWhile fun c => c == '\n' || c == '\r').copy
+    if trimmed.isEmpty then return true
+    let out ← runCase trimmed
+    stdout.putStrLn out
+    stdout.flush
+    return isPassRow out
+  let mut failed := false
   match args with
   | [path] =>
-    let content ← CLI.readFile path
-    let mut failed := false
-    for line in content.splitOn "\n" do
-      if !line.isEmpty then
-        let out ← runCase line
-        if !isPassRow out then
-          failed := true
-        stdout.putStrLn out
-        stdout.flush
-    return if failed then 1 else 0
+    for line in (← CLI.readFile path).splitOn "\n" do
+      failed := !(← writeRow line) || failed
   | [] =>
     let stdin ← IO.getStdin
-    repeat do
+    repeat
       let line ← stdin.getLine
-      if line.isEmpty then
-        break
-      let trimmed := (line.dropEndWhile fun c => c == '\n' || c == '\r').toString
-      if !trimmed.isEmpty then
-        let out ← runCase trimmed
-        stdout.putStrLn out
-        stdout.flush
-    return 0
+      if line.isEmpty then break
+      failed := !(← writeRow line) || failed
   | _ =>
     IO.eprintln "usage: kore-lean corpus [BATCH_TSV]"
     return 2
+  return if failed then 1 else 0
 
 end KoreLean.App.Corpus
 
@@ -196,8 +189,9 @@ def load (text : String) : Except String Program := do
   if (Parser.Surface.checkDefinition views.written).isSome then throw "invalid KORE-NATIVE surface"
   let d ← views.normalized
   if let some id := Parser.Surface.beforeStart views.written d "KORE-NATIVE" then throw id
-  let sig := Signature.ofModule d "KORE-NATIVE"
   let top := ty "GeneratedTopCell"
+  let request : Request := ⟨d, "KORE-NATIVE", .top top, defaults, [], .auto⟩
+  let sig := {request.signature with writtenStart := none}
   unless sig.profile? ⟨"LblinitGeneratedTopCell",[]⟩ == some ([ty "Map"],top) do
     throw "expected KORE-NATIVE initializer"
   let some (cells,_) := sig.profile? ⟨"Lbl'-LT-'kore'-GT-'",[]⟩

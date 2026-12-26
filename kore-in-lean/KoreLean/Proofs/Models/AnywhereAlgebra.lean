@@ -181,7 +181,7 @@ theorem origin : sig e = { Signature.ofSentences (sig e).sentences with
 theorem lookup {n d} (hit : (sig e).symbols[n]? = some d) :
     d ∈ (sig e).declarations ∧ d.name = n := by
   rw [origin] at hit
-  obtain ⟨src,name⟩ := Signature.symbol_origin hit
+  obtain ⟨src,name⟩ := Signature.symbol_origin (ss := (sig e).sentences) hit
   rcases src with sym|⟨l,r,mem⟩
   · exact ⟨Signature.mem_declarations.mpr sym,name⟩
   · exact False.elim (aliases e d l r mem)
@@ -190,7 +190,7 @@ theorem absent : NoDomains (sig e) := by
   have no {n : String} {d : SortDecl} (hit : (sig e).sorts[n]? = some d) :
       hookName? d.attrs = none ∧ d.hasDomainValues = false := by
     rw [origin] at hit
-    have mem := (Signature.sort_origin hit).1
+    have mem := (Signature.sort_origin (ss := (sig e).sentences) hit).1
     rw [sentences] at mem
     cases e <;> simp [source,syms,laws] at mem
     all_goals first | subst d; exact ⟨rfl,rfl⟩ | rcases mem with rfl|rfl <;> exact ⟨rfl,rfl⟩

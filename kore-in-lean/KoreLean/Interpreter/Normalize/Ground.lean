@@ -159,14 +159,29 @@ def storedChild (ctx : Context) (v : Pat) : Pat → Bool
   | .app h ps => ps.contains v && (Builtin.call? ctx.sig h ps).isNone
   | _ => false
 
-def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
+def appChild (v : Pat) : Pat → Bool
+  | .app _ ps => ps.contains v
+  | _ => false
+
+def checkedValueWith (ctx : Context) (reuseHooks : Bool) (known : List Pat) (p : Pat) : Bool :=
   known.contains p || known.any (ctx.storedChild p) ||
-    match p with
+    if reuseHooks && known.any (appChild p) then ctx.singleton p
+    else match p with
     | .app h ps =>
-      if ctx.functional h && P1.nodeOK ctx.sig [] p && (Builtin.call? ctx.sig h ps).isNone
-      then ps.all (fun q => ctx.checkedValue known q)
+      if ctx.functional h && P1.nodeOK ctx.sig [] p then
+        if (Builtin.call? ctx.sig h ps).isNone then
+          ps.all (ctx.checkedValueWith reuseHooks known)
+        else
+          (reuseHooks && ps.any known.contains && ps.all (ctx.checkedValueWith reuseHooks known)) ||
+            ctx.readyValue p
       else ctx.readyValue p
     | _ => ctx.readyValue p
+
+def checkedValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
+  ctx.checkedValueWith false known p
+
+def checkedGroundValue (ctx : Context) (known : List Pat) (p : Pat) : Bool :=
+  ctx.checkedValueWith true known p
 
 def groundAll (check : Pat → Pat) : Pat → Bool
   | .bin .conj _ p q => isTop (check p) && groundAll check q
@@ -184,10 +199,13 @@ structure GroundFrame where
 
 def expose (ctx : Context) (prior : GroundFrame) : Pat → GroundFrame
   | p@(.app h ps) =>
-    if prior.values.contains p && (Builtin.call? ctx.sig h ps).isNone then
-      let cs := (prior.sizes.find? (·.term == p)).map SizeTree.children
-      ⟨ps ++ prior.values, cs.getD [] ++ prior.sizes⟩
-    else prior
+    let sizes := match SizeTree.lookup prior.sizes p with
+      | some t => t.children ++ prior.sizes
+      | none => prior.sizes
+    let values :=
+      if prior.values.contains p && (Builtin.call? ctx.sig h ps).isNone then ps ++ prior.values
+      else prior.values
+    ⟨values, sizes⟩
   | _ => prior
 
 /-- Follow only the destructuring paths in the matched pattern. A variable
@@ -201,8 +219,9 @@ def unpack (ctx : Context) (prior : GroundFrame) : List Pat → List Pat → Gro
 termination_by pats => sizeOf pats
 
 def GroundFrame.bind (prior : GroundFrame) (values : List Pat) (cap : Nat) : GroundFrame :=
+  let cache := SizeTree.Lookup.ofList prior.sizes
   ⟨values, values.filterMap fun p => match p with
-    | .app .. => (SizeTree.measure prior.sizes p cap).map Subtype.val
+    | .app .. => (SizeTree.measureWith cache p cap).map Subtype.val
     | _ => none⟩
 
 def groundCall (ctx : Context) (known : GroundFrame) (check : GroundFrame → Pat → Pat) (cap : Nat)
@@ -215,7 +234,7 @@ def groundCall (ctx : Context) (known : GroundFrame) (check : GroundFrame → Pa
   guard (inst (.app eqn.head eqn.args) == .app h args)
   let opened := ctx.unpack known eqn.args args
   guard (env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
-    ctx.checkedValue opened.values b.2)
+    ctx.checkedGroundValue opened.values b.2)
   let done := opened.bind (env.map Prod.snd) cap
   -- An owise premise can repeat a large argument in every alternative.
   -- Bound this expansion separately from the right side.
@@ -355,15 +374,24 @@ def groundAllM (check : Pat → GroundM Pat) : Pat → GroundM Bool
     if isTop (← probe (check p)) then groundAllM check q else return false
   | p => do return isTop (← probe (check p))
 
-def groundPremiseM (check : Pat → GroundM Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings) :
+def groundPremiseCachedM (check : Pat → GroundM Pat) (cache : SizeTree.Lookup) (cap : Nat) (env : Bindings) :
     Option Pat → GroundM Bool
   | none => pure true
   | some p => do
     chargeTerm cap p
-    unless fitsTemplate cache cap env p do throw .output
+    unless fitsTemplateCached cache cap env p do throw .output
     if p.freeVars.all fun x => (env.lookup x).isSome then
       groundAllM check (p.subst KSort.var (fun x => env.lookup x))
     else return false
+
+def groundPremiseM (check : Pat → GroundM Pat) (cache : List SizeTree) (cap : Nat) (env : Bindings)
+    (p : Option Pat) : GroundM Bool :=
+  groundPremiseCachedM check (SizeTree.Lookup.ofList cache) cap env p
+
+theorem groundPremiseCachedM_eq (check : Pat → GroundM Pat) (cache : List SizeTree)
+    (cap : Nat) (env : Bindings) (p : Option Pat) :
+    groundPremiseCachedM check (SizeTree.Lookup.ofList cache) cap env p =
+      groundPremiseM check cache cap env p := rfl
 
 def groundCallM (ctx : Context) (known : GroundFrame) (check : GroundRecur) (cap : Nat)
     (h : Head) (args : List Pat) (eqn : Equation) : GroundM (Option (GroundFrame × Pat)) := do
@@ -376,13 +404,14 @@ def groundCallM (ctx : Context) (known : GroundFrame) (check : GroundRecur) (cap
   chargeTerm cap lhs
   let opened := ctx.unpack known eqn.args args
   let done := opened.bind (env.map Prod.snd) cap
-  unless fitsTemplate done.sizes cap env lhs do throw .output
+  let sizes := SizeTree.Lookup.ofList done.sizes
+  unless fitsTemplateCached sizes cap env lhs do throw .output
   if !(inst lhs == .app h args) then return none
   if !(env.all fun b => !b.1.isSet && ctx.sig.result? b.2 == some b.1.ty &&
-      ctx.checkedValue opened.values b.2) then return none
-  if !(← groundPremiseM (check done) done.sizes (cap * 8) env eqn.premise) then return none
+      ctx.checkedGroundValue opened.values b.2) then return none
+  if !(← groundPremiseCachedM (check done) sizes (cap * 8) env eqn.premise) then return none
   chargeTerm cap eqn.rhs
-  unless fitsTemplate done.sizes cap env eqn.rhs do throw .output
+  unless fitsTemplateCached sizes cap env eqn.rhs do throw .output
   if eqn.rhs.freeVars.all fun x => (env.lookup x).isSome then
     return some (done, inst eqn.rhs)
   else return none

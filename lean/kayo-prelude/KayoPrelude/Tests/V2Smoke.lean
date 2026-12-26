@@ -409,6 +409,14 @@ theorem cnf200_unsat : KayoLRAT.Unsat cnf200 :=
 
 theorem badProof200_rejected : KayoLRAT.checkProof cnf200 badProof200 = false := by decide +kernel
 
+example :
+    KayoLRAT.checkProof [[(0, true)], [(0, false)]] [([(0, true)], [0]), ([], [1, 2])] = true := by
+  decide +kernel
+
+example :
+    KayoLRAT.checkProof [[(0, true)], [(0, false)]] [([(0, true)], [0]), ([], [1, 3])] = false := by
+  decide +kernel
+
 theorem satisfiable_rejected :
     KayoLRAT.checkProof [[(1, true)], [(1, true), (2, false)]] [([], [0, 1])] = false := by
   decide +kernel

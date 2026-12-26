@@ -20,6 +20,47 @@ def derive (sig : Signature) : Nat → List KSort
   | 0 => []
   | n + 1 => round sig (derive sig n)
 
+@[specialize] def untilStable {α : Type} [BEq α] (step : α → α) : Nat → α → α
+  | 0, current => current
+  | n + 1, current =>
+    let next := step current
+    if next == current then current else untilStable step n next
+
+private theorem repeat_step {α : Type} (step : α → α) (n : Nat) (current : α) :
+    Nat.repeat step n (step current) = step (Nat.repeat step n current) := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [Nat.repeat, ih]
+
+theorem untilStable_eq {α : Type} [BEq α] [LawfulBEq α] (step : α → α)
+    (n : Nat) (current : α) : untilStable step n current = Nat.repeat step n current := by
+  induction n generalizing current with
+  | zero => rfl
+  | succ n ih =>
+    rw [untilStable, Nat.repeat, ← repeat_step step n current]
+    dsimp only
+    split
+    · rename_i stable
+      have fixed := eq_of_beq stable
+      rw [fixed]
+      have repeated : ∀ k, Nat.repeat step k current = current := by
+        intro k
+        induction k with
+        | zero => rfl
+        | succ k hk => rw [Nat.repeat, hk, fixed]
+      exact (repeated n).symm
+    · exact ih _
+
+def deriveFast (sig : Signature) (n : Nat) : List KSort :=
+  untilStable (round sig) n []
+
+@[csimp] theorem derive_eq_fast : derive = deriveFast := by
+  funext sig n
+  rw [deriveFast, untilStable_eq]
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [derive, Nat.repeat, ih]
+
 /-- A single nullary declaration seeds every ground instance of a sort family. -/
 def uniform (d : SortDecl) (a : SymbolDecl) : Bool :=
   decide (bare a.attrs "constructor" = true ∧ a.args = [] ∧

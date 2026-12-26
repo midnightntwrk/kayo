@@ -119,20 +119,9 @@ structure Basis (ctx : Context) (M : Model) : Prop where
 
 open Builtin.CheckedCall
 
-/-- An actual call uses the original argument list in order. The check on
-    the result sort is separate from the model law for the returned value. -/
 theorem call_source {h : Head} {ps : List Pat} {sig : Signature} {c : Builtin.Call}
-    (ok : Builtin.call? sig h ps = some c) : c.op.head = h ∧ c.args = ps := by
-  unfold Builtin.call? at ok
-  obtain ⟨d, _, rest⟩ := bind_some ok
-  obtain ⟨key, _, rest⟩ := bind_some rest
-  obtain ⟨_, rest⟩ := guard_some rest
-  obtain ⟨⟨ts, out⟩, _, rest⟩ := bind_some rest
-  obtain ⟨_, rest⟩ := guard_some rest
-  obtain ⟨_, result⟩ := guard_some rest
-  have eq : (⟨key, ⟨h, ts, out⟩, ps⟩ : Builtin.Call) = c := Option.some.inj result
-  subst c
-  exact ⟨rfl, rfl⟩
+    (ok : Builtin.call? sig h ps = some c) : c.op.head = h ∧ c.args = ps :=
+  Builtin.CheckedCall.call_head_args ok
 
 namespace Basis
 

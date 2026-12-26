@@ -117,22 +117,23 @@ def nanApart (u : Runtime) (p : Pat) (s : KSort) (t : String) :
       domainName? u.sig s = some "FLOAT.Float" ∧
       operand u.sig u.rs p = some [.spread (.anyNaN fmt)] ∧
       ¬ (x.val.value = .nan ∧ formatOf x.val = fmt) then
-    let d ← u.sig.declarations.find? fun d => hookName? d.attrs == some "KEQUAL.eq"
-    let h : Head := ⟨d.name,[]⟩
-    if active : Collections.named u.sig h [kSort,kSort] d.result "KEQUAL.eq" = true ∧
-        domainName? u.sig d.result = some booleans.hook then
-      return ⟨false,by
-        intro c M ρ a
-        obtain ⟨sp,good,dom,op,apart⟩ := ok
-        obtain ⟨r,real,separate⟩ := a.laws.classes _ _ (Collections.named_sound active.1) active.2 s dom
-        obtain ⟨i,vi,k,hk,rep⟩ := operand_sound r real a.laws.floats.index a.basis.selected ρ sp good op
-        obtain rfl := List.mem_singleton.mp hk
-        obtain ⟨j,desc,vj⟩ := r.token _ good dom t _ (parseWithScale_sound a.basis.selected x.property)
-        refine ⟨i,j,fun z => (vi z).trans eq_comm,?_,?_⟩
-        · intro z; rw [Model.denotes,Model.denote,KSort.subst_id]; exact vj z
-        · exact ⟨fun bad => by contradiction,fun eq =>
-            False.elim (apart (separate fmt x.val i rep.2 (eq.symm ▸ desc)))⟩⟩
-    else none
+    u.sig.declarations.findSome? fun d =>
+      if hookName? d.attrs != some "KEQUAL.eq" then none else
+      let h : Head := ⟨d.name,[]⟩
+      if active : Collections.named u.sig h [kSort,kSort] d.result "KEQUAL.eq" = true ∧
+          domainName? u.sig d.result = some booleans.hook then
+        some ⟨false,by
+          intro c M ρ a
+          obtain ⟨sp,good,dom,op,apart⟩ := ok
+          obtain ⟨r,real,separate⟩ := a.laws.classes _ _ (Collections.named_sound active.1) active.2 s dom
+          obtain ⟨i,vi,k,hk,rep⟩ := operand_sound r real a.laws.floats.index a.basis.selected ρ sp good op
+          obtain rfl := List.mem_singleton.mp hk
+          obtain ⟨j,desc,vj⟩ := r.token _ good dom t _ (parseWithScale_sound a.basis.selected x.property)
+          refine ⟨i,j,fun z => (vi z).trans eq_comm,?_,?_⟩
+          · intro z; rw [Model.denotes,Model.denote,KSort.subst_id]; exact vj z
+          · exact ⟨fun bad => by contradiction,fun eq =>
+              False.elim (apart (separate fmt x.val i rep.2 (eq.symm ▸ desc)))⟩⟩
+      else none
   else none
 
 theorem swap (ok : Pair u p q a) : Pair u q p a := by

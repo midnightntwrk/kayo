@@ -336,6 +336,31 @@ def run (sig : Signature) (rs : Readings) (c : Call) : Result :=
       | some a =>
         if (combos ls).all (agrees rs c.key a.val) then settle sig rs c a.val else .unknown
 
+def runFast (sig : Signature) (rs : Readings) (c : Call) : Result :=
+  match operands sig rs c.args with
+  | none => .unknown
+  | some ls =>
+    match combos ls with
+    | [] => .unknown
+    | xs :: rest =>
+      match answer rs c.key xs with
+      | none => .unknown
+      | some a =>
+        if rest.all (agrees rs c.key a.val) then settle sig rs c a.val else .unknown
+
+@[csimp] theorem run_eq_fast : run = runFast := by
+  funext sig rs c
+  unfold run runFast
+  split
+  · rfl
+  next ls _ =>
+    cases combos ls with
+    | nil => rfl
+    | cons xs rest =>
+      cases h : answer rs c.key xs with
+      | none => simp [h]
+      | some a => simp [List.all_cons, agrees, h]
+
 variable {sig : Signature} {choice : Choice} {rs : Readings} {M : Model}
 
 theorem mem_combos {l : List Data} {ls : List (List Data)} {d : Data} {ds : List Data}

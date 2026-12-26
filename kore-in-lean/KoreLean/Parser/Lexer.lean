@@ -89,67 +89,154 @@ def lex (text : String) : Except String (List Token) :=
   scan [] [] .normal text.toList
 
 
-private def scanSlice (buf : List Char) (acc : List Token) (mode : Mode)
-    (s : String.Slice) : Nat → Except String (List Token)
-  | 0 => scan buf acc mode s.copy.toList
-  | n+1 =>
-    let tail := s.drop 1
-    match mode, s.front? with
-    | _, none => scan buf acc mode []
-    | .line, some '\n' => scanSlice [] acc .normal tail n
-    | .line, some _ => scanSlice [] acc .line tail n
-    | .block, some c =>
-      if c = '*' ∧ tail.front? = some '/' then scanSlice [] acc .normal (tail.drop 1) n
-      else scanSlice [] acc .block tail n
-    | .escaped, some c => scanSlice (c :: buf) acc .quoted tail n
-    | .quoted, some '\\' => scanSlice ('\\' :: buf) acc .escaped tail n
-    | .quoted, some '"' => do
-      let value ← decode [] buf.reverse
-      scanSlice [] (.literal value :: acc) .normal tail n
-    | .quoted, some c => scanSlice (c :: buf) acc .quoted tail n
-    | .normal, some c =>
-      if c = '/' ∧ tail.front? = some '/' then scanSlice [] (flush buf acc) .line (tail.drop 1) n
-      else if c = '/' ∧ tail.front? = some '*' then scanSlice [] (flush buf acc) .block (tail.drop 1) n
-      else if c = '"' then scanSlice [] (flush buf acc) .quoted tail n
-      else if layoutChar c then scanSlice [] (flush buf acc) .normal tail n
-      else if ['{','}','(',')','[',']',',',':','='].contains c then
-        scanSlice [] (.word (String.singleton c) :: flush buf acc) .normal tail n
-      else scanSlice (c :: buf) acc .normal tail n
+@[inline] private def layoutFast (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == Char.ofNat 11 || c == Char.ofNat 12 || c == '\r'
 
-private theorem scanSlice_eq (b a m s n) :
-    scanSlice b a m s n = scan b a m s.copy.toList := by
-  induction n generalizing b a m s with
+@[csimp] theorem layoutChar_eq_fast : @layoutChar = @layoutFast := by
+  funext c
+  simp only [layoutChar, layoutFast, List.contains_cons, List.contains_nil, Bool.or_false, Bool.or_assoc]
+
+@[inline] private def punctuationFast (c : Char) : Bool :=
+  c == '{' || c == '}' || c == '(' || c == ')' || c == '[' || c == ']' ||
+    c == ',' || c == ':' || c == '='
+
+private theorem punctuationFast_eq (c : Char) :
+    punctuationFast c = ['{','}','(',')','[',']',',',':','='].contains c := by
+  simp only [punctuationFast, List.contains_cons, List.contains_nil, Bool.or_false, Bool.or_assoc]
+
+@[inline] private def flushRange {s : String} (first pos : s.Pos) (ordered : first ≤ pos)
+    (acc : List Token) : List Token :=
+  if first == pos then acc else .word (s.slice first pos ordered).copy :: acc
+
+@[inline] private def peek {s : String} (pos : s.Pos) : Char :=
+  if h : pos = s.endPos then '\x00' else pos.get h
+
+private def scanPos (emit : List Char → Except String String) {s : String}
+    (first pos : s.Pos) (ordered : first ≤ pos) (acc : List Token) (mode : Mode) :
+    Nat → Except String (List Token)
+  | 0 => scanWith emit (s.slice first pos ordered).copy.toList.reverse acc mode (s.sliceFrom pos).copy.toList
+  | n+1 =>
+    if h : pos = s.endPos then
+      match mode with
+      | .normal | .line => .ok (flushRange first pos ordered acc).reverse
+      | .block => .error "unclosed block comment"
+      | .quoted | .escaped => .error "unclosed string literal"
+    else
+      let c := pos.get h
+      let next := pos.next h
+      match mode with
+      | .line => scanPos emit next next (Std.le_refl _) acc (if c == '\n' then .normal else .line) n
+      | .block =>
+        if c == '*' && peek next == '/' then
+          let after := next.nextn 1
+          scanPos emit after after (Std.le_refl _) acc .normal n
+        else scanPos emit next next (Std.le_refl _) acc .block n
+      | .escaped => scanPos emit first next (Std.le_trans ordered String.Pos.le_next) acc .quoted n
+      | .quoted =>
+        if c == '"' then do
+          let value ← emit (s.slice first pos ordered).copy.toList
+          scanPos emit next next (Std.le_refl _) (.literal value :: acc) .normal n
+        else
+          scanPos emit first next (Std.le_trans ordered String.Pos.le_next) acc
+            (if c == '\\' then .escaped else .quoted) n
+      | .normal =>
+        if c == '/' && peek next == '/' then
+          let after := next.nextn 1
+          scanPos emit after after (Std.le_refl _) (flushRange first pos ordered acc) .line n
+        else if c == '/' && peek next == '*' then
+          let after := next.nextn 1
+          scanPos emit after after (Std.le_refl _) (flushRange first pos ordered acc) .block n
+        else if c == '"' then
+          scanPos emit next next (Std.le_refl _) (flushRange first pos ordered acc) .quoted n
+        else if layoutChar c then
+          scanPos emit next next (Std.le_refl _) (flushRange first pos ordered acc) .normal n
+        else if punctuationFast c then
+          scanPos emit next next (Std.le_refl _) (.word (String.singleton c) :: flushRange first pos ordered acc) .normal n
+        else scanPos emit first next (Std.le_trans ordered String.Pos.le_next) acc .normal n
+
+private theorem flushRange_eq {s : String} (first pos : s.Pos) (h : first ≤ pos) (acc : List Token) :
+    flushRange first pos h acc = flush (s.slice first pos h).copy.toList.reverse acc := by
+  by_cases eq : first = pos
+  · subst first
+    simp [flushRange, flush, String.copy_slice_self]
+  · have nonempty : (s.slice first pos h).copy.toList ≠ [] := by
+      have lt : first.offset.byteIdx < pos.offset.byteIdx := String.Pos.lt_iff.mp (Std.lt_of_le_of_ne h eq)
+      simpa [String.toList_eq_nil_iff, String.Slice.isEmpty_iff] using Nat.ne_of_gt (Nat.sub_pos_of_lt lt)
+    simp [flushRange, flush, eq, nonempty, List.isEmpty_iff]
+
+private theorem scanTail_next {s : String} (p : s.Pos) (h : p ≠ s.endPos) :
+    (s.sliceFrom p).copy.toList = p.get h :: (s.sliceFrom (p.next h)).copy.toList := by
+  rw [(p.splits_next_right h).copy_sliceFrom_eq]
+  simp
+
+private theorem scanBuf_next {s : String} (first p : s.Pos) (h : first ≤ p) (hp : p ≠ s.endPos) :
+    (s.slice first (p.next hp) (Std.le_trans h String.Pos.le_next)).copy.toList.reverse =
+      p.get hp :: (s.slice first p h).copy.toList.reverse := by
+  have eq := (String.splits_slice (Std.le_trans h String.Pos.le_next)
+    (p.slice first (p.next hp) h String.Pos.le_next)).eq_append
+  simp [String.copy_slice_next] at eq
+  simp [eq]
+
+private theorem peek_eq {s : String} (p : s.Pos) :
+    peek p = (s.sliceFrom p).copy.toList.headD '\x00' := by
+  unfold peek
+  split
+  next h => simp [h, String.copy_sliceFrom_startPos]
+  next h => simp [scanTail_next p h]
+
+private theorem scanTail_nextn {s : String} (p : s.Pos) :
+    (s.sliceFrom (p.nextn 1)).copy.toList = (s.sliceFrom p).copy.toList.tail := by
+  by_cases h : p = s.endPos
+  · simp [h, String.copy_sliceFrom_startPos]
+  · rw [String.Pos.nextn_add_one, dite_eq_right h, String.Pos.nextn_zero]
+    simp [scanTail_next p h]
+
+private theorem scanPos_eq (emit : List Char → Except String String) {s : String}
+    (first pos : s.Pos) (h : first ≤ pos) (acc : List Token) (mode : Mode) (n : Nat) :
+    scanPos emit first pos h acc mode n =
+      scanWith emit (s.slice first pos h).copy.toList.reverse acc mode (s.sliceFrom pos).copy.toList := by
+  induction n generalizing first pos acc mode with
   | zero => rfl
   | succ n ih =>
-    rw [scanSlice.eq_def]
-    simp only [ih, String.Slice.front?_eq, String.Slice.toList_copy_drop, scan]
-    cases h : s.copy.toList with
-    | nil => cases m <;> rfl
-    | cons c cs =>
-      cases m with
-      | escaped => simp [scanWith]
-      | line => by_cases hc : c = '\n' <;> simp [hc, scanWith]
-      | quoted =>
-        by_cases h₁ : c = '\\' <;> by_cases h₂ : c = '"' <;> simp_all [scanWith]
-      | block =>
-        by_cases hc : c = '*'
-        · subst c
-          cases cs with
-          | nil => rfl
-          | cons d ds => by_cases hd : d = '/' <;> simp [hd, scanWith]
+    rw [scanPos.eq_def]
+    dsimp only
+    split
+    next hp =>
+      subst pos
+      cases mode <;> simp [String.copy_sliceFrom_startPos, scanWith, flushRange_eq]
+    next hp =>
+      rw [scanTail_next pos hp]
+      cases mode <;> simp only [ih, String.copy_slice_self, String.toList_empty, List.reverse_nil,
+        scanTail_nextn, peek_eq, flushRange_eq, scanBuf_next first pos h hp, punctuationFast_eq]
+      case line => by_cases hc : pos.get hp = '\n' <;> simp [hc, scanWith]
+      case escaped => rw [scanWith]
+      case quoted =>
+        by_cases hc : pos.get hp = '"' <;> by_cases hs : pos.get hp = '\\' <;> simp_all [scanWith]
+      case block =>
+        by_cases hc : pos.get hp = '*'
+        · cases (s.sliceFrom (pos.next hp)).copy.toList with
+          | nil => simp [hc, scanWith]
+          | cons d ds => by_cases hd : d = '/' <;> simp [hc, hd, scanWith]
         · simp [hc, scanWith]
-      | normal =>
-        by_cases hc : c = '/'
-        · subst c
-          cases cs with
-          | nil => rfl
+      case normal =>
+        by_cases hc : pos.get hp = '/'
+        · cases (s.sliceFrom (pos.next hp)).copy.toList with
+          | nil => simp [hc, scanWith]
           | cons d ds =>
-            by_cases h₁ : d = '/' <;> by_cases h₂ : d = '*' <;> simp [h₁, h₂, scanWith]
-        · by_cases hq : c = '"' <;> simp [hc, hq, scanWith]
+            by_cases h₁ : d = '/' <;> by_cases h₂ : d = '*' <;> simp [hc, h₁, h₂, scanWith]
+        · by_cases hq : pos.get hp = '"' <;> simp [hc, hq, scanWith]
 
-def lexSlice (text : String) := scanSlice [] [] .normal text.toSlice text.length
+def lexWith (emit : List Char → Except String String) (text : String) : Except String (List Token) :=
+  scanPos emit text.startPos text.startPos (Std.le_refl _) [] .normal text.utf8ByteSize
+
+theorem lexWith_eq (emit : List Char → Except String String) (text : String) :
+    lexWith emit text = scanWith emit [] [] .normal text.toList := by
+  simp [lexWith, scanPos_eq]
+
+def lexSlice (text : String) := lexWith (decode []) text
 
 @[csimp] theorem lex_eq_lexSlice : @lex = @lexSlice := by
   funext text
-  simp [lexSlice, scanSlice_eq, lex]
+  exact (lexWith_eq (decode []) text).symm
+
 end KoreLean.Parser

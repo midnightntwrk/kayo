@@ -16,6 +16,12 @@ def literal (body : List Char) : Except String String := do
 def tokens (text : String) : Except String (List Token) :=
   scanWith literal [] [] .normal text.toList
 
+private def tokensFast (text : String) := lexWith literal text
+
+@[csimp] theorem tokens_eq_fast : @tokens = @tokensFast := by
+  funext text
+  exact (lexWith_eq literal text).symm
+
 /-- Preserve every variadic operand list, including the empty list.
     Ordinary logical nodes retain their own syntax constructors. -/
 def build (name : String) (ss : List KSort) (args : List Pat) : P Pat :=

@@ -67,10 +67,10 @@ open Builtin
 
 /-- Use the same width as the request and the backend. An otherwise
     printable residue at an unsettled sort stays in its original spelling. -/
-private def wordText (x : Request) (s : KSort) (text : String) : Option String := do
+private def wordText (x : Request) (sig : Signature) (s : KSort) (text : String) : Option String := do
   let .app _ [.app _ []] := s | none
-  let w ← MInt.requestWidth? x.start x.signature x.readings s
-  guard (MInt.agreedWidth? (MInt.unsettled x) x.signature x.readings s = some w ∧ w ≤ 16384)
+  let w ← MInt.requestWidth? x.start sig x.readings s
+  guard (MInt.agreedWidth? (MInt.unsettled x) sig x.readings s = some w ∧ w ≤ 16384)
   let bits ← MInt.parse? x.readings w text
   let printed := MInt.printWord bits
   guard (MInt.parse? x.readings w printed = some bits)
@@ -106,10 +106,10 @@ private def floatText (rs : Readings) (text : String) : Option String := do
         if BinaryFloat.parse? rs printed = some x then return printed
     exactDecimal rs body suffix
 
-private def literal (x : Request) (s : KSort) (t : String) : Pat :=
-  .dv s (match domainName? x.signature s with
+private def literal (x : Request) (sig : Signature) (s : KSort) (t : String) : Pat :=
+  .dv s (match domainName? sig s with
     | some "INT.Int" => ((intToken? t).map toString).getD t
-    | none => (wordText x s t).getD t
+    | none => (wordText x sig s t).getD t
     | some "FLOAT.Float" => (floatText x.readings t).getD t
     | _ => t)
 
@@ -200,10 +200,10 @@ private def collection? (sig : Signature) (rs : Readings) (fixed : List String)
   return nest (fun a b => .app h [a,b]) first
     (if k = .list then xs else order fixed xs true)
 
-private def node (x : Request) (fixed : List String) (p : Pat) (ps : List Pat) : Pat :=
+private def node (x : Request) (sig : Signature) (fixed : List String) (p : Pat) (ps : List Pat) : Pat :=
   match rebuild p ps with
-  | .dv s t => literal x s t
-  | a@(.app h [_,_]) => (collection? x.signature x.readings fixed h ps).getD a
+  | .dv s t => literal x sig s t
+  | a@(.app h [_,_]) => (collection? sig x.readings fixed h ps).getD a
   | .bin .conj s .. => boolean fixed .conj s ps
   | .bin .disj s .. => boolean fixed .disj s ps
   | .un .neg _ (.un .neg _ t) => t
@@ -243,21 +243,25 @@ private def state? (s : KSort) : Pat → Option Pat
 
 /-- Check sorting and name scope before applying any erasing law. Check
     final shape after splitting disjunctions and dropping bottom. -/
-def normalizeEnd? (x : Request) (e : End) : Option End := do
+private def normalizeWith? (x : Request) (signature : Thunk Signature) (e : End) : Option End := do
   let .finals fs := e | return e
-  let sig := x.signature
+  let sig := signature.get
   let s ← sig.result? x.start
   let vars := x.start.freeVars
   guard (fs.all fun p => p.finalForm && P1.patternOK sig [] p &&
     sig.result? p == some s && p.freeVars.all vars.contains)
   let fixed := vars.map Var.name
-  let parts := fs.flatMap fun p => operands .disj s (p.fold (node x fixed))
+  let parts := fs.flatMap fun p => operands .disj s (p.fold (node x sig fixed))
   let finals := ((parts.filter (· != .bot s)).map (alpha fixed)).eraseDups
   guard (finals.all fun p => (state? s p).isSome)
   return .finals finals
 
+def normalizeEnd? (x : Request) (e : End) : Option End :=
+  normalizeWith? x (Thunk.mk fun _ => x.signature) e
+
 def agrees? (x : Request) (a b : End) : Option Bool :=
-  match normalizeEnd? x a, normalizeEnd? x b with
+  let signature := Thunk.mk fun _ => x.signature
+  match normalizeWith? x signature a, normalizeWith? x signature b with
   | some l, some r => some (Agreement.agrees l r)
   | _,_ => none
 
@@ -268,6 +272,9 @@ theorem agrees_iff (x : Request) (a b : End) :
     agrees x a b = true ↔ ∃ l r, normalizeEnd? x a = some l ∧ normalizeEnd? x b = some r ∧
       l.Agrees r := by
   unfold agrees agrees?
+  change ((match normalizeEnd? x a, normalizeEnd? x b with
+    | some l, some r => some (Agreement.agrees l r)
+    | _, _ => none).getD false = true) ↔ _
   cases normalizeEnd? x a <;> cases normalizeEnd? x b <;> simp [Agreement.agrees_iff]
 
 end KoreLean.Comparison

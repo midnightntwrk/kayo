@@ -3,12 +3,13 @@ import Obligations
 open KayoPlausible
 
 def main (args : List String) : IO UInt32 := do
+  let json := args.contains "--json"
   let mut ok := true
   for run in Obligations.checks do
     let start ← IO.monoNanosNow
     let d := run {}
     let elapsed := (← IO.monoNanosNow) - start
-    if args.contains "--json" then
+    if json then
       IO.println (d.toJsonLine elapsed)
     else
       IO.println s!"{d} {elapsed.toFloat / 1000000} ms"
