@@ -638,8 +638,15 @@ impl WasmComponentDispatcher {
         strategy: GuestAllocationStrategy,
         requested_max_memory: usize,
     ) -> Result<&ComponentTier, HookError> {
-        let needs_on_demand = strategy == GuestAllocationStrategy::OnDemandFallback
-            || requested_max_memory > self.config.per_instance_memory_bytes();
+        let per_instance = self.config.per_instance_memory_bytes();
+        let exceeds_pooled_memory = requested_max_memory > per_instance;
+        if self.primary_is_pooled && exceeds_pooled_memory && !self.config.fallback_to_ondemand {
+            return Err(HookError::GuestResourceExhausted(format!(
+                "requested call memory ({requested_max_memory} bytes) exceeds pooled per-instance limit ({per_instance} bytes) with on-demand fallback disabled"
+            )));
+        }
+        let needs_on_demand =
+            strategy == GuestAllocationStrategy::OnDemandFallback || exceeds_pooled_memory;
         if !self.primary_is_pooled || !needs_on_demand {
             return Ok(&self.primary);
         }
@@ -3269,6 +3276,62 @@ mod tests {
             ComponentVal::S64(1)
         );
         assert!(!on_demand_only.on_demand_tier_compiled());
+    }
+
+    #[test]
+    fn pooled_memory_overflow_fails_closed_when_fallback_disabled() {
+        let comp = encode_wat(
+            r#"(component
+                (core module $m
+                    (memory 1)
+                    (func (export "small") (result i32) (i32.const 9))
+                    (func (export "grow3") (result i32)
+                        (memory.grow (i32.const 2))
+                    )
+                )
+                (core instance $i (instantiate $m))
+                (func $small (result u32) (canon lift (core func $i "small")))
+                (func $grow3 (result s32) (canon lift (core func $i "grow3")))
+                (instance $p
+                    (export "small" (func $small))
+                    (export "grow3" (func $grow3))
+                )
+                (export "kayo:test/pool@0.1.0" (instance $p))
+            )"#,
+        );
+        let page = crate::guest::WASM_PAGE_BYTES;
+        let config = GuestPoolConfig {
+            max_instances: 2,
+            max_memory_bytes: 4 * page,
+            fallback_to_ondemand: false,
+            ..GuestPoolConfig::default()
+        };
+        assert_eq!(config.per_instance_memory_bytes(), 2 * page);
+
+        let disp = WasmComponentDispatcher::from_wasm_bytes(&comp, config).expect("compiles");
+        assert_eq!(disp.uses_pooling_allocator(), crate::POOLING_ALLOCATOR_ENABLED);
+        assert_eq!(
+            disp.call_interface_func("kayo:test/pool@0.1.0", "small", &[], 100_000, 2 * page)
+                .expect("within per-instance limit succeeds"),
+            ComponentVal::U32(9)
+        );
+        assert!(!disp.on_demand_tier_compiled());
+
+        let result =
+            disp.call_interface_func("kayo:test/pool@0.1.0", "grow3", &[], 100_000, 3 * page);
+        if disp.uses_pooling_allocator() {
+            assert!(
+                matches!(result, Err(HookError::GuestResourceExhausted(_))),
+                "pooled dispatcher with fallback_to_ondemand=false must fail closed, got: {result:?}"
+            );
+        } else {
+            assert_eq!(result.expect("non-pooled primary runs on-demand"), ComponentVal::S64(1));
+        }
+        assert!(
+            !disp.on_demand_tier_compiled(),
+            "fallback engine must never compile when fallback_to_ondemand=false"
+        );
+        assert_eq!(disp.pool_memory_in_use(), 0);
     }
 
     #[test]

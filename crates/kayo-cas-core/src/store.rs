@@ -1480,10 +1480,12 @@ impl CasStore {
                 if durability == Durability::Durable {
                     file.sync_all()?;
                     sync_parent_dir(&blob_path)?;
+                    sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
                 }
             } else if durability == Durability::Durable {
                 sync_blob_file(&blob_path)?;
                 sync_parent_dir(&blob_path)?;
+                sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
             }
             return Ok(digest);
         }
@@ -1498,6 +1500,9 @@ impl CasStore {
             .map_err(|err| StoreError::Serialization(format!("blob postcard encode: {err}")))?;
         let compressed = zstd::encode_all(encoded.as_slice(), ZSTD_COMPRESSION_LEVEL)?;
         self.write_file(&blob_path, &compressed, durability)?;
+        if durability == Durability::Durable {
+            sync_dir(&self.root.join(BLOBS_DIR_NAME))?;
+        }
         Ok(digest)
     }
 
