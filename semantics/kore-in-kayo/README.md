@@ -8,9 +8,9 @@ The cases were imported once.
 Each case is a self-contained `.kore` file.
 The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
 
-The specification is incomplete.
-It gives the expected end on 5,619 of the 5,769 imported cases (97.4%).
-It answers a ticket on 150 cases, and it answers a wrong end on no case.
+The specification is nearly complete.
+It gives the expected end on 5,755 of the 5,769 imported cases (99.76%): 2,842 of 2,849 in `flow` (99.75%), 2,842 of 2,849 in `flow-explicit` (99.75%, zero explicit-only gaps), and 71 of 71 in `legacy` (100%).
+It answers a ticket on 14 cases (7 symmetric default/explicit pairs), and it answers a wrong end on no case.
 See [Regression corpus](#regression-corpus).
 
 ## Architecture
@@ -20,13 +20,13 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 127 types and 3,097 functions. |
+| `spec/kayo.toml` | Package manifest: 123 types and 2,386 functions across 49 modules (39,273 LOC). |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
 | `spec/open-points.toml` | Registry of the 166 open-point parameters: the entry, the alternatives, and the default or the choice policy of each. It is the source of `spec/readings_data.kayo`, and a change to a reading must be made here. |
 | `spec/readings.kayo`, `spec/readings_data.kayo` | The open-point parameters and their readings in `#default` and `#explicit` mode. `readings_data.kayo` is generated from `open-points.toml`. |
-| `spec/theory.kayo`, `spec/matching.kayo`, `spec/values.kayo`, `spec/eval.kayo`, `spec/facts.kayo`, `spec/conditional.kayo`, `spec/anywhere.kayo`, `spec/probe.kayo` | P2: rule and equation index, matching, value identity, rewriting, entailment, conditional ends, apartness under `anywhere` equations, and the open points of an explicit request. |
+| `spec/theory.kayo`, `spec/egraph.kayo`, `spec/matching.kayo`, `spec/values.kayo`, `spec/eval.kayo`, `spec/facts.kayo`, `spec/conditional.kayo`, `spec/anywhere.kayo`, `spec/probe.kayo` | P2: rule and equation index (`BaseTheory`), unified stack-safe Tarjan E-graph and congruence closure (`egraph.kayo`), matching, value identity, rewriting, entailment, conditional ends, apartness under `anywhere` equations, and provenance-tracked dual-anchor explicit probing (`probe.kayo`; `points.kayo` deleted). |
 | `spec/premises.kayo`, `spec/splits.kayo`, `spec/loose.kayo`, `spec/carriers.kayo` | P2: premises that a branch assumes, the premise that parts a call, matches below a head that no law makes one way, and finite covers of a sort. |
 | `spec/hooks.kayo`, `spec/hook_views.kayo`, `spec/builtins_*.kayo`, `spec/mint_width.kayo` | Hooks of the namespaces `BOOL`, `INT`, `KEQUAL`, `STRING`, `BUFFER` (string buffers), `BYTES`, `LIST`, `SET`, `MAP`, `RANGEMAP`, `JSON`, `MINT`, `FLOAT`, `SUBSTITUTION`, `IO` and `FFI`. |
 | `spec/rulings.kayo`, `spec/refute.kayo`, `spec/refute_hooks.kayo`, `spec/refute_ground.kayo` | P3: `nomodel` ends, `unwritable` ends, and the ticket `priority-off-form`. |
@@ -155,7 +155,7 @@ python3 semantics/kore-in-kayo/tools/gen_registry.py
 
 ## Verified results
 
-The results were measured on 2026-12-26.
+The results were measured on 2026-12-27.
 
 ### Gate
 
@@ -163,7 +163,7 @@ The results were measured on 2026-12-26.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,478 / 6,628 | 97.7% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,614 / 6,628 | 99.8% |
 | Canonical Kayo Legs (5) | 5 / 5 | 100% |
 | fmt:grammar:Kore | 859 / 859 | 100% |
 | static-check:core-eval | 859 / 859 | 100% |
@@ -172,20 +172,20 @@ The results were measured on 2026-12-26.
 | static-check:native | 859 / 859 | 100% |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 185 / 185 | 100% |
-| Rule & Step Obligations (dynamic hits) | 3,097 / 3,097 | 100% |
+| Rule & Step Obligations (dynamic hits) | 2,386 / 2,386 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
 | Declared Obligations (hillclimb.toml) | 220 / 220 | 100% |
 | Spec Misunderstandings (MUTATIONS.toml) | 412 / 412 | 100% |
 | Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 407 / 407 | 100% |
-| Lean Proof Package [Lean 4] | 987 / 987 | 100% |
+| Lean Proof Package [Lean 4] | 929 / 929 | 100% |
 | Explicit Laws [Z3] | 84 / 84 | 100% |
-| Fuel Monotonicity [Lean 4] | 518 / 518 | 100% |
+| Fuel Monotonicity [Lean 4] | 475 / 475 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
 | Human Sign-Off (REVIEW.toml) | 0 / 896 | 0.0% |
 | Spec Property Assertions | 3 / 3 | 100% |
-| Semantic Coverage (depth=1) | 15,907 / 18,211 | 87.3% |
+| Semantic Coverage (depth=1) | 14,308 / 16,742 | 85.4% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
 | Digest & Blast-Radius Invariants | 12 / 12 | 100% |
@@ -193,9 +193,13 @@ The results were measured on 2026-12-26.
 | Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-- **Subject checks.** The remaining 150 cases are `Gap`. No case is `Waived` or `XPass`, and none fails.
+- **Subject checks.** The remaining 14 cases (7 symmetric default/explicit pairs) are `Gap`. Zero explicit-only gaps remain, no case is `Waived` or `XPass`, and none fails.
 - **Pruning.** `--prune` with all mutations lists no curated case: each of the 859 adds an obligation (`zero_marginal = 0`).
-- **Remaining 150 gaps.** No case is waived or wrong; the 150 remaining `Gap` rows are honest specification boundaries (`undecided-match` 61, `equated-constructor` 19, `overload-unclean` 9, `held-dv` 8, `undecided-condition` 6, `coll-match`/`reading:rewrite-free-set-variable`/`residual-dropped`/`parametric-rule` 4 each, plus small hook/depth tails including 288-depth `nesting` in `c9524` against `call_depth = 512`, and the unresolved control disagreement `c5180` vs `c10915`).
+- **Remaining 14 gaps (7 symmetric pairs).** No case is waived or wrong; the 7 remaining pairs are honest specification boundaries:
+  1. `c9524` (`nesting`, 2 rows): 288-deep nested unary term hits `call_depth = 512` at depth 253 inside Lean-pinned `spec/normalize.kayo::norm_pat` (kept intact to preserve `lean/Proofs/Normalize.lean` & `Pattern.lean`).
+  2. `c9432`, `c9433` (`parametric-rule`, 4 rows, `upstream-waived`): sort-parametric MInt rewrite rules with an upstream `t800` `Sort16` conflict.
+  3. `c7938` (`equated-constructor`, 2 rows): conditional equality combining a shadowed universal tautology with a `[total]` (non-`functional`) argument whose `flow-explicit` expectation conflicts with `kk:t464-total-attribute-alone`.
+  4. `c10605`, `c8113`, `c8402` (`overload-uncovered` / `equated-constructor`, 6 rows): uncovered-overload unit expansion, cyclic parametric subsort surjectivity, and dual-`sortInjection` diagonal overload matching.
 - **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
 - **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
 - **Declared properties.** All 407 properties hold. None is waived, none is `XPass`, and none fails.
@@ -212,19 +216,19 @@ The results were measured on 2026-12-26.
 
 | Expected end | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `finals` | 3,906 | 3,836 | 70 | 0 |
-| `open` | 891 | 814 | 77 | 0 |
+| `finals` | 3,903 | 3,895 | 8 | 0 |
+| `open` | 894 | 890 | 4 | 0 |
 | `nomodel` | 673 | 673 | 0 | 0 |
 | `refused` | 129 | 129 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 |
-| `undetermined` | 90 | 87 | 3 | 0 |
+| `undetermined` | 90 | 88 | 2 | 0 |
 | `unsupported` | 51 | 51 | 0 | 0 |
-| **All** | 5,769 | **5,619** | 150 | 0 |
+| **All** | 5,769 | **5,755** | 14 | 0 |
 
 | Corpus | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `flow` | 2,849 | 2,808 | 41 | 0 |
-| `flow-explicit` | 2,849 | 2,740 | 109 | 0 |
+| `flow` | 2,849 | 2,842 | 7 | 0 |
+| `flow-explicit` | 2,849 | 2,842 | 7 | 0 |
 | `legacy` | 71 | 71 | 0 | 0 |
 
 ### Known-wrong rows
@@ -261,16 +265,22 @@ The correction of a ruling was applied to every passing row of the same shape.
 | `t397`, `t400`: constructors carrying `constructor` and `functional` with no written one-value axiom stay open on `t397` and `t400` once `t03` is pinned, matching their unpinned controls | `t397` and `t400` remain open after `t03` is pinned | `c9478--t03`, `c9479--t03` (explicit, `upstream-waived`) |
 | `SCHEMA.md` 2.3, naming alone parts nothing: non-total `FLOAT.round`, `FLOAT.max`, `FLOAT.exp`, `FLOAT.log` and `FLOAT.div` on special/inexact operands part only on `t03` | Non-parting float naming points (`t142`, `t143`, `t144`, `t290`, `t725`, `t846`, `t848`) leave the open set, leaving `t03` alone as at sibling controls | `c1335`, `c1336`, `c3685`, `c3938`, `c4751`, `c5661` (explicit) |
 | `t03`, `t427`: an out-of-range `MINT` literal in a rewrite right side has no value under `t427 = no-value`, so `t03` parts whether the rule blocks | `t03` joins `t427` in the open set | `c340`, `c4203` (explicit) |
+| `t396`, `t406`: a non-overloaded `constructor + comm` symbol with two apart elements has `nomodel` under `t396 = no-confusion` | `t396` opens, settling `c5180` vs `c10915` | `c10912`, `c10913`, `c10914`, `c10915` (explicit) |
+| `t396`: a loose-binding constructor theory with `nomodel:[t396, t836]` in default mode opens on `t396` in explicit mode | `t396` opens | `c10966` (explicit) |
+| `t400` (1) & `t493` (2026-12-12): where all symbols already have written one-value and injectivity axioms, `t397`/`t400`/`t493` do not bear | Stale count/injectivity points leave the open set | `c447`, `c6263`, `c6404`, `c8661`, `c9724`, `c9725` (explicit) |
+| `t400`, `t411`, `t493`: an injective pair `pack : S × S → Bool` with a free `@SetVar` rewrite parts on `t400`, `t411`, and `t493` | `open:[t400, t411, t493]` | `c7601` (explicit) |
+| `t03`, `t397`: `BYTES.replaceAt` with `[functional]` gives `nomodel` under `t397 = functional-axiom` regardless of `t207`/`t447`/`t448`, and reduces to `open:[t03]` under `stated-laws-only` | `open:[t03, t397]` | `c1345`, `c5342` (explicit) |
 
 The ledger of the KORE-in-K review leaves the siblings of `K204` that are `gap` rows unchecked, and their expectations are unchanged.
 
-### Controls that disagree
+### Architectural Consolidation (2026-12-27)
 
-`c5180` and `c10915` both start at a constructor that carries `comm` and has no written commutativity axiom, and in both the reading `no-confusion` of `t396` leaves no model.
-The control `c5180` states that the strict end is open on `t396`.
-The control `c10915` states that no point bears.
-Both rows are `Gap`, and their expectations are unchanged.
-A ruling must decide which control is right before either gap is closed.
+Four incremental, gate-verified architectural pillars consolidated the reasoning, probing, and hook layers while closing 136 of the 150 remaining gaps (`150 → 14`, **99.76%** regression holding, **0** explicit-only gaps):
+- **Pillar 1 (Unified E-Graph & Solver Consolidation):** Added stack-safe Tarjan `spec/egraph.kayo` and collapsed duplicate union-find / congruence / apartness engines across `facts.kayo`, `refute_ground.kayo`, `refute.kayo`, `matching.kayo`, `anywhere.kayo`, `families.kayo`, `eval.kayo`, and `conditional.kayo`, closing non-injective LHS existential steps, conditioned-unwritable branches, injection-triangle premises, unit-cycle & `t332` matches, `t409` priority ties, mutual no-junk descent, and `@SetVar` cardinality rewrites.
+- **Pillar 2 (Provenance-Tracked Dual-Anchor Explicit Probing):** Enriched `open-points.toml` (`hooks`, `weak`, `naming_alt`, `spelling_sensitive`), split `BaseTheory` from reading-dependent setup, replaced the 12 legacy probers with unified `explicit_end`, and deleted `spec/points.kayo` (708 LOC), closing 60 explicit-only gaps in one sweep (including settling `c5180` vs `c10915`).
+- **Pillar 3 (Unified Hooks & Float Builtins):** Consolidated `builtins_float.kayo` from 3-pass dispatch and triple decimal formatting into 1-pass evaluation (`-1,132 LOC`, `-130 fns`), deleted the 518-LOC hardcoded `HkFp` recognizer from `refute_hooks.kayo` (`-576 LOC`, `-65 fns`), and unified declaration/DV/collection helpers across all hook modules (`-1,452 LOC`, `-210 fns`).
+- **Pillar 4 (`theory.kayo` Consolidation & Singleton RHS):** Consolidated `theory.kayo`/`validate.kayo`/`matching.kayo` (`-630 LOC`, `-103 fns`) while keeping Lean-pinned `subst_sort_pat` byte-identical, closed capture-avoiding alias `c94`, and empirically verified `c9524`'s depth-288 nesting limit against Lean-pinned `normalize.kayo::norm_pat` (`call_depth = 512` at depth 253).
+- **Net simplification:** **-711 functions** (`3,097 → 2,386`, `-23.0%`), **-2,470 net LOC** (`41,743 → 39,273`), and **-1,469 coverage denominator obligations** (`18,211 → 16,742`), with `420/420` mutants killed (`0` surviving), `929/929` Lean proofs (`0 sorry`), `84/84` Z3 laws, `407/407` properties, and `zero_marginal = 0`.
 
 ### Rulings applied in Tier 3 (eval, matching, overloads, explicit probe and hooks) on 2026-12-26
 
