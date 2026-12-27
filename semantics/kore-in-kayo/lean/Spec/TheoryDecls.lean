@@ -126,6 +126,7 @@ structure Reader where
   valued : (KayoSet String)
   bare_consts : (KayoSet String)
   imp_eqns : (KayoSet String)
+  singletons : (KayoMap KoreSort KorePattern)
 inductive Shape where
   | RuleShape : Rule → Shape
   | EqnShape : String → Eqn → Shape

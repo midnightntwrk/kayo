@@ -60,7 +60,7 @@ instance : KayoCanon Collected := ⟨__kayo_canon_Collected⟩
 instance : Repr Collected where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Reader (x : Reader) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => "struct(Reader{bare_consts: " ++ (KayoCanon.kCanon a10) ++ ", ctors: " ++ (KayoCanon.kCanon a2) ++ ", funcs: " ++ (KayoCanon.kCanon a1) ++ ", hooks: " ++ (KayoCanon.kCanon a3) ++ ", imp_eqns: " ++ (KayoCanon.kCanon a11) ++ ", injections: " ++ (KayoCanon.kCanon a4) ++ ", live: " ++ (KayoCanon.kCanon a7) ++ ", resolved: " ++ (KayoCanon.kCanon a5) ++ ", sig: " ++ (KayoCanon.kCanon a0) ++ ", start: " ++ (KayoCanon.kCanon a6) ++ ", steps: " ++ (KayoCanon.kCanon a8) ++ ", valued: " ++ (KayoCanon.kCanon a9) ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 => "struct(Reader{bare_consts: " ++ (KayoCanon.kCanon a10) ++ ", ctors: " ++ (KayoCanon.kCanon a2) ++ ", funcs: " ++ (KayoCanon.kCanon a1) ++ ", hooks: " ++ (KayoCanon.kCanon a3) ++ ", imp_eqns: " ++ (KayoCanon.kCanon a11) ++ ", injections: " ++ (KayoCanon.kCanon a4) ++ ", live: " ++ (KayoCanon.kCanon a7) ++ ", resolved: " ++ (KayoCanon.kCanon a5) ++ ", sig: " ++ (KayoCanon.kCanon a0) ++ ", singletons: " ++ (KayoCanon.kCanon a12) ++ ", start: " ++ (KayoCanon.kCanon a6) ++ ", steps: " ++ (KayoCanon.kCanon a8) ++ ", valued: " ++ (KayoCanon.kCanon a9) ++ "})"
 instance : KayoCanon Reader := ⟨__kayo_canon_Reader⟩
 instance : Repr Reader where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Shape (x : Shape) : String :=

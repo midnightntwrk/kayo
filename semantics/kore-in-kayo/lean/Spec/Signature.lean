@@ -113,6 +113,8 @@ end
   ((KayoBody.lift (__kayo_fn_result_in (sig).symbols p)) : KayoBody Unit Unit Empty (Option KoreSort)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_has_sort (sig : Sig) (p : KorePattern) (s : KoreSort) : Outcome Bool :=
   ((do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_result_of sig p)); pure (__k_cmp_0 == (Option.some s))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+@[expose] def __kayo_fn_profile (sig : Sig) (f : String) (ss : (List KoreSort)) : Outcome (Option ((List KoreSort) × KoreSort)) :=
+  ((KayoBody.lift (__kayo_fn_profile_in (sig).symbols f ss)) : KayoBody Unit Unit Empty (Option ((List KoreSort) × KoreSort))).run (fun _ => .timeout)
 @[expose] section
 inductive kayo_sort_okIn where
   | call_sort_ok (sorts : (KayoMap String SortInfo)) (params : (List String)) (s : KoreSort)
@@ -136,8 +138,6 @@ def __kayo_fn_sort_ok_fuel (fuel : Nat) (sorts : (KayoMap String SortInfo)) (par
 abbrev __kayo_worker_sort_ok := @__kayo_fn_sort_ok_fuel
 def __kayo_fn_sort_ok (sorts : (KayoMap String SortInfo)) (params : (List String)) (s : KoreSort) : Outcome Bool := __kayo_fn_sort_ok_fuel defaultFuel sorts params s
 end
-@[expose] def __kayo_fn_profile (sig : Sig) (f : String) (ss : (List KoreSort)) : Outcome (Option ((List KoreSort) × KoreSort)) :=
-  ((KayoBody.lift (__kayo_fn_profile_in (sig).symbols f ss)) : KayoBody Unit Unit Empty (Option ((List KoreSort) × KoreSort))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_unique (xs : (List String)) : Bool :=
   Id.run ((do let __k_lv_6 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure ((KayoSet.empty : KayoSet String), true)); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_4 := (__k_lv_2).1; let __k_p2_5 := (__k_lv_2).2; (let seen := __k_p1_4; (let ok := __k_p2_5; (let x := __fold_elem; (if (KayoSet.contains seen x) then (pure (seen, false)) else (pure ((KayoSet.insert seen x), ok))))))))) __k_fi_1); (let __k_p1_7 := (__k_lv_6).1; let __k_p2_8 := (__k_lv_6).2; (let ok := __k_p2_8; (pure ok)))) : Id Bool)
 @[expose] def __kayo_fn_decl_sorts (s : KoreSentence) : (List KoreSort) :=
@@ -167,6 +167,8 @@ def __kayo_fn_sort_declared_fuel (fuel : Nat) (sorts : (KayoMap String SortInfo)
 abbrev __kayo_worker_sort_declared := @__kayo_fn_sort_declared_fuel
 def __kayo_fn_sort_declared (sorts : (KayoMap String SortInfo)) (s : KoreSort) : Outcome Bool := __kayo_fn_sort_declared_fuel defaultFuel sorts s
 end
+@[expose] def __kayo_fn_sentence_patterns (s : KoreSentence) : (List KorePattern) :=
+  (match s with | (KoreSentence.AliasDecl _ _ _ _ r _) => [r] | (KoreSentence.Axiom _ p _) => [p] | (KoreSentence.Claim _ p _) => [p] | _ => [])
 @[expose] section
 inductive kayo_referencesIn where
   | call_references (p : KorePattern)
@@ -190,8 +192,6 @@ def __kayo_fn_references_fuel (fuel : Nat) (p : KorePattern) : Outcome (List Str
 abbrev __kayo_worker_references := @__kayo_fn_references_fuel
 def __kayo_fn_references (p : KorePattern) : Outcome (List String) := __kayo_fn_references_fuel defaultFuel p
 end
-@[expose] def __kayo_fn_sentence_patterns (s : KoreSentence) : (List KorePattern) :=
-  (match s with | (KoreSentence.AliasDecl _ _ _ _ r _) => [r] | (KoreSentence.Axiom _ p _) => [p] | (KoreSentence.Claim _ p _) => [p] | _ => [])
 @[expose] def __kayo_fn_axioms (ss : (List KoreSentence)) : (List (KorePattern × (List KoreApp))) :=
   Id.run ((do let __k_fl_0 ← (pure ss); kayoFilterMapGather (β := (KorePattern × (List KoreApp))) __k_fl_0 (fun __fold_el_1 => (let s := __fold_el_1; (match s with | (KoreSentence.Axiom _ p attrs) => (pure (Option.some (p, attrs))) | _ => (pure Option.none))))) : Id (List (KorePattern × (List KoreApp))))
 @[expose] def __kayo_fn_module_name (m : KoreModule) : String :=

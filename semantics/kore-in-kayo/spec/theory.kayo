@@ -1414,7 +1414,7 @@ fn rule_shape(resolved: Map<Str, Str>, s: KoreSort, written_l: KorePattern, r: K
 
 fn premise_parts(vars: List<Str>, cs: List<KorePattern>) -> (Map<Str, KorePattern>, List<KorePattern>) {
     List::fold(cs, (Map::empty(), []), |(m, kept), c| {
-        let bind = match c {
+        let binding = match c {
             KorePattern::In(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), b) => if has(vars, var_key(n, s)) {
                 Option::Some((var_key(n, s), b))
             } else {
@@ -1426,7 +1426,7 @@ fn premise_parts(vars: List<Str>, cs: List<KorePattern>) -> (Map<Str, KorePatter
             KorePattern::In(_, _, a, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))) => some_if(has(vars, var_key(n, s)), (var_key(n, s), a)),
             _ => Option::None,
         };
-        match bind {
+        match binding {
             Option::None => (m, List::push(kept, c)),
             Option::Some((k, p)) => {
                 let q = replace_vars(m, p);

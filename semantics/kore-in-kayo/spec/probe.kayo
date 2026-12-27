@@ -4,7 +4,7 @@ import normalize::{norm_pat};
 import endform::{end_form};
 import families::{with_families};
 import priority::{mark_digits, marks};
-import signature::{app_head, app_name, bare, children, has, has_attr, lit_body, references};
+import signature::{app_head, app_name, bare, children, has, has_attr, lit_body, references, with_children};
 import validate::{T409, domain_ok, priority_differs};
 import symbolic::{mark_start, unmark_end};
 import theory::{
@@ -24,6 +24,7 @@ import theory::{
     build_from_base,
     covering,
     direct_children,
+    has_vars,
     settled_readings_of,
     structural_differs
 };
@@ -37,9 +38,9 @@ import domain::{hook_name};
 import builtins_float::{respelled, rounds_to_zero};
 import builtins_scalar::{off_enum_sorts};
 import unwritten::{on_sole_values};
-import values::{has_kore_sort, is_coll_ctor};
+import values::{canon, has_kore_sort, is_coll_ctor};
 import carriers::{valued_rules};
-import eval::{T396, UNDECIDED_MATCH, cite, evaluate, settled_rules};
+import eval::{Ev, MAX_FUEL, T396, UNDECIDED_MATCH, cite, evaluate, norm, settled_rules};
 import hook_views::{named_sort};
 import readings::{
     find_param,
@@ -1075,16 +1076,67 @@ fn same_ends(xs: List<KorePattern>, ys: List<KorePattern>) -> Bool {
     List::len(xs) == List::len(ys) && List::fold(xs, true, |acc, x| acc && List::fold(ys, false, |b, y| b || x == y))
 }
 
+partial fn norm_ground_parts(th: Theory, p: KorePattern) -> Option<KorePattern> {
+    let ground_app = match p {
+        KorePattern::App(_) => !has_vars(p),
+        _ => false,
+    };
+    if ground_app {
+        match norm(th, MAX_FUEL, p) {
+            (Ev::Val(v), _) => Option::Some(canon(th, v)),
+            _ => Option::None,
+        }
+    } else {
+        match List::fold(direct_children(p), Option::Some([]), |acc, x| match acc {
+            Option::None => Option::None,
+            Option::Some(xs) => match norm_ground_parts(th, x) {
+                Option::Some(y) => Option::Some(List::push(xs, y)),
+                Option::None => Option::None,
+            },
+        }) {
+            Option::Some(xs) => Option::Some(with_children(p, xs)),
+            Option::None => Option::None,
+        }
+    }
+}
+
+fn eval_formula_end(prep: Prepared, alpha: Map<Str, Str>, p: KorePattern) -> KoreEnd {
+    let eff = marked_unnamed(alpha);
+    match prep.def_ready {
+        Option::Some(rd) => if !structural_differs(prep.def_resolved, alpha) {
+            let th1 = new Theory { ..rd.th, readings: settled_readings_of(prep.base.marks_part0, eff), explicit: false };
+            let th2 = if prep.rule_lhs_fn {
+                settled_rules(th1)
+            } else {
+                th1
+            };
+            match norm_ground_parts(th2, respell(th2.words, th2.readings, p)) {
+                Option::Some(q) => end_form(KoreEnd::Finals([q])),
+                Option::None => KoreEnd::Unsupported("connective"),
+            }
+        } else {
+            KoreEnd::Unsupported("connective")
+        },
+        Option::None => KoreEnd::Unsupported("connective"),
+    }
+}
+
 fn ends_from(prep: Prepared, alpha: Map<Str, Str>, ps: List<KorePattern>) -> Option<List<KorePattern>> {
     List::fold(ps, Option::Some([]), |acc, p| match acc {
         Option::None => acc,
-        Option::Some(done) => match eval_with(prep, alpha, Option::Some(norm_pat(p)), false, false) {
-            KoreEnd::Finals(qs) => Option::Some(List::fold(qs, done, |ds, q| if List::fold(ds, false, |b, d| b || d == q) {
-                ds
-            } else {
-                List::push(ds, q)
-            })),
-            _ => Option::None,
+        Option::Some(done) => {
+            let res = match eval_with(prep, alpha, Option::Some(norm_pat(p)), false, false) {
+                KoreEnd::Unsupported("connective") => eval_formula_end(prep, alpha, norm_pat(p)),
+                e => e,
+            };
+            match res {
+                KoreEnd::Finals(qs) => Option::Some(List::fold(qs, done, |ds, q| if List::fold(ds, false, |b, d| b || d == q) {
+                    ds
+                } else {
+                    List::push(ds, q)
+                })),
+                _ => Option::None,
+            }
         },
     })
 }

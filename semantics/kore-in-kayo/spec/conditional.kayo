@@ -877,6 +877,13 @@ fn rule_apart_from_all(th: Theory, p: KorePattern) -> Bool {
     List::fold(th.rules, true, |acc, r| acc && apart(th, cn_rule_lhs(r), p))
 }
 
+partial fn held_one_value(th: Theory, p: KorePattern) -> Bool {
+    one_value(th, p) || (Map::contains(th.readings, HELD) && (held(th, p) || held_arg(th, p) || match p {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (linked_cast(th, f, fs) || Set::contains(th.total, f) || (!Set::contains(th.funcs, f) && reading(th, "constructor-term-value-count") == Option::Some("one-value"))) && List::fold(ps, true, |acc, x| acc && held_one_value(th, x)),
+        _ => false,
+    }))
+}
+
 fn noninj_step_end(th: Theory, start: KorePattern, e: KoreEnd) -> Option<KoreEnd> {
     if e != KoreEnd::Unsupported(UNDECIDED_MATCH) || th.stop != Option::None || has_vars(start) || th.equated_on || th.ovl.on || th.range_on {
         Option::None
@@ -884,7 +891,7 @@ fn noninj_step_end(th: Theory, start: KorePattern, e: KoreEnd) -> Option<KoreEnd
         match norm(th, MAX_FUEL, start) {
             (Ev::Val(s0), _) => match advance_to_undecided(th, s0, 8) {
                 Option::None => Option::None,
-                Option::Some(t) => if !(one_value(th, t) || (Map::contains(th.readings, HELD) && held(th, t))) || (!Map::contains(th.readings, HELD) && held(th, t)) {
+                Option::Some(t) => if !held_one_value(th, t) || (!Map::contains(th.readings, HELD) && held(th, t)) {
                     Option::None
                 } else {
                     match result_in(th.syms, t) {

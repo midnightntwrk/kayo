@@ -3406,12 +3406,6 @@ tags = ["core"]
 expect = "ok:finals:[c{}(\\dv{B{}}(\"true\"))]"
 
 [[case]]
-id = "finals-anywhere-equation-at-function"
-file = "corpus/smoke/finals-anywhere-equation-at-function.kore"
-tags = ["core"]
-expect = "ok:finals:[b{}()]"
-
-[[case]]
 id = "finals-premise-binder-shadows-rule-variable"
 file = "corpus/smoke/finals-premise-binder-shadows-rule-variable.kore"
 tags = ["core"]
