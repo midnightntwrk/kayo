@@ -251,12 +251,21 @@ pub fn local_sorts(p: KorePattern) -> List<KoreSort> {
     }
 }
 
-pub partial fn references(p: KorePattern) -> List<Str> {
-    let inner = List::fold(children(p), [], |acc, c| List::concat(acc, references(c)));
-    match p {
-        KorePattern::App(KoreApp::App(f, _, _)) => List::concat([f], inner),
-        _ => inner,
+partial fn references_go(todo: List<KorePattern>, acc: List<Str>) -> List<Str> {
+    match todo {
+        [] => acc,
+        [p, rest @ ..] => {
+            let next = List::concat(children(p), rest);
+            match p {
+                KorePattern::App(KoreApp::App(f, _, _)) => references_go(next, List::push(acc, f)),
+                _ => references_go(next, acc),
+            }
+        },
     }
+}
+
+pub fn references(p: KorePattern) -> List<Str> {
+    references_go([p], [])
 }
 
 pub fn children(p: KorePattern) -> List<KorePattern> {

@@ -2610,7 +2610,7 @@ id = "unmoved-start-counted"
 misunderstanding = "a rule that fires under no reading parts the readings of `t397` and `t400`"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "                let m_cnt = if matched && rhs_uncounted && (start_or_lhs_general_or_inj || general_not_inj || prep.def_end != KoreEnd::Finals([norm_pat(prep.base.start)])) {"
+  find = "                let m_cnt = if matched && rhs_uncounted && prep.def_end != KoreEnd::Finals([]) && (start_or_lhs_general_or_inj || general_not_inj || prep.def_end != KoreEnd::Finals([norm_pat(prep.base.start)])) {"
   replace = "                let m_cnt = if matched && rhs_uncounted {"
 
 [[mutation]]

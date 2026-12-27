@@ -16,6 +16,12 @@ def __kayo_canon_Admitted (x : Admitted) : String :=
   | .Admitted a0 a1 a2 => "ctor(Admitted::Admitted(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ ", " ++ (KayoCanon.kCanon a2) ++ "))"
 instance : KayoCanon Admitted := ⟨__kayo_canon_Admitted⟩
 instance : Repr Admitted where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_InferFrame (x : InferFrame) : String :=
+  match x with
+  | .Visit a0 a1 => "ctor(InferFrame::Visit(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ "))"
+  | .Build a0 a1 a2 => "ctor(InferFrame::Build(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ ", " ++ (KayoCanon.kCanon a2) ++ "))"
+instance : KayoCanon InferFrame := ⟨__kayo_canon_InferFrame⟩
+instance : Repr InferFrame where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_P1Outcome (x : P1Outcome) : String :=
   match x with
   | .Accept a0 => "ctor(P1Outcome::Accept(" ++ (KayoCanon.kCanon a0) ++ "))"

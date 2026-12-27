@@ -1,5 +1,6 @@
 module
 public import Spec.HookViewsDecls
+public import Spec.PrettyCanon
 public import Spec.SignatureCanon
 
 @[expose] public section

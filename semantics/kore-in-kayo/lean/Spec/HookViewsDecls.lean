@@ -1,4 +1,5 @@
 module
+public import Spec.PrettyDecls
 public import Spec.SignatureDecls
 
 @[expose] public section

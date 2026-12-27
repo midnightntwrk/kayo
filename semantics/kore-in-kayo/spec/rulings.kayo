@@ -300,7 +300,7 @@ fn powmod_one_value_clash(th: Theory, ss: List<KoreSentence>) -> Option<List<Str
 }
 
 fn law_ctor_clash(th: Theory, ss: List<KoreSentence>) -> Bool {
-    th.unit_ctors != [] || List::fold(ss, false, |acc, s| acc || match s {
+    List::fold(th.unit_ctors, false, |acc, n| acc || !Set::contains(th.ovl.members, n)) || List::fold(ss, false, |acc, s| acc || match s {
         KoreSentence::SymbolDecl(KoreHead::Head(f, ps), [a, b], r, attrs) => bare(attrs, "constructor") && !Set::contains(th.ovl.members, f) && ((ps == [] && a != b && a != r && b != r && has_attr(attrs, "unit")) || (ps != [] && bare(attrs, "comm") && a == b && a == r)),
         _ => false,
     })

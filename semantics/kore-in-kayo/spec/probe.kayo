@@ -1209,7 +1209,9 @@ fn end_has(base: BaseTheory, t: Traits, kind: PatKind, e: KoreEnd) -> Bool {
 }
 
 fn held_val_for(key: Str) -> Str {
-    if has(alternatives_of(key), "rest") && (Str::starts_with(key, "io-") || Str::starts_with(key, "ffi-") || Str::starts_with(key, "log-") || Str::starts_with(key, "random-") || key == "json2string-non-json-term" || key == "float-arith-mixed-formats" || key == "string-category-results") {
+    if key == "total-attribute-meaning" {
+        "states-nothing"
+    } else if has(alternatives_of(key), "rest") && (Str::starts_with(key, "io-") || Str::starts_with(key, "ffi-") || Str::starts_with(key, "log-") || Str::starts_with(key, "random-") || key == "json2string-non-json-term" || key == "float-arith-mixed-formats" || key == "string-category-results") {
         "rest"
     } else {
         HELD
@@ -1553,6 +1555,8 @@ fn classify_diff(prep: Prepared, t: Traits, alpha: Map<Str, Str>, e_base: KoreEn
             } else {
                 (Diff::Parts, h2)
             }
+        } else if t.steps == 0 && key == "total-attribute-meaning" && has_end(e_base) && e_alt == KoreEnd::Finals([norm_pat(prep.base.start)]) && only_names(prep, alpha, e_base, key, val, e_alt) {
+            (Diff::NamingOnly, Option::Some(e_alt))
         } else {
             (Diff::Parts, cached)
         },
@@ -2407,7 +2411,7 @@ fn overload_meta_ids(prep: Prepared, t: Traits, parts: List<Str>) -> List<Str> {
                 } else {
                     []
                 };
-                let m_cnt = if matched && rhs_uncounted && (start_or_lhs_general_or_inj || general_not_inj || prep.def_end != KoreEnd::Finals([norm_pat(prep.base.start)])) {
+                let m_cnt = if matched && rhs_uncounted && prep.def_end != KoreEnd::Finals([]) && (start_or_lhs_general_or_inj || general_not_inj || prep.def_end != KoreEnd::Finals([norm_pat(prep.base.start)])) {
                     [T397, T400]
                 } else {
                     []
