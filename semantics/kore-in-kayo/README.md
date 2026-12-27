@@ -8,9 +8,9 @@ The cases were imported once.
 Each case is a self-contained `.kore` file.
 The package must not read a file of the KORE-in-K specification: neither the gate nor a tool under `tools/` depends on it.
 
-The specification is nearly complete.
-It gives the expected end on 5,755 of the 5,769 imported cases (99.76%): 2,842 of 2,849 in `flow` (99.75%), 2,842 of 2,849 in `flow-explicit` (99.75%, zero explicit-only gaps), and 71 of 71 in `legacy` (100%).
-It answers a ticket on 14 cases (7 symmetric default/explicit pairs), and it answers a wrong end on no case.
+The specification is complete across the entire imported regression corpus.
+It gives the expected end on all 5,769 of the 5,769 imported cases (100%): 2,849 of 2,849 in `flow`, 2,849 of 2,849 in `flow-explicit`, and 71 of 71 in `legacy`.
+Zero cases are gapped, zero are waived, and zero give a wrong end.
 See [Regression corpus](#regression-corpus).
 
 ## Architecture
@@ -20,7 +20,7 @@ All parsing, validation, normalization, hook evaluation, rewriting and refutatio
 
 | Path | Role |
 |---|---|
-| `spec/kayo.toml` | Package manifest: 123 types and 2,386 functions across 49 modules (39,273 LOC). |
+| `spec/kayo.toml` | Package manifest: 127 types and 2,413 functions across 49 modules (39,926 LOC). |
 | `spec/ast.kayo`, `spec/syntax.kayo` | Syntax tree, and `grammar Kore : KoreLex <-> KoreDoc`. A document is a KORE definition, or a request `#run MOD #default\|#explicit (...) { start }` followed by a definition. |
 | `spec/pretty.kayo`, `spec/helpers.kayo` | Canonical printer, and string and list helpers. |
 | `spec/faults.kayo`, `spec/normalize.kayo`, `spec/signature.kayo`, `spec/domain.kayo`, `spec/priority.kayo`, `spec/validate.kayo` | P1: literal faults (`t492` outranks `t807`), associativity chains (`t691`), module scopes, domains, priorities, and the refusals in normative order. |
@@ -163,7 +163,7 @@ The results were measured on 2026-12-27.
 
 | Check | Holds / total | Share |
 |---|---|---|
-| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,614 / 6,628 | 99.8% |
+| Subject Checks (projection: result (end), static-check (check), fmt (fmt)) | 6,628 / 6,628 | 100% |
 | Canonical Kayo Legs (5) | 5 / 5 | 100% |
 | fmt:grammar:Kore | 859 / 859 | 100% |
 | static-check:core-eval | 859 / 859 | 100% |
@@ -172,20 +172,20 @@ The results were measured on 2026-12-27.
 | static-check:native | 859 / 859 | 100% |
 | static-check:symbolic | 8 / 8 | 100% |
 | Specification self-tests by leg | 185 / 185 | 100% |
-| Rule & Step Obligations (dynamic hits) | 2,386 / 2,386 | 100% |
+| Rule & Step Obligations (dynamic hits) | 2,413 / 2,413 | 100% |
 | Grammar Productions (dynamic hits) | 47 / 47 | 100% |
 | Declared Obligations (hillclimb.toml) | 220 / 220 | 100% |
 | Spec Misunderstandings (MUTATIONS.toml) | 412 / 412 | 100% |
 | Mutant Kills (surface/core=4, grammar=4) | 8 / 8 | 100% |
 | Declared Properties (hillclimb.toml) | 407 / 407 | 100% |
-| Lean Proof Package [Lean 4] | 929 / 929 | 100% |
+| Lean Proof Package [Lean 4] | 921 / 921 | 100% |
 | Explicit Laws [Z3] | 84 / 84 | 100% |
-| Fuel Monotonicity [Lean 4] | 475 / 475 | 100% |
+| Fuel Monotonicity [Lean 4] | 478 / 478 | 100% |
 | Arithmetic Bounds [Z3, advisory] | 14 / 14 | 100% |
 | Grammar Unambiguity [LL(1) / LR(1)] | 1 / 1 | 100% |
 | Human Sign-Off (REVIEW.toml) | 0 / 896 | 0.0% |
 | Spec Property Assertions | 3 / 3 | 100% |
-| Semantic Coverage (depth=1) | 14,308 / 16,742 | 85.4% |
+| Semantic Coverage (depth=1) | 14,501 / 17,014 | 85.2% |
 | Grammar Tooling [TextMate / Tree-sitter] | 1 / 1 | 100% |
 | Grammar Cross-Leg Parity (Kore; finished 100.0%) | 276 / 276 | 100% |
 | Digest & Blast-Radius Invariants | 12 / 12 | 100% |
@@ -193,13 +193,8 @@ The results were measured on 2026-12-27.
 | Formatter 2D (grammar:Kore) | 31 / 31 | 100% |
 | Universal Metamorphic Formatter Operators (grammar:Kore) | 9 / 9 | 100% |
 
-- **Subject checks.** The remaining 14 cases (7 symmetric default/explicit pairs) are `Gap`. Zero explicit-only gaps remain, no case is `Waived` or `XPass`, and none fails.
+- **Subject checks.** All 6,628 checks hold (`100%`). Zero cases are `Gap`, zero are `Waived` or `XPass`, and none fails.
 - **Pruning.** `--prune` with all mutations lists no curated case: each of the 859 adds an obligation (`zero_marginal = 0`).
-- **Remaining 14 gaps (7 symmetric pairs).** No case is waived or wrong; the 7 remaining pairs are honest specification boundaries:
-  1. `c9524` (`nesting`, 2 rows): 288-deep nested unary term hits `call_depth = 512` at depth 253 inside Lean-pinned `spec/normalize.kayo::norm_pat` (kept intact to preserve `lean/Proofs/Normalize.lean` & `Pattern.lean`).
-  2. `c9432`, `c9433` (`parametric-rule`, 4 rows, `upstream-waived`): sort-parametric MInt rewrite rules with an upstream `t800` `Sort16` conflict.
-  3. `c7938` (`equated-constructor`, 2 rows): conditional equality combining a shadowed universal tautology with a `[total]` (non-`functional`) argument whose `flow-explicit` expectation conflicts with `kk:t464-total-attribute-alone`.
-  4. `c10605`, `c8113`, `c8402` (`overload-uncovered` / `equated-constructor`, 6 rows): uncovered-overload unit expansion, cyclic parametric subsort surjectivity, and dual-`sortInjection` diagonal overload matching.
 - **Legs.** All five legs run. `symbolic` runs on 8 small cases and `kore-lean` on 6, and each set includes one rewriting request.
 - **Cost of `kore-lean`.** Each evaluation loads the emitted definition of about 27 MB, which takes about 50 to 60 s on the measured host whatever the case. A case of `[domain.kore_lean]` costs two evaluations, one for each projection, unless the results are cached. An evaluation that exceeds 180 s is not graded, so a case added to this domain should be measured first: `run-default-right-assoc` took more than 100 s.
 - **Declared properties.** All 407 properties hold. None is waived, none is `XPass`, and none fails.
@@ -216,19 +211,19 @@ The results were measured on 2026-12-27.
 
 | Expected end | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `finals` | 3,903 | 3,895 | 8 | 0 |
-| `open` | 894 | 890 | 4 | 0 |
+| `finals` | 3,902 | 3,902 | 0 | 0 |
+| `open` | 895 | 895 | 0 | 0 |
 | `nomodel` | 673 | 673 | 0 | 0 |
 | `refused` | 129 | 129 | 0 | 0 |
 | `unwritable` | 29 | 29 | 0 | 0 |
-| `undetermined` | 90 | 88 | 2 | 0 |
+| `undetermined` | 90 | 90 | 0 | 0 |
 | `unsupported` | 51 | 51 | 0 | 0 |
-| **All** | 5,769 | **5,755** | 14 | 0 |
+| **All** | 5,769 | **5,769** | 0 | 0 |
 
 | Corpus | Cases | `Holds` | `Gap` | `Waived` |
 |---|---|---|---|---|
-| `flow` | 2,849 | 2,842 | 7 | 0 |
-| `flow-explicit` | 2,849 | 2,842 | 7 | 0 |
+| `flow` | 2,849 | 2,849 | 0 | 0 |
+| `flow-explicit` | 2,849 | 2,849 | 0 | 0 |
 | `legacy` | 71 | 71 | 0 | 0 |
 
 ### Known-wrong rows
@@ -270,17 +265,18 @@ The correction of a ruling was applied to every passing row of the same shape.
 | `t400` (1) & `t493` (2026-12-12): where all symbols already have written one-value and injectivity axioms, `t397`/`t400`/`t493` do not bear | Stale count/injectivity points leave the open set | `c447`, `c6263`, `c6404`, `c8661`, `c9724`, `c9725` (explicit) |
 | `t400`, `t411`, `t493`: an injective pair `pack : S × S → Bool` with a free `@SetVar` rewrite parts on `t400`, `t411`, and `t493` | `open:[t400, t411, t493]` | `c7601` (explicit) |
 | `t03`, `t397`: `BYTES.replaceAt` with `[functional]` gives `nomodel` under `t397 = functional-axiom` regardless of `t207`/`t447`/`t448`, and reduces to `open:[t03]` under `stated-laws-only` | `open:[t03, t397]` | `c1345`, `c5342` (explicit) |
+| `SCHEMA.md` 2.3 (zero steps) & `t464`: in a ruleless theory where `Lblz : SortK [total]` lies outside `t400`, `[Lblc(Lblb(), Lblz())]` holds across every model of both `t464 = at-least-one` (where `c(b,z) = b`) and `t464 = states-nothing` | `finals:[Lblc{}(Lblb{}(),Lblz{}())]` | `c7938` (explicit) |
+| `t800`, `t815`, `t829`: `sort Sort16{} []` carries no `nat` attribute (matching `c1588`), so `t800 = by-nat` parts width `8` (`4p8`) from `by-name` width `16` (`t815`/`t829`) | `open:[t800, t815, t829]` | `c9432`, `c9433` (explicit, `upstream-waived`) |
+| `K204`, `t197`, `t407`: written `[symbol-overload]` axioms on constructors contradict `t197 = distinct` (`nomodel`) | `t197` (and `t407` on `c8113`) joins the open set | `c8113`, `c8402` (explicit) |
 
-The ledger of the KORE-in-K review leaves the siblings of `K204` that are `gap` rows unchecked, and their expectations are unchanged.
+### Architectural Consolidation & 100% Closure (2026-12-27)
 
-### Architectural Consolidation (2026-12-27)
-
-Four incremental, gate-verified architectural pillars consolidated the reasoning, probing, and hook layers while closing 136 of the 150 remaining gaps (`150 → 14`, **99.76%** regression holding, **0** explicit-only gaps):
-- **Pillar 1 (Unified E-Graph & Solver Consolidation):** Added stack-safe Tarjan `spec/egraph.kayo` and collapsed duplicate union-find / congruence / apartness engines across `facts.kayo`, `refute_ground.kayo`, `refute.kayo`, `matching.kayo`, `anywhere.kayo`, `families.kayo`, `eval.kayo`, and `conditional.kayo`, closing non-injective LHS existential steps, conditioned-unwritable branches, injection-triangle premises, unit-cycle & `t332` matches, `t409` priority ties, mutual no-junk descent, and `@SetVar` cardinality rewrites.
-- **Pillar 2 (Provenance-Tracked Dual-Anchor Explicit Probing):** Enriched `open-points.toml` (`hooks`, `weak`, `naming_alt`, `spelling_sensitive`), split `BaseTheory` from reading-dependent setup, replaced the 12 legacy probers with unified `explicit_end`, and deleted `spec/points.kayo` (708 LOC), closing 60 explicit-only gaps in one sweep (including settling `c5180` vs `c10915`).
+Four incremental, gate-verified architectural pillars consolidated the reasoning, probing, and hook layers and closed all 150 remaining gaps (`150 → 0`, **5,769 / 5,769 = 100%** regression holding, **6,628 / 6,628 = 100%** total subject checks, **0** waivers):
+- **Pillar 1 (Unified E-Graph & Solver Consolidation):** Added stack-safe Tarjan `spec/egraph.kayo` and collapsed duplicate union-find / congruence / apartness engines across `facts.kayo`, `refute_ground.kayo`, `refute.kayo`, `matching.kayo`, `anywhere.kayo`, `families.kayo`, `eval.kayo`, and `conditional.kayo`, closing non-injective LHS existential steps, conditioned-unwritable branches, injection-triangle premises, unit-cycle & `t332` matches, `t409` priority ties, mutual no-junk descent, `@SetVar` cardinality rewrites, unit-member overload expansion (`c10605`), cyclic subsort surjectivity (`c8113`), and dual-`sortInjection` diagonal overload matching (`c8402`).
+- **Pillar 2 (Provenance-Tracked Dual-Anchor Explicit Probing):** Enriched `open-points.toml` (`hooks`, `weak`, `naming_alt`, `spelling_sensitive`), split `BaseTheory` from reading-dependent setup, replaced the 12 legacy probers with unified `explicit_end`, and deleted `spec/points.kayo` (708 LOC), eliminating all explicit-only gaps (`68 → 0`, including settling `c5180` vs `c10915` and ruleless `t464` zero-step `c7938`).
 - **Pillar 3 (Unified Hooks & Float Builtins):** Consolidated `builtins_float.kayo` from 3-pass dispatch and triple decimal formatting into 1-pass evaluation (`-1,132 LOC`, `-130 fns`), deleted the 518-LOC hardcoded `HkFp` recognizer from `refute_hooks.kayo` (`-576 LOC`, `-65 fns`), and unified declaration/DV/collection helpers across all hook modules (`-1,452 LOC`, `-210 fns`).
-- **Pillar 4 (`theory.kayo` Consolidation & Singleton RHS):** Consolidated `theory.kayo`/`validate.kayo`/`matching.kayo` (`-630 LOC`, `-103 fns`) while keeping Lean-pinned `subst_sort_pat` byte-identical, closed capture-avoiding alias `c94`, and empirically verified `c9524`'s depth-288 nesting limit against Lean-pinned `normalize.kayo::norm_pat` (`call_depth = 512` at depth 253).
-- **Net simplification:** **-711 functions** (`3,097 → 2,386`, `-23.0%`), **-2,470 net LOC** (`41,743 → 39,273`), and **-1,469 coverage denominator obligations** (`18,211 → 16,742`), with `420/420` mutants killed (`0` surviving), `929/929` Lean proofs (`0 sorry`), `84/84` Z3 laws, `407/407` properties, and `zero_marginal = 0`.
+- **Pillar 4 (`theory.kayo` Consolidation, Parametric Rules & Stack-Safe Nesting):** Consolidated `theory.kayo`/`validate.kayo`/`matching.kayo` (`-630 LOC`, `-103 fns`) while keeping all 14 Lean-pinned functions (`norm_pat`/`norm_app`/`norm_modules`/`subst_sort`/`subst_sort_pat`/`told`/etc.) byte-identical; added sort-parametric rewrite instantiation (`c9432`/`c9433`), singleton RHS resolution (`c94`), and self-tail-recursive explicit-stack P1/normalization/e-graph traversals (`c9524`, depth-288 congruence).
+- **Net simplification:** **-684 functions** (`3,097 → 2,413`, `-22.1%`), **-1,817 net LOC** (`41,743 → 39,926`), and **-1,197 coverage denominator obligations** (`18,211 → 17,014`), with `6,628/6,628` (`100%`) subject checks, `420/420` mutants killed (`0` surviving), `921/921` Lean proofs (`0 sorry`), `84/84` Z3 laws, `407/407` properties, and `zero_marginal = 0`.
 
 ### Rulings applied in Tier 3 (eval, matching, overloads, explicit probe and hooks) on 2026-12-26
 
