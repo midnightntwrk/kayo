@@ -377,8 +377,8 @@ misunderstanding = "a `total` function written with no value, and with no writte
   replace = "        if Set::contains(mk.one_value, f) {\n            [HK_T465, HK_T836]\n        } else {\n            [HK_T836]\n        }"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T465]\n                        }"
-  replace = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T836]\n                        }"
+  find = "if eg_known(kb.wfun, h, qs) {\n                        [RF_T465, RF_T836]\n                    } else {\n                        [RF_T465]\n                    }"
+  replace = "if eg_known(kb.wfun, h, qs) {\n                        [RF_T465, RF_T836]\n                    } else {\n                        [RF_T836]\n                    }"
 
 [[mutation]]
 id = "t836-one-value-axiom-uncited"
@@ -389,7 +389,7 @@ misunderstanding = "a `total` function's written one-value axiom adds no written
   replace = "        [HK_T465]"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "if rf_known(kb.wfun, h, rf_sorts_of(q)) {\n                            [RF_T465, RF_T836]\n                        } else {\n                            [RF_T465]\n                        }"
+  find = "if eg_known(kb.wfun, h, qs) {\n                        [RF_T465, RF_T836]\n                    } else {\n                        [RF_T465]\n                    }"
   replace = "[RF_T465]"
   [[mutation.edit]]
   file = "refute_hooks.kayo"
@@ -425,7 +425,7 @@ id = "t842-carrier-bound-ignored"
 misunderstanding = "a written carrier bound and its negation leave the theory with a model (`t842` never refutes)"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "shaped != [] && rf_carrier(kb, ss, shaped)"
+  find = "shaped != [] && rf_carrier(th, kb, ss, shaped)"
   replace = "false"
 
 [[mutation]]
@@ -433,8 +433,8 @@ id = "t710-no-base-constructor-has-model"
 misunderstanding = "a sort whose constructors all take an argument of that sort still has finite constructor terms (`t396`/`t710` never refute)"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "        } else if rf_no_base(th, ss) {"
-  replace = "        } else if false {"
+  find = "                } else if rf_no_base(th, ds, ss) {"
+  replace = "                } else if false {"
 
 [[mutation]]
 id = "t356-kept-free-root-writable"
@@ -913,20 +913,24 @@ id = "refute-apart-without-inhabitance"
 misunderstanding = "two patterns that share no element are unequal even where both may be empty"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "(rf_sep(kb, a, b) || rf_sep(kb, b, a)) && (rf_inhabited(kb, a) || rf_inhabited(kb, b))"
-  replace = "rf_sep(kb, a, b) || rf_sep(kb, b, a)"
+  find = "Option::None => if (rf_sep(kb, a, b) || rf_sep(kb, b, a)) && (rf_inhabited(kb, a) || rf_inhabited(kb, b)) {"
+  replace = "Option::None => if rf_sep(kb, a, b) || rf_sep(kb, b, a) {"
+  [[mutation.edit]]
+  file = "refute.kayo"
+  find = "KorePattern::Equals(_, _, a, b) => ((rf_sep(kb, a, b) || rf_sep(kb, b, a)) && (rf_inhabited(kb, a) || rf_inhabited(kb, b))) ||"
+  replace = "KorePattern::Equals(_, _, a, b) => (rf_sep(kb, a, b) || rf_sep(kb, b, a)) ||"
 
 [[mutation]]
 id = "refute-empty-carrier-cites-one-point"
 misunderstanding = "a sort without a finite constructor term is cited by `t710` alone"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "fn rf_unbuilt(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {\n    if rf_no_base(th, ss) {\n        Option::Some(KoreEnd::NoModel([RF_T396, RF_T710]))"
-  replace = "fn rf_unbuilt(th: Theory, ss: List<KoreSentence>, start: KorePattern) -> Option<KoreEnd> {\n    if rf_no_base(th, ss) {\n        Option::Some(KoreEnd::NoModel([RF_T710]))"
+  find = "        if rf_no_base(th, ds, ss) {\n            Option::Some(KoreEnd::NoModel([RF_T396, RF_T710]))"
+  replace = "        if rf_no_base(th, ds, ss) {\n            Option::Some(KoreEnd::NoModel([RF_T710]))"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "            } else if rf_no_base(th, ss) {\n                Option::Some(KoreEnd::NoModel([RF_T396, RF_T710]))"
-  replace = "            } else if rf_no_base(th, ss) {\n                Option::Some(KoreEnd::NoModel([RF_T710]))"
+  find = "                } else if rf_no_base(th, ds, ss) {\n                    Option::Some(KoreEnd::NoModel([RF_T396, RF_T710]))"
+  replace = "                } else if rf_no_base(th, ds, ss) {\n                    Option::Some(KoreEnd::NoModel([RF_T710]))"
 
 [[mutation]]
 id = "hook-clash-reads-last-priority"
@@ -1416,16 +1420,16 @@ misunderstanding = "the replaced empty list uses the last unit symbol in name or
 id = "facts-congruence-dropped"
 misunderstanding = "equal arguments do not make two applications equal"
   [[mutation.edit]]
-  file = "facts.kayo"
-  find = "Option::Some(k) => fc_union(a.reps, n.key, k),"
-  replace = "Option::Some(_) => a.reps,"
+  file = "egraph.kayo"
+  find = "Option::Some(existing) => eg_add_eq(eg1, rp, existing),"
+  replace = "Option::Some(_) => eg1,"
 
 [[mutation]]
 id = "facts-injectivity-dropped"
 misunderstanding = "equal constructor applications do not have equal arguments"
   [[mutation.edit]]
-  file = "facts.kayo"
-  find = "o.head != \"\" && o.head == n.head && n.way && n.one && o.one"
+  file = "egraph.kayo"
+  find = "h == g && hs == gs && eg_is_injective(pol, h, hs) && (!pol.inj_needs_one || (a.one && b.one))"
   replace = "false"
 
 [[mutation]]
@@ -1433,40 +1437,40 @@ id = "facts-outranked-equation-holds"
 misunderstanding = "an equation that a smaller priority outranks still states its equality"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "fc_prio(th, more) < mine"
+  find = "prio_value(priority_of(th.readings, \"equation-owise-beside-priority\", T425, more)) < mine"
   replace = "false"
 
 [[mutation]]
 id = "facts-apart-values-may-be-equal"
 misunderstanding = "an equality of two different constructor terms is no contradiction"
   [[mutation.edit]]
-  file = "facts.kayo"
-  find = "(m, (n.one || o.one) && apart(th, n.pat, o.pat))"
-  replace = "(m, false)"
+  file = "egraph.kayo"
+  find = "EgMode::Facts => (a.one || b.one) && match (a.node, b.node) {"
+  replace = "EgMode::Facts => false && match (a.node, b.node) {"
 
 [[mutation]]
 id = "facts-disjunction-never-split"
 misunderstanding = "a disjunctive fact is never split into cases"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "Option::Some(xs) => List::fold(xs, (true, steps)"
-  replace = "Option::Some(xs) => List::fold(xs, (false, steps)"
+  find = "Option::Some(xs) => List::fold(xs, (true, steps - 1)"
+  replace = "Option::Some(xs) => List::fold(xs, (false, steps - 1)"
 
 [[mutation]]
 id = "facts-one-case-refutes-disjunction"
 misunderstanding = "one impossible disjunct refutes a whole disjunction"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "        } else {\n            (shut, spare)\n        }),\n    }\n}"
-  replace = "        } else {\n            (true, spare)\n        }),\n    }\n}"
+  find = "                            } else {\n                                (shut, spare)\n                            }),"
+  replace = "                            } else {\n                                (true, spare)\n                            }),"
 
 [[mutation]]
 id = "facts-unprovable-premise-fails"
 misunderstanding = "a premise that the facts do not decide is false"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "            Option::Some(false)\n        } else {\n            Option::None\n        }"
-  replace = "            Option::Some(false)\n        } else {\n            Option::Some(false)\n        }"
+  find = "            if shut_pos {\n                Option::Some(false)\n            } else {\n                Option::None\n            }"
+  replace = "            if shut_pos {\n                Option::Some(false)\n            } else {\n                Option::Some(false)\n            }"
 
 [[mutation]]
 id = "facts-subsort-images-unconsidered"
@@ -1537,8 +1541,8 @@ id = "cover-exhausted-has-model"
 misunderstanding = "an element apart from each generator of its sort is possible"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "                [] => new GkSt { ..acc, bad: true },"
-  replace = "                [] => acc,"
+  find = "                        [] => new GkSt { ..a, eg: new EGraph { ..a.eg, unsat: true } },"
+  replace = "                        [] => a,"
 
 [[mutation]]
 id = "refute-comm-attribute-unread"
@@ -1569,8 +1573,8 @@ id = "mint-width-one-has-four-values"
 misunderstanding = "a one-bit machine integer has four values"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "Option::Some(pow2(w))"
-  replace = "Option::Some(pow2(w + 1))"
+  find = "Option::Some((pow2(w), GK_T810))"
+  replace = "Option::Some((pow2(w + 1), GK_T810))"
 
 [[mutation]]
 id = "step-without-rules-possible"
@@ -2001,16 +2005,16 @@ id = "attribute-law-unstated-in-entailment"
 misunderstanding = "the `comm`, `assoc` and `idem` attributes of a constructor give the entailment no equation"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "            List::concat(List::concat(acc, fc_laws(f, r, attrs)), fc_units(th, f, r))"
-  replace = "            List::concat(acc, fc_units(th, f, r))"
+  find = "            let c3 = if bare(attrs, \"idem\") {\n                List::push(c2, fc_law(r, KorePattern::App(KoreApp::App(f, [], [x, x])), x))\n            } else {\n                c2\n            };"
+  replace = "            let c3 = acc;"
 
 [[mutation]]
 id = "unit-attribute-unstated-in-entailment"
 misunderstanding = "the `unit` attribute of a constructor gives the entailment no equation"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "            List::concat(List::concat(acc, fc_laws(f, r, attrs)), fc_units(th, f, r))"
-  replace = "            List::concat(acc, fc_laws(f, r, attrs))"
+  find = "            match Map::get(th.units, f) {\n                Option::Some(e) => {\n                    let one = KorePattern::App(KoreApp::App(e, [], []));\n                    List::push(List::push(c3, fc_law(r, KorePattern::App(KoreApp::App(f, [], [x, one])), x)), fc_law(r, KorePattern::App(KoreApp::App(f, [], [one, x])), x))\n                },\n                Option::None => c3,\n            }"
+  replace = "            c3"
 
 [[mutation]]
 id = "held-back-equation-forgotten"
@@ -2025,8 +2029,8 @@ id = "sort-without-term-empty"
 misunderstanding = "a sort that no ground term of the theory reaches has no element"
   [[mutation.edit]]
   file = "facts.kayo"
-  find = "fc_images(th, fc_sorts(axs), fc_inhabited(th, q, axs, us0))"
-  replace = "fc_images(th, fc_sorts(axs), us0)"
+  find = "fc_images(th, sorts, inhab)"
+  replace = "fc_images(th, sorts, us0)"
 
 [[mutation]]
 id = "lawful-overload-injective"
@@ -2083,8 +2087,8 @@ id = "anywhere-class-single-symbol"
 misunderstanding = "two symbols that an `anywhere` equation relates are apart"
   [[mutation.edit]]
   file = "anywhere.kayo"
-  find = "                (Option::Some(a), Option::Some(b)) => if a == f {"
-  replace = "                (Option::Some(a), Option::Some(b)) => if false {"
+  find = "    let class = eg_kin_family(edges, f.name);"
+  replace = "    let class = [f.name];"
 
 [[mutation]]
 id = "mint-width-by-name-in-explicit-mode"
@@ -2258,8 +2262,8 @@ id = "anywhere-axiom-blocks-no-junk"
 misunderstanding = "an `anywhere` equation about a symbol leaves its sort without the no junk of `t396`"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "|b, (body, _)| b && (!(bare(d.attrs, \"anywhere\") && rf_is_or(body))"
-  replace = "|b, (body, attrs)| b && (!(has_attr(attrs, \"anywhere\") || (bare(d.attrs, \"anywhere\") && rf_is_or(body)))"
+  find = "|b, (body, _)| b && (!(bare(d.attrs, \"anywhere\") && match body {\n        KorePattern::Or(_, _) => true,\n        _ => false,\n    }) || !rf_mentions_head(d.name, body))"
+  replace = "|b, (body, attrs)| b && (!(has_attr(attrs, \"anywhere\") || (bare(d.attrs, \"anywhere\") && match body {\n        KorePattern::Or(_, _) => true,\n        _ => false,\n    })) || !rf_mentions_head(d.name, body))"
 
 [[mutation]]
 id = "no-junk-refutes-constants-only"
@@ -2282,16 +2286,16 @@ id = "one-element-bound-admits-two-generators"
 misunderstanding = "a sort bounded to one element may hold two apart generators (`t842`)"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "rf_generator_count(ds, sorts, s) >= 2"
-  replace = "rf_generator_count(ds, sorts, s) >= 200"
+  find = "                        n + sorts_n\n                    }) >= 2,"
+  replace = "                        n + sorts_n\n                    }) >= 200,"
 
 [[mutation]]
 id = "parametric-generator-counted-once"
 misunderstanding = "a parametric constructor makes one generator, not one at each sort"
   [[mutation.edit]]
   file = "refute.kayo"
-  find = "        n + sorts\n"
-  replace = "        n + 1\n"
+  find = "                        n + sorts_n\n"
+  replace = "                        n + 1\n"
 
 [[mutation]]
 id = "kseq-count-exempt"
@@ -2626,17 +2630,17 @@ misunderstanding = "a request without a model by default is open on `t03` alone"
 id = "t407-uncovered-meets-injection"
 misunderstanding = "an uncovered family member may share an element with an injection into its sort under `overload-equal` (`t407`)"
   [[mutation.edit]]
-  file = "refute_ground.kayo"
-  find = "[lo, hi] => g == \"inj\" && plain_result(cx.th.syms, h) == Option::Some(hi) && gk_cast_beneath(cx, lo, hi),"
+  file = "egraph.kayo"
+  find = "[lo, hi] => g == \"inj\" && plain_result(pol.th.syms, h) == Option::Some(hi) && eg_cast_beneath(pol, lo, hi),"
   replace = "[_, _] => false,"
 
 [[mutation]]
 id = "t407-general-member-always-covered"
 misunderstanding = "a general family member is covered at every argument, whatever the argument is (`t407`)"
   [[mutation.edit]]
-  file = "refute_ground.kayo"
-  find = "acc && (m == h || !gk_all_below(cx.th, ls, ws) || gk_args_off(cx, ls, ws, xs))"
-  replace = "acc && (m == h || !gk_all_below(cx.th, ls, ws))"
+  file = "egraph.kayo"
+  find = "acc && (m == h || !eg_all_below(pol, ls, ws) || eg_args_off(pol, ls, ws, xs, fuel - 1))"
+  replace = "acc && (m == h || !eg_all_below(pol, ls, ws))"
 
 [[mutation]]
 id = "t407-covered-only-needs-clean-family"
@@ -3183,31 +3187,31 @@ id = "json-string2json-unvalued-in-refuter"
 misunderstanding = "a valid `JSON.string2json` literal is not treated as inhabited by the ground refuter (`t405`)"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    gk_on(cx, GK_T405) && match p {"
-  replace = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    false && gk_on(cx, GK_T405) && match p {"
+  find = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    !Set::contains(cx.off, GK_T405) && match p {"
+  replace = "fn gk_json_valued(cx: GkCx, p: KorePattern) -> Bool {\n    false && !Set::contains(cx.off, GK_T405) && match p {"
 
 [[mutation]]
 id = "poly-axiom-uninstantiated-in-refuter"
 misunderstanding = "a 1-parameter sort-parametric axiom is ignored by the ground refuter"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "match used {\n            [v] => List::filter(List::map(gk_plain_sorts(ss), |s| subst_sort_pat(ps, List::map(ps, |_| s), body)), |q| gk_plain_form(q)),"
-  replace = "match used {\n            [v] => [],"
+  find = "            [_] => List::filter(List::map(gk_plain_sorts(ss), |s| subst_sort_pat(ps, List::map(ps, |_| s), body)), |q| gk_plain_form(q)),"
+  replace = "            [_] => [],"
 
 [[mutation]]
 id = "owise-guard-dropped-in-refuter"
 misunderstanding = "a unary `owise` equation with higher-priority guards is ignored by the ground refuter"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                                Option::Some(gb) => (gb, true),"
-  replace = "match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                                Option::Some(gb) => (body, false),"
+  find = "                        match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                            Option::Some(gb) => (gb, true),"
+  replace = "                        match gk_guarded_eqn(f, mp, body, attrs, all_eqns) {\n                            Option::Some(gb) => (body, false),"
 
 [[mutation]]
 id = "list-cover-branches-dropped"
 misunderstanding = "a singleton-item `LIST` sort is not split into empty and cons cases by the ground refuter (`t34`)"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "if cx.th.colls == Map::empty() || cx.small == [] || !gk_on(cx, GK_T34) {"
+  find = "if cx.th.colls == Map::empty() || cx.small == [] || Set::contains(cx.off, GK_T34) {"
   replace = "if true {"
 
 [[mutation]]
@@ -3371,16 +3375,16 @@ id = "finite-carrier-dedekind-step-unchecked"
 misunderstanding = "a total one-way endofunction on a finite carrier apart from a live constant is treated as satisfiable (`t405`)"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "gk_join_ids(from_cliques, gk_crowded_step(cx, ss, cs))"
-  replace = "from_cliques"
+  find = "        }), gk_crowded_step(cx, ss, cs));"
+  replace = "        }), []);"
 
 [[mutation]]
 id = "param-outsider-cover-member-unchecked"
 misunderstanding = "a parametric constructor outsider is not checked against overload-family cover members (`t407`)"
   [[mutation.edit]]
   file = "refute_ground.kayo"
-  find = "gk_head_sep(cx, h, hs, k, ks) || gk_missed_cover_member(cx, h, hs, k) ||"
-  replace = "gk_head_sep(cx, h, hs, k, ks) ||"
+  find = "eg_head_sep(cx.pol, h, hs, k, ks) || gk_missed_cover_member(cx, h, hs, k) ||"
+  replace = "eg_head_sep(cx.pol, h, hs, k, ks) ||"
 
 [[mutation]]
 id = "many-dv-disjuncts-skipped"

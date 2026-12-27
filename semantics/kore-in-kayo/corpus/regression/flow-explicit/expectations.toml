@@ -1474,7 +1474,7 @@
 "c4927-cycwrit-unmarked-member-ctor-cycle-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t407-overload-uncovered, kk:t710-ctor-terms-finite]" }
 "c4930-wholeinjae-rhs-noconf-covered-value--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
 "c4931-wholeinjae-rhs-noconf-binder-nomodel--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
-"c4932-wholeinjae2-rhs-noconf-unit-nomodel--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]", gap = "ok:unsupported:overload-uncovered" }
+"c4932-wholeinjae2-rhs-noconf-unit-nomodel--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
 "c4940-ovlfix-unstated-least-members-written--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t407-overload-uncovered]" }
 "c4941-ovlfix-unstated-least-injection--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
 "c4942-ovlfix-unstated-general-outside--explicit" = { expect = "ok:open:[kk:t197-overload-ctor, kk:t397-functional-attribute-alone, kk:t400-ctor-functional, kk:t407-overload-uncovered]" }
@@ -1592,8 +1592,8 @@
 "c5152-cycunit-hartsres-no-operand-sort-acyclic--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]" }
 "c5153-cycunit-hartsres2-unit-sort-fits-no-argument-acyclic--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]" }
 "c5154-cycunit-unitcontra-written-eq-nomodel--explicit" = { expect = "ok:nomodel:[kk:t100-ctor-unit, kk:t836-written-facts-no-denotation]" }
-"c5155-cycunit-unit-cycle-variable-operand-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]", gap = "ok:unsupported:undecided-match" }
-"c5156-cycunit-unit-cycle-written-errata-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]", gap = "ok:unsupported:undecided-match" }
+"c5155-cycunit-unit-cycle-variable-operand-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]" }
+"c5156-cycunit-unit-cycle-written-errata-conditioned--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone, kk:t710-ctor-terms-finite]" }
 "c5160-acprobe-comm-ctor-function-eq-apart-nomodel--explicit" = { expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]", budget = { call_fuel = 40_000_000 } }
 "c5161-acprobe-comm-ctor-function-eq-attr-apart-nomodel--explicit" = { expect = "ok:nomodel:[kk:t396-ctor-attribute-alone, kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]", budget = { call_fuel = 40_000_000 } }
 "c5162-acprobe-comm-ctor-set-two-items-size-no-value--explicit" = { expect = "ok:open:[kk:t396-ctor-attribute-alone]" }
@@ -1952,10 +1952,10 @@
 "c6403-residfix-ctor-premises-exclusive--explicit" = { expect = "ok:open:[kk:t03-applied-rule-blocks, kk:t13-fn-no-equation]" }
 "c6404-residfix-branch-unwritable--explicit" = { expect = "ok:open:[kk:t493-injective-attribute-alone]", gap = "ok:unsupported:undecided-condition" }
 "c641-ovl-covered-down--explicit" = { expect = "ok:nomodel:[kk:t836-written-facts-no-denotation]" }
-"c6450-n3zero2-inj-against-unnamed-exp--explicit" = { expect = "ok:open:[kk:t332-ovl-fun-lhs-int]", gap = "ok:unsupported:undecided-match" }
+"c6450-n3zero2-inj-against-unnamed-exp--explicit" = { expect = "ok:open:[kk:t332-ovl-fun-lhs-int]" }
 "c6451-n3zero2-overload-form-other-symbol--explicit" = { expect = "ok:finals:[Lbldone{}(\\dv{SortInt{}}(\"0\"))]", gap = "ok:unsupported:equated-constructor" }
 "c6452-n3zero2-unit-factor--explicit" = { expect = "ok:finals:[Lbldone{}(\\dv{SortInt{}}(\"0\"))]" }
-"c6453-n3zero2-divides-beside-value--explicit" = { expect = "ok:open:[kk:t332-ovl-fun-lhs-int]", gap = "ok:unsupported:undecided-match" }
+"c6453-n3zero2-divides-beside-value--explicit" = { expect = "ok:open:[kk:t332-ovl-fun-lhs-int]" }
 "c65-c1-map-key-one-value--explicit" = { expect = "ok:finals:[Lblc{}(\\dv{SortKItem{}}(\"5\"))]" }
 "c650-alias-recursive-start--explicit" = { expect = "ok:open:[kk:t481-recursive-alias]" }
 "c6500-c11land-t13-unwalked-link-two-keys--explicit" = { expect = "ok:finals:[Lbld{}()]" }
