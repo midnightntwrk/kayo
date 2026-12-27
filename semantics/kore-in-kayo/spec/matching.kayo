@@ -7,6 +7,7 @@ import values::{
     dv_domain,
     family_apart,
     has_kore_sort,
+    in_sort_cycle,
     is_coll_ctor,
     linked_cast,
     one_value,
@@ -16,7 +17,7 @@ import values::{
     uncovered_unstated,
 };
 import egraph::{EGraph, SemPolicy, eg_add_eq, eg_are_equal, eg_empty, eg_find, eg_intern, eg_policy_cc, eg_saturate};
-import overload::{cast_up, common_parent, linked, plain_result, raised, sorts_of, touches};
+import overload::{attr_pairs, cast_up, common_parent, linked, plain_result, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
 import signature::{has, has_attr, lit_body, result_in, simplification_attr};
 import builtins_coll::{list_count, write_coll};
@@ -309,7 +310,18 @@ fn surjective_cast(th: Theory, env: Env, lo: KoreSort, hi: KoreSort, n: Str, s: 
     }
 }
 
-fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
+partial fn cyclic_cast_match(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Option<Matches> {
+    match p {
+        KorePattern::App(KoreApp::App("inj", [lo, hi], [sub])) => if linked_cast(th, "inj", [lo, hi]) && in_sort_cycle(th, [lo, hi]) && result_in(th.syms, t) == Option::Some(hi) {
+            Option::Some(match_in(th, env, sub, KorePattern::App(KoreApp::App("inj", [hi, lo], [t]))))
+        } else {
+            Option::None
+        },
+        _ => Option::None,
+    }
+}
+
+partial fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     if apart(th, p, t) || hooks_part(th, p, t) {
         none_matched()
     } else if ground_cc_equal(th, p, t) {
@@ -317,12 +329,15 @@ fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     } else if ranged(th, p, t) && !has_vars(p) {
         met_range(th, env, p, t)
     } else {
-        match p {
-            KorePattern::App(KoreApp::App("inj", [lo, hi], [KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))])) => match surjective_cast(th, env, lo, hi, n, s, t) {
-                Option::Some(m) => m,
-                Option::None => doubted(env),
+        match cyclic_cast_match(th, env, p, t) {
+            Option::Some(m) => m,
+            Option::None => match p {
+                KorePattern::App(KoreApp::App("inj", [lo, hi], [KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))])) => match surjective_cast(th, env, lo, hi, n, s, t) {
+                    Option::Some(m) => m,
+                    Option::None => doubted(env),
+                },
+                _ => doubted(env),
             },
-            _ => doubted(env),
         }
     }
 }
@@ -503,7 +518,12 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
             match_literal(th, env, s, v, t)
         },
         KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => match Map::get(env.terms, var_key(n, s)) {
-            Option::Some(old) => if old == t {
+            Option::Some(old) => if has_uncounted(th, old) || has_uncounted(th, t) {
+                match same_value(th, old, t) {
+                    Option::Some(false) => none_matched(),
+                    _ => doubted(env),
+                }
+            } else if old == t {
                 Matches::Envs([env])
             } else if ranged(th, old, t) {
                 met_range(th, env, old, t)
@@ -645,11 +665,58 @@ fn unless_open(th: Theory, env: Env, m: Str) -> Matches {
     }
 }
 
+partial fn has_uncounted(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (Set::contains(th.uncounted_terms, f) && !linked_cast(th, f, fs) && !Set::contains(th.total, f)) || List::fold(ps, false, |acc, x| acc || has_uncounted(th, x)),
+        _ => false,
+    }
+}
+
+fn raise_by_axiom(th: Theory, q: Str, g: Str, ts: List<KorePattern>) -> List<KorePattern> {
+    let found = List::fold(th.sentences, Option::None, |acc, s| match acc {
+        Option::Some(_) => acc,
+        Option::None => match s {
+            KoreSentence::Axiom(_, KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(q1, [], xs)), KorePattern::App(KoreApp::App(g1, [], _))), attrs) => if q1 == q && g1 == g && !simplification_attr(attrs) && List::fold(attr_pairs(attrs), false, |b, (a, c)| b || (a == q && c == g)) {
+                Option::Some(xs)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        },
+    });
+    let gs = sorts_of(th.syms, g);
+    let qs = sorts_of(th.syms, q);
+    match found {
+        Option::Some(xs) => {
+            let (out, _, _, _) = List::fold(xs, ([], gs, qs, ts), |(acc, ps, qrs, trs), x| match (ps, qrs, trs) {
+                ([p, pr @ ..], [qs0, qr @ ..], [t, tr @ ..]) => {
+                    let arg = if p == qs0 {
+                        t
+                    } else {
+                        match x {
+                            KorePattern::App(KoreApp::App(j, [a, b], _)) => if j != "inj" && a == p && b == qs0 {
+                                KorePattern::App(KoreApp::App(j, [p, qs0], [t]))
+                            } else {
+                                cast_up(p, qs0, t)
+                            },
+                            _ => cast_up(p, qs0, t),
+                        }
+                    };
+                    (List::push(acc, arg), pr, qr, tr)
+                },
+                _ => (acc, [], [], []),
+            });
+            out
+        },
+        Option::None => raised(gs, qs, ts),
+    }
+}
+
 partial fn match_members(th: Theory, env: Env, p: KorePattern, f: Str, g: Str, qs: List<KorePattern>) -> Matches {
     if !covered_equal(th) || (linked(th.ovl, f, g) && linked(th.ovl, g, f)) {
         Matches::Unsure
     } else if linked(th.ovl, f, g) {
-        match_in(th, env, p, KorePattern::App(KoreApp::App(f, [], raised(sorts_of(th.syms, g), sorts_of(th.syms, f), qs))))
+        match_in(th, env, p, KorePattern::App(KoreApp::App(f, [], raise_by_axiom(th, f, g, qs))))
     } else if linked(th.ovl, g, f) {
         match lowered(th, sorts_of(th.syms, f), sorts_of(th.syms, g), qs) {
             Option::Some(xs) => match_in(th, env, p, KorePattern::App(KoreApp::App(f, [], xs))),
@@ -667,7 +734,7 @@ partial fn match_members(th: Theory, env: Env, p: KorePattern, f: Str, g: Str, q
         }
     } else {
         match common_parent(th.ovl, f, g) {
-            Option::Some(q) => match match_in(th, env, p, KorePattern::App(KoreApp::App(q, [], raised(sorts_of(th.syms, g), sorts_of(th.syms, q), qs)))) {
+            Option::Some(q) => match match_in(th, env, p, KorePattern::App(KoreApp::App(q, [], raise_by_axiom(th, q, g, qs)))) {
                 Matches::Unsure => unless_open(th, env, f),
                 m => m,
             },
@@ -737,6 +804,18 @@ fn unit_overload_cands(th: Theory, f: Str, t: KorePattern) -> List<List<KorePatt
             Option::Some(xs) => List::push(a1, xs),
             Option::None => a1,
         }
+    } else if linked(th.ovl, f, q) {
+        let ep = KorePattern::App(KoreApp::App(e, [], []));
+        let qs = sorts_of(th.syms, q);
+        let same_sort = match (qs, result_in(th.syms, t)) {
+            ([s1, s2], Option::Some(st)) => s1 == st && s2 == st,
+            _ => false,
+        };
+        if one_value(th, ep) && same_sort {
+            List::push(List::push(acc, raise_by_axiom(th, f, q, [t, ep])), raise_by_axiom(th, f, q, [ep, t]))
+        } else {
+            acc
+        }
     } else {
         acc
     })
@@ -786,7 +865,10 @@ partial fn match_overload(
             Option::None => beside_member(th, env, f, g, gs, t),
         }
     } else {
-        beside_member(th, env, g, f, fs, p)
+        match cyclic_cast_match(th, env, p, t) {
+            Option::Some(m) => m,
+            Option::None => beside_member(th, env, g, f, fs, p),
+        }
     }
 }
 

@@ -1,7 +1,20 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
 import signature::{SymInfo, annotated, bare, distinct_vars, has, has_attr, lit_body, simplification_attr, references};
-import theory::{Eqn, Theory, apart_heads, direct_children, flatten_and, has_vars, injective_app, one_value_app, open_sort, stated_body};
-import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_result, plain_sig};
+import theory::{
+    Eqn,
+    Theory,
+    apart_heads,
+    direct_children,
+    flatten_and,
+    has_vars,
+    injection_names,
+    injective_app,
+    one_value_app,
+    open_sort,
+    overload_link_with,
+    stated_body,
+};
+import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, plain_result, plain_sig};
 import builtins_int::{int_literal};
 import anywhere::{anywhere_facts, bare_side};
 import values::{has_kore_sort, sort_reach, uncovered_unstated, with_anywhere};
@@ -478,13 +491,14 @@ fn written_facts(
         },
         _ => Option::None,
     });
+    let injs = injection_names(ss);
     let kept = without_names(n, facts);
     List::fold(ss, new Written { names: Set::empty(), spots: [] }, |acc, s| match s {
         KoreSentence::Axiom(_, KorePattern::Rewrites(_, _, _), _) => acc,
         KoreSentence::Axiom(_, body, attrs) => {
             let p = stated_body(body);
             let ow_hit = List::fold(references(p), false, |hit, r| hit || Set::contains(ow_clean, r));
-            let plain = simplification_attr(attrs) || ow_hit || !List::fold(kept, false, |acc, q| acc || q == bare_side(p)) || no_equation(p) || left_inverse(funcs, named, edges, ss, p) || overload_link(syms, funcs, hooks, p, attrs) != Link::Unlinked || match p {
+            let plain = simplification_attr(attrs) || ow_hit || !List::fold(kept, false, |acc, q| acc || q == bare_side(p)) || no_equation(p) || left_inverse(funcs, named, edges, ss, p) || overload_link_with(injs, syms, funcs, hooks, p, attrs) != Link::Unlinked || match p {
                 KorePattern::Or(t, _) => covers_sort(syms, marked, edges, t, disjuncts(p)),
                 KorePattern::Top(_) => true,
                 _ => false,
@@ -695,7 +709,7 @@ fn inverse_of(
     body: KorePattern,
     attrs: List<KoreApp>,
 ) -> Option<(Str, Inverse)> {
-    match (overload_link(syms, funcs, hooks, body, attrs), body) {
+    match (overload_link_with(injection_names(ss), syms, funcs, hooks, body, attrs), body) {
         (Link::Function(q, p), KorePattern::Equals(
             _,
             _,
@@ -781,9 +795,10 @@ fn overload_table(
     if written == [] {
         no_overloads()
     } else {
+        let injs = injection_names(ss);
         let pairs = List::fold(written, [], |acc, (_, _, ps)| List::concat(acc, ps));
         let named = List::fold(pairs, Set::empty(), |acc, (a, b)| Set::insert(Set::insert(acc, a), b));
-        let axioms = List::filter_map(written, |(body, attrs, _)| match overload_link(syms, funcs, hooks, body, attrs) {
+        let axioms = List::filter_map(written, |(body, attrs, _)| match overload_link_with(injs, syms, funcs, hooks, body, attrs) {
             Link::Family(q, p) => Option::Some((q, p)),
             _ => Option::None,
         });
@@ -846,7 +861,7 @@ fn overload_table(
             } else {
                 Option::None
             })),
-            fn_heads: List::fold(written, Set::empty(), |acc, (body, attrs, _)| match overload_link(syms, funcs, hooks, body, attrs) {
+            fn_heads: List::fold(written, Set::empty(), |acc, (body, attrs, _)| match overload_link_with(injs, syms, funcs, hooks, body, attrs) {
                 Link::Function(q, _) => Set::insert(acc, q),
                 _ => acc,
             }),

@@ -2268,6 +2268,10 @@ fn cd_branch(th: Theory, start: KorePattern, l: KorePattern, x: KorePattern) -> 
             },
             _ => false,
         },
+        KorePattern::Dv(s, d) => reading_is(th, "dv-outside-domain", "no-sentence") && cd_sort_hook(th, s) == Option::Some("MINT.MInt") && cd_mismatch(th, s, d) && match (start, l) {
+            (KorePattern::Dv(s1, a), KorePattern::Dv(s2, b)) => s1 == s && s2 == s && cd_mismatch(th, s, a) && cd_mismatch(th, s, b) && !cd_pinned(th, start) && !cd_pinned(th, l) && !cd_pinned(th, x),
+            _ => false,
+        },
         _ => false,
     }
 }

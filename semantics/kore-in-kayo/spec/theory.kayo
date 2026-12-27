@@ -25,7 +25,7 @@ import validate::{T409, checked};
 import domain::{erase_dup_strs, hook_name, hook_strings};
 import mint_width::{Words, literal_ticket, respell_sentences, word_table};
 import hook_views::{Decl, JwView, attr_symbol, build_view, decls, has_unit, sort_decl_parts};
-import overload::{Anywhere, Link, Overloads, attr_pairs, no_anywhere, no_overloads, overload_link};
+import overload::{Anywhere, Link, Overloads, attr_pairs, no_anywhere, no_overloads, overload_link, plain_result, plain_sig};
 
 pub const T03: Str = "kk:t03-applied-rule-blocks";
 
@@ -1650,6 +1650,29 @@ fn anywhere_in_point(rd: Reader, lhs: KorePattern, req: KorePattern, attrs: List
     }
 }
 
+fn ctor_equality_bare(ctors: Set<Str>, prio: Prio, lhs: KorePattern, rhs: KorePattern, attrs: List<KoreApp>) -> Shape {
+    match (lhs, rhs) {
+        (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => {
+            let side = rep_side(ctors, lhs, rhs);
+            if side == REP_WRITTEN {
+                Shape::EqnShape(f, Eqn::Eqn(ctor_prio(ctors, prio, rhs, attrs), lhs, [], rhs, []))
+            } else if side == REP_MIRROR {
+                Shape::EqnShape(g, Eqn::Eqn(ctor_prio(ctors, prio, lhs, attrs), rhs, [], lhs, []))
+            } else if f != "inj" && g != "inj" {
+                Shape::Known("equated-pair")
+            } else {
+                Shape::Unread("equated-constructor")
+            }
+        },
+        (KorePattern::App(KoreApp::App(f, _, _)), _) => if f != "inj" && rep_side(ctors, lhs, rhs) == REP_WRITTEN {
+            Shape::EqnShape(f, Eqn::Eqn(ctor_prio(ctors, prio, rhs, attrs), lhs, [], rhs, []))
+        } else {
+            Shape::Unread("equated-constructor")
+        },
+        _ => Shape::Unread("equated-constructor"),
+    }
+}
+
 fn ctor_equality(rd: Reader, req: KorePattern, lhs: KorePattern, rhs: KorePattern, attrs: List<KoreApp>) -> Shape {
     let funcs = rd.funcs;
     let ctors = rd.ctors;
@@ -1666,30 +1689,28 @@ fn ctor_equality(rd: Reader, req: KorePattern, lhs: KorePattern, rhs: KorePatter
             Option::Some(f) => Shape::EqnShape(f, Eqn::Eqn(prio, lhs, cs, rhs, [])),
             Option::None => match point_side(funcs, rhs, lhs, cs) {
                 Option::Some(g) => Shape::EqnShape(g, Eqn::Eqn(prio, rhs, cs, lhs, [])),
-                Option::None => Shape::Unread("equated-constructor"),
+                Option::None => {
+                    let (sub, rem) = List::fold(cs, (Map::empty(), []), |(m, rest), c| {
+                        let pair = match c {
+                            KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)), t) => some_if(!has_vars(t) && ctor_term(funcs, t) && single_valued(rd.valued, t), (var_key(n, s), t)),
+                            KorePattern::Equals(_, _, t, KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))) => some_if(!has_vars(t) && ctor_term(funcs, t) && single_valued(rd.valued, t), (var_key(n, s), t)),
+                            _ => Option::None,
+                        };
+                        match pair {
+                            Option::Some((k, t)) => (Map::insert(m, k, t), rest),
+                            Option::None => (m, List::push(rest, c)),
+                        }
+                    });
+                    if sub != Map::empty() && rem == [] {
+                        ctor_equality_bare(ctors, prio, replace_vars(sub, lhs), replace_vars(sub, rhs), attrs)
+                    } else {
+                        Shape::Unread("equated-constructor")
+                    }
+                },
             },
         }
     } else {
-        match (lhs, rhs) {
-            (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => {
-                let side = rep_side(ctors, lhs, rhs);
-                if side == REP_WRITTEN {
-                    Shape::EqnShape(f, Eqn::Eqn(ctor_prio(ctors, prio, rhs, attrs), lhs, [], rhs, []))
-                } else if side == REP_MIRROR {
-                    Shape::EqnShape(g, Eqn::Eqn(ctor_prio(ctors, prio, lhs, attrs), rhs, [], lhs, []))
-                } else if f != "inj" && g != "inj" {
-                    Shape::Known("equated-pair")
-                } else {
-                    Shape::Unread("equated-constructor")
-                }
-            },
-            (KorePattern::App(KoreApp::App(f, _, _)), _) => if f != "inj" && rep_side(ctors, lhs, rhs) == REP_WRITTEN {
-                Shape::EqnShape(f, Eqn::Eqn(ctor_prio(ctors, prio, rhs, attrs), lhs, [], rhs, []))
-            } else {
-                Shape::Unread("equated-constructor")
-            },
-            _ => Shape::Unread("equated-constructor"),
-        }
+        ctor_equality_bare(ctors, prio, lhs, rhs, attrs)
     }
 }
 
@@ -1983,6 +2004,62 @@ fn sort_instances(sig: Sig, params: List<Str>, body: KorePattern) -> Option<List
     } else {
         let renamed = rename_param_vars(params, body);
         Option::Some(List::filter(List::map(sort_assignments(params, sorts), |xs| subst_sort_pat(params, xs, renamed)), |q| checked(sig.sorts, sig.symbols, [], q) != Option::None))
+    }
+}
+
+pub fn injection_names(ss: List<KoreSentence>) -> List<Str> {
+    List::filter_map(ss, |s| match s {
+        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => some_if(has_attr(attrs, "sortInjection"), n),
+        _ => Option::None,
+    })
+}
+
+pub fn overload_link_with(injs: List<Str>, syms: Map<Str, SymInfo>, funcs: Set<Str>, hooks: Map<Str, Str>, body: KorePattern, attrs: List<KoreApp>) -> Link {
+    match overload_link(syms, funcs, hooks, body, attrs) {
+        Link::Unlinked => if List::len(injs) <= 1 || simplification_attr(attrs) {
+            Link::Unlinked
+        } else {
+            let pairs = attr_pairs(attrs);
+            if pairs == [] {
+                Link::Unlinked
+            } else {
+                match body {
+                    KorePattern::Equals(_, _, KorePattern::App(KoreApp::App(q, [], xs)), KorePattern::App(KoreApp::App(p, [], ks))) => {
+                        let shape_ok = q != p && distinct_vars(ks) && match (plain_sig(syms, q), plain_sig(syms, p)) {
+                            (Option::Some((qs, _)), Option::Some((ps, _))) => qs != ps && List::len(xs) == List::len(ks) && List::len(xs) == List::len(ps) && List::len(xs) == List::len(qs) && {
+                                let (ok, _, _, _) = List::fold(xs, (true, ks, ps, qs), |(acc, krs, prs, qrs), x| match (krs, prs, qrs) {
+                                    ([k, kr @ ..], [p0, pr @ ..], [q0, qr @ ..]) => {
+                                        let step = if p0 == q0 {
+                                            x == k
+                                        } else {
+                                            match x {
+                                                KorePattern::App(KoreApp::App(j, [a, b], [y])) => has(injs, j) && a == p0 && b == q0 && y == k,
+                                                _ => false,
+                                            }
+                                        };
+                                        (acc && step, kr, pr, qr)
+                                    },
+                                    _ => (false, [], [], []),
+                                });
+                                ok
+                            },
+                            _ => false,
+                        };
+                        if Set::contains(funcs, q) || Map::contains(hooks, q) || !List::fold(pairs, false, |acc, (a, b)| acc || (a == q && b == p)) || plain_result(syms, q) != plain_result(syms, p) || !shape_ok {
+                            Link::Unlinked
+                        } else if Set::contains(funcs, p) {
+                            Link::Function(q, p)
+                        } else if Map::contains(hooks, p) {
+                            Link::Unlinked
+                        } else {
+                            Link::Family(q, p)
+                        }
+                    },
+                    _ => Link::Unlinked,
+                }
+            }
+        },
+        found => found,
     }
 }
 
@@ -2451,7 +2528,7 @@ fn read_stated_piece(rd: Reader, direct: Bool, body: KorePattern, attrs: List<Ko
     } else {
         let ovl = match hook_to_fn_eqn(rd, body, attrs) {
             Option::Some(sh) => Option::Some(sh),
-            Option::None => match (overload_link(rd.sig.symbols, rd.funcs, rd.hooks, body, attrs), body) {
+            Option::None => match (overload_link_with(rd.injections, rd.sig.symbols, rd.funcs, rd.hooks, body, attrs), body) {
                 (Link::Family(_, _), _) => Option::Some(Shape::Known("overload")),
                 (Link::Function(q, _), KorePattern::Equals(_, _, l, r)) => some_if(rd.injections == ["inj"] && Map::get(rd.resolved, "constructor-overloading-function") != Option::Some("distinct"), Shape::EqnShape(q, Eqn::Eqn(priority_of(rd.resolved, "equation-owise-beside-priority", T425, attrs), l, [], r, []))),
                 _ => Option::None,
@@ -2578,7 +2655,34 @@ fn collect_piece(rd: Reader, params: List<Str>, direct: Bool, attrs: List<KoreAp
             let kept = List::push(flat, KoreSentence::Axiom(params, body, attrs));
             match read_piece(rd, direct, body, attrs) {
                 Shape::RuleShape(r) => if List::len(params) > 0 {
-                    match sort_instances(rd.sig, params, body) {
+                    let insts = match sort_instances(rd.sig, params, body) {
+                        Option::Some(bodies) => Option::Some(bodies),
+                        Option::None => {
+                            let rs_opt = match body {
+                                KorePattern::Rewrites(s, _, _) => Option::Some(s),
+                                KorePattern::Implies(_, _, KorePattern::Rewrites(s, _, _)) => Option::Some(s),
+                                _ => Option::None,
+                            };
+                            match (rs_opt, checked(rd.sig.sorts, rd.sig.symbols, [], rd.start)) {
+                                (Option::Some(rs), Option::Some(ss)) => match bind_sort(Map::empty(), rs, ss) {
+                                    Option::Some(m) => if List::fold(params, true, |acc, p| acc && Map::contains(m, p)) {
+                                        let xs = List::map(params, |p| Map::get_or(m, p, KoreSort::Var(p)));
+                                        let inst = subst_sort_pat(params, xs, rename_param_vars(params, body));
+                                        if checked(rd.sig.sorts, rd.sig.symbols, [], inst) != Option::None {
+                                            Option::Some([inst])
+                                        } else {
+                                            Option::None
+                                        }
+                                    } else {
+                                        Option::None
+                                    },
+                                    Option::None => Option::None,
+                                },
+                                _ => Option::None,
+                            }
+                        },
+                    };
+                    match insts {
                         Option::Some(bodies) => match instance_rules(rd.resolved, rd.funcs, bodies, attrs, rules) {
                             Option::Some(more) => Collected::Collected(more, eqns, bottom, unread, kept, aside),
                             Option::None => Collected::Collected(rules, eqns, bottom, List::push(unread, "parametric-rule"), kept, aside),
@@ -3477,8 +3581,9 @@ fn assemble_base(
         };
         let hooks = base.hooks0;
         let sort_hooks = base.sort_hooks0;
+        let injs = injection_names(ss);
         let plain = List::filter(flat, |s| match s {
-            KoreSentence::Axiom(_, body, attrs) => overload_link(syms, funcs, hooks, body, attrs) == Link::Unlinked,
+            KoreSentence::Axiom(_, body, attrs) => overload_link_with(injs, syms, funcs, hooks, body, attrs) == Link::Unlinked,
             _ => true,
         });
         let written = equated_names(funcs, plain);

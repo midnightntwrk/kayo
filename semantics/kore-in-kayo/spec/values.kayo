@@ -109,7 +109,7 @@ pub fn family_apart(th: Theory, m: Str) -> Bool {
 }
 
 fn outside_family(th: Theory, m: Str, g: Str, gs: List<KoreSort>) -> Bool {
-    Set::contains(th.ovl.members, m) && !Set::contains(th.ovl.named, g) && family_apart(th, m) && (linked_cast(th, g, gs) || (ctors_rigid(th) && Set::contains(th.ctors, g) && !Set::contains(th.equated, g)))
+    Set::contains(th.ovl.members, m) && !Set::contains(th.ovl.named, g) && family_apart(th, m) && ((linked_cast(th, g, gs) && !in_sort_cycle(th, gs)) || (ctors_rigid(th) && Set::contains(th.ctors, g) && !Set::contains(th.equated, g)))
 }
 
 fn one_way_member(th: Theory, q: Str) -> Bool {
@@ -530,7 +530,7 @@ fn heads_separate(th: Theory, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreS
     }
 }
 
-fn in_sort_cycle(th: Theory, fs: List<KoreSort>) -> Bool {
+pub fn in_sort_cycle(th: Theory, fs: List<KoreSort>) -> Bool {
     match fs {
         [s, t] => has_kore_sort(sorts_below(th, s), t),
         _ => false,
