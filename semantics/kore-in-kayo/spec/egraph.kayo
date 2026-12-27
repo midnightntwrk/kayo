@@ -1,0 +1,1056 @@
+import ast::{KoreApp, KoreElemVar, KorePattern, KoreSort};
+import theory::{Theory, ctors_rigid, direct_children, head_key, pat_nodes, sort_key, var_key};
+import signature::{SymInfo};
+import overload::{args_of, plain_result};
+import values::{apart, has_kore_sort, linked_cast, pat_cmp, same_value, sorts_below};
+
+pub enum ENode {
+    App(Str, List<KoreSort>, List<Int>),
+    Dv(KoreSort, Str),
+    Var(Str, KoreSort),
+    Bottom(KoreSort),
+    Top(KoreSort),
+    Opaque(KorePattern),
+}
+
+pub struct EgEntry {
+    node: ENode,
+    pat: KorePattern,
+    one: Bool,
+    uncovered: Bool,
+}
+
+pub struct ClassInfo {
+    nodes: List<EgEntry>,
+    parents: List<(ENode, Int)>,
+    rep: KorePattern,
+    nonempty: Bool,
+    one_value: Bool,
+    empty: Bool,
+    size: Int,
+}
+
+pub struct EGraph {
+    next_id: Int,
+    merges: Int,
+    parent: Map<Int, Int>,
+    classes: Map<Int, ClassInfo>,
+    hashcons: Map<ENode, Int>,
+    pat_ids: Map<KorePattern, Int>,
+    neq: List<(Int, Int)>,
+    work_eq: List<(Int, Int)>,
+    work_rebuild: List<(ENode, Int)>,
+    woken: List<Int>,
+    woken_set: Set<Int>,
+    unsat: Bool,
+}
+
+pub enum EgMode {
+    CcOnly,
+    Facts,
+    Ground,
+}
+
+pub struct SemPolicy {
+    mode: EgMode,
+    th: Theory,
+    rigid_ctors: Set<Str>,
+    free_ctors: Set<Str>,
+    injective_heads: Set<Str>,
+    functional_heads: Set<Str>,
+    total_heads: Set<Str>,
+    apart_pairs: Set<Str>,
+    strict_inj: Bool,
+    t399_on: Bool,
+    t401_on: Bool,
+    t405_on: Bool,
+    unique_cast: Bool,
+    dv_nonhooked_real: Bool,
+    cast_scope: Set<Str>,
+    family: Set<Str>,
+    covered: Set<Str>,
+    outsider_stable: Set<Str>,
+    kin_map: Map<Str, List<Str>>,
+    members_apart: Bool,
+    subsort_down: Map<KoreSort, List<KoreSort>>,
+    inj_needs_one: Bool,
+}
+
+pub fn eg_has_str(xs: List<Str>, x: Str) -> Bool {
+    List::fold(xs, false, |acc, y| acc || y == x)
+}
+
+pub fn eg_add_str(xs: List<Str>, x: Str) -> List<Str> {
+    if eg_has_str(xs, x) {
+        xs
+    } else {
+        List::push(xs, x)
+    }
+}
+
+pub fn eg_join_strs(a: List<Str>, b: List<Str>) -> List<Str> {
+    List::fold(b, a, |acc, x| eg_add_str(acc, x))
+}
+
+pub fn eg_add_pat(xs: List<KorePattern>, x: KorePattern) -> List<KorePattern> {
+    if List::fold(xs, false, |acc, y| acc || y == x) {
+        xs
+    } else {
+        List::push(xs, x)
+    }
+}
+
+pub partial fn eg_free_vars(bound: List<Str>, skip: Str, p: KorePattern, acc: List<KoreElemVar>) -> List<KoreElemVar> {
+    match p {
+        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => {
+            let v = KoreElemVar::ElemVar(n, s);
+            if (skip != "" && Str::starts_with(n, skip)) || eg_has_str(bound, var_key(n, s)) || List::fold(acc, false, |b, w| b || w == v) {
+                acc
+            } else {
+                List::push(acc, v)
+            }
+        },
+        KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars(List::push(bound, var_key(n, s)), skip, x, acc),
+        KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars(List::push(bound, var_key(n, s)), skip, x, acc),
+        _ => List::fold(direct_children(p), acc, |a, x| eg_free_vars(bound, skip, x, a)),
+    }
+}
+
+pub fn eg_empty() -> EGraph {
+    new EGraph {
+        next_id: 0,
+        merges: 0,
+        parent: Map::empty(),
+        classes: Map::empty(),
+        hashcons: Map::empty(),
+        pat_ids: Map::empty(),
+        neq: [],
+        work_eq: [],
+        work_rebuild: [],
+        woken: [],
+        woken_set: Set::empty(),
+        unsat: false,
+    }
+}
+
+pub fn eg_unique_cast(th: Theory) -> Bool {
+    th.cast == Option::Some("inj") && match Map::get(th.syms, "inj") {
+        Option::Some(SymInfo::Sym([a, b], [KoreSort::Var(x)], KoreSort::Var(y))) => x == a && y == b && a != b,
+        _ => false,
+    }
+}
+
+pub fn eg_policy_cc(th: Theory) -> SemPolicy {
+    new SemPolicy {
+        mode: EgMode::CcOnly,
+        th: th,
+        rigid_ctors: Set::empty(),
+        free_ctors: Set::empty(),
+        injective_heads: Set::empty(),
+        functional_heads: Set::empty(),
+        total_heads: Set::empty(),
+        apart_pairs: Set::empty(),
+        strict_inj: true,
+        t399_on: false,
+        t401_on: false,
+        t405_on: false,
+        unique_cast: false,
+        dv_nonhooked_real: false,
+        cast_scope: Set::empty(),
+        family: Set::empty(),
+        covered: Set::empty(),
+        outsider_stable: Set::empty(),
+        kin_map: Map::empty(),
+        members_apart: false,
+        subsort_down: Map::empty(),
+        inj_needs_one: false,
+    }
+}
+
+pub fn eg_policy_facts(th: Theory) -> SemPolicy {
+    new SemPolicy {
+        ..eg_policy_cc(th),
+        mode: EgMode::Facts,
+        rigid_ctors: if ctors_rigid(th) {
+            th.ctors
+        } else {
+            Set::empty()
+        },
+        injective_heads: th.injective,
+        apart_pairs: th.apart,
+        unique_cast: eg_unique_cast(th),
+        dv_nonhooked_real: Map::get(th.readings, "constructor-term-value-count") == Option::Some("one-value"),
+        subsort_down: eg_subsort_table(th),
+        inj_needs_one: true,
+    }
+}
+
+pub fn eg_spelled(f: Str, sorts: List<KoreSort>) -> Str {
+    if sorts == [] {
+        f
+    } else {
+        f ++ "{" ++ List::fold(sorts, "", |acc, s| acc ++ sort_key(s) ++ ",") ++ "}"
+    }
+}
+
+pub fn eg_schema(f: Str) -> Str {
+    f ++ "{*}"
+}
+
+pub fn eg_known(keys: Set<Str>, f: Str, sorts: List<KoreSort>) -> Bool {
+    if sorts == [] {
+        Set::contains(keys, f)
+    } else {
+        Set::contains(keys, eg_spelled(f, sorts)) || Set::contains(keys, eg_schema(f))
+    }
+}
+
+pub fn eg_known_apart(keys: Set<Str>, f: Str, fs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
+    if fs == [] && gs == [] {
+        Set::contains(keys, f ++ "|" ++ g)
+    } else {
+        let a = eg_spelled(f, fs);
+        let b = eg_spelled(g, gs);
+        Set::contains(keys, a ++ "|" ++ b) || (fs != [] && Set::contains(keys, eg_schema(f) ++ "|" ++ b)) || (gs != [] && Set::contains(keys, a ++ "|" ++ eg_schema(g))) || (fs != [] && fs == gs && Set::contains(keys, eg_schema(f) ++ "|" ++ eg_schema(g)))
+    }
+}
+
+pub fn eg_subsort_table(th: Theory) -> Map<KoreSort, List<KoreSort>> {
+    List::fold(th.subsorts, Map::empty(), |acc, (a, b)| {
+        let m1 = if Map::contains(acc, a) {
+            acc
+        } else {
+            Map::insert(acc, a, sorts_below(th, a))
+        };
+        if Map::contains(m1, b) {
+            m1
+        } else {
+            Map::insert(m1, b, sorts_below(th, b))
+        }
+    })
+}
+
+partial fn eg_kin_go(pairs: List<(Str, Str)>, todo: List<Str>, seen: List<Str>, fuel: Int) -> List<Str> {
+    if fuel <= 0 {
+        seen
+    } else {
+        match todo {
+            [] => seen,
+            [m, rest @ ..] => {
+                let fresh = List::fold(pairs, [], |acc, (a, b)| if a == m && !eg_has_str(seen, b) && !eg_has_str(acc, b) {
+                    List::push(acc, b)
+                } else if b == m && !eg_has_str(seen, a) && !eg_has_str(acc, a) {
+                    List::push(acc, a)
+                } else {
+                    acc
+                });
+                eg_kin_go(pairs, List::concat(rest, fresh), List::concat(seen, fresh), fuel - 1)
+            },
+        }
+    }
+}
+
+pub fn eg_kin_family(pairs: List<(Str, Str)>, start: Str) -> List<Str> {
+    eg_kin_go(pairs, [start], [start], 64)
+}
+
+pub fn eg_kin_table(pairs: List<(Str, Str)>) -> Map<Str, List<Str>> {
+    List::fold(pairs, Map::empty(), |acc, (a, b)| {
+        let m1 = if Map::contains(acc, a) {
+            acc
+        } else {
+            Map::insert(acc, a, eg_kin_family(pairs, a))
+        };
+        if Map::contains(m1, b) {
+            m1
+        } else {
+            Map::insert(m1, b, eg_kin_family(pairs, b))
+        }
+    })
+}
+
+pub fn eg_all_below(pol: SemPolicy, a: List<KoreSort>, b: List<KoreSort>) -> Bool {
+    let (ok, rest) = List::fold(a, (true, b), |(good, ys), x| match ys {
+        [y, yr @ ..] => {
+            let low = match Map::get(pol.subsort_down, y) {
+                Option::Some(xs) => xs,
+                Option::None => sorts_below(pol.th, y),
+            };
+            (good && (x == y || has_kore_sort(low, x)), yr)
+        },
+        [] => (false, []),
+    });
+    ok && rest == []
+}
+
+partial fn eg_find_go(parent: Map<Int, Int>, id: Int, fuel: Int) -> Int {
+    if fuel <= 0 {
+        id
+    } else {
+        let p = Map::get_or(parent, id, id);
+        if p == id {
+            id
+        } else {
+            eg_find_go(parent, p, fuel - 1)
+        }
+    }
+}
+
+pub fn eg_find(eg: EGraph, id: Int) -> Int {
+    let p = Map::get_or(eg.parent, id, id);
+    if p == id {
+        id
+    } else {
+        eg_find_go(eg.parent, p, 63)
+    }
+}
+
+pub fn eg_entries(eg: EGraph, id: Int) -> List<EgEntry> {
+    match Map::get(eg.classes, eg_find(eg, id)) {
+        Option::Some(c) => c.nodes,
+        Option::None => [],
+    }
+}
+
+pub fn eg_rep_or(eg: EGraph, id: Int, fallback: KorePattern) -> KorePattern {
+    match Map::get(eg.classes, eg_find(eg, id)) {
+        Option::Some(c) => c.rep,
+        Option::None => fallback,
+    }
+}
+
+pub fn eg_woken_reps(eg: EGraph) -> List<KorePattern> {
+    List::filter_map(eg.woken, |id| match Map::get(eg.classes, eg_find(eg, id)) {
+        Option::Some(ci) => if ci.nonempty && !ci.empty {
+            Option::Some(ci.rep)
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    })
+}
+
+pub fn eg_flag(eg: EGraph, id: Int, kind: Int) -> Bool {
+    match Map::get(eg.classes, eg_find(eg, id)) {
+        Option::Some(c) => if kind == 0 {
+            c.nonempty
+        } else if kind == 1 {
+            c.one_value
+        } else {
+            c.empty
+        },
+        Option::None => false,
+    }
+}
+
+pub fn eg_are_equal(eg: EGraph, a: Int, b: Int) -> Bool {
+    let ra = eg_find(eg, a);
+    let rb = eg_find(eg, b);
+    ra == rb || (eg_flag(eg, ra, 2) && eg_flag(eg, rb, 2))
+}
+
+pub fn eg_linked_cast(pol: SemPolicy, f: Str, fs: List<KoreSort>) -> Bool {
+    f == "inj" && pol.unique_cast && match fs {
+        [a, b] => a != b && match Map::get(pol.subsort_down, b) {
+            Option::Some(low) => has_kore_sort(low, a),
+            Option::None => linked_cast(pol.th, f, fs),
+        },
+        _ => false,
+    }
+}
+
+pub fn eg_is_injective(pol: SemPolicy, f: Str, fs: List<KoreSort>) -> Bool {
+    match pol.mode {
+        EgMode::CcOnly => false,
+        EgMode::Facts => !Set::contains(pol.th.ovl.lawful, f) && (eg_linked_cast(pol, f, fs) || Set::contains(pol.th.injective, head_key(f, fs)) || Set::contains(pol.rigid_ctors, f)),
+        EgMode::Ground => eg_known(pol.injective_heads, f, fs) || (f == "inj" && pol.t399_on && eg_linked_cast(pol, f, fs)),
+    }
+}
+
+pub fn eg_is_strict(pol: SemPolicy, f: Str, fs: List<KoreSort>) -> Bool {
+    f != "inj" || pol.strict_inj || eg_linked_cast(pol, f, fs)
+}
+
+fn eg_canon_node(eg: EGraph, n: ENode) -> ENode {
+    match n {
+        ENode::App(f, ss, args) => ENode::App(f, ss, List::map(args, |a| eg_find(eg, a))),
+        _ => n,
+    }
+}
+
+fn eg_insert_node(pol: SemPolicy, eg: EGraph, node: ENode, orig: KorePattern) -> (EGraph, Int) {
+    match Map::get(eg.hashcons, node) {
+        Option::Some(existing) => {
+            let r = eg_find(eg, existing);
+            (new EGraph { ..eg, pat_ids: Map::insert(eg.pat_ids, orig, r) }, r)
+        },
+        Option::None => {
+            let id = eg.next_id;
+            let (live, one, emp, node_one) = match pol.mode {
+                EgMode::CcOnly => (false, false, false, false),
+                EgMode::Facts => match node {
+                    ENode::Var(_, _) => (false, true, false, true),
+                    ENode::Dv(_, _) => (false, true, false, true),
+                    ENode::App(f, fs, args) => {
+                        let o = (eg_linked_cast(pol, f, fs) || Set::contains(pol.th.total, f) || (!Set::contains(pol.th.funcs, f) && pol.dv_nonhooked_real)) && List::fold(args, true, |acc, a| acc && eg_flag(eg, a, 1));
+                        (false, o, false, o)
+                    },
+                    _ => (false, false, false, false),
+                },
+                EgMode::Ground => match node {
+                    ENode::Top(_) => (true, false, false, false),
+                    ENode::Bottom(_) => (false, false, true, false),
+                    ENode::Var(_, _) => (true, true, false, true),
+                    ENode::Dv(s, _) => {
+                        let real = match s {
+                            KoreSort::App(n, []) => Map::contains(pol.th.sort_hooks, n) || pol.dv_nonhooked_real,
+                            _ => false,
+                        };
+                        (real, real, false, real)
+                    },
+                    ENode::App(f, fs, args) => if eg_is_strict(pol, f, fs) && List::fold(args, false, |acc, a| acc || eg_flag(eg, a, 2)) {
+                        (false, false, true, false)
+                    } else {
+                        let lv = eg_known(pol.total_heads, f, fs) && List::fold(args, true, |acc, a| acc && eg_flag(eg, a, 0));
+                        let ov = eg_known(pol.functional_heads, f, fs) && List::fold(args, true, |acc, a| acc && eg_flag(eg, a, 1));
+                        (lv, ov, false, ov)
+                    },
+                    ENode::Opaque(_) => (false, false, false, false),
+                },
+            };
+            let uncov = pol.members_apart && match node {
+                ENode::App(f, [], _) => Set::contains(pol.family, f) && eg_uncovered(pol, orig),
+                _ => false,
+            };
+            let ci = new ClassInfo {
+                nodes: [new EgEntry { node: node, pat: orig, one: node_one, uncovered: uncov }],
+                parents: [],
+                rep: orig,
+                nonempty: live,
+                one_value: one,
+                empty: emp,
+                size: 1,
+            };
+            let eg1 = new EGraph {
+                ..eg,
+                next_id: id + 1,
+                parent: Map::insert(eg.parent, id, id),
+                classes: Map::insert(eg.classes, id, ci),
+                hashcons: Map::insert(eg.hashcons, node, id),
+                pat_ids: Map::insert(eg.pat_ids, orig, id),
+                unsat: eg.unsat || (live && emp),
+            };
+            let eg2 = match node {
+                ENode::App(_, _, []) => eg1,
+                ENode::App(_, _, args) => List::fold(args, eg1, |acc, a| {
+                    let rc = eg_find(acc, a);
+                    match Map::get(acc.classes, rc) {
+                        Option::Some(c) => new EGraph { ..acc, classes: Map::insert(acc.classes, rc, new ClassInfo { ..c, parents: List::push(c.parents, (node, id)) }) },
+                        Option::None => acc,
+                    }
+                }),
+                _ => eg1,
+            };
+            (eg2, id)
+        },
+    }
+}
+
+enum InternFrame {
+    Visit(KorePattern),
+    BuildApp(Str, List<KoreSort>, Int, KorePattern),
+}
+
+partial fn eg_intern_go(pol: SemPolicy, eg: EGraph, stack: List<InternFrame>, vals: List<Int>, fuel: Int) -> (EGraph, Int) {
+    if fuel <= 0 {
+        (eg, List::get_or(vals, 0, 0))
+    } else {
+        match stack {
+            [] => (eg, List::get_or(vals, 0, 0)),
+            [frame, rest @ ..] => match frame {
+                InternFrame::Visit(p) => match Map::get(eg.pat_ids, p) {
+                    Option::Some(id) => eg_intern_go(pol, eg, rest, List::concat([eg_find(eg, id)], vals), fuel - 1),
+                    Option::None => match p {
+                        KorePattern::App(KoreApp::App(f, ss, [x])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::BuildApp(f, ss, 1, p)], rest), vals, fuel - 1),
+                        KorePattern::App(KoreApp::App(f, ss, [x, y])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::Visit(y), InternFrame::BuildApp(f, ss, 2, p)], rest), vals, fuel - 1),
+                        KorePattern::App(KoreApp::App(f, ss, [a, b, c, more @ ..])) => {
+                            let ps = List::concat([a, b, c], more);
+                            let pushes = List::push(List::map(ps, |x| InternFrame::Visit(x)), InternFrame::BuildApp(f, ss, U64::to_int(List::len(ps)), p));
+                            eg_intern_go(pol, eg, List::concat(pushes, rest), vals, fuel - 1)
+                        },
+                        _ => {
+                            let leaf = match p {
+                                KorePattern::App(KoreApp::App(f, ss, _)) => ENode::App(f, ss, []),
+                                KorePattern::Dv(s, v) => ENode::Dv(s, v),
+                                KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => ENode::Var(n, s),
+                                KorePattern::Bottom(s) => ENode::Bottom(s),
+                                KorePattern::Top(s) => ENode::Top(s),
+                                _ => ENode::Opaque(p),
+                            };
+                            let (eg2, id) = eg_insert_node(pol, eg, leaf, p);
+                            eg_intern_go(pol, eg2, rest, List::concat([id], vals), fuel - 1)
+                        },
+                    },
+                },
+                InternFrame::BuildApp(f, ss, k, orig) => match (k, vals) {
+                    (1, [v, vr @ ..]) => {
+                        let (eg2, id) = eg_insert_node(pol, eg, ENode::App(f, ss, [eg_find(eg, v)]), orig);
+                        eg_intern_go(pol, eg2, rest, List::concat([id], vr), fuel - 1)
+                    },
+                    (2, [v2, v1, vr @ ..]) => {
+                        let (eg2, id) = eg_insert_node(pol, eg, ENode::App(f, ss, [eg_find(eg, v1), eg_find(eg, v2)]), orig);
+                        eg_intern_go(pol, eg2, rest, List::concat([id], vr), fuel - 1)
+                    },
+                    _ => {
+                        let ku = Int::to_u64(k);
+                        let (eg2, id) = eg_insert_node(pol, eg, ENode::App(f, ss, List::map(List::reverse(List::take(vals, ku)), |v| eg_find(eg, v))), orig);
+                        eg_intern_go(pol, eg2, rest, List::concat([id], List::drop(vals, ku)), fuel - 1)
+                    },
+                },
+            },
+        }
+    }
+}
+
+pub fn eg_intern(pol: SemPolicy, eg: EGraph, p: KorePattern) -> (EGraph, Int) {
+    match Map::get(eg.pat_ids, p) {
+        Option::Some(id) => (eg, eg_find(eg, id)),
+        Option::None => eg_intern_go(pol, eg, [InternFrame::Visit(p)], [], 4096),
+    }
+}
+
+pub fn eg_add_eq(eg: EGraph, a: Int, b: Int) -> EGraph {
+    let ra = eg_find(eg, a);
+    let rb = eg_find(eg, b);
+    if ra == rb {
+        eg
+    } else {
+        new EGraph { ..eg, work_eq: List::push(eg.work_eq, (ra, rb)) }
+    }
+}
+
+pub fn eg_add_neq(pol: SemPolicy, eg: EGraph, a: Int, b: Int) -> EGraph {
+    let ra = eg_find(eg, a);
+    let rb = eg_find(eg, b);
+    if ra == rb {
+        if pol.mode == EgMode::Facts || eg_flag(eg, ra, 0) {
+            new EGraph { ..eg, unsat: true }
+        } else {
+            eg
+        }
+    } else {
+        new EGraph { ..eg, neq: List::push(eg.neq, (ra, rb)) }
+    }
+}
+
+fn eg_wake_strict_kids(pol: SemPolicy, eg: EGraph, entries: List<EgEntry>) -> EGraph {
+    List::fold(entries, eg, |acc, e| match e.node {
+        ENode::App(f, ss, args) => if eg_is_strict(pol, f, ss) {
+            List::fold(args, acc, |a, child| {
+                let r = eg_find(a, child);
+                if Set::contains(a.woken_set, r) {
+                    a
+                } else {
+                    new EGraph { ..a, woken: List::push(a.woken, r), woken_set: Set::insert(a.woken_set, r) }
+                }
+            })
+        } else {
+            acc
+        },
+        _ => acc,
+    })
+}
+
+fn eg_flag_queue(pol: SemPolicy, eg: EGraph, kind: Int, ci: ClassInfo, rest: List<Int>) -> List<Int> {
+    let base = if kind == 0 {
+        List::fold(ci.nodes, rest, |acc, e| match e.node {
+            ENode::App(f, ss, args) => if eg_is_strict(pol, f, ss) {
+                List::concat(acc, args)
+            } else {
+                acc
+            },
+            _ => acc,
+        })
+    } else {
+        rest
+    };
+    List::fold(ci.parents, base, |acc, (pn, pid)| match pn {
+        ENode::App(f, ss, args) => {
+            let fire = if kind == 0 {
+                eg_known(pol.total_heads, f, ss) && List::fold(args, true, |ok, a| ok && eg_flag(eg, a, 0))
+            } else if kind == 1 {
+                eg_known(pol.functional_heads, f, ss) && List::fold(args, true, |ok, a| ok && eg_flag(eg, a, 1))
+            } else {
+                eg_is_strict(pol, f, ss)
+            };
+            if fire {
+                List::push(acc, pid)
+            } else {
+                acc
+            }
+        },
+        _ => acc,
+    })
+}
+
+partial fn eg_prop_flag(pol: SemPolicy, eg: EGraph, kind: Int, todo: List<Int>, fuel: Int) -> EGraph {
+    if eg.unsat || fuel <= 0 {
+        eg
+    } else {
+        match todo {
+            [] => eg,
+            [raw, rest @ ..] => {
+                let r = eg_find(eg, raw);
+                match Map::get(eg.classes, r) {
+                    Option::None => eg_prop_flag(pol, eg, kind, rest, fuel - 1),
+                    Option::Some(ci) => if (kind == 0 && ci.empty) || (kind == 2 && ci.nonempty) {
+                        new EGraph { ..eg, unsat: true }
+                    } else if (kind == 0 && ci.nonempty) || (kind == 1 && ci.one_value) || (kind == 2 && ci.empty) {
+                        eg_prop_flag(pol, eg, kind, rest, fuel - 1)
+                    } else {
+                        let next_ci = new ClassInfo { ..ci, nonempty: ci.nonempty || kind == 0, one_value: ci.one_value || kind == 1, empty: ci.empty || kind == 2 };
+                        let eg0 = new EGraph { ..eg, merges: eg.merges + 1, classes: Map::insert(eg.classes, r, next_ci) };
+                        let eg1 = if kind == 0 {
+                            let egw = if Set::contains(eg0.woken_set, r) {
+                                eg0
+                            } else {
+                                new EGraph { ..eg0, woken: List::push(eg0.woken, r), woken_set: Set::insert(eg0.woken_set, r) }
+                            };
+                            let egk = eg_wake_strict_kids(pol, egw, ci.nodes);
+                            if pol.mode == EgMode::CcOnly || List::len(ci.nodes) < 2 {
+                                egk
+                            } else {
+                                eg_check_pairs(pol, egk, ci.nodes, 512)
+                            }
+                        } else {
+                            eg0
+                        };
+                        eg_prop_flag(pol, eg1, kind, eg_flag_queue(pol, eg1, kind, ci, rest), fuel - 1)
+                    },
+                }
+            },
+        }
+    }
+}
+
+pub fn eg_add_flag(pol: SemPolicy, eg: EGraph, kind: Int, id: Int) -> EGraph {
+    if kind == 1 {
+        eg_prop_flag(pol, eg_prop_flag(pol, eg, 0, [id], 512), 1, [id], 512)
+    } else {
+        eg_prop_flag(pol, eg, kind, [id], 512)
+    }
+}
+
+fn eg_cast_heads(pol: SemPolicy, h: Str, g: Str, gs: List<KoreSort>) -> Bool {
+    g == "inj" && h != "inj" && (Set::contains(pol.cast_scope, h) || Set::contains(pol.free_ctors, h)) && !Set::contains(pol.family, h) && eg_linked_cast(pol, g, gs) && List::fold(gs, true, |acc, s| acc && match s {
+        KoreSort::App(_, []) => true,
+        _ => false,
+    })
+}
+
+fn eg_casts_part(pol: SemPolicy, hs: List<KoreSort>, gs: List<KoreSort>) -> Bool {
+    match (hs, gs) {
+        ([KoreSort::App(an, []), KoreSort::App(sn, [])], [KoreSort::App(bn, []), KoreSort::App(tn, [])]) => {
+            let a = KoreSort::App(an, []);
+            let b = KoreSort::App(bn, []);
+            sn == tn && an != bn && eg_linked_cast(pol, "inj", hs) && eg_linked_cast(pol, "inj", gs) && {
+                let la = match Map::get(pol.subsort_down, a) {
+                    Option::Some(xs) => xs,
+                    Option::None => sorts_below(pol.th, a),
+                };
+                let lb = match Map::get(pol.subsort_down, b) {
+                    Option::Some(xs) => xs,
+                    Option::None => sorts_below(pol.th, b),
+                };
+                let other = List::push(lb, b);
+                !List::fold(List::push(la, a), false, |acc, x| acc || has_kore_sort(other, x))
+            }
+        },
+        _ => false,
+    }
+}
+
+pub fn eg_head_sep(pol: SemPolicy, h: Str, hs: List<KoreSort>, g: Str, gs: List<KoreSort>) -> Bool {
+    let mem_sep = pol.members_apart && ((Set::contains(pol.family, h) && !Set::contains(pol.covered, h) && Set::contains(pol.outsider_stable, g)) || (Set::contains(pol.family, g) && !Set::contains(pol.covered, g) && Set::contains(pol.outsider_stable, h)));
+    eg_known_apart(pol.apart_pairs, h, hs, g, gs) || (h != g && Set::contains(pol.rigid_ctors, h) && Set::contains(pol.rigid_ctors, g)) || (h == g && hs != gs && h != "inj" && Set::contains(pol.free_ctors, h)) || mem_sep || (pol.t401_on && (eg_cast_heads(pol, h, g, gs) || eg_cast_heads(pol, g, h, hs) || (h == "inj" && g == "inj" && eg_casts_part(pol, hs, gs))))
+}
+
+fn eg_cast_beneath(pol: SemPolicy, lo: KoreSort, hi: KoreSort) -> Bool {
+    lo != hi && hi != KoreSort::App("SortK", []) && eg_linked_cast(pol, "inj", [lo, hi]) && !eg_all_below(pol, [hi], [lo])
+}
+
+partial fn eg_args_off(pol: SemPolicy, ls: List<KoreSort>, ws: List<KoreSort>, xs: List<KorePattern>, fuel: Int) -> Bool {
+    match (ls, ws, xs) {
+        ([l, lr @ ..], [w, wr @ ..], [x, xr @ ..]) => (l != w && match x {
+            KorePattern::App(KoreApp::App(h, hs, _)) => if h == "inj" {
+                pol.t401_on && eg_casts_part(pol, [l, w], hs)
+            } else {
+                (pol.t401_on && eg_cast_heads(pol, h, "inj", [l, w])) || (eg_cast_beneath(pol, l, w) && eg_uncovered_go(pol, x, fuel - 1))
+            },
+            _ => false,
+        }) || eg_args_off(pol, lr, wr, xr, fuel),
+        _ => false,
+    }
+}
+
+partial fn eg_uncovered_go(pol: SemPolicy, x: KorePattern, fuel: Int) -> Bool {
+    fuel > 0 && match x {
+        KorePattern::App(KoreApp::App(h, [], xs)) => pol.members_apart && Set::contains(pol.family, h) && {
+            let ws = args_of(pol.th.syms, h);
+            List::len(ws) == List::len(xs) && List::fold(Map::get_or(pol.kin_map, h, [h]), true, |acc, m| {
+                let ls = args_of(pol.th.syms, m);
+                acc && (m == h || !eg_all_below(pol, ls, ws) || eg_args_off(pol, ls, ws, xs, fuel - 1))
+            })
+        },
+        _ => false,
+    }
+}
+
+pub fn eg_uncovered(pol: SemPolicy, x: KorePattern) -> Bool {
+    eg_uncovered_go(pol, x, 16)
+}
+
+fn eg_member_off_flag(pol: SemPolicy, h: Str, uncov_h: Bool, g: Str, gs: List<KoreSort>, uncov_g: Bool) -> Bool {
+    uncov_h && Set::contains(pol.family, h) && h != g && (Set::contains(pol.outsider_stable, g) || (uncov_g && eg_has_str(Map::get_or(pol.kin_map, h, [h]), g)) || match gs {
+        [lo, hi] => g == "inj" && plain_result(pol.th.syms, h) == Option::Some(hi) && eg_cast_beneath(pol, lo, hi),
+        _ => false,
+    })
+}
+
+pub fn eg_members_off(pol: SemPolicy, x: KorePattern, y: KorePattern) -> Bool {
+    match (x, y) {
+        (KorePattern::App(KoreApp::App(h, hs, _)), KorePattern::App(KoreApp::App(g, gs, _))) => h != g && ((Set::contains(pol.family, h) && eg_member_off_flag(pol, h, eg_uncovered(pol, x), g, gs, eg_uncovered(pol, y))) || (Set::contains(pol.family, g) && eg_member_off_flag(pol, g, eg_uncovered(pol, y), h, hs, eg_uncovered(pol, x)))),
+        _ => false,
+    }
+}
+
+fn eg_entries_apart(pol: SemPolicy, a: EgEntry, b: EgEntry) -> Bool {
+    match pol.mode {
+        EgMode::CcOnly => false,
+        EgMode::Facts => (a.one || b.one) && match (a.node, b.node) {
+            (ENode::App(_, _, _), ENode::App(_, _, _)) => apart(pol.th, a.pat, b.pat),
+            (ENode::App(_, _, _), ENode::Dv(_, _)) => apart(pol.th, a.pat, b.pat),
+            (ENode::Dv(_, _), ENode::App(_, _, _)) => apart(pol.th, a.pat, b.pat),
+            (ENode::Dv(_, _), ENode::Dv(_, _)) => apart(pol.th, a.pat, b.pat),
+            _ => false,
+        },
+        EgMode::Ground => match (a.node, b.node) {
+            (ENode::Dv(s, _), ENode::Dv(t, _)) => s == t && pol.t405_on && same_value(pol.th, a.pat, b.pat) == Option::Some(false),
+            (ENode::App(h, hs, _), ENode::App(g, gs, _)) => (h != g || hs != gs) && (eg_head_sep(pol, h, hs, g, gs) || (pol.members_apart && (eg_member_off_flag(pol, h, a.uncovered, g, gs, b.uncovered) || eg_member_off_flag(pol, g, b.uncovered, h, hs, a.uncovered)))),
+            _ => false,
+        },
+    }
+}
+
+pub fn eg_pats_apart_now(pol: SemPolicy, a: KorePattern, b: KorePattern) -> Bool {
+    match (a, b) {
+        (KorePattern::Dv(s, _), KorePattern::Dv(t, _)) => s == t && pol.t405_on && same_value(pol.th, a, b) == Option::Some(false),
+        (KorePattern::App(KoreApp::App(h, hs, _)), KorePattern::App(KoreApp::App(g, gs, _))) => (h != g || hs != gs) && (eg_head_sep(pol, h, hs, g, gs) || (pol.members_apart && eg_members_off(pol, a, b))),
+        _ => false,
+    }
+}
+
+pub fn eg_neq_set(eg: EGraph) -> Set<(Int, Int)> {
+    List::fold(eg.neq, Set::empty(), |acc, (x, y)| {
+        let rx = eg_find(eg, x);
+        let ry = eg_find(eg, y);
+        Set::insert(Set::insert(acc, (rx, ry)), (ry, rx))
+    })
+}
+
+partial fn eg_apart_bfs(pol: SemPolicy, eg: EGraph, neqs: Set<(Int, Int)>, queue: List<(Int, Int, Int)>, seen: Set<(Int, Int)>, fuel: Int) -> Bool {
+    if fuel <= 0 {
+        false
+    } else {
+        match queue {
+            [] => false,
+            [(a, b, d), rest @ ..] => {
+                let ra = eg_find(eg, a);
+                let rb = eg_find(eg, b);
+                if ra == rb || Set::contains(seen, (ra, rb)) {
+                    eg_apart_bfs(pol, eg, neqs, rest, seen, fuel - 1)
+                } else if Set::contains(neqs, (ra, rb)) {
+                    true
+                } else {
+                    let ns_b = eg_entries(eg, rb);
+                    let (hit, next_q) = List::fold(eg_entries(eg, ra), (false, rest), |acc, ea| List::fold(ns_b, acc, |(done, q), eb| if done {
+                        (done, q)
+                    } else if eg_entries_apart(pol, ea, eb) {
+                        (true, q)
+                    } else if d > 0 {
+                        match (ea.node, eb.node) {
+                            (ENode::App(h, hs, xs), ENode::App(g, gs, ys)) => if h == g && hs == gs && eg_is_injective(pol, h, hs) {
+                                let (out, _) = List::fold(xs, (q, ys), |(a, rem), x| match rem {
+                                    [y, yr @ ..] => {
+                                        let rx = eg_find(eg, x);
+                                        let ry = eg_find(eg, y);
+                                        (if rx == ry {
+                                            a
+                                        } else {
+                                            List::push(a, (rx, ry, d - 1))
+                                        }, yr)
+                                    },
+                                    [] => (a, []),
+                                });
+                                (false, out)
+                            } else {
+                                (false, q)
+                            },
+                            _ => (false, q),
+                        }
+                    } else {
+                        (false, q)
+                    }));
+                    hit || eg_apart_bfs(pol, eg, neqs, next_q, Set::insert(Set::insert(seen, (ra, rb)), (rb, ra)), fuel - 1)
+                }
+            },
+        }
+    }
+}
+
+pub fn eg_are_apart(pol: SemPolicy, eg: EGraph, a: Int, b: Int, depth: Int) -> Bool {
+    eg_apart_bfs(pol, eg, eg_neq_set(eg), [(a, b, depth)], Set::empty(), 256)
+}
+
+fn eg_check_pair(pol: SemPolicy, acc: EGraph, a: EgEntry, b: EgEntry) -> EGraph {
+    if acc.unsat {
+        acc
+    } else if eg_entries_apart(pol, a, b) {
+        new EGraph { ..acc, unsat: true }
+    } else {
+        match (a.node, b.node) {
+            (ENode::App(h, hs, xs), ENode::App(g, gs, ys)) => if h == g && hs == gs && eg_is_injective(pol, h, hs) && (!pol.inj_needs_one || (a.one && b.one)) {
+                let (out, _) = List::fold(xs, (acc, ys), |(e, rem), x| match rem {
+                    [y, yr @ ..] => {
+                        let rx = eg_find(e, x);
+                        let ry = eg_find(e, y);
+                        (if rx == ry || e.unsat {
+                            e
+                        } else if pol.mode == EgMode::Facts {
+                            eg_add_eq(e, rx, ry)
+                        } else if eg_are_apart(pol, e, rx, ry, 2) {
+                            new EGraph { ..e, unsat: true }
+                        } else if eg_flag(e, rx, 1) && eg_flag(e, ry, 1) {
+                            eg_add_eq(e, rx, ry)
+                        } else {
+                            e
+                        }, yr)
+                    },
+                    [] => (e, []),
+                });
+                out
+            } else {
+                acc
+            },
+            _ => acc,
+        }
+    }
+}
+
+partial fn eg_check_pairs(pol: SemPolicy, eg: EGraph, nodes: List<EgEntry>, fuel: Int) -> EGraph {
+    if eg.unsat || fuel <= 0 {
+        eg
+    } else {
+        match nodes {
+            [] => eg,
+            [a, rest @ ..] => eg_check_pairs(pol, List::fold(rest, eg, |acc, b| eg_check_pair(pol, acc, a, b)), rest, fuel - 1),
+        }
+    }
+}
+
+fn eg_union_once(pol: SemPolicy, eg: EGraph, a: Int, b: Int) -> EGraph {
+    let ra = eg_find(eg, a);
+    let rb = eg_find(eg, b);
+    if ra == rb || eg.unsat {
+        eg
+    } else {
+        match (Map::get(eg.classes, ra), Map::get(eg.classes, rb)) {
+            (Option::Some(ca), Option::Some(cb)) => {
+                let (keep, drop, ck, cd) = if ca.size >= cb.size {
+                    (ra, rb, ca, cb)
+                } else {
+                    (rb, ra, cb, ca)
+                };
+                let live = ck.nonempty || cd.nonempty;
+                let one = ck.one_value || cd.one_value;
+                let emp = ck.empty || cd.empty;
+                let (merged_nodes, added_nodes) = if pol.mode == EgMode::CcOnly {
+                    (ck.nodes, [])
+                } else {
+                    List::fold(cd.nodes, (ck.nodes, []), |(all, added), e| {
+                        let dup = match (pol.mode, e.node) {
+                            (EgMode::Ground, ENode::App(h, hs, _)) => if !e.uncovered && !eg_is_injective(pol, h, hs) {
+                                List::fold(all, false, |hit, x| hit || match x.node {
+                                    ENode::App(g, gs, _) => h == g && hs == gs && !x.uncovered,
+                                    _ => false,
+                                })
+                            } else {
+                                let cn = eg_canon_node(eg, e.node);
+                                List::fold(all, false, |hit, x| hit || x.node == cn || eg_canon_node(eg, x.node) == cn)
+                            },
+                            _ => {
+                                let cn = eg_canon_node(eg, e.node);
+                                List::fold(all, false, |hit, x| hit || x.node == cn || eg_canon_node(eg, x.node) == cn)
+                            },
+                        };
+                        if dup {
+                            (all, added)
+                        } else {
+                            let ce = new EgEntry { ..e, node: eg_canon_node(eg, e.node) };
+                            (List::push(all, ce), List::push(added, ce))
+                        }
+                    })
+                };
+                let wa = match ck.rep {
+                    KorePattern::Bottom(_) => 0,
+                    KorePattern::Dv(_, _) => 1,
+                    KorePattern::App(_) => 1 + pat_nodes(ck.rep),
+                    _ => 2,
+                };
+                let wb = match cd.rep {
+                    KorePattern::Bottom(_) => 0,
+                    KorePattern::Dv(_, _) => 1,
+                    KorePattern::App(_) => 1 + pat_nodes(cd.rep),
+                    _ => 2,
+                };
+                let merged = new ClassInfo {
+                    nodes: merged_nodes,
+                    parents: List::concat(ck.parents, cd.parents),
+                    rep: if wa < wb || (wa == wb && pat_cmp(ck.rep, cd.rep) < 0) {
+                        ck.rep
+                    } else {
+                        cd.rep
+                    },
+                    nonempty: live,
+                    one_value: one,
+                    empty: emp,
+                    size: ck.size + cd.size,
+                };
+                let eg1a = new EGraph {
+                    ..eg,
+                    merges: eg.merges + 1,
+                    parent: Map::insert(eg.parent, drop, keep),
+                    classes: Map::remove(Map::insert(eg.classes, keep, merged), drop),
+                    work_rebuild: if cd.parents == [] {
+                        eg.work_rebuild
+                    } else {
+                        List::concat(eg.work_rebuild, cd.parents)
+                    },
+                    unsat: eg.unsat || (live && emp),
+                };
+                let is_g = pol.mode == EgMode::Ground;
+                let eg1 = if is_g && !eg1a.unsat && live {
+                    let egw = if (!ck.nonempty || !cd.nonempty) && !Set::contains(eg1a.woken_set, keep) {
+                        new EGraph { ..eg1a, woken: List::push(eg1a.woken, keep), woken_set: Set::insert(eg1a.woken_set, keep) }
+                    } else {
+                        eg1a
+                    };
+                    eg_wake_strict_kids(pol, egw, if !ck.nonempty {
+                        merged.nodes
+                    } else {
+                        added_nodes
+                    })
+                } else {
+                    eg1a
+                };
+                let eg2 = if is_g && !eg1.unsat && live && (!ck.nonempty || !cd.nonempty) {
+                    eg_prop_flag(pol, eg1, 0, eg_flag_queue(pol, eg1, 0, merged, []), 512)
+                } else {
+                    eg1
+                };
+                let eg3 = if is_g && !eg2.unsat && one && (!ck.one_value || !cd.one_value) {
+                    eg_prop_flag(pol, eg2, 1, eg_flag_queue(pol, eg2, 1, merged, []), 512)
+                } else {
+                    eg2
+                };
+                let eg4 = if is_g && !eg3.unsat && emp && (!ck.empty || !cd.empty) {
+                    eg_prop_flag(pol, eg3, 2, eg_flag_queue(pol, eg3, 2, merged, []), 512)
+                } else {
+                    eg3
+                };
+                if eg4.unsat || pol.mode == EgMode::CcOnly {
+                    eg4
+                } else if pol.mode == EgMode::Ground && !live {
+                    eg4
+                } else if pol.mode == EgMode::Ground && (!ck.nonempty || !cd.nonempty) {
+                    if List::len(merged.nodes) < 2 {
+                        eg4
+                    } else {
+                        eg_check_pairs(pol, eg4, merged.nodes, 512)
+                    }
+                } else {
+                    List::fold(ck.nodes, eg4, |acc, na| if acc.unsat {
+                        acc
+                    } else {
+                        List::fold(added_nodes, acc, |a2, nb| eg_check_pair(pol, a2, na, nb))
+                    })
+                }
+            },
+            _ => eg,
+        }
+    }
+}
+
+partial fn eg_saturate_go(pol: SemPolicy, eg: EGraph, fuel: Int) -> EGraph {
+    if eg.unsat || fuel <= 0 {
+        eg
+    } else {
+        match eg.work_eq {
+            [(a, b), rest @ ..] => eg_saturate_go(pol, eg_union_once(pol, new EGraph { ..eg, work_eq: rest }, a, b), fuel - 1),
+            [] => match eg.work_rebuild {
+                [(pn, pid), rest @ ..] => {
+                    let cn = eg_canon_node(eg, pn);
+                    let rp = eg_find(eg, pid);
+                    let eg1 = new EGraph { ..eg, work_rebuild: rest, hashcons: if pn == cn {
+                        eg.hashcons
+                    } else {
+                        Map::remove(eg.hashcons, pn)
+                    } };
+                    let eg2 = match Map::get(eg1.hashcons, cn) {
+                        Option::Some(existing) => eg_add_eq(eg1, rp, existing),
+                        Option::None => new EGraph { ..eg1, hashcons: Map::insert(eg1.hashcons, cn, rp) },
+                    };
+                    eg_saturate_go(pol, eg2, fuel - 1)
+                },
+                [] => if eg.neq != [] && List::fold(eg.neq, false, |acc, (a, b)| acc || {
+                    let ra = eg_find(eg, a);
+                    ra == eg_find(eg, b) && (pol.mode == EgMode::Facts || eg_flag(eg, ra, 0))
+                }) {
+                    new EGraph { ..eg, unsat: true }
+                } else {
+                    eg
+                },
+            },
+        }
+    }
+}
+
+pub fn eg_saturate(pol: SemPolicy, eg: EGraph) -> EGraph {
+    eg_saturate_go(pol, eg, 4096)
+}
+
+pub fn eg_eq_classes(th: Theory, facts: List<(KorePattern, KorePattern)>) -> List<(KorePattern, List<KorePattern>)> {
+    let eqs = List::filter(facts, |(a, b)| a != b && match (a, b) {
+        (KorePattern::App(_), KorePattern::App(_)) => true,
+        _ => false,
+    });
+    if eqs == [] || U64::to_int(List::len(eqs)) > 6 {
+        []
+    } else {
+        let pol = eg_policy_cc(th);
+        let eg = eg_saturate(pol, List::fold(eqs, eg_empty(), |acc, (a, b)| {
+            let (e1, ia) = eg_intern(pol, acc, a);
+            let (e2, ib) = eg_intern(pol, e1, b);
+            eg_add_eq(e2, ia, ib)
+        }));
+        let all_pats = List::fold(eqs, [], |acc, (a, b)| eg_add_pat(eg_add_pat(acc, a), b));
+        let by_root = List::fold(all_pats, Map::empty(), |m, p| match Map::get(eg.pat_ids, p) {
+            Option::Some(id) => {
+                let r = eg_find(eg, id);
+                Map::insert(m, r, List::push(Map::get_or(m, r, []), p))
+            },
+            Option::None => m,
+        });
+        List::fold(Map::entries(by_root), [], |acc, (_, cls)| List::fold(cls, acc, |m, x| List::push(m, (x, cls))))
+    }
+}

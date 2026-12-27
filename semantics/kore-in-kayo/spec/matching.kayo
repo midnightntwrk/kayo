@@ -1,5 +1,5 @@
 import ast::{KoreApp, KoreElemVar, KoreHead, KorePattern, KoreSentence, KoreSort};
-import theory::{Coll, Theory, bind_sort, edge_image, has_vars, head_key, replace_vars, var_key, written_injective};
+import theory::{Coll, Theory, bind_sort, has_vars, head_key, replace_vars, var_key, written_injective};
 import values::{
     apart,
     coll_items,
@@ -9,14 +9,16 @@ import values::{
     has_kore_sort,
     is_coll_ctor,
     linked_cast,
+    one_value,
     one_way_head,
     same_value,
+    sort_reach,
     uncovered_unstated,
 };
-import overload::{cast_up, common_parent, linked, raised, sorts_of, touches};
+import egraph::{EGraph, SemPolicy, eg_add_eq, eg_are_equal, eg_empty, eg_find, eg_intern, eg_policy_cc, eg_saturate};
+import overload::{cast_up, common_parent, linked, plain_result, raised, sorts_of, touches};
 import builtins_int::{int_literal, int_tdiv};
-import signature::{has, has_attr, lit_body, simplification_attr};
-import pretty::{print_pat};
+import signature::{has, has_attr, lit_body, result_in, simplification_attr};
 import builtins_coll::{list_count, write_coll};
 import builtins_rangemap::{choice_unread, element_marked, range_equal, ranged};
 import builtins_token::{buffer_text};
@@ -34,15 +36,7 @@ pub fn empty_env() -> Env {
 }
 
 pub fn is_subsort(edges: List<(KoreSort, KoreSort)>, lo: KoreSort, hi: KoreSort) -> Bool {
-    let reach = List::fold(edges, [lo], |seen, _| List::fold(edges, seen, |acc, (a, b)| List::fold(acc, acc, |out, s| match edge_image(a, b, s) {
-        Option::Some(t) => if has_kore_sort(out, t) {
-            out
-        } else {
-            List::push(out, t)
-        },
-        Option::None => out,
-    })));
-    lo != hi && has_kore_sort(reach, hi)
+    lo != hi && has_kore_sort(sort_reach(edges, false, lo), hi)
 }
 
 pub partial fn match_sort(env: Env, p: KoreSort, t: KoreSort) -> Option<Env> {
@@ -178,66 +172,16 @@ fn met_range(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     }
 }
 
-partial fn cc_find(parent: Map<Str, Str>, k: Str, limit: Int) -> Str {
-    if limit <= 0 {
-        k
-    } else {
-        match Map::get(parent, k) {
-            Option::Some(p) => if p == k {
-                k
-            } else {
-                cc_find(parent, p, limit - 1)
-            },
-            Option::None => k,
-        }
-    }
+fn cc_find(eg: EGraph, id: Int) -> Int {
+    eg_find(eg, id)
 }
 
-fn cc_union(parent: Map<Str, Str>, a: Str, b: Str) -> (Map<Str, Str>, Bool) {
-    let ra = cc_find(parent, a, 64);
-    let rb = cc_find(parent, b, 64);
-    if ra == rb {
-        (parent, false)
-    } else {
-        (Map::insert(parent, rb, ra), true)
-    }
+fn cc_union(eg: EGraph, a: Int, b: Int) -> EGraph {
+    eg_add_eq(eg, a, b)
 }
 
-partial fn cc_collect_apps(p: KorePattern, seen: Set<Str>, acc: List<(Str, Str, List<Str>)>) -> (Set<Str>, List<(Str, Str, List<Str>)>) {
-    match p {
-        KorePattern::App(KoreApp::App(f, fs, ps)) => {
-            let (s1, a1) = List::fold(ps, (seen, acc), |(sn, ls), x| cc_collect_apps(x, sn, ls));
-            let k = print_pat(p);
-            if ps == [] || Set::contains(s1, k) {
-                (s1, a1)
-            } else {
-                (Set::insert(s1, k), List::push(a1, (k, head_key(f, fs), List::map(ps, |x| print_pat(x)))))
-            }
-        },
-        _ => (seen, acc),
-    }
-}
-
-partial fn cc_close(parent: Map<Str, Str>, apps: List<(Str, Str, List<Str>)>, rounds: Int) -> Map<Str, Str> {
-    if rounds <= 0 {
-        parent
-    } else {
-        let (p2, _, moved) = List::fold(apps, (parent, Map::empty(), false), |(par, sigs, chg), (k, hk, args)| {
-            let sig = List::fold(args, hk, |acc, a| acc ++ "|" ++ cc_find(par, a, 64));
-            match Map::get(sigs, sig) {
-                Option::Some(other) => {
-                    let (par2, did) = cc_union(par, k, other);
-                    (par2, sigs, chg || did)
-                },
-                Option::None => (par, Map::insert(sigs, sig, k), chg),
-            }
-        });
-        if moved {
-            cc_close(p2, apps, rounds - 1)
-        } else {
-            p2
-        }
-    }
+fn cc_close(pol: SemPolicy, eg: EGraph) -> EGraph {
+    eg_saturate(pol, eg)
 }
 
 fn direct_univ_eq_side(l: KorePattern, r: KorePattern, a: KorePattern, b: KorePattern) -> Bool {
@@ -295,20 +239,76 @@ pub fn ground_cc_equal(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
             if pairs == [] {
                 false
             } else {
-                let init = List::fold(pairs, Map::empty(), |par, (l, r)| {
-                    let (par2, _) = cc_union(par, print_pat(l), print_pat(r));
-                    par2
+                let pol = eg_policy_cc(th);
+                let (eg0, id_p) = eg_intern(pol, eg_empty(), p);
+                let (eg1, id_t) = eg_intern(pol, eg0, t);
+                let eg2 = List::fold(pairs, eg1, |acc, (l, r)| {
+                    let (a1, id_l) = eg_intern(pol, acc, l);
+                    let (a2, id_r) = eg_intern(pol, a1, r);
+                    cc_union(a2, id_l, id_r)
                 });
-                let (s0, a0) = cc_collect_apps(p, Set::empty(), []);
-                let (s1, a1) = cc_collect_apps(t, s0, a0);
-                let (_, apps) = List::fold(pairs, (s1, a1), |(sn, ls), (l, r)| {
-                    let (sn2, ls2) = cc_collect_apps(l, sn, ls);
-                    cc_collect_apps(r, sn2, ls2)
-                });
-                let closed = cc_close(init, apps, U64::to_int(List::len(apps)) + 1);
-                cc_find(closed, print_pat(p), 64) == cc_find(closed, print_pat(t), 64)
+                let closed = cc_close(pol, eg2);
+                eg_are_equal(closed, cc_find(closed, id_p), cc_find(closed, id_t))
             }
         }
+    }
+}
+
+partial fn repeated_arg_clash(th: Theory, ps: List<KorePattern>, qs: List<KorePattern>, m: Matches) -> Matches {
+    match m {
+        Matches::Envs(es) => if !List::fold(es, false, |acc, e| acc || e.doubt) {
+            m
+        } else {
+            let pairs = List::fold(ps, ([], qs), |(acc, rem), p| match rem {
+                [q, qr @ ..] => (List::push(acc, (p, q)), qr),
+                [] => (acc, []),
+            });
+            let (xs, _) = pairs;
+            List::fold(xs, m, |acc, (pi, qi)| match acc {
+                Matches::Envs([]) => acc,
+                Matches::Unsure => acc,
+                _ => if !one_value(th, qi) {
+                    acc
+                } else {
+                    List::fold(xs, acc, |a, (pj, qj)| match a {
+                        Matches::Envs([]) => a,
+                        Matches::Unsure => a,
+                        _ => if qi == qj && pi != pj && !has_vars(pj) {
+                            match match_in(th, empty_env(), pi, pj) {
+                                Matches::Envs([]) => none_matched(),
+                                Matches::Unsure => Matches::Unsure,
+                                Matches::Envs(es2) => if Map::get(th.readings, "overloading-constructor-in-left-side") == Option::Some("rest") && List::fold(es2, false, |b, e| b || e.doubt) {
+                                    Matches::Unsure
+                                } else {
+                                    a
+                                },
+                                _ => a,
+                            }
+                        } else {
+                            a
+                        },
+                    })
+                },
+            })
+        },
+        _ => m,
+    }
+}
+
+fn surjective_cast(th: Theory, env: Env, lo: KoreSort, hi: KoreSort, n: Str, s: KoreSort, t: KorePattern) -> Option<Matches> {
+    if one_value(th, t) && result_in(th.syms, t) == Option::Some(hi) && linked_cast(th, "inj", [lo, hi]) && List::fold(Map::entries(th.ovl.inverse), false, |acc, (_, v)| acc || (v.lower == lo && v.upper == hi && v.generated && v.factor != 0)) {
+        match Map::get(th.readings, "overloading-constructor-in-left-side") {
+            Option::Some("terms-only") => {
+                let k = var_key(n, s);
+                match Map::get(env.terms, k) {
+                    Option::Some(_) => Option::Some(doubted(env)),
+                    Option::None => Option::Some(Matches::Envs([new Env { ..env, terms: Map::insert(env.terms, k, t), loose: List::push(env.loose, k) }])),
+                }
+            },
+            _ => Option::Some(Matches::Unsure),
+        }
+    } else {
+        Option::None
     }
 }
 
@@ -320,7 +320,13 @@ fn unmet(th: Theory, env: Env, p: KorePattern, t: KorePattern) -> Matches {
     } else if ranged(th, p, t) && !has_vars(p) {
         met_range(th, env, p, t)
     } else {
-        doubted(env)
+        match p {
+            KorePattern::App(KoreApp::App("inj", [lo, hi], [KorePattern::ElemVar(KoreElemVar::ElemVar(n, s))])) => match surjective_cast(th, env, lo, hi, n, s, t) {
+                Option::Some(m) => m,
+                Option::None => doubted(env),
+            },
+            _ => doubted(env),
+        }
     }
 }
 
@@ -456,7 +462,7 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                         Option::Some(e) => if p == t && !has_vars(p) {
                             Matches::Envs([e])
                         } else {
-                            lawful_miss(th, env, f, ps, qs, under_head(th, f, ts, e, match_args_all(th, e, ps, qs)))
+                            lawful_miss(th, env, f, ps, qs, under_head(th, f, ts, e, repeated_arg_clash(th, ps, qs, match_args_all(th, e, ps, qs))))
                         },
                         Option::None => match match_injection(cast_edges(th), f, ss, ps, ts, qs) {
                             Option::Some((x, y)) => match_in(th, env, x, y),
@@ -597,7 +603,9 @@ partial fn lawful_miss(th: Theory, env: Env, f: Str, ps: List<KorePattern>, qs: 
 }
 
 pub fn unsure_ticket(th: Theory) -> Str {
-    if th.ovl.on {
+    if th.ovl.inverse != Map::empty() && Map::get(th.readings, "overloading-constructor-in-left-side") == Option::Some("rest") {
+        "reading:overloading-constructor-in-left-side"
+    } else if th.ovl.on {
         "overload-uncovered"
     } else if th.float_on {
         "float-match"
@@ -731,6 +739,42 @@ partial fn match_preimage(th: Theory, env: Env, f: Str, ps: List<KorePattern>, t
     }
 }
 
+fn unit_overload_cands(th: Theory, f: Str, t: KorePattern) -> List<List<KorePattern>> {
+    let fs = sorts_of(th.syms, f);
+    List::fold(Map::entries(th.units), [], |acc, (q, e)| if linked(th.ovl, q, f) {
+        let ep = KorePattern::App(KoreApp::App(e, [], []));
+        let qs = sorts_of(th.syms, q);
+        let a1 = match lowered(th, fs, qs, [t, ep]) {
+            Option::Some(xs) => List::push(acc, xs),
+            Option::None => acc,
+        };
+        match lowered(th, fs, qs, [ep, t]) {
+            Option::Some(xs) => List::push(a1, xs),
+            Option::None => a1,
+        }
+    } else {
+        acc
+    })
+}
+
+partial fn match_unit_member(th: Theory, env: Env, f: Str, ps: List<KorePattern>, t: KorePattern) -> Option<Matches> {
+    if !covered_equal(th) || List::len(ps) != 2 || !one_value(th, t) {
+        Option::None
+    } else {
+        let cands = unit_overload_cands(th, f, t);
+        if cands == [] {
+            Option::None
+        } else {
+            let m = List::fold(cands, none_matched(), |acc, xs| join_matches(acc, match_args_all(th, env, ps, xs)));
+            if firm_match(m) {
+                Option::Some(m)
+            } else {
+                Option::None
+            }
+        }
+    }
+}
+
 partial fn match_overload(
     th: Theory,
     env: Env,
@@ -752,7 +796,10 @@ partial fn match_overload(
     } else if Set::contains(th.ovl.fn_heads, g) {
         doubted(env)
     } else if Set::contains(th.ovl.members, f) {
-        beside_member(th, env, f, g, gs, t)
+        match match_unit_member(th, env, f, ps, t) {
+            Option::Some(m) => m,
+            Option::None => beside_member(th, env, f, g, gs, t),
+        }
     } else {
         beside_member(th, env, g, f, fs, p)
     }
