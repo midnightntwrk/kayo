@@ -85,10 +85,6 @@ fn all_params_ok(params: List<Str>, ss: List<KoreSort>) -> Bool {
     List::fold(ss, true, |acc, s| acc && params_ok(params, s))
 }
 
-fn all_sorts_ok(sig: Sig, params: List<Str>, ss: List<KoreSort>) -> Bool {
-    sorts_ok_in(sig.sorts, params, ss)
-}
-
 fn sorts_ok_in(sorts: Map<Str, SortInfo>, params: List<Str>, ss: List<KoreSort>) -> Bool {
     List::fold(ss, true, |acc, s| acc && sort_ok(sorts, params, s))
 }
@@ -259,13 +255,6 @@ pub fn alias_body_ok(s: KoreSentence) -> Bool {
     }
 }
 
-pub fn alias_args_written(s: KoreSentence) -> Bool {
-    match s {
-        KoreSentence::AliasDecl(_, _, _, KoreApp::App(_, _, ps), _, _) => List::len(formal_vars(ps)) == List::len(ps),
-        _ => true,
-    }
-}
-
 fn all_sentences(mods: List<KoreModule>) -> List<KoreSentence> {
     List::fold(mods, [], |acc, m| List::concat(acc, module_sentences(m)))
 }
@@ -289,7 +278,7 @@ pub fn imports_ok(mods: List<KoreModule>) -> Bool {
 }
 
 fn across_decl_sorts(scs: List<(Sig, List<KoreSentence>)>) -> Bool {
-    List::fold(scs, true, |acc, (sig, ss)| acc && List::fold(ss, true, |a, s| a && all_sorts_ok(sig, sentence_params(s), decl_sorts(s))))
+    List::fold(scs, true, |acc, (sig, ss)| acc && List::fold(ss, true, |a, s| a && sorts_ok_in(sig.sorts, sentence_params(s), decl_sorts(s))))
 }
 
 pub fn used_symbols(syms: Map<Str, SymInfo>, p: KorePattern) -> Map<Str, SymInfo> {
@@ -303,16 +292,12 @@ pub fn used_symbols(syms: Map<Str, SymInfo>, p: KorePattern) -> Map<Str, SymInfo
     })
 }
 
-fn pattern_scan(sorts: Map<Str, SortInfo>, syms: Map<Str, SymInfo>, params: List<Str>, nodes: Bool, p: KorePattern) -> (Bool, Bool) {
-    let local = used_symbols(syms, p);
-    (names_ok(sorts, local, p), nodes && every_node_ok(sorts, local, params, p))
-}
-
 fn module_scan(sig: Sig, ss: List<KoreSentence>) -> (Bool, Bool) {
     let sorts = sig.sorts;
     let syms = sig.symbols;
     List::fold(ss, (true, true), |(names, nodes), s| List::fold(sentence_patterns(s), (names, nodes), |(n, k), p| if n {
-        pattern_scan(sorts, syms, sentence_params(s), k, p)
+        let local = used_symbols(syms, p);
+        (names_ok(sorts, local, p), k && every_node_ok(sorts, local, sentence_params(s), p))
     } else {
         (n, k)
     }))
@@ -325,15 +310,6 @@ fn across_scan(scs: List<(Sig, List<KoreSentence>)>) -> (Bool, Bool) {
     } else {
         (names, nodes)
     })
-}
-
-fn across_names(scs: List<(Sig, List<KoreSentence>)>) -> Bool {
-    let (names, _) = across_scan(scs);
-    names
-}
-
-fn across_partial(scs: List<(Sig, List<KoreSentence>)>) -> Bool {
-    List::fold(scs, true, |acc, (sig, ss)| acc && List::fold(ss, true, |a, s| a && List::fold(sentence_patterns(s), true, |b, p| b && psort_possible(infer(sig, sentence_params(s), p, 0)))))
 }
 
 fn across_alias_body(scs: List<(Sig, List<KoreSentence>)>) -> Bool {
@@ -455,7 +431,7 @@ fn application(sig: Sig, f: Str, ss: List<KoreSort>, dir: Int, args: List<PSort>
 }
 
 pub partial fn infer(sig: Sig, params: List<Str>, p: KorePattern, dir: Int) -> PSort {
-    if !all_sorts_ok(sig, params, local_sorts(p)) {
+    if !sorts_ok_in(sig.sorts, params, local_sorts(p)) {
         PSort::Invalid
     } else {
         match p {
@@ -509,7 +485,7 @@ pub fn has_fold(sig: Sig, a: KoreApp) -> Bool {
 
 pub fn instance_ok(sig: Sig, params: List<Str>, a: KoreApp) -> Bool {
     match a {
-        KoreApp::App(f, ss, _) => profile(sig, f, ss) != Option::None && all_sorts_ok(sig, params, ss),
+        KoreApp::App(f, ss, _) => profile(sig, f, ss) != Option::None && sorts_ok_in(sig.sorts, params, ss),
     }
 }
 
@@ -519,20 +495,18 @@ pub fn supported(sig: Sig, params: List<Str>, a: KoreApp) -> Bool {
     }
 }
 
-fn module_uses(table: Map<Str, Sig>, m: KoreModule) -> List<(Sig, List<Str>, KoreApp)> {
-    let xs = List::fold(module_sentences(m), [], |acc, s| List::concat(acc, List::fold(sentence_patterns(s), [], |b, p| List::concat(b, List::map(chains(p), |c| (sentence_params(s), c))))));
-    match xs {
-        [] => [],
-        _ => match Map::get(table, module_name(m)) {
-            Option::Some(sig) => List::map(xs, |(ps, c)| (sig, ps, c)),
-            Option::None => [],
-        },
-    }
-}
-
 pub fn uses(mods: List<KoreModule>) -> List<(Sig, List<Str>, KoreApp)> {
     let table = sig_table(mods);
-    List::fold(mods, [], |acc, m| List::concat(acc, module_uses(table, m)))
+    List::fold(mods, [], |acc, m| {
+        let xs = List::fold(module_sentences(m), [], |a, s| List::concat(a, List::fold(sentence_patterns(s), [], |b, p| List::concat(b, List::map(chains(p), |c| (sentence_params(s), c))))));
+        match xs {
+            [] => acc,
+            _ => match Map::get(table, module_name(m)) {
+                Option::Some(sig) => List::concat(acc, List::map(xs, |(ps, c)| (sig, ps, c))),
+                Option::None => acc,
+            },
+        }
+    })
 }
 
 pub fn surface_checks(mods: List<KoreModule>, us: List<(Sig, List<Str>, KoreApp)>) -> Option<Str> {
@@ -544,13 +518,14 @@ pub fn surface_checks(mods: List<KoreModule>, us: List<(Sig, List<Str>, KoreApp)
         Option::Some(T415)
     } else {
         let scs = scopes(mods);
+        let (names, _) = across_scan(scs);
         if !across_decl_sorts(scs) {
             Option::Some(T416)
-        } else if !across_names(scs) {
+        } else if !names {
             Option::Some(T417)
         } else if !List::fold(us, true, |acc, (sig, _, c)| acc && has_fold(sig, c)) {
             Option::Some(T691)
-        } else if !(List::fold(us, true, |acc, (sig, ps, c)| acc && instance_ok(sig, ps, c)) && across_partial(scs)) {
+        } else if !(List::fold(us, true, |acc, (sig, ps, c)| acc && instance_ok(sig, ps, c)) && List::fold(scs, true, |acc, (sig, ss)| acc && List::fold(ss, true, |a, s| a && List::fold(sentence_patterns(s), true, |b, p| b && psort_possible(infer(sig, sentence_params(s), p, 0)))))) {
             Option::Some(T412)
         } else if !across_alias(scs, true) {
             Option::Some(T419)
@@ -574,16 +549,12 @@ pub fn check_surface(mods: List<KoreModule>) -> Option<P1Outcome> {
     }
 }
 
-pub fn start_ok(sig: Sig, p: KorePattern) -> Bool {
-    binding_ok([], [], p) && psort_possible(infer(sig, [], p, 0))
-}
-
 pub fn check_start(sig: Sig, p: KorePattern) -> Option<P1Outcome> {
     let cs = chains(p);
     if List::fold(cs, true, |acc, c| acc && has_fold(sig, c) && instance_ok(sig, [], c)) {
         if List::fold(cs, true, |acc, c| acc && binary(sig, c)) {
             Option::None
-        } else if start_ok(sig, p) {
+        } else if binding_ok([], [], p) && psort_possible(infer(sig, [], p, 0)) {
             Option::Some(P1Outcome::Unsupported(ASSOC_UNSUPPORTED))
         } else {
             Option::Some(P1Outcome::Refuse(T463))
@@ -599,13 +570,6 @@ fn theory_sorted(sig: Sig, ss: List<KoreSentence>) -> Bool {
 
 fn has_module(mods: List<KoreModule>, root: Str) -> Bool {
     List::fold(mods, false, |acc, m| acc || module_name(m) == root)
-}
-
-fn alias_dependencies(ss: List<KoreSentence>) -> List<(Str, List<Str>)> {
-    List::filter_map(ss, |s| match s {
-        KoreSentence::AliasDecl(KoreHead::Head(n, _), _, _, _, rhs, _) => Option::Some((n, references(rhs))),
-        _ => Option::None,
-    })
 }
 
 fn next_live(ds: List<(Str, List<Str>)>, live: List<Str>) -> List<Str> {
@@ -627,7 +591,10 @@ fn survive(ds: List<(Str, List<Str>)>, live: List<Str>, rounds: U64) -> List<Str
 }
 
 pub fn recursive_aliases(ss: List<KoreSentence>) -> List<Str> {
-    let ds = alias_dependencies(ss);
+    let ds = List::filter_map(ss, |s| match s {
+        KoreSentence::AliasDecl(KoreHead::Head(n, _), _, _, _, rhs, _) => Option::Some((n, references(rhs))),
+        _ => Option::None,
+    });
     survive(ds, List::map(ds, |(n, _)| n), List::len(ds))
 }
 
@@ -656,33 +623,11 @@ fn prepare_modules(bad: List<Str>, mods: List<KoreModule>) -> List<KoreModule> {
     })
 }
 
-fn constant(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::App(KoreApp::App(_, _, [])) => true,
-        _ => false,
-    }
-}
-
-fn one(p: KorePattern, body: KorePattern) -> Bool {
-    match body {
-        KorePattern::Exists(_, KoreElemVar::ElemVar(xn, xs), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(yn, ys)), q)) => xn == yn && xs == ys && p == q,
-        _ => false,
-    }
-}
-
-fn disjoint(p: KorePattern, q: KorePattern, body: KorePattern) -> Bool {
-    match body {
+fn any_disjoint(bodies: List<KorePattern>, p: KorePattern, q: KorePattern) -> Bool {
+    List::fold(bodies, false, |acc, f| acc || match f {
         KorePattern::Not(_, KorePattern::And(_, [a, b])) => (a == p && b == q) || (a == q && b == p),
         _ => false,
-    }
-}
-
-fn any_one(bodies: List<KorePattern>, p: KorePattern) -> Bool {
-    List::fold(bodies, false, |acc, f| acc || one(p, f))
-}
-
-fn any_disjoint(bodies: List<KorePattern>, p: KorePattern, q: KorePattern) -> Bool {
-    List::fold(bodies, false, |acc, f| acc || disjoint(p, q, f))
+    })
 }
 
 pub fn priority_differs(ss: List<KoreSentence>, mode: KoreMode, rs: List<KoreReading>, start: KorePattern) -> Bool {
@@ -705,7 +650,13 @@ pub fn priority_differs(ss: List<KoreSentence>, mode: KoreMode, rs: List<KoreRea
                 if !((unstated(r) && known_t) || (unstated(t) && known_r)) {
                     false
                 } else {
-                    a == start && a == a2 && a != b && a != c && b != c && List::fold([a, b, c], true, |acc, p| acc && constant(p) && any_one(bodies, p)) && any_disjoint(bodies, a, b) && any_disjoint(bodies, a, c) && any_disjoint(bodies, b, c)
+                    a == start && a == a2 && a != b && a != c && b != c && List::fold([a, b, c], true, |acc, p| acc && match p {
+                        KorePattern::App(KoreApp::App(_, _, [])) => true,
+                        _ => false,
+                    } && List::fold(bodies, false, |hit, f| hit || match f {
+                        KorePattern::Exists(_, KoreElemVar::ElemVar(xn, xs), KorePattern::Equals(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(yn, ys)), q)) => xn == yn && xs == ys && p == q,
+                        _ => false,
+                    })) && any_disjoint(bodies, a, b) && any_disjoint(bodies, a, c) && any_disjoint(bodies, b, c)
                 }
             },
             _ => false,
@@ -759,17 +710,13 @@ partial fn nested_past(p: KorePattern, room: Int) -> Bool {
     room <= 0 || List::fold(children(p), false, |acc, x| acc || nested_past(x, room - 1))
 }
 
-fn sentence_nested_past(s: KoreSentence, room: Int) -> Bool {
-    match s {
-        KoreSentence::AliasDecl(_, _, _, _, p, _) => nested_past(p, room),
-        KoreSentence::Axiom(_, p, _) => nested_past(p, room),
-        KoreSentence::Claim(_, p, _) => nested_past(p, room),
-        _ => false,
-    }
-}
-
 pub fn check_definition(attrs: List<KoreApp>, mods: List<KoreModule>) -> Result<List<KoreModule>, P1Outcome> {
-    if List::fold(all_sentences(mods), false, |acc, s| acc || sentence_nested_past(s, MAX_NESTING)) {
+    if List::fold(all_sentences(mods), false, |acc, s| acc || match s {
+        KoreSentence::AliasDecl(_, _, _, _, p, _) => nested_past(p, MAX_NESTING),
+        KoreSentence::Axiom(_, p, _) => nested_past(p, MAX_NESTING),
+        KoreSentence::Claim(_, p, _) => nested_past(p, MAX_NESTING),
+        _ => false,
+    }) {
         Result::Err(P1Outcome::Unsupported(NESTING))
     } else {
         match fault_code(definition_fault(attrs, mods)) {
@@ -782,7 +729,10 @@ pub fn check_definition(attrs: List<KoreApp>, mods: List<KoreModule>) -> Result<
                     let nmods = norm_modules(mods);
                     match definition_checks(nmods) {
                         Option::Some(code) => Result::Err(P1Outcome::Refuse(code)),
-                        Option::None => if !List::fold(all_sentences(mods), true, |acc, s| acc && alias_args_written(s)) {
+                        Option::None => if !List::fold(all_sentences(mods), true, |acc, s| acc && match s {
+                            KoreSentence::AliasDecl(_, _, _, KoreApp::App(_, _, ps), _, _) => List::len(formal_vars(ps)) == List::len(ps),
+                            _ => true,
+                        }) {
                             Result::Err(P1Outcome::Refuse(T419))
                         } else {
                             Result::Ok(nmods)
@@ -853,19 +803,15 @@ pub fn admit_request(root: Str, mode: KoreMode, raw: List<KoreReading>, start: K
     }
 }
 
-pub fn check_request(root: Str, mode: KoreMode, raw: List<KoreReading>, start: KorePattern, attrs: List<KoreApp>, mods: List<KoreModule>) -> P1Outcome {
-    match admit_request(root, mode, raw, start, attrs, mods) {
-        Result::Err(stop) => stop,
-        Result::Ok(Admitted::Admitted(_, nstart, _)) => P1Outcome::Accept("valid-request:" ++ root ++ ":" ++ print_pat(nstart)),
-    }
-}
-
 pub fn check_doc(doc: KoreDoc) -> P1Outcome {
     match doc {
         KoreDoc::Def(attrs, mods) => match check_definition(attrs, mods) {
             Result::Err(stop) => stop,
             Result::Ok(_) => P1Outcome::Accept("valid-def"),
         },
-        KoreDoc::Request(root, mode, rs, start, attrs, mods) => check_request(root, mode, rs, start, attrs, mods),
+        KoreDoc::Request(root, mode, rs, start, attrs, mods) => match admit_request(root, mode, rs, start, attrs, mods) {
+            Result::Err(stop) => stop,
+            Result::Ok(Admitted::Admitted(_, nstart, _)) => P1Outcome::Accept("valid-request:" ++ root ++ ":" ++ print_pat(nstart)),
+        },
     }
 }

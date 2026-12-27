@@ -16,6 +16,17 @@ inductive Diff where
   | NamingOnly : Diff
   | Parts : Diff
   | Unsure : String → Diff
+inductive PatKind where
+  | HasHook : PatKind
+  | WritesInf : PatKind
+  | CeilOrLoose : PatKind
+  | BoolDv : PatKind
+  | AnyLoose : PatKind
+  | LooseNonNameless : PatKind
+  | CeilLoose : PatKind
+  | TokenDv : PatKind
+  | MayLackVal : PatKind
+  | CastsToIo : PatKind
 structure Ready where
   th : Theory
   ss : (List KoreSentence)

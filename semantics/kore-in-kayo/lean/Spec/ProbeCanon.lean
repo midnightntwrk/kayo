@@ -20,6 +20,20 @@ def __kayo_canon_Diff (x : Diff) : String :=
   | .Unsure a0 => "ctor(Diff::Unsure(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon Diff := ⟨__kayo_canon_Diff⟩
 instance : Repr Diff where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
+def __kayo_canon_PatKind (x : PatKind) : String :=
+  match x with
+  | .HasHook => "ctor(PatKind::HasHook)"
+  | .WritesInf => "ctor(PatKind::WritesInf)"
+  | .CeilOrLoose => "ctor(PatKind::CeilOrLoose)"
+  | .BoolDv => "ctor(PatKind::BoolDv)"
+  | .AnyLoose => "ctor(PatKind::AnyLoose)"
+  | .LooseNonNameless => "ctor(PatKind::LooseNonNameless)"
+  | .CeilLoose => "ctor(PatKind::CeilLoose)"
+  | .TokenDv => "ctor(PatKind::TokenDv)"
+  | .MayLackVal => "ctor(PatKind::MayLackVal)"
+  | .CastsToIo => "ctor(PatKind::CastsToIo)"
+instance : KayoCanon PatKind := ⟨__kayo_canon_PatKind⟩
+instance : Repr PatKind where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Ready (x : Ready) : String :=
   match x with
   | .mk a0 a1 a2 => "struct(Ready{ss: " ++ (KayoCanon.kCanon a1) ++ ", start: " ++ (KayoCanon.kCanon a2) ++ ", th: " ++ (KayoCanon.kCanon a0) ++ "})"

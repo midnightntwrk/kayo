@@ -221,7 +221,7 @@ end
 @[expose] def __kayo_fn_range_kept (th : Theory) (p : KorePattern) : Outcome Bool :=
   ((if (th).range_on then (match p with | (KorePattern.App (KoreApp.App f [] args)) => (if (kayoStrStartsWith (KayoMap.getOr (th).hooks f "") "RANGEMAP.") then (do let __k_cmp_0 ← (KayoBody.lift (__kayo_fn_range_hook th (KayoMap.getOr (th).hooks f "") f args)); pure (__k_cmp_0 == (CollOut.Val p))) else pure false) | _ => (pure false)) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_has_choice (th : Theory) (p : KorePattern) : Outcome Bool :=
-  ((if (th).range_on then (do let __k_lv_0 ← (KayoBody.lift (__kayo_fn_basis th)); (let b := __k_lv_0; (if (__kayo_fn_one_injection b) then (do let __k_cmp_1 ← (KayoBody.lift (__kayo_fn_chosen_from b p)); pure (__k_cmp_1 != ([] : List Seg))) else pure false))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
+  ((if (th).range_on then (do let __k_cmp_1 ← (do let __k_arg_0 ← (KayoBody.lift (__kayo_fn_basis th)); KayoBody.lift (__kayo_fn_chosen_from __k_arg_0 p)); pure (__k_cmp_1 != ([] : List Seg))) else pure false) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_choice_unread (th : Theory) (x : KorePattern) (y : KorePattern) : Outcome Bool :=
   ((let v := (KayoMap.getOr (th).readings "rangemap-choice-key-or-range" ""); (do let __k_sc_1 ← (if (v != "choice-key") then (pure (v != "choice-range")) else pure false); if __k_sc_1 then (do let __k_sc_2 ← (KayoBody.lift (__kayo_fn_has_choice th x)); if __k_sc_2 then pure true else (KayoBody.lift (__kayo_fn_has_choice th y))) else pure false)) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 def __kayo_fn_choosing (th : Theory) (way : String) : Theory :=

@@ -26,6 +26,24 @@ def __kayo_cmp_Diff (x y : Diff) : Ordering :=
 instance : KayoCmp Diff := ⟨__kayo_cmp_Diff⟩
 instance : BEq Diff := ⟨fun x y => __kayo_cmp_Diff x y == .eq⟩
 instance : KayoKeyOrd Diff := ⟨fun x y => __kayo_cmp_Diff x y == .lt⟩
+def __kayo_tag_PatKind : PatKind → Nat
+  | .HasHook => 0
+  | .WritesInf => 1
+  | .CeilOrLoose => 2
+  | .BoolDv => 3
+  | .AnyLoose => 4
+  | .LooseNonNameless => 5
+  | .CeilLoose => 6
+  | .TokenDv => 7
+  | .MayLackVal => 8
+  | .CastsToIo => 9
+def __kayo_cmp_PatKind (x y : PatKind) : Ordering :=
+  compare (__kayo_tag_PatKind x) (__kayo_tag_PatKind y)
+instance : KayoCmp PatKind := ⟨__kayo_cmp_PatKind⟩
+def __kayo_cmp_PatKind.beq (x y : PatKind) : Bool := __kayo_tag_PatKind x == __kayo_tag_PatKind y
+theorem __kayo_cmp_PatKind.beq_eq (x y : PatKind) : __kayo_cmp_PatKind.beq x y = (__kayo_cmp_PatKind x y == .eq) := Std.compare_beq_eq_beq.symm
+instance : BEq PatKind := ⟨__kayo_cmp_PatKind.beq⟩
+instance : KayoKeyOrd PatKind := ⟨fun x y => __kayo_cmp_PatKind x y == .lt⟩
 def __kayo_cmp_Ready (x y : Ready) : Ordering :=
   match x with
   | .mk a0 a1 a2 => match y with | .mk b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o)

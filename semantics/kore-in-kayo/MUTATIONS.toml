@@ -2166,8 +2166,8 @@ id = "unread-functional-hook-unmentioned"
 misunderstanding = "a hook call that only `functional` gives a value leaves the end closed on `t397`"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "    let m_hook_fn = if t.steps > 0 && has_end(prep.def_end) && !is_given(prep.given, \"functional-attribute-meaning\") && List::fold(ss, false, |acc, s| acc || match s {"
-  replace = "    let m_hook_fn = if false && List::fold(ss, false, |acc, s| acc || match s {"
+  find = "    let m_hook_fn = t.steps > 0 && has_end(prep.def_end) && !is_given(prep.given, \"functional-attribute-meaning\") && has_hook_fn;"
+  replace = "    let m_hook_fn = false;"
 
 [[mutation]]
 id = "unread-search-ticketed"
@@ -2363,7 +2363,7 @@ misunderstanding = "a start on which no rule applies is open on the readings of 
   [[mutation.edit]]
   file = "probe.kayo"
   find = """
-        } else if t.steps == 0 && bare_hook_start(prep.base) && has_end(e_base) && has_end(e_alt) && key != "float-literal-above-range" && key != "float-infinity-token-order" && !end_has_bool_dv(prep.base, e_base) {
+        } else if t.steps == 0 && bare_hook_start(prep.base) && has_end(e_base) && has_end(e_alt) && key != "float-literal-above-range" && key != "float-infinity-token-order" && !end_has(prep.base, t, PatKind::BoolDv, e_base) {
             (Diff::NamingOnly, cached)"""
   replace = """
         } else if false {
@@ -2453,12 +2453,8 @@ id = "held-conversion-never-blocks"
 misunderstanding = "a conversion that is held blocks no rule"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "                    KoreEnd::Finals(ps) => if rest != prep.def_end && t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(ps, false, |acc, p| acc || may_lack_value(prep.base, t, p)) {"
-  replace = "                    KoreEnd::Finals(ps) => if false {"
-  [[mutation.edit]]
-  file = "probe.kayo"
-  find = "                        KoreEnd::Finals(ps) => if t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(ps, false, |acc, p| acc || may_lack_value(prep.base, t, p)) {"
-  replace = "                        KoreEnd::Finals(ps) => if false {"
+  find = "            KoreEnd::Finals(ps) => if t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(ps, false, |acc, p| acc || pat_has(prep.base, t, PatKind::MayLackVal, p)) {"
+  replace = "            KoreEnd::Finals(_) => if false {"
 
 [[mutation]]
 id = "claimed-value-point-silent"
@@ -2494,8 +2490,8 @@ id = "unprinted-term-has-value"
 misunderstanding = "`KREFLECTION.printKORE` has a value at every term"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "    let m_print = if t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(t.loose_hook, false, |acc, f| acc || (Map::get_or(prep.base.hooks0, f, \"\") == \"KREFLECTION.printKORE\" && !Set::contains(t.valued, f))) {"
-  replace = "    let m_print = if false {"
+  find = "    let m_print = t.steps > 0 && !is_given(prep.given, BLOCKS) && List::fold(t.loose_hook, false, |acc, f| acc || (Map::get_or(prep.base.hooks0, f, \"\") == \"KREFLECTION.printKORE\" && !Set::contains(t.valued, f)));"
+  replace = "    let m_print = false;"
 
 [[mutation]]
 id = "choice-equality-undecided"
@@ -2598,16 +2594,16 @@ id = "one-way-overload-point-unread"
 misunderstanding = "the one-way reading of an overloaded member moves no strict end"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "                let m_inj = if matched && rd.th.ovl.links != Set::empty() && !is_given(prep.given, \"injective-attribute-meaning\") && List::fold(ss, false, |acc, s| acc || match s {"
-  replace = "                let m_inj = if false && List::fold(ss, false, |acc, s| acc || match s {"
+  find = "                let m_inj = if matched && rd.th.ovl.links != Set::empty() && !is_given(prep.given, \"injective-attribute-meaning\") && inj_mem {"
+  replace = "                let m_inj = if false {"
 
 [[mutation]]
 id = "one-way-point-without-attribute"
 misunderstanding = "a symbol without `injective` parts the readings of `t493`"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "                    KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, attrs) => Set::contains(mems, g) && has_attr(attrs, \"injective\") && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g))),"
-  replace = "                    KoreSentence::SymbolDecl(KoreHead::Head(g, _), _, _, _) => Set::contains(mems, g) && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g))),"
+  find = "                    im || (Set::contains(mems, g) && has_attr(attrs, \"injective\") && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g)))),"
+  replace = "                    im || (Set::contains(mems, g) && (Set::contains(rd.th.ovl.lawful, g) || (denies_meet(prep.def_end) && Set::contains(rd.th.ovl.closed, g)))),"
 
 [[mutation]]
 id = "unmoved-start-counted"
@@ -2942,31 +2938,24 @@ id = "membership-counts-unread"
 misunderstanding = "the count of a functional head that a membership equates bears on no end"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "    let m_bottom_ctor = if !no_model(prep.def_end) && t.steps == 1 && t.unhooked_fn && !is_given(prep.given, \"functional-attribute-meaning\") && !is_given(prep.given, \"constructor-term-value-count\") && List::fold(ss, false, |acc, s| acc || match s {"
-  replace = "    let m_bottom_ctor = if false && List::fold(ss, false, |acc, s| acc || match s {"
+  find = "    let m_bottom_ctor = !no_model(prep.def_end) && t.steps == 1 && t.unhooked_fn && !is_given(prep.given, \"functional-attribute-meaning\") && !is_given(prep.given, \"constructor-term-value-count\") && has_bottom_rw && List::fold(references(start), false, |acc, f| acc || (!Set::contains(t.valued, f) && List::fold(ss, false, |b, s| b || match s {"
+  replace = "    let m_bottom_ctor = false && List::fold(references(start), false, |acc, f| acc || (!Set::contains(t.valued, f) && List::fold(ss, false, |b, s| b || match s {"
 
 [[mutation]]
 id = "kseq-cycle-point-lost"
 misunderstanding = "a cycle through `kseq` is open on `t710` alone"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = "    let m_kseq = if has(parts, T710) && t.kseq && !is_given(prep.given, \"k-sequence-freeness\") {"
-  replace = "    let m_kseq = if false {"
+  find = "    let m_kseq = has(parts, T710) && t.kseq && !is_given(prep.given, \"k-sequence-freeness\");"
+  replace = "    let m_kseq = false;"
 
 [[mutation]]
 id = "io-result-choice-unread"
 misunderstanding = "a cast to an `IO` result sort meets no open point"
   [[mutation.edit]]
   file = "probe.kayo"
-  find = """
-    let m_io_lhs = if t.io_sort && !is_given(prep.given, "io-result-sort-membership") && List::fold(ss, false, |acc, s| acc || match s {
-        KoreSentence::Axiom(_, KorePattern::Rewrites(_, l, _), _) => casts_to_io(l),
-        _ => false,
-    }) {
-        [T770]"""
-  replace = """
-    let m_io_lhs = if false {
-        [T770]"""
+  find = "    let m_io_lhs = has_io_lhs && !is_given(prep.given, \"io-result-sort-membership\");"
+  replace = "    let m_io_lhs = false;"
   [[mutation.edit]]
   file = "rulings.kayo"
   find = """

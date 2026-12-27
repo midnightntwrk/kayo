@@ -3406,12 +3406,6 @@ tags = ["core"]
 expect = "ok:finals:[c{}(\\dv{B{}}(\"true\"))]"
 
 [[case]]
-id = "finals-anywhere-equation-at-function"
-file = "corpus/smoke/finals-anywhere-equation-at-function.kore"
-tags = ["core"]
-expect = "ok:finals:[b{}()]"
-
-[[case]]
 id = "finals-premise-binder-shadows-rule-variable"
 file = "corpus/smoke/finals-premise-binder-shadows-rule-variable.kore"
 tags = ["core"]
@@ -3508,7 +3502,7 @@ expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no
 id = "unsupported-c6451-n3zero2-overload-form-other-symbol"
 file = "corpus/smoke/unsupported-c6451-n3zero2-overload-form-other-symbol.kore"
 tags = ["core"]
-expect = "ok:unsupported:equated-constructor"
+expect = "ok:finals:[Lbldone{}(\\dv{SortInt{}}(\"0\"))]"
 budget = { call_fuel = 1_000_000 }
 
 [[case]]

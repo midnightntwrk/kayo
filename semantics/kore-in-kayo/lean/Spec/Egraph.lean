@@ -11,6 +11,8 @@ set_option match.ignoreUnusedAlts true
 set_option maxRecDepth 16384
 
 namespace KayoSpec
+@[expose] def __kayo_fn_eg_add_pat (xs : (List KorePattern)) (x : KorePattern) : (List KorePattern) :=
+  Id.run ((do let __k_if_2 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc y => (if acc then pure true else (pure (y == x)))) __k_fi_1); if __k_if_2 then (pure xs) else (pure (xs ++ [x]))) : Id (List KorePattern))
 @[expose] section
 inductive kayo_eg_find_goIn where
   | call_eg_find_go (parent : (KayoMap Int Int)) (id : Int) (fuel : Int)
@@ -319,8 +321,6 @@ end
   ((do let __k_fl_0 ← (pure pairs); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap String (List String))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_7 := (__k_lv_3).1; let __k_p2_8 := (__k_lv_3).2; (let a := __k_p1_7; (let b := __k_p2_8; (do let __k_lv_5 ← (if (KayoMap.contains acc a) then (pure acc) else (do let __k_v_4 ← (KayoBody.lift (__kayo_fn_eg_kin_family pairs a)); pure (KayoMap.insert acc a __k_v_4))); (let m1 := __k_lv_5; (if (KayoMap.contains m1 b) then (pure m1) else (do let __k_v_6 ← (KayoBody.lift (__kayo_fn_eg_kin_family pairs b)); pure (KayoMap.insert m1 b __k_v_6))))))))))) __k_fi_1) : KayoBody Unit Unit Empty (KayoMap String (List String))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_eg_unique_cast (th : Theory) : Bool :=
   Id.run ((if ((th).cast == (Option.some "inj")) then (let __k_scrut_0 := (KayoMap.get (th).syms "inj"); (match __k_scrut_0 with | (Option.some (SymInfo.Sym (a :: [b]) [(KoreSort.Var x)] (KoreSort.Var y))) => (do let __k_sc_1 ← (if (x == a) then (pure (y == b)) else pure false); if __k_sc_1 then (pure (a != b)) else pure false) | _ => (pure false))) else pure false) : Id Bool)
-@[expose] def __kayo_fn_eg_add_pat (xs : (List KorePattern)) (x : KorePattern) : (List KorePattern) :=
-  Id.run ((do let __k_if_2 ← (do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc y => (if acc then pure true else (pure (y == x)))) __k_fi_1); if __k_if_2 then (pure xs) else (pure (xs ++ [x]))) : Id (List KorePattern))
 @[expose] def __kayo_fn_eg_subsort_table (th : Theory) : Outcome (KayoMap KoreSort (List KoreSort)) :=
   ((do let __k_fl_0 ← (pure (th).subsorts); let __k_fi_1 ← (pure (KayoMap.empty : KayoMap KoreSort (List KoreSort))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (let acc := __fold_acc; (do let __k_lv_3 ← (pure __fold_elem); (let __k_p1_7 := (__k_lv_3).1; let __k_p2_8 := (__k_lv_3).2; (let a := __k_p1_7; (let b := __k_p2_8; (do let __k_lv_5 ← (if (KayoMap.contains acc a) then (pure acc) else (do let __k_v_4 ← (KayoBody.lift (__kayo_fn_sorts_below th a)); pure (KayoMap.insert acc a __k_v_4))); (let m1 := __k_lv_5; (if (KayoMap.contains m1 b) then (pure m1) else (do let __k_v_6 ← (KayoBody.lift (__kayo_fn_sorts_below th b)); pure (KayoMap.insert m1 b __k_v_6))))))))))) __k_fi_1) : KayoBody Unit Unit Empty (KayoMap KoreSort (List KoreSort))).run (fun _ => .timeout)
 @[expose] def __kayo_fn_eg_woken_reps (eg : EGraph) : Outcome (List KorePattern) :=

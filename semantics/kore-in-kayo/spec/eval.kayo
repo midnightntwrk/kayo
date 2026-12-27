@@ -48,6 +48,7 @@ import premises::{BRANCH_VOID, PLACE, assumed_truth, assuming, flat_conds, membe
 import overload::{touches};
 import carriers::{emptied_call};
 import endform::{alpha_form};
+import egraph::{eg_add_pat};
 import readings::{find_param, param_default, param_entry, param_key};
 
 const STEP_FUEL: Int = 1000;
@@ -227,7 +228,7 @@ pub partial fn held_app(th: Theory, k: Str, f: Str, ss: List<KoreSort>, ps: List
 pub partial fn stuck_function(th: Theory, p: KorePattern) -> Bool {
     match p {
         KorePattern::App(KoreApp::App(f, ss, ps)) => (Set::contains(th.funcs, f) && match Map::get(th.hooks, f) {
-            Option::Some(k) => k != "" && !unnamed_value_key(k) && !is_coll_ctor(k) && standing(th, p) == Option::None && !float_unnamed(th, p) && made_of(th, p) == Option::None && !kept_residual(th, p) && !range_kept(th, p) && !held_app(th, k, f, ss, ps),
+            Option::Some(k) => k != "" && !unnamed_value_key(k) && !is_coll_ctor(k) && !(Set::contains(th.total, f) && (Str::starts_with(k, "SET.") || Str::starts_with(k, "LIST.") || Str::starts_with(k, "MAP."))) && standing(th, p) == Option::None && !float_unnamed(th, p) && made_of(th, p) == Option::None && !kept_residual(th, p) && !range_kept(th, p) && !held_app(th, k, f, ss, ps),
             Option::None => true,
         }) || List::fold(ps, false, |acc, x| acc || stuck_function(th, x)),
         _ => List::fold(direct_children(p), false, |acc, x| acc || stuck_function(th, x)),
@@ -345,7 +346,10 @@ fn stands_out(th: Theory, out: HookOut) -> Bool {
 partial fn held_equated(th: Theory, fuel: Int, f: Str, app: KorePattern) -> (Ev, Int) {
     match apply_function(th, Map::get_or(th.eqns, f, []), fuel, f, app) {
         (Ev::Val(v), fl) => (Ev::Val(v), fl),
-        (Ev::Stop(e), fl) => if e == unsupported("hook:" ++ Map::get_or(th.hooks, f, "?")) {
+        (Ev::Stop(e), fl) => if e == unsupported("hook:" ++ Map::get_or(th.hooks, f, "?")) || ((e == unsupported("held-dv") || e == unsupported("coll-match")) && Set::contains(th.total, f) && {
+            let lits = held_literals(th, app, []);
+            lits != [] && List::fold(lits, true, |acc, l| acc && named_literal(th, l))
+        }) {
             (Ev::Val(app), fl)
         } else {
             (Ev::Stop(e), fl)
@@ -382,7 +386,7 @@ partial fn held_veiled(th: Theory, p: KorePattern) -> KorePattern {
 }
 
 fn held_unread(th: Theory, lhs: KorePattern, state: KorePattern) -> Bool {
-    !Map::contains(th.readings, UNNAMED) && held(th, state) && held_calls(th, state, []) != [] && match match_in(th, empty_env(), lhs, held_veiled(th, state)) {
+    (!Map::contains(th.readings, UNNAMED) || (held_literals(th, state, []) != [] && reading(th, "dv-outside-domain") == Option::Some("rest"))) && held(th, state) && held_calls(th, state, []) != [] && match match_in(th, empty_env(), lhs, held_veiled(th, state)) {
         Matches::Envs(es) => List::fold(es, false, |acc, e| acc || e.doubt || e.loose != []),
         _ => true,
     }
@@ -1334,11 +1338,7 @@ pub partial fn premise_of(th: Theory, env: Env, cs: List<KorePattern>) -> Option
     if parts == [] || List::len(parts) != List::len(atoms) {
         Option::None
     } else {
-        Option::Some(right_chain(KoreSort::Var(PLACE), List::fold(sort_pats(parts), [], |acc, p| if has_pat(acc, p) {
-            acc
-        } else {
-            List::push(acc, p)
-        })))
+        Option::Some(right_chain(KoreSort::Var(PLACE), List::fold(sort_pats(parts), [], |acc, p| eg_add_pat(acc, p))))
     }
 }
 
@@ -2233,7 +2233,7 @@ fn firmed(th: Theory, parts: List<KorePattern>, env: Env) -> Env {
     }
 }
 
-fn reads_loose(env: Env, p: KorePattern) -> Bool {
+pub fn reads_loose(env: Env, p: KorePattern) -> Bool {
     let kept = var_keys(p, []);
     List::fold(env.loose, false, |acc, k| acc || List::fold(kept, false, |b, x| b || x == k))
 }
@@ -2319,7 +2319,7 @@ partial fn loose_raw_terms(th: Theory, allow_held: Bool, p: KorePattern, acc: Li
 }
 
 fn splits_raw(th: Theory, xs: List<KorePattern>) -> Bool {
-    Map::contains(th.readings, UNNAMED) && reading(th, "rule-blocks-with-undefined-result") == Option::Some("undefined-rhs-does-not-block") && xs != [] && List::fold(xs, true, |acc, x| acc && loose_raw_terms(th, true, x, []) != [])
+    !has_unnamed_or_none(th) && Map::contains(th.readings, UNNAMED) && reading(th, "rule-blocks-with-undefined-result") == Option::Some("undefined-rhs-does-not-block") && xs != [] && List::fold(xs, true, |acc, x| acc && loose_raw_terms(th, true, x, []) != [])
 }
 
 partial fn try_rule(th: Theory, fuel: Int, state: KorePattern, r: Rule) -> (Fire, Int) {
@@ -2812,11 +2812,7 @@ partial fn may_be_empty(th: Theory, fuel: Int, env: Env, p: KorePattern) -> Bool
 }
 
 fn noted(p: KorePattern, ps: List<KorePattern>) -> List<KorePattern> {
-    if List::fold(ps, false, |acc, x| acc || x == p) {
-        ps
-    } else {
-        List::push(ps, p)
-    }
+    eg_add_pat(ps, p)
 }
 
 pub partial fn strictly_inside(x: KorePattern, p: KorePattern) -> Bool {
@@ -2882,9 +2878,18 @@ fn reached_key(r: Reached) -> Str {
     List::fold(sorted_prints(r.needs), print_pat(r.term), |acc, x| acc ++ " " ++ x)
 }
 
+fn has_unnamed_or_none(th: Theory) -> Bool {
+    List::fold(Map::entries(th.readings), false, |acc, (_, v)| acc || v == "unnamed-or-none")
+}
+
 fn split_final(th: Theory, r: Reached, xs: List<KorePattern>) -> List<Reached> {
+    let may_drop = has_unnamed_or_none(th);
     let had = List::concat(may_miss(th, r.term, []), if Map::contains(th.readings, UNNAMED) {
-        []
+        if may_drop {
+            loose_raw_terms(th, false, r.term, [])
+        } else {
+            []
+        }
     } else {
         absent_parts(th, r.term, [])
     });
@@ -2892,7 +2897,11 @@ fn split_final(th: Theory, r: Reached, xs: List<KorePattern>) -> List<Reached> {
         let (x, ns) = unneeding(y);
         let seen = List::concat(ns, may_miss(th, x, []));
         let all = if Map::contains(th.readings, UNNAMED) {
-            seen
+            if may_drop {
+                List::concat(seen, loose_raw_terms(th, false, x, []))
+            } else {
+                seen
+            }
         } else {
             List::concat(seen, absent_parts(th, x, []))
         };
@@ -3613,7 +3622,7 @@ fn evaluate_once(th: Theory, start: KorePattern) -> KoreEnd {
         unsupported("hook-equated")
     } else {
         match norm(th, MAX_FUEL, start) {
-            (Ev::Stop(e), _) => if th.rules == [] && th.stop == Option::None && !has_vars(start) && (!th.equated_on && (e == unsupported("budget") || e == unsupported(UNDECIDED_MATCH) || e == unsupported("undecided-condition")) && diverges_ruleless(th, start)) {
+            (Ev::Stop(e), _) => if th.rules == [] && th.stop == Option::None && !has_vars(start) && !th.equated_on && (e == unsupported("held-dv") || ((e == unsupported("coll-match") || e == unsupported("list-unwritten")) && held_literals(th, start, []) != []) || ((e == unsupported("budget") || e == unsupported(UNDECIDED_MATCH) || e == unsupported("undecided-condition")) && diverges_ruleless(th, start))) {
                 KoreEnd::Finals([canon(th, start)])
             } else {
                 e
