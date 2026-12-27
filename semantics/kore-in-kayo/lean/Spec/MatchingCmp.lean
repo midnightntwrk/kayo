@@ -1,6 +1,7 @@
 module
 public import Spec.MatchingDecls
 public import Spec.BuiltinsRangemapCmp
+public import Spec.EgraphCmp
 
 @[expose] public section
 set_option autoImplicit false

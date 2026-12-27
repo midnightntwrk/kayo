@@ -4,6 +4,7 @@ import matching::{Env, empty_env, subst_env};
 import signature::{SymInfo, result_in, simplification_attr};
 import values::{apart, one_value};
 import premises::{flat_conds, member_term};
+import egraph::{eg_free_vars};
 
 partial fn disjuncts(p: KorePattern) -> List<KorePattern> {
     match p {
@@ -170,7 +171,7 @@ fn carrier(th: Theory, s: KoreSort) -> Option<List<KorePattern>> {
 
 partial fn bare_body(p: KorePattern) -> KorePattern {
     match p {
-        KorePattern::Exists(_, v, x) => if List::fold(elem_vars(x), false, |acc, w| acc || w == v) {
+        KorePattern::Exists(_, v, x) => if List::fold(eg_free_vars([], "", x, []), false, |acc, w| acc || w == v) {
             p
         } else {
             bare_body(x)
@@ -179,18 +180,10 @@ partial fn bare_body(p: KorePattern) -> KorePattern {
     }
 }
 
-partial fn elem_vars(p: KorePattern) -> List<KoreElemVar> {
-    match p {
-        KorePattern::ElemVar(v) => [v],
-        KorePattern::Exists(_, v, x) => List::filter(elem_vars(x), |w| w != v),
-        _ => List::fold(direct_children(p), [], |acc, x| List::concat(acc, elem_vars(x))),
-    }
-}
-
 partial fn each_value(th: Theory, r: Rule) -> List<Rule> {
     let Rule::Rule(p, l, cs, x, ps, w) = r;
-    let read = List::fold(List::push(List::concat(cs, ps), l), [], |acc, q| List::concat(acc, elem_vars(q)));
-    let free = List::filter(elem_vars(x), |v| !List::fold(read, false, |acc, u| acc || u == v));
+    let read = List::fold(List::push(List::concat(cs, ps), l), [], |acc, q| eg_free_vars([], "", q, acc));
+    let free = List::filter(eg_free_vars([], "", x, []), |v| !List::fold(read, false, |acc, u| acc || u == v));
     match free {
         [KoreElemVar::ElemVar(n, s), ..] => match carrier(th, s) {
             Option::Some(vs) => List::fold(vs, [], |acc, v| List::concat(acc, each_value(th, Rule::Rule(p, l, cs, bare_body(subst_env(new Env { ..empty_env(), terms: Map::insert(Map::empty(), var_key(n, s), v) }, x)), ps, w)))),

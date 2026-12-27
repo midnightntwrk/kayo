@@ -1,5 +1,4 @@
 module
-public import Spec.FamiliesDecls
 public import Spec.RefuteDecls
 
 @[expose] public section
@@ -22,6 +21,7 @@ structure GkLaw where
 structure GkCx where
   th : Theory
   kb : RfKb
+  pol : SemPolicy
   off : (KayoSet String)
   covers : (List GkCover)
   laws : (List GkLaw)
@@ -32,12 +32,10 @@ structure GkCx where
   kin : (List (String × String))
   ways : Bool
   closed : Bool
+  has_hooks : Bool
+  has_json : Bool
 structure GkSt where
-  rules : (List (KorePattern × KorePattern))
-  live : (List KorePattern)
-  neq : (List (KorePattern × KorePattern))
-  held : (List (KorePattern × KorePattern))
-  parts : (KayoMap KorePattern (KayoSet KorePattern))
-  bad : Bool
+  eg : EGraph
+  held : (List (Int × Int))
 
 end KayoSpec

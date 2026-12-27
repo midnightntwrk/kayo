@@ -1,6 +1,7 @@
 module
 public import Spec.MatchingDecls
 public import Spec.BuiltinsRangemapCanon
+public import Spec.EgraphCanon
 
 @[expose] public section
 set_option autoImplicit false

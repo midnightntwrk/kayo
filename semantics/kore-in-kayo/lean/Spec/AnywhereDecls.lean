@@ -1,5 +1,5 @@
 module
-public import Spec.TheoryDecls
+public import Spec.EgraphDecls
 
 @[expose] public section
 set_option autoImplicit false

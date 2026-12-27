@@ -863,7 +863,7 @@ fn cn_tight(th: Theory) -> Theory {
 }
 
 fn cn_coll_head(th: Theory, f: Str) -> Bool {
-    coll_of(th, f) != Option::None || Map::contains(th.coll_syms, f)
+    coll_of(th, f) != Option::None
 }
 
 fn plain_constant(th: Theory, p: KorePattern) -> Bool {

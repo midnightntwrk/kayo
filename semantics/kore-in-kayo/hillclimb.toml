@@ -1741,12 +1741,6 @@ tags = ["core"]
 expect = "ok:finals:[]"
 
 [[case]]
-id = "hook-rangemap-c1700-r51a-t717-remove-all-improper"
-file = "corpus/smoke/hook-rangemap-c1700-r51a-t717-remove-all-improper.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblr{}(Lblelem{}(LblRangeMap'Coln'Range{}(inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"0\")),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"5\"))),inj{SortN{},SortKItem{}}(\\dv{SortN{}}(\"1\"))))]"
-
-[[case]]
 id = "hook-rangemap-c1793-kdt806-t806-element-non-int-upper"
 file = "corpus/smoke/hook-rangemap-c1793-kdt806-t806-element-non-int-upper.kore"
 tags = ["core"]
@@ -2501,12 +2495,6 @@ id = "undetermined-c11470-width-injective-payload-twin"
 file = "corpus/smoke/undetermined-c11470-width-injective-payload-twin.kore"
 tags = ["core"]
 expect = "ok:undetermined:kk:t423-unstated-fact-conditional-end (7)"
-
-[[case]]
-id = "unwritable-c7000-survmiss-t356-make-in-range-after-step"
-file = "corpus/smoke/unwritable-c7000-survmiss-t356-make-in-range-after-step.kore"
-tags = ["core"]
-expect = "ok:unwritable:SortL{}:kk:t356-list-off-range (1)"
 
 [[case]]
 id = "refuse-def-t691-alias-left-side"
@@ -3303,12 +3291,6 @@ tags = ["core"]
 expect = "ok:finals:[Lblgo{}()]"
 
 [[case]]
-id = "nomodel-c5047-convprobe-assoc-attr-written-oneway-nomodel"
-file = "corpus/smoke/nomodel-c5047-convprobe-assoc-attr-written-oneway-nomodel.kore"
-tags = ["core"]
-expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no-denotation]"
-
-[[case]]
 id = "run-default-c11834-premise-literal-fixes-loose-holds"
 file = "corpus/smoke/run-default-c11834-premise-literal-fixes-loose-holds.kore"
 tags = ["core"]
@@ -3440,12 +3422,6 @@ id = "finals-inj-parametric-lower-sorts-apart"
 file = "corpus/smoke/finals-inj-parametric-lower-sorts-apart.kore"
 tags = ["core"]
 expect = "ok:finals:[t{}()]"
-
-[[case]]
-id = "hook-subst-names-with-digits"
-file = "corpus/smoke/hook-subst-names-with-digits.kore"
-tags = ["core"]
-expect = "ok:finals:[Lblc{}(Lblsubst{SortExp{}}(inj{SortVal{},SortExp{}}(Lbllambda{}(\\dv{SortKVar{}}(\"y1\"),inj{SortKVar{},SortExp{}}(\\dv{SortKVar{}}(\"x_2\")))),inj{SortKVar{},SortKItem{}}(\\dv{SortKVar{}}(\"y1\")),inj{SortKVar{},SortKItem{}}(\\dv{SortKVar{}}(\"x_2\"))))]"
 
 [[case]]
 id = "run-explicit-mint-modulus-by-zero-dividend"

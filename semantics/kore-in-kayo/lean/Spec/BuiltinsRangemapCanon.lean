@@ -39,14 +39,6 @@ def __kayo_canon_Dec (x : Dec) : String :=
   | .Segs a0 => "ctor(Dec::Segs(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon Dec := ⟨__kayo_canon_Dec⟩
 instance : Repr Dec where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_RangeOut (x : RangeOut) : String :=
-  match x with
-  | .Val a0 => "ctor(RangeOut::Val(" ++ (KayoCanon.kCanon a0) ++ "))"
-  | .NoVal => "ctor(RangeOut::NoVal)"
-  | .Stuck => "ctor(RangeOut::Stuck)"
-  | .Halt a0 => "ctor(RangeOut::Halt(" ++ (KayoCanon.kCanon a0) ++ "))"
-instance : KayoCanon RangeOut := ⟨__kayo_canon_RangeOut⟩
-instance : Repr RangeOut where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Roles (x : Roles) : String :=
   match x with
   | .Roles a0 a1 a2 a3 => "ctor(Roles::Roles(" ++ (KayoCanon.kCanon a0) ++ ", " ++ (KayoCanon.kCanon a1) ++ ", " ++ (KayoCanon.kCanon a2) ++ ", " ++ (KayoCanon.kCanon a3) ++ "))"

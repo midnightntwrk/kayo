@@ -187,6 +187,43 @@ partial fn commuted(th: Theory, p: KorePattern) -> KorePattern {
     }
 }
 
+fn unit_singleton_sort(th: Theory, s: KoreSort) -> Bool {
+    let ctor_mode = Map::get(th.readings, "constructor-attribute-meaning");
+    let generated = Map::get(th.readings, "constructor-terms-finite") == Option::Some("generated");
+    generated && (ctor_mode == Option::Some("constructors-unless-equated") || ctor_mode == Option::Some("constructors-for-sort")) && match s {
+        KoreSort::App(sn, []) => !token_values(th, s) && !List::fold(th.subsorts, false, |b, (_, hi)| b || hi == s) && !List::fold(th.sentences, false, |b, x| b || match x {
+            KoreSentence::SymbolDecl(_, _, KoreSort::Var(_), attrs) => bare(attrs, "constructor"),
+            _ => false,
+        }) && {
+            let decls = List::filter_map(th.sentences, |y| match y {
+                KoreSentence::SymbolDecl(KoreHead::Head(f, []), args, r, dattrs) => if r == s && !Set::contains(th.funcs, f) && !bare(dattrs, "sortInjection") {
+                    Option::Some((f, args, dattrs))
+                } else {
+                    Option::None
+                },
+                _ => Option::None,
+            });
+            let all_ctors = decls != [] && List::fold(decls, true, |ok, (_, _, dattrs)| ok && bare(dattrs, "constructor"));
+            let nullaries = List::filter(decls, |(_, args, _)| args == []);
+            let others = List::filter(decls, |(_, args, _)| args != []);
+            match (all_ctors, nullaries, others) {
+                (true, [(e, [], _)], [_, ..]) => one_value(th, KorePattern::App(KoreApp::App(e, [], []))) && List::fold(others, true, |ok, (c, args, _)| ok && args == [s, s] && Map::get(th.units, c) == Option::Some(e)),
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+partial fn open_valued(th: Theory, p: KorePattern) -> Bool {
+    match p {
+        KorePattern::ElemVar(_) => true,
+        KorePattern::Dv(_, _) => true,
+        KorePattern::App(KoreApp::App(f, fs, ps)) => (linked_cast(th, f, fs) || Set::contains(th.total, f) || (!Set::contains(th.funcs, f) && reading(th, "constructor-term-value-count") == Option::Some("one-value"))) && List::fold(ps, true, |acc, x| acc && open_valued(th, x)),
+        _ => false,
+    }
+}
+
 pub fn same_value(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     if a == b || canon(th, a) == canon(th, b) || (th.ovl.on && covered_equal(th) && canon(th, risen(th, a)) == canon(th, risen(th, b))) {
         Option::Some(true)
@@ -195,7 +232,14 @@ pub fn same_value(th: Theory, a: KorePattern, b: KorePattern) -> Option<Bool> {
     } else if commuted(th, a) == commuted(th, b) {
         Option::Some(true)
     } else {
-        Option::None
+        match (result_in(th.syms, a), result_in(th.syms, b)) {
+            (Option::Some(sa), Option::Some(sb)) => if sa == sb && open_valued(th, a) && open_valued(th, b) && unit_singleton_sort(th, sa) {
+                Option::Some(true)
+            } else {
+                Option::None
+            },
+            _ => Option::None,
+        }
     }
 }
 
@@ -340,27 +384,42 @@ pub fn has_kore_sort(xs: List<KoreSort>, s: KoreSort) -> Bool {
 
 const SORT_BOUND: Int = 512;
 
-partial fn grow_down(edges: List<(KoreSort, KoreSort)>, frontier: List<KoreSort>, seen: List<KoreSort>) -> List<KoreSort> {
-    match frontier {
-        [] => seen,
-        [x, rest @ ..] => if U64::to_int(List::len(seen)) > SORT_BOUND {
-            seen
-        } else {
-            let fresh = List::fold(edges, [], |acc, (a, b)| match edge_image(b, a, x) {
-                Option::Some(lower) => if has_kore_sort(seen, lower) || has_kore_sort(acc, lower) {
-                    acc
-                } else {
-                    List::push(acc, lower)
-                },
-                Option::None => acc,
-            });
-            grow_down(edges, List::concat(rest, fresh), List::concat(seen, fresh))
-        },
+partial fn sort_reach_go(edges: List<(KoreSort, KoreSort)>, down: Bool, frontier: List<KoreSort>, seen: List<KoreSort>, fuel: Int) -> List<KoreSort> {
+    if fuel <= 0 {
+        seen
+    } else {
+        match frontier {
+            [] => seen,
+            [x, rest @ ..] => if U64::to_int(List::len(seen)) > SORT_BOUND {
+                seen
+            } else {
+                let fresh = List::fold(edges, [], |acc, (a, b)| {
+                    let img = if down {
+                        edge_image(b, a, x)
+                    } else {
+                        edge_image(a, b, x)
+                    };
+                    match img {
+                        Option::Some(next) => if has_kore_sort(seen, next) || has_kore_sort(acc, next) {
+                            acc
+                        } else {
+                            List::push(acc, next)
+                        },
+                        Option::None => acc,
+                    }
+                });
+                sort_reach_go(edges, down, List::concat(rest, fresh), List::concat(seen, fresh), fuel - 1)
+            },
+        }
     }
 }
 
+pub fn sort_reach(edges: List<(KoreSort, KoreSort)>, down: Bool, start: KoreSort) -> List<KoreSort> {
+    sort_reach_go(edges, down, [start], [start], SORT_BOUND)
+}
+
 pub fn sorts_below(th: Theory, s: KoreSort) -> List<KoreSort> {
-    grow_down(th.subsorts, [s], [s])
+    sort_reach(th.subsorts, true, s)
 }
 
 fn open_below(th: Theory, xs: List<KoreSort>) -> List<KoreSort> {
@@ -391,7 +450,7 @@ fn may_share(x: KoreSort, ys: List<KoreSort>) -> Bool {
 }
 
 fn strictly_below(th: Theory, s: KoreSort, t: KoreSort) -> Bool {
-    s != t && (has_kore_sort(sorts_below(th, t), s) || has_kore_sort(grow_down(List::map(th.subsorts, |(a, b)| (b, a)), [s], [s]), t))
+    s != t && (has_kore_sort(sorts_below(th, t), s) || has_kore_sort(sort_reach(th.subsorts, false, s), t))
 }
 
 fn unique_cast(th: Theory) -> Bool {

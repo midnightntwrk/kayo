@@ -44,6 +44,10 @@ Spec/ConditionalCanon.lean
 Spec/ConditionalCmp.lean
 Spec/ConditionalDecls.lean
 Spec/Domain.lean
+Spec/Egraph.lean
+Spec/EgraphCanon.lean
+Spec/EgraphCmp.lean
+Spec/EgraphDecls.lean
 Spec/Endform.lean
 Spec/Eval.lean
 Spec/EvalCanon.lean

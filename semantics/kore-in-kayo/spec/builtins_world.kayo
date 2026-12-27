@@ -1,11 +1,12 @@
-import ast::{KoreApp, KoreEnd, KorePattern, KoreSentence, KoreSort};
+import ast::{KoreApp, KoreEnd, KorePattern, KoreSort};
 import signature::{SymInfo, has, lit_body, profile_in, subst_sort};
 import theory::{Theory, free_in, reading};
 import matching::{Env};
 import pretty::{lit_codes, print_sort};
 import builtins_int::{bool_literal, int_literal};
+import builtins_scalar::{BOOL, INT};
 import builtins_json::{JwOut, below, json_hook, reading_is, sort_domain_is};
-import hook_views::{ground, io_key, json_key, jw_key, named_sort, subst_key};
+import hook_views::{ground, io_key, json_key, jw_key, named_sort, subst_key, written_one_value_in};
 
 pub const T778: Str = "kk:t778-ffi-hooks-ffitype";
 
@@ -23,14 +24,6 @@ pub enum SAns {
 
 pub enum SEntry {
     Entry(Str, KorePattern, List<Str>),
-}
-
-fn ticket(param: Str) -> JwOut {
-    JwOut::Halt(KoreEnd::Unsupported("reading:" ++ param))
-}
-
-fn carries(th: Theory) -> Bool {
-    reading_is(th, "hook-at-declared-sort", "hook-carries") || reading_is(th, "hook-at-declared-sort", "dedup")
 }
 
 fn dotk() -> KorePattern {
@@ -54,51 +47,28 @@ fn residual(th: Theory, param: Str) -> JwOut {
         Option::Some("closure-none") => JwOut::NoVal,
         Option::Some("any-member") => JwOut::Itself(true),
         Option::Some("rest") => JwOut::Unknown,
-        _ => ticket(param),
+        _ => JwOut::Halt(KoreEnd::Unsupported("reading:" ++ param)),
     }
 }
 
-fn off_hook(key: Str) -> Bool {
+fn off_target(th: Theory, one: Bool) -> JwOut {
+    if one {
+        JwOut::Unknown
+    } else if reading_is(th, "hook-at-declared-sort", "hook-carries") || reading_is(th, "hook-at-declared-sort", "dedup") {
+        JwOut::NoVal
+    } else {
+        JwOut::Halt(KoreEnd::Unsupported("reading:hook-at-declared-sort"))
+    }
+}
+
+pub fn off_hook(key: Str) -> Bool {
     key == "IO.open" || key == "IO.tell" || key == "IO.getc" || key == "IO.read" || key == "IO.putc" || key == "IO.write" || key == "IO.close" || key == "IO.time" || key == "IO.remove"
 }
 
-fn off_sort(th: Theory, r: KoreSort) -> Bool {
+pub fn off_sort(th: Theory, r: KoreSort) -> Bool {
     match r {
         KoreSort::App(n, []) => n != K_SORT && n != SORT_KITEM && Set::contains(th.jw.valueless, n) && !th.jw.ctor_poly && !Set::contains(th.jw.ctor_sorts, print_sort(r)) && List::fold(th.subsorts, true, |acc, (a, b)| acc && ground(a) && ground(b) && a != r && b != r),
         _ => false,
-    }
-}
-
-fn unit_decl(th: Theory, key: Str, dargs: List<KoreSort>, r: KoreSort) -> Bool {
-    r == named_sort(K_SORT) && writer(th) && match dargs {
-        [a, b] => key == "IO.log" && sort_domain_is(th, a, "STRING.String") && sort_domain_is(th, b, "STRING.String"),
-        [a] => key == "IO.traceTerm" && (a == named_sort(SORT_KITEM) || a == named_sort(K_SORT)),
-        _ => false,
-    }
-}
-
-fn free_answer(th: Theory, dargs: List<KoreSort>, r: KoreSort, one: Bool) -> JwOut {
-    match dargs {
-        [a] => if r != named_sort(K_SORT) {
-            if one {
-                JwOut::Unknown
-            } else if carries(th) {
-                JwOut::NoVal
-            } else {
-                ticket("hook-at-declared-sort")
-            }
-        } else if a != named_sort(SORT_KITEM) && !carries(th) {
-            ticket("hook-at-declared-sort")
-        } else if writer(th) {
-            JwOut::Val(dotk())
-        } else {
-            JwOut::Halt(KoreEnd::Unwritable(named_sort(K_SORT), T778))
-        },
-        _ => if one {
-            JwOut::Itself(true)
-        } else {
-            residual(th, "random-and-uuid-results")
-        },
     }
 }
 
@@ -109,9 +79,29 @@ pub partial fn world_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>)
         } else {
             let one = Set::contains(th.total, f);
             if key == "FFI.free" {
-                free_answer(th, dargs, r, one)
+                match dargs {
+                    [a] => if r != named_sort(K_SORT) {
+                        off_target(th, one)
+                    } else if a != named_sort(SORT_KITEM) && !reading_is(th, "hook-at-declared-sort", "hook-carries") && !reading_is(th, "hook-at-declared-sort", "dedup") {
+                        JwOut::Halt(KoreEnd::Unsupported("reading:hook-at-declared-sort"))
+                    } else if writer(th) {
+                        JwOut::Val(dotk())
+                    } else {
+                        JwOut::Halt(KoreEnd::Unwritable(named_sort(K_SORT), T778))
+                    },
+                    _ => if one {
+                        JwOut::Itself(true)
+                    } else {
+                        residual(th, "random-and-uuid-results")
+                    },
+                }
             } else if key == "IO.log" || key == "IO.traceTerm" {
-                if unit_decl(th, key, dargs, r) {
+                let unit_ok = r == named_sort(K_SORT) && writer(th) && match dargs {
+                    [a, b] => key == "IO.log" && sort_domain_is(th, a, "STRING.String") && sort_domain_is(th, b, "STRING.String"),
+                    [a] => key == "IO.traceTerm" && (a == named_sort(SORT_KITEM) || a == named_sort(K_SORT)),
+                    _ => false,
+                };
+                if unit_ok {
                     JwOut::Val(dotk())
                 } else {
                     JwOut::Unknown
@@ -123,13 +113,7 @@ pub partial fn world_hook(th: Theory, key: Str, f: Str, args: List<KorePattern>)
                     residual(th, "log-string-not-total-results")
                 }
             } else if off_hook(key) && off_sort(th, r) {
-                if one {
-                    JwOut::Unknown
-                } else if carries(th) {
-                    JwOut::NoVal
-                } else {
-                    ticket("hook-at-declared-sort")
-                }
+                off_target(th, one)
             } else if one {
                 JwOut::Itself(true)
             } else if io_key(key) {
@@ -154,13 +138,9 @@ fn ident_start(c: Int) -> Bool {
     (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
-fn ident_rest(c: Int) -> Bool {
-    ident_start(c) || (c >= 48 && c <= 57)
-}
-
 pub fn kvar_name(raw: Str) -> Bool {
     match lit_codes(raw) {
-        [c, cs @ ..] => ident_start(c) && List::fold(cs, true, |acc, d| acc && ident_rest(d)),
+        [c, cs @ ..] => ident_start(c) && List::fold(cs, true, |acc, d| acc && (ident_start(d) || (d >= 48 && d <= 57))),
         [] => false,
     }
 }
@@ -173,40 +153,15 @@ fn var_of(s: KoreSort, raw: Str) -> Str {
     print_sort(s) ++ ":" ++ lit_body(raw)
 }
 
-fn value_stated(th: Theory, n: Str) -> Bool {
-    List::fold(th.sentences, false, |acc, x| acc || match x {
-        KoreSentence::Axiom(_, KorePattern::Exists(_, v, KorePattern::Equals(_, _, w, KorePattern::App(KoreApp::App(g, _, _)))), _) => g == n && w == KorePattern::ElemVar(v),
-        _ => false,
-    })
-}
-
 fn one_value_ctor(th: Theory, n: Str) -> Bool {
-    value_stated(th, n) || (Set::contains(th.jw.sc_fn, n) && reading_is(th, "functional-attribute-meaning", "functional-axiom")) || (Set::contains(th.jw.sc_term, n) && reading_is(th, "constructor-term-value-count", "one-value"))
-}
-
-fn canonical(p: KorePattern) -> Bool {
-    match p {
-        KorePattern::App(KoreApp::App(f, [_, _], [KorePattern::App(KoreApp::App(g, [_, _], [_]))])) => !(f == "inj" && g == "inj"),
-        _ => true,
-    }
-}
-
-fn cast_ok(th: Theory, a: KoreSort, b: KoreSort) -> Bool {
-    a != b && below(th.subsorts, a, b) && Set::contains(th.jw.casts, print_sort(a) ++ "|" ++ print_sort(b)) && profile_in(th.syms, "inj", [a, b]) == Option::Some(([a], b))
-}
-
-fn split_last(head: KorePattern, rest: List<KorePattern>) -> (List<KorePattern>, KorePattern) {
-    match List::reverse(rest) {
-        [last, mid @ ..] => (List::concat([head], List::reverse(mid)), last),
-        [] => ([], head),
-    }
+    written_one_value_in(th.sentences, n) || (Set::contains(th.jw.sc_fn, n) && reading_is(th, "functional-attribute-meaning", "functional-axiom")) || (Set::contains(th.jw.sc_term, n) && reading_is(th, "constructor-term-value-count", "one-value"))
 }
 
 fn binder_shape(ps: List<KorePattern>) -> Option<(KorePattern, List<KorePattern>, KorePattern)> {
     match ps {
-        [x, y, rest @ ..] => {
-            let (mid, body) = split_last(y, rest);
-            Option::Some((x, mid, body))
+        [x, y, rest @ ..] => match List::reverse(rest) {
+            [last, mid @ ..] => Option::Some((x, List::concat([y], List::reverse(mid)), last)),
+            [] => Option::Some((x, [], y)),
         },
         _ => Option::None,
     }
@@ -214,12 +169,18 @@ fn binder_shape(ps: List<KorePattern>) -> Option<(KorePattern, List<KorePattern>
 
 pub partial fn walk_ok(th: Theory, p: KorePattern) -> Bool {
     match p {
-        KorePattern::Dv(s, raw) => kvar(th, s, raw) || sort_domain_is(th, s, "STRING.String") || (sort_domain_is(th, s, "INT.Int") && int_literal(lit_body(raw)) != Option::None) || (sort_domain_is(th, s, "BOOL.Bool") && bool_literal(lit_body(raw)) != Option::None),
-        KorePattern::App(KoreApp::App(f, [a, b], [q])) => f == "inj" && canonical(p) && cast_ok(th, a, b) && walk_ok(th, q),
-        KorePattern::App(KoreApp::App(n, [], ps)) => Set::contains(th.jw.sc_ok, n) && one_value_ctor(th, n) && List::fold(ps, true, |acc, x| acc && walk_ok(th, x)) && (!Set::contains(th.jw.sc_binder, n) || match binder_shape(ps) {
+        KorePattern::Dv(s, raw) => kvar(th, s, raw) || sort_domain_is(th, s, "STRING.String") || (sort_domain_is(th, s, INT) && int_literal(lit_body(raw)) != Option::None) || (sort_domain_is(th, s, BOOL) && bool_literal(lit_body(raw)) != Option::None),
+        KorePattern::App(KoreApp::App("inj", [a, b], [q])) => {
+            let not_nested = match q {
+                KorePattern::App(KoreApp::App("inj", [_, _], [_])) => false,
+                _ => true,
+            };
+            not_nested && a != b && below(th.subsorts, a, b) && Set::contains(th.jw.casts, print_sort(a) ++ "|" ++ print_sort(b)) && profile_in(th.syms, "inj", [a, b]) == Option::Some(([a], b)) && walk_ok(th, q)
+        },
+        KorePattern::App(KoreApp::App(n, [], ps)) => Set::contains(th.jw.sc_ok, n) && one_value_ctor(th, n) && List::fold(ps, true, |acc, x| acc && walk_ok(th, x)) && (!Set::contains(th.jw.sc_binder, n) || (match binder_shape(ps) {
             Option::Some((KorePattern::Dv(s, raw), _, _)) => kvar(th, s, raw),
             _ => false,
-        }),
+        })),
         _ => false,
     }
 }
@@ -267,9 +228,7 @@ fn place(th: Theory, s: KoreSort, v: KorePattern) -> SAns {
         SAns::Term(v)
     } else {
         match v {
-            KorePattern::App(KoreApp::App(f, [a, _], [q])) => if f != "inj" {
-                SAns::Uncovered
-            } else if a == s {
+            KorePattern::App(KoreApp::App("inj", [a, _], [q])) => if a == s {
                 SAns::Term(q)
             } else if below(th.subsorts, a, s) {
                 SAns::Term(KorePattern::App(KoreApp::App("inj", [a, s], [q])))
@@ -330,17 +289,6 @@ pub partial fn walk_apply(th: Theory, entries: List<SEntry>, bound: List<Str>, p
     }
 }
 
-fn entry_of(th: Theory, k: KorePattern, v: KorePattern) -> Option<SEntry> {
-    match k {
-        KorePattern::App(KoreApp::App(f, [s, b], [KorePattern::Dv(a, raw)])) => if f == "inj" && s == a && b == named_sort(SORT_KITEM) && kvar(th, s, raw) && walk_ok(th, k) && walk_ok(th, v) {
-            Option::Some(SEntry::Entry(var_of(s, raw), v, walk_free(th, v)))
-        } else {
-            Option::None
-        },
-        _ => Option::None,
-    }
-}
-
 fn lower(th: Theory, x: KoreSort) -> List<KoreSort> {
     List::fold(th.subsorts, [x], |acc, (a, _)| if below(th.subsorts, a, x) && !List::fold(acc, false, |h, y| h || y == a) {
         List::push(acc, a)
@@ -349,57 +297,21 @@ fn lower(th: Theory, x: KoreSort) -> List<KoreSort> {
     })
 }
 
-fn disjoint_below(th: Theory, la: List<KoreSort>) -> Bool {
-    List::fold(kvar_sorts(th), true, |acc, s| acc && List::fold(lower(th, s), true, |all, t| all && !List::fold(la, false, |h, y| h || y == t)))
-}
-
 fn apart_key(th: Theory, k: KorePattern) -> Bool {
     match k {
-        KorePattern::App(KoreApp::App(f, [a, b], [_])) => f == "inj" && b == named_sort(SORT_KITEM) && disjoint_below(th, lower(th, a)),
-        _ => false,
-    }
-}
-
-fn subst_ready(th: Theory, f: Str, hs: List<KoreSort>) -> Option<(List<KoreSort>, KoreSort)> {
-    match Map::get(th.syms, f) {
-        Option::Some(SymInfo::Sym(ps, dargs, r)) => if List::len(ps) == 1 && List::len(hs) == 1 && th.jw.one_inj && Set::contains(th.funcs, f) && List::fold(th.subsorts, true, |acc, (a, b)| acc && ground(a) && ground(b)) {
-            let res = subst_sort(ps, hs, r);
-            if hs == [res] {
-                Option::Some((List::map(dargs, |d| subst_sort(ps, hs, d)), res))
-            } else {
-                Option::None
-            }
-        } else {
-            Option::None
+        KorePattern::App(KoreApp::App("inj", [a, b], [_])) => b == named_sort(SORT_KITEM) && {
+            let la = lower(th, a);
+            List::fold(kvar_sorts(th), true, |acc, s| acc && List::fold(lower(th, s), true, |all, t| all && !List::fold(la, false, |h, y| h || y == t)))
         },
-        Option::None => Option::None,
-    }
-}
-
-fn position_unread(th: Theory, key: Str) -> Bool {
-    reading(th, key) == Option::None
-}
-
-fn variable_first(th: Theory, key: Str) -> Bool {
-    reading_is(th, key, "variable-first")
-}
-
-fn subst_result(th: Theory, a: SAns) -> JwOut {
-    match a {
-        SAns::Term(t) => JwOut::Val(t),
-        SAns::Capture => JwOut::Itself(true),
-        SAns::Uncovered => uncovered_result(th),
+        _ => false,
     }
 }
 
 fn uncovered_result(th: Theory) -> JwOut {
     match reading(th, "substitution-uncovered-argument") {
-        Option::None => ticket("substitution-uncovered-argument"),
-        Option::Some(v) => if v == "uncovered-no-value" {
-            JwOut::NoVal
-        } else {
-            JwOut::Unknown
-        },
+        Option::None => JwOut::Halt(KoreEnd::Unsupported("reading:substitution-uncovered-argument")),
+        Option::Some("uncovered-no-value") => JwOut::NoVal,
+        _ => JwOut::Unknown,
     }
 }
 
@@ -447,20 +359,44 @@ fn subst_pairs(th: Theory, p: KorePattern, pairs: List<(KorePattern, KorePattern
             Option::Some(x) => has(free, x),
             Option::None => true,
         });
-        let entries = List::filter_map(bearing, |(k, v)| entry_of(th, k, v));
+        let entries = List::filter_map(bearing, |(k, v)| match named_variable(th, k) {
+            Option::Some(x) => if walk_ok(th, k) && walk_ok(th, v) {
+                Option::Some(SEntry::Entry(x, v, walk_free(th, v)))
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        });
         if List::len(entries) != List::len(bearing) {
             JwOut::Unknown
         } else {
-            subst_result(th, walk_apply(th, entries, [], p))
+            match walk_apply(th, entries, [], p) {
+                SAns::Term(t) => JwOut::Val(t),
+                SAns::Capture => JwOut::Itself(true),
+                SAns::Uncovered => uncovered_result(th),
+            }
         }
     }
 }
 
 pub fn subst_hook(th: Theory, f: Str, hs: List<KoreSort>, args: List<KorePattern>) -> JwOut {
+    let ready = match Map::get(th.syms, f) {
+        Option::Some(SymInfo::Sym(ps, dargs, r)) => if List::len(ps) == 1 && List::len(hs) == 1 && th.jw.one_inj && Set::contains(th.funcs, f) && List::fold(th.subsorts, true, |acc, (a, b)| acc && ground(a) && ground(b)) {
+            let res = subst_sort(ps, hs, r);
+            if hs == [res] {
+                Option::Some((List::map(dargs, |d| subst_sort(ps, hs, d)), res))
+            } else {
+                Option::None
+            }
+        } else {
+            Option::None
+        },
+        Option::None => Option::None,
+    };
     if kvar_sorts(th) == [] {
         JwOut::Unknown
     } else {
-        match (subst_ready(th, f, hs), args) {
+        match (ready, args) {
             (Option::Some((ts, s)), [p, a, b]) => {
                 let place = if middle_binder(th, p) {
                     "binder-middle-variable-position"
@@ -469,28 +405,22 @@ pub fn subst_hook(th: Theory, f: Str, hs: List<KoreSort>, args: List<KorePattern
                 };
                 if ts != [s, named_sort(SORT_KITEM), named_sort(SORT_KITEM)] {
                     JwOut::Unknown
-                } else if position_unread(th, place) {
-                    ticket(place)
-                } else if reading_is(th, place, "position-rest") {
-                    JwOut::Unknown
-                } else if variable_first(th, place) {
-                    subst_pairs(th, p, [(a, b)])
-                } else if reading_is(th, place, "variable-last") {
-                    subst_pairs(th, p, [(b, a)])
                 } else {
-                    ticket(place)
+                    match reading(th, place) {
+                        Option::Some("position-rest") => JwOut::Unknown,
+                        Option::Some("variable-first") => subst_pairs(th, p, [(a, b)]),
+                        Option::Some("variable-last") => subst_pairs(th, p, [(b, a)]),
+                        _ => JwOut::Halt(KoreEnd::Unsupported("reading:" ++ place)),
+                    }
                 }
             },
-            (Option::Some((ts, s)), [p, m]) => match ts {
-                [t, KoreSort::App(n, [])] => if t == s && Map::get(th.sort_hooks, n) == Option::Some("MAP.Map") {
-                    match map_pairs(th, m) {
-                        Option::Some(pairs) => subst_pairs(th, p, pairs),
-                        Option::None => JwOut::Unknown,
-                    }
-                } else {
-                    JwOut::Unknown
-                },
-                _ => JwOut::Unknown,
+            (Option::Some(([t, KoreSort::App(n, [])], s)), [p, m]) => if t == s && Map::get(th.sort_hooks, n) == Option::Some("MAP.Map") {
+                match map_pairs(th, m) {
+                    Option::Some(pairs) => subst_pairs(th, p, pairs),
+                    Option::None => JwOut::Unknown,
+                }
+            } else {
+                JwOut::Unknown
             },
             _ => JwOut::Unknown,
         }
@@ -507,12 +437,8 @@ pub partial fn jw_hook(th: Theory, key: Str, f: Str, hs: List<KoreSort>, args: L
     }
 }
 
-pub fn jw_active(th: Theory) -> Bool {
-    th.jw_on
-}
-
 pub partial fn standing(th: Theory, p: KorePattern) -> Option<Bool> {
-    if !jw_active(th) {
+    if !th.jw_on {
         Option::None
     } else {
         match p {
@@ -552,7 +478,7 @@ pub fn drops_residual(th: Theory, env: Env, rhs: KorePattern) -> Bool {
 }
 
 pub partial fn meets_standing(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
-    if !jw_active(th) || p == t {
+    if !th.jw_on || p == t {
         false
     } else {
         match p {

@@ -60,10 +60,10 @@ def __kayo_fn_subst_sort_fuel (fuel : Nat) (ps : (List String)) (xs : (List Kore
 abbrev __kayo_worker_subst_sort := @__kayo_fn_subst_sort_fuel
 def __kayo_fn_subst_sort (ps : (List String)) (xs : (List KoreSort)) (s : KoreSort) : Outcome KoreSort := __kayo_fn_subst_sort_fuel defaultFuel ps xs s
 end
+@[expose] def __kayo_fn_bare (attrs : (List KoreApp)) (name : String) : Bool :=
+  Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == name)) | _ => (pure false)))) __k_fi_1) : Id Bool)
 @[expose] def __kayo_fn_has_attr (attrs : (List KoreApp)) (key : String) : Bool :=
   Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n _ _) => (pure (n == key))))) __k_fi_1) : Id Bool)
-@[expose] def __kayo_fn_has (xs : (List String)) (x : String) : Bool :=
-  Id.run ((do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc y => (if acc then pure true else (pure (y == x)))) __k_fi_1) : Id Bool)
 @[expose] section
 inductive kayo_all_digits_fromIn where
   | call_all_digits_from (s : String) (i : UInt64) (__prev : Option Int)
@@ -89,10 +89,8 @@ def __kayo_fn_all_digits_from (s : String) (i : UInt64) : Outcome Bool := __kayo
 end
 @[expose] def __kayo_fn_all_digits (s : String) : Outcome Bool :=
   ((KayoBody.lift (__kayo_fn_all_digits_from s (0 : UInt64))) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_simplification_attr (attrs : (List KoreApp)) : Outcome Bool :=
-  ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == "simplification")) | (KoreApp.App n [] [(KorePattern.StrLit t)]) => (if (n == "simplification") then (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_lit_body t)); KayoBody.lift (__kayo_fn_all_digits __k_arg_2)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
-@[expose] def __kayo_fn_bare (attrs : (List KoreApp)) (name : String) : Bool :=
-  Id.run ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == name)) | _ => (pure false)))) __k_fi_1) : Id Bool)
+@[expose] def __kayo_fn_has (xs : (List String)) (x : String) : Bool :=
+  Id.run ((do let __k_fl_0 ← (pure xs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc y => (if acc then pure true else (pure (y == x)))) __k_fi_1) : Id Bool)
 @[expose] def __kayo_fn_with_children (p : KorePattern) (kids : (List KorePattern)) : KorePattern :=
   (match (p, kids) with | ((KorePattern.App (KoreApp.App f ss _)), ps) => (KorePattern.App (KoreApp.App f ss ps)) | ((KorePattern.Not s _), [x]) => (KorePattern.Not s x) | ((KorePattern.And s _), xs) => (KorePattern.And s xs) | ((KorePattern.Or s _), xs) => (KorePattern.Or s xs) | ((KorePattern.Implies s _ _), (x :: [y])) => (KorePattern.Implies s x y) | ((KorePattern.Iff s _ _), (x :: [y])) => (KorePattern.Iff s x y) | ((KorePattern.Exists s v _), [x]) => (KorePattern.Exists s v x) | ((KorePattern.Forall s v _), [x]) => (KorePattern.Forall s v x) | ((KorePattern.Mu v _), [x]) => (KorePattern.Mu v x) | ((KorePattern.Nu v _), [x]) => (KorePattern.Nu v x) | ((KorePattern.Ceil a r _), [x]) => (KorePattern.Ceil a r x) | ((KorePattern.Floor a r _), [x]) => (KorePattern.Floor a r x) | ((KorePattern.Equals a r _ _), (x :: [y])) => (KorePattern.Equals a r x y) | ((KorePattern.In a r _ _), (x :: [y])) => (KorePattern.In a r x y) | ((KorePattern.Next s _), [x]) => (KorePattern.Next s x) | ((KorePattern.Rewrites s _ _), (x :: [y])) => (KorePattern.Rewrites s x y) | _ => p)
 @[expose] def __kayo_fn_annotated (p : KorePattern) : (Option KoreSort) :=
@@ -101,6 +99,8 @@ end
   ((match p with | (KorePattern.App (KoreApp.App f ss _)) => (let __k_scrut_0 := (KayoMap.get syms f); (match __k_scrut_0 with | (Option.some (SymInfo.Sym ps _ r)) => (if ((UInt64.ofNat (ps).length) == (UInt64.ofNat (ss).length)) then (do let __k_arg_1 ← (KayoBody.lift (__kayo_fn_subst_sort ps ss r)); pure (Option.some __k_arg_1)) else (pure Option.none)) | Option.none => (pure Option.none))) | _ => (pure (__kayo_fn_annotated p))) : KayoBody Unit Unit Empty (Option KoreSort)).run (fun _ => .timeout)
 @[expose] def __kayo_fn_distinct_vars (ps : (List KorePattern)) : Bool :=
   Id.run ((do let __k_lv_10 ← (do let __k_fl_0 ← (pure ps); let __k_fi_1 ← (pure (true, ([] : List KorePattern))); __k_fl_0.foldlM (fun __fold_acc __fold_elem => (do let __k_lv_2 ← (pure __fold_acc); (let __k_p1_8 := (__k_lv_2).1; let __k_p2_9 := (__k_lv_2).2; (let good := __k_p1_8; (let seen := __k_p2_9; (let p := __fold_elem; (match p with | (KorePattern.ElemVar _) => (do let __k_t1_7 ← (if good then (do let __k_nb_6 ← (do let __k_fl_4 ← (pure seen); let __k_fi_5 ← (pure false); __k_fl_4.foldlM (fun acc q => (if acc then pure true else (pure (q == p)))) __k_fi_5); pure (!__k_nb_6)) else pure false); pure (__k_t1_7, (seen ++ [p]))) | _ => (pure (false, seen))))))))) __k_fi_1); (let __k_p1_11 := (__k_lv_10).1; let __k_p2_12 := (__k_lv_10).2; (let ok := __k_p1_11; (pure ok)))) : Id Bool)
+@[expose] def __kayo_fn_simplification_attr (attrs : (List KoreApp)) : Outcome Bool :=
+  ((do let __k_fl_0 ← (pure attrs); let __k_fi_1 ← (pure false); __k_fl_0.foldlM (fun acc a => (if acc then pure true else (match a with | (KoreApp.App n [] []) => (pure (n == "simplification")) | (KoreApp.App n [] [(KorePattern.StrLit t)]) => (if (n == "simplification") then (do let __k_arg_2 ← (KayoLift.kLift (__kayo_fn_lit_body t)); KayoBody.lift (__kayo_fn_all_digits __k_arg_2)) else pure false) | _ => (pure false)))) __k_fi_1) : KayoBody Unit Unit Empty Bool).run (fun _ => .timeout)
 @[expose] def __kayo_fn_local_sorts (p : KorePattern) : (List KoreSort) :=
   (match p with | (KorePattern.App (KoreApp.App _ ss _)) => ss | (KorePattern.Exists s (KoreElemVar.ElemVar _ t) _) => [s, t] | (KorePattern.Forall s (KoreElemVar.ElemVar _ t) _) => [s, t] | (KorePattern.Mu (KoreSetVar.SetVar _ t) _) => [t, t] | (KorePattern.Nu (KoreSetVar.SetVar _ t) _) => [t, t] | (KorePattern.Ceil a r _) => [a, r] | (KorePattern.Floor a r _) => [a, r] | (KorePattern.Equals a r _ _) => [a, r] | (KorePattern.In a r _ _) => [a, r] | _ => (match (__kayo_fn_annotated p) with | Option.none => [] | (Option.some s) => [s]))
 @[expose] def __kayo_fn_profile_in (syms : (KayoMap String SymInfo)) (f : String) (ss : (List KoreSort)) : Outcome (Option ((List KoreSort) × KoreSort)) :=

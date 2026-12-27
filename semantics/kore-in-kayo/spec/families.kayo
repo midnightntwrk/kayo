@@ -1,10 +1,11 @@
 import ast::{KoreApp, KoreElemVar, KoreEnd, KoreHead, KorePattern, KoreSentence, KoreSetVar, KoreSort};
 import signature::{SymInfo, annotated, bare, distinct_vars, has, has_attr, lit_body, simplification_attr, references};
-import theory::{Eqn, Theory, apart_heads, direct_children, edge_image, flatten_and, has_vars, injective_app, one_value_app, open_sort, stated_body};
+import theory::{Eqn, Theory, apart_heads, direct_children, flatten_and, has_vars, injective_app, one_value_app, open_sort, stated_body};
 import overload::{Inverse, Link, Overloads, args_of, attr_names, attr_pairs, link_key, no_overloads, overload_link, plain_result, plain_sig};
 import builtins_int::{int_literal};
 import anywhere::{anywhere_facts, bare_side};
-import values::{has_kore_sort, uncovered_unstated, with_anywhere};
+import values::{has_kore_sort, sort_reach, uncovered_unstated, with_anywhere};
+import egraph::{eg_kin_family};
 
 pub enum Meet {
     At(List<KoreSort>),
@@ -12,29 +13,12 @@ pub enum Meet {
     Unknown,
 }
 
-partial fn grow_up(edges: List<(KoreSort, KoreSort)>, frontier: List<KoreSort>, seen: List<KoreSort>) -> List<KoreSort> {
-    match frontier {
-        [] => seen,
-        [x, rest @ ..] => {
-            let fresh = List::fold(edges, [], |acc, (a, b)| match edge_image(a, b, x) {
-                Option::Some(up) => if has_kore_sort(seen, up) || has_kore_sort(acc, up) {
-                    acc
-                } else {
-                    List::push(acc, up)
-                },
-                Option::None => acc,
-            });
-            grow_up(edges, List::concat(rest, fresh), List::concat(seen, fresh))
-        },
-    }
-}
-
 fn edges_open(edges: List<(KoreSort, KoreSort)>) -> Bool {
     List::fold(edges, false, |acc, (a, b)| acc || open_sort(a) || open_sort(b))
 }
 
 fn sort_beneath(edges: List<(KoreSort, KoreSort)>, lo: KoreSort, hi: KoreSort) -> Bool {
-    lo != hi && has_kore_sort(grow_up(edges, [lo], [lo]), hi)
+    lo != hi && has_kore_sort(sort_reach(edges, false, lo), hi)
 }
 
 fn has_above(edges: List<(KoreSort, KoreSort)>, s: KoreSort) -> Bool {
@@ -80,29 +64,10 @@ partial fn profile_meet(edges: List<(KoreSort, KoreSort)>, xs: List<KoreSort>, y
     }
 }
 
-pub partial fn family_of(pairs: List<(Str, Str)>, todo: List<Str>, seen: List<Str>) -> List<Str> {
+pub fn family_of(pairs: List<(Str, Str)>, todo: List<Str>, seen: List<Str>) -> List<Str> {
     match todo {
+        [m, ..] => eg_kin_family(pairs, m),
         [] => seen,
-        [m, rest @ ..] => {
-            let fresh = List::fold(pairs, [], |acc, (a, b)| {
-                let other = if a == m {
-                    Option::Some(b)
-                } else if b == m {
-                    Option::Some(a)
-                } else {
-                    Option::None
-                };
-                match other {
-                    Option::Some(x) => if has(seen, x) || has(acc, x) {
-                        acc
-                    } else {
-                        List::push(acc, x)
-                    },
-                    Option::None => acc,
-                }
-            });
-            family_of(pairs, List::concat(rest, fresh), List::concat(seen, fresh))
-        },
     }
 }
 
@@ -326,7 +291,7 @@ fn left_inverse(funcs: Set<Str>, named: Set<Str>, edges: List<(KoreSort, KoreSor
 fn cone_of_members(syms: Map<Str, SymInfo>, reach: List<(KoreSort, KoreSort)>, members: Set<Str>) -> List<KoreSort> {
     List::fold(Map::entries(syms), [], |acc, (n, _)| if Set::contains(members, n) {
         match plain_result(syms, n) {
-            Option::Some(r) => List::fold(grow_up(reach, [r], [r]), acc, |out, s| if has_kore_sort(out, s) {
+            Option::Some(r) => List::fold(sort_reach(reach, false, r), acc, |out, s| if has_kore_sort(out, s) {
                 out
             } else {
                 List::push(out, s)
@@ -657,7 +622,7 @@ fn clean_family(syms: Map<Str, SymInfo>, reach: List<(KoreSort, KoreSort)>, fact
     List::fold(fam, true, |acc, m| acc && !Set::contains(facts.names, m)) && match fam {
         [m, ..] => match plain_result(syms, m) {
             Option::Some(r) => {
-                let cone = grow_up(reach, [r], [r]);
+                let cone = sort_reach(reach, false, r);
                 !List::fold(facts.spots, false, |acc, x| acc || spot_hits(cone, x))
             },
             Option::None => false,

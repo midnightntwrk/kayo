@@ -1,5 +1,6 @@
 module
 public import Spec.BuiltinsRangemapDecls
+public import Spec.EgraphDecls
 
 @[expose] public section
 set_option autoImplicit false

@@ -1,5 +1,6 @@
 module
 public import Spec.ConditionalDecls
+public import Spec.FamiliesDecls
 public import Spec.RefuteGroundDecls
 
 @[expose] public section
