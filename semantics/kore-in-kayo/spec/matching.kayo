@@ -194,13 +194,6 @@ fn direct_univ_eq_side(l: KorePattern, r: KorePattern, a: KorePattern, b: KorePa
     }
 }
 
-fn both_ctor_heads(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
-    match (p, t) {
-        (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => f != g && Set::contains(th.ctors, f) && Set::contains(th.ctors, g),
-        _ => false,
-    }
-}
-
 partial fn ground_eq_pairs(th: Theory, unwrapped: Bool, p: KorePattern, acc: List<(KorePattern, KorePattern)>) -> List<(KorePattern, KorePattern)> {
     match p {
         KorePattern::Equals(_, _, l, r) => if !has_vars(l) && !has_vars(r) && (!unwrapped || match l {
@@ -218,7 +211,11 @@ partial fn ground_eq_pairs(th: Theory, unwrapped: Bool, p: KorePattern, acc: Lis
 }
 
 pub fn ground_cc_equal(th: Theory, p: KorePattern, t: KorePattern) -> Bool {
-    if has_vars(p) || has_vars(t) || both_ctor_heads(th, p, t) {
+    let both_ctors = match (p, t) {
+        (KorePattern::App(KoreApp::App(f, _, _)), KorePattern::App(KoreApp::App(g, _, _))) => f != g && Set::contains(th.ctors, f) && Set::contains(th.ctors, g),
+        _ => false,
+    };
+    if has_vars(p) || has_vars(t) || both_ctors {
         false
     } else {
         let univ = th.equated_on && List::fold(th.sentences, false, |acc, s| acc || match s {
@@ -358,10 +355,6 @@ partial fn each_then(es: List<Env>, th: Theory, ps: List<KorePattern>, qs: List<
     })
 }
 
-fn newly_loose(env: Env, es: List<Env>) -> Bool {
-    List::fold(es, false, |acc, e| acc || e.loose != env.loose)
-}
-
 partial fn match_last(th: Theory, es: List<Env>, p: KorePattern, q: KorePattern) -> Matches {
     List::fold(es, none_matched(), |acc, e| match acc {
         Matches::Unsure => acc,
@@ -377,7 +370,7 @@ pub partial fn match_args_all(th: Theory, env: Env, ps: List<KorePattern>, qs: L
         ([], []) => Matches::Envs([env]),
         ([p, pr @ ..], [q, qr @ ..]) => match match_in(th, env, p, q) {
             Matches::Envs(es) => match each_then(es, th, pr, qr) {
-                Matches::Envs([]) => if newly_loose(env, es) {
+                Matches::Envs([]) => if List::fold(es, false, |acc, e| acc || e.loose != env.loose) {
                     match match_args_all(th, env, pr, qr) {
                         Matches::Envs(rest) => match_last(th, rest, p, q),
                         stuck => stuck,
@@ -464,7 +457,11 @@ pub partial fn match_in(th: Theory, env: Env, p: KorePattern, t: KorePattern) ->
                         } else {
                             lawful_miss(th, env, f, ps, qs, under_head(th, f, ts, e, repeated_arg_clash(th, ps, qs, match_args_all(th, e, ps, qs))))
                         },
-                        Option::None => match match_injection(cast_edges(th), f, ss, ps, ts, qs) {
+                        Option::None => match match_injection(if th.cast == Option::Some("inj") {
+                            th.subsorts
+                        } else {
+                            []
+                        }, f, ss, ps, ts, qs) {
                             Option::Some((x, y)) => match_in(th, env, x, y),
                             Option::None => unmet(th, env, p, t),
                         },
@@ -616,17 +613,13 @@ pub fn unsure_ticket(th: Theory) -> Str {
     }
 }
 
-fn cast_symbol_named(th: Theory, f: Str) -> Bool {
-    List::fold(th.sentences, false, |acc, s| acc || match s {
-        KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => n == f && has_attr(attrs, "sortInjection"),
-        _ => false,
-    })
-}
-
 partial fn other_cast(th: Theory, ps: List<KoreSort>, qs: List<KoreSort>, ts: List<KorePattern>) -> Bool {
     match (ps, qs, ts) {
         ([p, pr @ ..], [q, qr @ ..], [t, tr @ ..]) => (p != q && match t {
-            KorePattern::App(KoreApp::App(j, [a, b], _)) => j != "inj" && a == p && b == q && cast_symbol_named(th, j),
+            KorePattern::App(KoreApp::App(j, [a, b], _)) => j != "inj" && a == p && b == q && List::fold(th.sentences, false, |acc, s| acc || match s {
+                KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => n == j && has_attr(attrs, "sortInjection"),
+                _ => false,
+            }),
             _ => false,
         }) || other_cast(th, pr, qr, tr),
         _ => false,
@@ -641,28 +634,14 @@ fn family_verdict(th: Theory, env: Env, m: Str) -> Matches {
     }
 }
 
-fn united_member(th: Theory) -> Bool {
-    List::fold(th.sentences, false, |acc, s| acc || match s {
+fn unless_open(th: Theory, env: Env, m: Str) -> Matches {
+    if uncovered_unstated(th) || Map::get(th.readings, "overload-uncovered-arguments") == Option::Some("meet-closed-family") && (Set::contains(th.ovl.open, m) || (Set::contains(th.ovl.closed, m) && Set::contains(th.ovl.clean, m) && Set::contains(th.ovl.lawful, m) && !List::fold(th.sentences, false, |acc, s| acc || match s {
         KoreSentence::SymbolDecl(KoreHead::Head(n, _), _, _, attrs) => Set::contains(th.ovl.members, n) && has_attr(attrs, "unit"),
         _ => false,
-    })
-}
-
-fn unless_open(th: Theory, env: Env, m: Str) -> Matches {
-    if uncovered_unstated(th) || Map::get(th.readings, "overload-uncovered-arguments") == Option::Some("meet-closed-family") && (Set::contains(th.ovl.open, m) || (Set::contains(th.ovl.closed, m) && Set::contains(th.ovl.clean, m) && Set::contains(th.ovl.lawful, m) && !united_member(th))) {
+    }))) {
         doubted(env)
     } else {
         Matches::Unsure
-    }
-}
-
-partial fn match_siblings(th: Theory, env: Env, p: KorePattern, f: Str, g: Str, qs: List<KorePattern>) -> Matches {
-    match common_parent(th.ovl, f, g) {
-        Option::Some(q) => match match_in(th, env, p, KorePattern::App(KoreApp::App(q, [], raised(sorts_of(th.syms, g), sorts_of(th.syms, q), qs)))) {
-            Matches::Unsure => unless_open(th, env, f),
-            m => m,
-        },
-        Option::None => Matches::Unsure,
     }
 }
 
@@ -687,7 +666,13 @@ partial fn match_members(th: Theory, env: Env, p: KorePattern, f: Str, g: Str, q
             },
         }
     } else {
-        match_siblings(th, env, p, f, g, qs)
+        match common_parent(th.ovl, f, g) {
+            Option::Some(q) => match match_in(th, env, p, KorePattern::App(KoreApp::App(q, [], raised(sorts_of(th.syms, g), sorts_of(th.syms, q), qs)))) {
+                Matches::Unsure => unless_open(th, env, f),
+                m => m,
+            },
+            Option::None => Matches::Unsure,
+        }
     }
 }
 
@@ -812,21 +797,6 @@ partial fn has_colls(th: Theory, p: KorePattern) -> Bool {
     }
 }
 
-fn cast_edges(th: Theory) -> List<(KoreSort, KoreSort)> {
-    if th.cast == Option::Some("inj") {
-        th.subsorts
-    } else {
-        []
-    }
-}
-
-fn decided_domain(th: Theory, s: KoreSort) -> Bool {
-    match dv_domain(th, s) {
-        Option::Some(d) => d == "INT.Int" || d == "BOOL.Bool",
-        Option::None => false,
-    }
-}
-
 fn match_literal(th: Theory, env: Env, s: KoreSort, v: Str, t: KorePattern) -> Matches {
     match t {
         KorePattern::Dv(u, w) => match match_sort(env, s, u) {
@@ -837,24 +807,27 @@ fn match_literal(th: Theory, env: Env, s: KoreSort, v: Str, t: KorePattern) -> M
                 match same_value(th, KorePattern::Dv(u, v), t) {
                     Option::Some(true) => Matches::Envs([e]),
                     Option::Some(false) => none_matched(),
-                    Option::None => if decided_domain(th, u) {
-                        Matches::Unsure
-                    } else if hooked_sort(th, u) {
-                        none_matched()
-                    } else {
-                        doubted(env)
+                    Option::None => {
+                        let decided = match dv_domain(th, u) {
+                            Option::Some(d) => d == "INT.Int" || d == "BOOL.Bool",
+                            Option::None => false,
+                        };
+                        let hooked = match u {
+                            KoreSort::App(n, []) => Map::contains(th.sort_hooks, n),
+                            _ => true,
+                        };
+                        if decided {
+                            Matches::Unsure
+                        } else if hooked {
+                            none_matched()
+                        } else {
+                            doubted(env)
+                        }
                     },
                 }
             },
         },
         _ => doubted(env),
-    }
-}
-
-fn hooked_sort(th: Theory, s: KoreSort) -> Bool {
-    match s {
-        KoreSort::App(n, []) => Map::contains(th.sort_hooks, n),
-        _ => true,
     }
 }
 
@@ -915,7 +888,11 @@ partial fn match_coll(th: Theory, env: Env, c: Coll, p: KorePattern, t: KorePatt
 
 partial fn match_repeated(th: Theory, env: Env, c: Coll, pis: List<KorePattern>, v: KorePattern, t: KorePattern) -> Matches {
     let frames = frames_in(pis);
-    match (if hook_is(th, t, "LIST.make") {
+    let is_make = match t {
+        KorePattern::App(KoreApp::App(g, _, _)) => Map::get(th.hooks, g) == Option::Some("LIST.make"),
+        _ => false,
+    };
+    match (if is_make {
         list_count(th, t)
     } else {
         Option::None
@@ -936,13 +913,6 @@ partial fn match_repeated(th: Theory, env: Env, c: Coll, pis: List<KorePattern>,
         } else {
             doubted(env)
         },
-    }
-}
-
-fn hook_is(th: Theory, t: KorePattern, key: Str) -> Bool {
-    match t {
-        KorePattern::App(KoreApp::App(g, _, _)) => Map::get(th.hooks, g) == Option::Some(key),
-        _ => false,
     }
 }
 

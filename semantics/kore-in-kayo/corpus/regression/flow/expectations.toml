@@ -2589,7 +2589,7 @@
 "c9316-r13det-divide-fixed" = { expect = "ok:finals:[]" }
 "c932-kdnank-nan-spelling-map" = { expect = "ok:finals:[Lblc{}(\\dv{SortKItem{}}(\"2.0p53x11\"))]" }
 "c933-kdnank-t143-nan-neg-rest" = { expect = "ok:finals:[Lblc{}(Lblneg{}(\\dv{SortF{}}(\"NaNp53x11\")))]" }
-"c94-alias-capture-read" = { expect = "ok:finals:[]", gap = "ok:unsupported:undecided-match" }
+"c94-alias-capture-read" = { expect = "ok:finals:[]" }
 "c9400-thin-literal-start" = { expect = "ok:finals:[Lblk{}(\\dv{SortF{}}(\"1.0p1x8\"))]" }
 "c9401-thin-literal-start-respelled" = { expect = "ok:finals:[Lblk{}(\\dv{SortF{}}(\"1.0p1x8\"))]" }
 "c9402-thin-literal-two-rules-one-spelling" = { expect = "ok:finals:[Lblk{}(\\dv{SortF{}}(\"1.0p1x8\"))]" }
