@@ -17,6 +17,16 @@ def __kayo_cmp_Admitted (x y : Admitted) : Ordering :=
 instance : KayoCmp Admitted := ⟨__kayo_cmp_Admitted⟩
 instance : BEq Admitted := ⟨fun x y => __kayo_cmp_Admitted x y == .eq⟩
 instance : KayoKeyOrd Admitted := ⟨fun x y => __kayo_cmp_Admitted x y == .lt⟩
+def __kayo_tag_InferFrame : InferFrame → Nat
+  | .Visit _ _ => 0
+  | .Build _ _ _ => 1
+def __kayo_cmp_InferFrame (x y : InferFrame) : Ordering :=
+  match x with
+  | .Visit a0 a1 => match y with | .Visit b0 b1 => (match (KayoCmp.kCmp a0 b0) with | .eq => (KayoCmp.kCmp a1 b1) | o => o) | _ => compare 0 (__kayo_tag_InferFrame y)
+  | .Build a0 a1 a2 => match y with | .Build b0 b1 b2 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (KayoCmp.kCmp a2 b2) | o => o) | o => o) | _ => compare 1 (__kayo_tag_InferFrame y)
+instance : KayoCmp InferFrame := ⟨__kayo_cmp_InferFrame⟩
+instance : BEq InferFrame := ⟨fun x y => __kayo_cmp_InferFrame x y == .eq⟩
+instance : KayoKeyOrd InferFrame := ⟨fun x y => __kayo_cmp_InferFrame x y == .lt⟩
 def __kayo_tag_P1Outcome : P1Outcome → Nat
   | .Accept _ => 0
   | .Refuse _ => 1

@@ -94,6 +94,9 @@ Spec/OverloadCmp.lean
 Spec/OverloadDecls.lean
 Spec/Premises.lean
 Spec/Pretty.lean
+Spec/PrettyCanon.lean
+Spec/PrettyCmp.lean
+Spec/PrettyDecls.lean
 Spec/Priority.lean
 Spec/Probe.lean
 Spec/ProbeCanon.lean

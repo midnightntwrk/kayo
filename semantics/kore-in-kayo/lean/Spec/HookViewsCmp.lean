@@ -1,5 +1,6 @@
 module
 public import Spec.HookViewsDecls
+public import Spec.PrettyCmp
 public import Spec.SignatureCmp
 
 @[expose] public section

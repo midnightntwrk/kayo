@@ -263,7 +263,13 @@ def ASSOC_UNSUPPORTED : String :=
 
 def MAX_NESTING : Int :=
   let __kayo_hooks := __KayoHooks.empty
-  match ((pure (128 : Int)) : KayoRes Int) with
+  match ((pure (2048 : Int)) : KayoRes Int) with
+  | .ok v => v
+  | .refused _ => default
+
+def DEEP_NORM : Int :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure (8 : Int)) : KayoRes Int) with
   | .ok v => v
   | .refused _ => default
 
