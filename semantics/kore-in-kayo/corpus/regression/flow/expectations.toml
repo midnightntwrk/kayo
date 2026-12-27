@@ -2672,7 +2672,7 @@
 "c9521-wide-equalities-many-heads" = { expect = "ok:finals:[r40{}()]" }
 "c9522-wide-equality-chain-congruence" = { expect = "ok:finals:[b{}()]" }
 "c9523-equality-nested-congruence" = { expect = "ok:finals:[b{}()]" }
-"c9524-equality-depth-congruence" = { expect = "ok:finals:[b{}()]", gap = "ok:unsupported:nesting" }
+"c9524-equality-depth-congruence" = { expect = "ok:finals:[b{}()]" }
 "c9525-equality-class-merged-twice" = { expect = "ok:finals:[b{}()]" }
 "c9526-equality-larger-class-merged-again" = { expect = "ok:finals:[b{}()]" }
 "c9540-equation-concrete-smt-lemma-taken" = { expect = "ok:finals:[\\dv{SortInt{}}(\"5\")]" }

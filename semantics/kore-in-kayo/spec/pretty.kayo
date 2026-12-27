@@ -234,39 +234,60 @@ fn applied(head: Str, ss: List<KoreSort>, args: List<Str>) -> Str {
     head ++ print_sorts(ss) ++ "(" ++ join(args, ",") ++ ")"
 }
 
-pub partial fn print_app(a: KoreApp) -> Str {
-    match a {
-        KoreApp::App(f, ss, ps) => applied(f, ss, List::map(ps, |p| print_pat(p))),
+enum PrintItem {
+    Text(Str),
+    Pat(KorePattern),
+}
+
+fn print_sep(ps: List<KorePattern>, tail: List<PrintItem>) -> List<PrintItem> {
+    match ps {
+        [] => tail,
+        [p] => List::concat([PrintItem::Pat(p)], tail),
+        [p, rest @ ..] => List::concat([PrintItem::Pat(p)], List::concat(List::fold(rest, [], |acc, x| List::push(List::push(acc, PrintItem::Text(",")), PrintItem::Pat(x))), tail)),
     }
 }
 
-pub partial fn print_pat(p: KorePattern) -> Str {
-    match p {
-        KorePattern::ElemVar(x) => print_elem_var(x),
-        KorePattern::SetVar(x) => print_set_var(x),
-        KorePattern::App(a) => print_app(a),
-        KorePattern::StrLit(s) => print_lit(s),
-        KorePattern::Top(s) => applied("\\top", [s], []),
-        KorePattern::Bottom(s) => applied("\\bottom", [s], []),
-        KorePattern::Not(s, x) => applied("\\not", [s], [print_pat(x)]),
-        KorePattern::And(s, xs) => applied("\\and", [s], List::map(xs, |x| print_pat(x))),
-        KorePattern::Or(s, xs) => applied("\\or", [s], List::map(xs, |x| print_pat(x))),
-        KorePattern::Implies(s, x, y) => applied("\\implies", [s], [print_pat(x), print_pat(y)]),
-        KorePattern::Iff(s, x, y) => applied("\\iff", [s], [print_pat(x), print_pat(y)]),
-        KorePattern::Exists(s, v, x) => applied("\\exists", [s], [print_elem_var(v), print_pat(x)]),
-        KorePattern::Forall(s, v, x) => applied("\\forall", [s], [print_elem_var(v), print_pat(x)]),
-        KorePattern::Mu(v, x) => applied("\\mu", [], [print_set_var(v), print_pat(x)]),
-        KorePattern::Nu(v, x) => applied("\\nu", [], [print_set_var(v), print_pat(x)]),
-        KorePattern::Ceil(a, r, x) => applied("\\ceil", [a, r], [print_pat(x)]),
-        KorePattern::Floor(a, r, x) => applied("\\floor", [a, r], [print_pat(x)]),
-        KorePattern::Equals(a, r, x, y) => applied("\\equals", [a, r], [print_pat(x), print_pat(y)]),
-        KorePattern::In(a, r, x, y) => applied("\\in", [a, r], [print_pat(x), print_pat(y)]),
-        KorePattern::Next(s, x) => applied("\\next", [s], [print_pat(x)]),
-        KorePattern::Rewrites(s, x, y) => applied("\\rewrites", [s], [print_pat(x), print_pat(y)]),
-        KorePattern::Dv(s, v) => applied("\\dv", [s], [print_lit(v)]),
-        KorePattern::LeftAssoc(a) => "\\left-assoc{}(" ++ print_app(a) ++ ")",
-        KorePattern::RightAssoc(a) => "\\right-assoc{}(" ++ print_app(a) ++ ")",
+partial fn print_pat_go(todo: List<PrintItem>, acc: Str) -> Str {
+    match todo {
+        [] => acc,
+        [item, rest @ ..] => match item {
+            PrintItem::Text(t) => print_pat_go(rest, acc ++ t),
+            PrintItem::Pat(p) => match p {
+                KorePattern::ElemVar(x) => print_pat_go(rest, acc ++ print_elem_var(x)),
+                KorePattern::SetVar(x) => print_pat_go(rest, acc ++ print_set_var(x)),
+                KorePattern::App(KoreApp::App(f, ss, ps)) => print_pat_go(print_sep(ps, List::concat([PrintItem::Text(")")], rest)), acc ++ f ++ print_sorts(ss) ++ "("),
+                KorePattern::StrLit(s) => print_pat_go(rest, acc ++ print_lit(s)),
+                KorePattern::Top(s) => print_pat_go(rest, acc ++ applied("\\top", [s], [])),
+                KorePattern::Bottom(s) => print_pat_go(rest, acc ++ applied("\\bottom", [s], [])),
+                KorePattern::Not(s, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\not" ++ print_sorts([s]) ++ "("),
+                KorePattern::And(s, xs) => print_pat_go(print_sep(xs, List::concat([PrintItem::Text(")")], rest)), acc ++ "\\and" ++ print_sorts([s]) ++ "("),
+                KorePattern::Or(s, xs) => print_pat_go(print_sep(xs, List::concat([PrintItem::Text(")")], rest)), acc ++ "\\or" ++ print_sorts([s]) ++ "("),
+                KorePattern::Implies(s, x, y) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(","), PrintItem::Pat(y), PrintItem::Text(")")], rest), acc ++ "\\implies" ++ print_sorts([s]) ++ "("),
+                KorePattern::Iff(s, x, y) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(","), PrintItem::Pat(y), PrintItem::Text(")")], rest), acc ++ "\\iff" ++ print_sorts([s]) ++ "("),
+                KorePattern::Exists(s, v, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\exists" ++ print_sorts([s]) ++ "(" ++ print_elem_var(v) ++ ","),
+                KorePattern::Forall(s, v, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\forall" ++ print_sorts([s]) ++ "(" ++ print_elem_var(v) ++ ","),
+                KorePattern::Mu(v, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\mu{}(" ++ print_set_var(v) ++ ","),
+                KorePattern::Nu(v, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\nu{}(" ++ print_set_var(v) ++ ","),
+                KorePattern::Ceil(a, r, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\ceil" ++ print_sorts([a, r]) ++ "("),
+                KorePattern::Floor(a, r, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\floor" ++ print_sorts([a, r]) ++ "("),
+                KorePattern::Equals(a, r, x, y) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(","), PrintItem::Pat(y), PrintItem::Text(")")], rest), acc ++ "\\equals" ++ print_sorts([a, r]) ++ "("),
+                KorePattern::In(a, r, x, y) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(","), PrintItem::Pat(y), PrintItem::Text(")")], rest), acc ++ "\\in" ++ print_sorts([a, r]) ++ "("),
+                KorePattern::Next(s, x) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(")")], rest), acc ++ "\\next" ++ print_sorts([s]) ++ "("),
+                KorePattern::Rewrites(s, x, y) => print_pat_go(List::concat([PrintItem::Pat(x), PrintItem::Text(","), PrintItem::Pat(y), PrintItem::Text(")")], rest), acc ++ "\\rewrites" ++ print_sorts([s]) ++ "("),
+                KorePattern::Dv(s, v) => print_pat_go(rest, acc ++ applied("\\dv", [s], [print_lit(v)])),
+                KorePattern::LeftAssoc(a) => print_pat_go(List::concat([PrintItem::Pat(KorePattern::App(a)), PrintItem::Text(")")], rest), acc ++ "\\left-assoc{}("),
+                KorePattern::RightAssoc(a) => print_pat_go(List::concat([PrintItem::Pat(KorePattern::App(a)), PrintItem::Text(")")], rest), acc ++ "\\right-assoc{}("),
+            },
+        },
     }
+}
+
+pub fn print_app(a: KoreApp) -> Str {
+    print_pat(KorePattern::App(a))
+}
+
+pub fn print_pat(p: KorePattern) -> Str {
+    print_pat_go([PrintItem::Pat(p)], "")
 }
 
 pub fn bracket_list(xs: List<Str>) -> Str {
