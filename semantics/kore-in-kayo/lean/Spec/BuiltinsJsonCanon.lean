@@ -19,13 +19,6 @@ def __kayo_canon_JwOut (x : JwOut) : String :=
   | .Halt a0 => "ctor(JwOut::Halt(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon JwOut := ⟨__kayo_canon_JwOut⟩
 instance : Repr JwOut where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_Ruled (x : Ruled) : String :=
-  match x with
-  | .Value => "ctor(Ruled::Value)"
-  | .Nothing => "ctor(Ruled::Nothing)"
-  | .Silent => "ctor(Ruled::Silent)"
-instance : KayoCanon Ruled := ⟨__kayo_canon_Ruled⟩
-instance : Repr Ruled where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_Scan (x : Scan) : String :=
   match x with
   | .Rest a0 => "ctor(Scan::Rest(" ++ (KayoCanon.kCanon a0) ++ "))"

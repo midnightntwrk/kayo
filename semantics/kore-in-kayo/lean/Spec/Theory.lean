@@ -14,8 +14,6 @@ set_option maxRecDepth 16384
 namespace KayoSpec
 @[expose] def __kayo_fn_reading (th : Theory) (key : String) : (Option String) :=
   Id.run ((pure (KayoMap.get (th).readings key)) : Id (Option String))
-@[expose] def __kayo_fn_ctors_rigid (th : Theory) : Bool :=
-  Id.run ((let __k_scrut_0 := (__kayo_fn_reading th "constructor-attribute-meaning"); (match __k_scrut_0 with | (Option.some v) => (if (v != "stated-laws-only") then pure true else (pure (!(th).ctor_equated))) | Option.none => (if (th).explicit then (pure (!(th).ctor_equated)) else pure false))) : Id Bool)
 @[expose] section
 inductive kayo_sort_keyIn where
   | call_sort_key (s : KoreSort)
@@ -114,6 +112,8 @@ def __kayo_fn_open_sort (s : KoreSort) : Outcome Bool := __kayo_fn_open_sort_fue
 end
 @[expose] def __kayo_fn_edge_image (p : KoreSort) (q : KoreSort) (s : KoreSort) : Outcome (Option KoreSort) :=
   ((do let __k_scrut_0 ← (KayoBody.lift (__kayo_fn_bind_sort (KayoMap.empty : KayoMap String KoreSort) p s)); (match __k_scrut_0 with | (Option.some m) => (let pairs := (m).entries; (do let __k_lv_14 ← (do let __k_arg_7 ← (do let __k_fl_2 ← (pure pairs); kayoFilterMapGather (β := String) __k_fl_2 (fun __fold_el_1 => (do let __k_lv_4 ← (pure __fold_el_1); (let __k_p1_5 := (__k_lv_4).1; let __k_p2_6 := (__k_lv_4).2; (let k := __k_p1_5; (pure (Option.some k))))))); let __k_arg_13 ← (do let __k_fl_8 ← (pure pairs); kayoFilterMapGather (β := KoreSort) __k_fl_8 (fun __fold_el_3 => (do let __k_lv_10 ← (pure __fold_el_3); (let __k_p1_11 := (__k_lv_10).1; let __k_p2_12 := (__k_lv_10).2; (let v := __k_p2_12; (pure (Option.some v))))))); KayoBody.lift (__kayo_fn_subst_sort __k_arg_7 __k_arg_13 q)); (let image := __k_lv_14; (do let __k_if_15 ← (KayoBody.lift (__kayo_fn_open_sort image)); if __k_if_15 then (pure Option.none) else (pure (Option.some image)))))) | Option.none => (pure Option.none))) : KayoBody Unit Unit Empty (Option KoreSort)).run (fun _ => .timeout)
+@[expose] def __kayo_fn_ctors_rigid (th : Theory) : Bool :=
+  Id.run ((let __k_scrut_0 := (__kayo_fn_reading th "constructor-attribute-meaning"); (match __k_scrut_0 with | (Option.some v) => (if (v != "stated-laws-only") then pure true else (pure (!(th).ctor_equated))) | Option.none => (if (th).explicit then (pure (!(th).ctor_equated)) else pure false))) : Id Bool)
 @[expose] def __kayo_fn_direct_children (p : KorePattern) : (List KorePattern) :=
   (match p with | (KorePattern.App (KoreApp.App _ _ ps)) => ps | (KorePattern.Not _ x) => [x] | (KorePattern.And _ xs) => xs | (KorePattern.Or _ xs) => xs | (KorePattern.Implies _ x y) => [x, y] | (KorePattern.Iff _ x y) => [x, y] | (KorePattern.Exists _ _ x) => [x] | (KorePattern.Forall _ _ x) => [x] | (KorePattern.Mu _ x) => [x] | (KorePattern.Nu _ x) => [x] | (KorePattern.Ceil _ _ x) => [x] | (KorePattern.Floor _ _ x) => [x] | (KorePattern.Equals _ _ x y) => [x, y] | (KorePattern.In _ _ x y) => [x, y] | (KorePattern.Next _ x) => [x] | (KorePattern.Rewrites _ x y) => [x, y] | _ => [])
 @[expose] def __kayo_fn_one_value_app (p : KorePattern) : (Option (String × (List KoreSort))) :=

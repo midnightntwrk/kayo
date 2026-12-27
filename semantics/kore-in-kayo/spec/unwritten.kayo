@@ -252,7 +252,7 @@ fn unit_term(th: Theory, s: KoreSort, fill: KoreSort) -> Option<KorePattern> {
                 },
             };
             if ahead {
-                (one, Option::Some((f, ps)))
+                (one, Option::Some((f, KorePattern::App(KoreApp::App(f, List::map(ps, |_| fill), [])))))
             } else {
                 (sole, acc)
             }
@@ -262,7 +262,7 @@ fn unit_term(th: Theory, s: KoreSort, fill: KoreSort) -> Option<KorePattern> {
         _ => (sole, acc),
     });
     match best {
-        Option::Some((f, ps)) => Option::Some(KorePattern::App(KoreApp::App(f, List::map(ps, |_| fill), []))),
+        Option::Some((_, term)) => Option::Some(term),
         Option::None => Option::None,
     }
 }

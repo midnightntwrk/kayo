@@ -1,6 +1,7 @@
 module
 public import Spec.ProbeDecls
 public import Spec.ConditionalCmp
+public import Spec.FamiliesCmp
 public import Spec.RefuteGroundCmp
 
 @[expose] public section

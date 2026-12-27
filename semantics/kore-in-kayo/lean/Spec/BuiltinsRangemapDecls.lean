@@ -28,11 +28,6 @@ inductive Seg where
 inductive Dec where
   | Gone : Dec
   | Segs : (List Seg) → Dec
-inductive RangeOut where
-  | Val : KorePattern → RangeOut
-  | NoVal : RangeOut
-  | Stuck : RangeOut
-  | Halt : KoreEnd → RangeOut
 inductive Roles where
   | Roles : KoreSort → String → String → String → Roles
 

@@ -1,6 +1,7 @@
 module
 public import Spec.ProbeDecls
 public import Spec.ConditionalCanon
+public import Spec.FamiliesCanon
 public import Spec.RefuteGroundCanon
 
 @[expose] public section

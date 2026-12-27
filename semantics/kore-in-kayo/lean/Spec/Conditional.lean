@@ -293,7 +293,7 @@ def __kayo_fn_cn_fold_apart (xs : (List (Option Bool))) : (Option Bool) :=
 def __kayo_fn_cn_built_coll (th : Theory) (f : String) : Bool :=
   Id.run ((let __k_scrut_0 := (KayoMap.get (th).hooks f); (match __k_scrut_0 with | (Option.some h) => (pure (__kayo_fn_is_coll_ctor h)) | Option.none => (pure false))) : Id Bool)
 def __kayo_fn_cn_coll_head (th : Theory) (f : String) : Bool :=
-  Id.run ((if ((__kayo_fn_coll_of th f) != Option.none) then pure true else (pure (KayoMap.contains (th).coll_syms f))) : Id Bool)
+  ((__kayo_fn_coll_of th f) != Option.none)
 def __kayo_fn_plain_constant (th : Theory) (p : KorePattern) : Bool :=
   Id.run ((match p with | (KorePattern.App (KoreApp.App f _ [])) => (pure (!(KayoMap.contains (th).hooks f))) | _ => (pure false)) : Id Bool)
 @[expose] section

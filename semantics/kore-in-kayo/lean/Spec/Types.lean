@@ -609,24 +609,6 @@ def DIVISION : String :=
   | .ok v => v
   | .refused _ => default
 
-def INTS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "INT.Int") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def BOOLS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "BOOL.Bool") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def OCTETS : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "BYTES.Bytes") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
 def NONE_CP : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((KayoLift.kLift (KayoInt.kSub (0 : Int) (1 : Int))) : KayoRes Int) with
@@ -819,6 +801,12 @@ def HK_LIST_OFF_RANGE : String :=
   | .ok v => v
   | .refused _ => default
 
+def HK_OFF_RANGE_ENTRY : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t356-list-off-range (1)") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def HK_VALUATION_CAP : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (96 : Int)) : KayoRes Int) with
@@ -834,12 +822,6 @@ def HK_AXIOM_CAP : Int :=
 def HK_TEXT_BUDGET : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (900 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def HK_OFF_RANGE_ENTRY : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t356-list-off-range (1)") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 
@@ -879,6 +861,18 @@ def RF_T244 : String :=
   | .ok v => v
   | .refused _ => default
 
+def RF_T842 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t842-carrier-bound-nomodel") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
+def RF_T710 : String :=
+  let __kayo_hooks := __KayoHooks.empty
+  match ((pure "kk:t710-ctor-terms-finite") : KayoRes String) with
+  | .ok v => v
+  | .refused _ => default
+
 def RF_FUEL : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (400 : Int)) : KayoRes Int) with
@@ -894,18 +888,6 @@ def RF_NODE_BOUND : Int :=
 def RF_TERM_BOUND : Int :=
   let __kayo_hooks := __KayoHooks.empty
   match ((pure (24 : Int)) : KayoRes Int) with
-  | .ok v => v
-  | .refused _ => default
-
-def RF_T842 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t842-carrier-bound-nomodel") : KayoRes String) with
-  | .ok v => v
-  | .refused _ => default
-
-def RF_T710 : String :=
-  let __kayo_hooks := __KayoHooks.empty
-  match ((pure "kk:t710-ctor-terms-finite") : KayoRes String) with
   | .ok v => v
   | .refused _ => default
 

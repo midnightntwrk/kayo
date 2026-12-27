@@ -1089,7 +1089,7 @@ partial fn gk_inline(cx: GkCx, fuel: Int, p: KorePattern) -> KorePattern {
     match p {
         KorePattern::Implies(s, prem, concl) => {
             let cs = flatten_and(prem);
-            let bind = List::fold(cs, Option::None, |acc, c| match acc {
+            let binding = List::fold(cs, Option::None, |acc, c| match acc {
                 Option::Some(_) => acc,
                 Option::None => match c {
                     KorePattern::In(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(n, t)), rhs) => if gk_single(cx, rhs) && !free_in(var_key(n, t), rhs) {
@@ -1100,7 +1100,7 @@ partial fn gk_inline(cx: GkCx, fuel: Int, p: KorePattern) -> KorePattern {
                     _ => Option::None,
                 },
             });
-            match bind {
+            match binding {
                 Option::Some((key, t)) => {
                     let count = List::fold(cs, 0, |n, c| match c {
                         KorePattern::In(_, _, KorePattern::ElemVar(KoreElemVar::ElemVar(m, r)), _) => if var_key(m, r) == key {

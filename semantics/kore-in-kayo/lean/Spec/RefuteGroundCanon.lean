@@ -1,6 +1,5 @@
 module
 public import Spec.RefuteGroundDecls
-public import Spec.FamiliesCanon
 public import Spec.RefuteCanon
 
 @[expose] public section
@@ -23,12 +22,12 @@ instance : KayoCanon GkLaw := ⟨__kayo_canon_GkLaw⟩
 instance : Repr GkLaw where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GkCx (x : GkCx) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 => "struct(GkCx{closed: " ++ (KayoCanon.kCanon a11) ++ ", covered: " ++ (KayoCanon.kCanon a8) ++ ", covers: " ++ (KayoCanon.kCanon a3) ++ ", kb: " ++ (KayoCanon.kCanon a1) ++ ", kin: " ++ (KayoCanon.kCanon a9) ++ ", laws: " ++ (KayoCanon.kCanon a4) ++ ", off: " ++ (KayoCanon.kCanon a2) ++ ", seeds: " ++ (KayoCanon.kCanon a5) ++ ", small: " ++ (KayoCanon.kCanon a7) ++ ", th: " ++ (KayoCanon.kCanon a0) ++ ", ways: " ++ (KayoCanon.kCanon a10) ++ ", wits: " ++ (KayoCanon.kCanon a6) ++ "})"
+  | .mk a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 => "struct(GkCx{closed: " ++ (KayoCanon.kCanon a12) ++ ", covered: " ++ (KayoCanon.kCanon a9) ++ ", covers: " ++ (KayoCanon.kCanon a4) ++ ", has_hooks: " ++ (KayoCanon.kCanon a13) ++ ", has_json: " ++ (KayoCanon.kCanon a14) ++ ", kb: " ++ (KayoCanon.kCanon a1) ++ ", kin: " ++ (KayoCanon.kCanon a10) ++ ", laws: " ++ (KayoCanon.kCanon a5) ++ ", off: " ++ (KayoCanon.kCanon a3) ++ ", pol: " ++ (KayoCanon.kCanon a2) ++ ", seeds: " ++ (KayoCanon.kCanon a6) ++ ", small: " ++ (KayoCanon.kCanon a8) ++ ", th: " ++ (KayoCanon.kCanon a0) ++ ", ways: " ++ (KayoCanon.kCanon a11) ++ ", wits: " ++ (KayoCanon.kCanon a7) ++ "})"
 instance : KayoCanon GkCx := ⟨__kayo_canon_GkCx⟩
 instance : Repr GkCx where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 def __kayo_canon_GkSt (x : GkSt) : String :=
   match x with
-  | .mk a0 a1 a2 a3 a4 a5 => "struct(GkSt{bad: " ++ (KayoCanon.kCanon a5) ++ ", held: " ++ (KayoCanon.kCanon a3) ++ ", live: " ++ (KayoCanon.kCanon a1) ++ ", neq: " ++ (KayoCanon.kCanon a2) ++ ", parts: " ++ (KayoCanon.kCanon a4) ++ ", rules: " ++ (KayoCanon.kCanon a0) ++ "})"
+  | .mk a0 a1 => "struct(GkSt{eg: " ++ (KayoCanon.kCanon a0) ++ ", held: " ++ (KayoCanon.kCanon a1) ++ "})"
 instance : KayoCanon GkSt := ⟨__kayo_canon_GkSt⟩
 instance : Repr GkSt where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 

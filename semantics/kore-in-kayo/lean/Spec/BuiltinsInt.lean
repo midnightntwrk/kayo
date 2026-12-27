@@ -73,8 +73,6 @@ end
   (if b then "true" else "false")
 @[expose] def __kayo_fn_int_max (a : Int) (b : Int) : Int :=
   (if (decide (a ≥ b)) then a else b)
-@[expose] def __kayo_fn_int_min (a : Int) (b : Int) : Int :=
-  (if (decide (a ≤ b)) then a else b)
 @[expose] section
 inductive kayo_small_bitsIn where
   | call_small_bits (a : Int) (acc : Int)
@@ -123,6 +121,8 @@ def __kayo_fn_magnitude_bits (a : Int) (acc : Int) : Outcome Int := __kayo_fn_ma
 end
 @[expose] def __kayo_fn_int_bits (a : Int) : Outcome Int :=
   ((do let __k_arg_0 ← (KayoLift.kLift (__kayo_checked_int_abs a)); KayoBody.lift (__kayo_fn_magnitude_bits __k_arg_0 (0 : Int))) : KayoBody Unit Unit Empty Int).run (fun _ => .timeout)
+@[expose] def __kayo_fn_int_min (a : Int) (b : Int) : Int :=
+  (if (decide (a ≤ b)) then a else b)
 @[expose] def __kayo_fn_pick (param : String) (reading : String) (a : Answer) : Answer :=
   (Answer.Choice param [(reading, a)])
 @[expose] def __kayo_fn_ival (n : Int) : Answer :=

@@ -2271,7 +2271,7 @@ misunderstanding = "the no junk of `t396` refutes a function constant apart from
   [[mutation.edit]]
   file = "refute.kayo"
   find = "h.params == [] && !rf_generator(h) &&"
-  replace = "rf_gen_const(h) != Option::None &&"
+  replace = "h.params == [] && h.args == [] && !rf_generator(h) &&"
 
 [[mutation]]
 id = "no-junk-unread-beside-rules"
@@ -2438,7 +2438,7 @@ misunderstanding = "a declaration of `KEQUAL.ite` that claims a value leaves `t2
             Decl::Decl(_, _, [_, KoreSort::Var(x), KoreSort::Var(y)], KoreSort::Var(r), attrs, true) => x != y && (r == x || r == y) && hook_name(attrs) == Option::Some("KEQUAL.ite"),
             _ => false,
         });"""
-  replace = "        let ite_decls = [];"
+  replace = "        let ite_decls = List::filter(ds, |_| false);"
 
 [[mutation]]
 id = "declared-conversion-sorts-unread"
@@ -3235,7 +3235,7 @@ misunderstanding = "De Morgan apartness `\\or(\\not(a), \\not(b))` is ignored wh
   [[mutation.edit]]
   file = "refute.kayo"
   find = "let extra = rf_cb_or_apart(ss);"
-  replace = "let extra = [];"
+  replace = "let extra = rf_cb_or_apart([]);"
 
 [[mutation]]
 id = "top-family-used-unchecked"

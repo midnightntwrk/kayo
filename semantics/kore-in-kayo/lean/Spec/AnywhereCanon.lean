@@ -1,6 +1,6 @@
 module
 public import Spec.AnywhereDecls
-public import Spec.TheoryCanon
+public import Spec.EgraphCanon
 
 @[expose] public section
 set_option autoImplicit false

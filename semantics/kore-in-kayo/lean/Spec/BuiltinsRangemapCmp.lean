@@ -54,20 +54,6 @@ def __kayo_cmp_Dec (x y : Dec) : Ordering :=
 instance : KayoCmp Dec := ⟨__kayo_cmp_Dec⟩
 instance : BEq Dec := ⟨fun x y => __kayo_cmp_Dec x y == .eq⟩
 instance : KayoKeyOrd Dec := ⟨fun x y => __kayo_cmp_Dec x y == .lt⟩
-def __kayo_tag_RangeOut : RangeOut → Nat
-  | .Val _ => 0
-  | .NoVal => 1
-  | .Stuck => 2
-  | .Halt _ => 3
-def __kayo_cmp_RangeOut (x y : RangeOut) : Ordering :=
-  match x with
-  | .Val a0 => match y with | .Val b0 => (KayoCmp.kCmp a0 b0) | _ => compare 0 (__kayo_tag_RangeOut y)
-  | .NoVal => match y with | .NoVal => Ordering.eq | _ => compare 1 (__kayo_tag_RangeOut y)
-  | .Stuck => match y with | .Stuck => Ordering.eq | _ => compare 2 (__kayo_tag_RangeOut y)
-  | .Halt a0 => match y with | .Halt b0 => (KayoCmp.kCmp a0 b0) | _ => compare 3 (__kayo_tag_RangeOut y)
-instance : KayoCmp RangeOut := ⟨__kayo_cmp_RangeOut⟩
-instance : BEq RangeOut := ⟨fun x y => __kayo_cmp_RangeOut x y == .eq⟩
-instance : KayoKeyOrd RangeOut := ⟨fun x y => __kayo_cmp_RangeOut x y == .lt⟩
 def __kayo_cmp_Roles (x y : Roles) : Ordering :=
   match x with
   | .Roles a0 a1 a2 a3 => match y with | .Roles b0 b1 b2 b3 => (match (KayoCmp.kCmp a0 b0) with | .eq => (match (KayoCmp.kCmp a1 b1) with | .eq => (match (KayoCmp.kCmp a2 b2) with | .eq => (KayoCmp.kCmp a3 b3) | o => o) | o => o) | o => o)

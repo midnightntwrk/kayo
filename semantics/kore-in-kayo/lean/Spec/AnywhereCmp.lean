@@ -1,6 +1,6 @@
 module
 public import Spec.AnywhereDecls
-public import Spec.TheoryCmp
+public import Spec.EgraphCmp
 
 @[expose] public section
 set_option autoImplicit false

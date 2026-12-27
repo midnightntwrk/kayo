@@ -24,10 +24,5 @@ def __kayo_canon_Spelling (x : Spelling) : String :=
   | .Ticket a0 => "ctor(Spelling::Ticket(" ++ (KayoCanon.kCanon a0) ++ "))"
 instance : KayoCanon Spelling := ⟨__kayo_canon_Spelling⟩
 instance : Repr Spelling where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
-def __kayo_canon_Suffixes (x : Suffixes) : String :=
-  match x with
-  | .mk a0 a1 => "struct(Suffixes{all: " ++ (KayoCanon.kCanon a1) ++ ", known: " ++ (KayoCanon.kCanon a0) ++ "})"
-instance : KayoCanon Suffixes := ⟨__kayo_canon_Suffixes⟩
-instance : Repr Suffixes where reprPrec v _ := Std.Format.text (KayoCanon.kCanon v)
 
 end KayoSpec

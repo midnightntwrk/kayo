@@ -141,7 +141,7 @@ fn hk_int_dv(s: KoreSort, n: Int) -> KorePattern {
 fn hk_scalar_samples(th: Theory, s: KoreSort, width: Int) -> List<KorePattern> {
     match s {
         KoreSort::App(n, []) => match Map::get_or(th.sort_hooks, n, "") {
-            "INT.Int" => List::take(List::map([0, 1, 0 - 1, 2, 0 - 2, 3, 0 - 3, 4, 5], |k| hk_int_dv(s, k)), Int::to_u64(width)),
+            "INT.Int" => List::take(List::map(["\"0\"", "\"1\"", "\"-1\"", "\"2\"", "\"-2\"", "\"3\"", "\"-3\"", "\"4\"", "\"5\""], |k| KorePattern::Dv(s, k)), Int::to_u64(width)),
             "BOOL.Bool" => [KorePattern::Dv(s, "\"true\""), KorePattern::Dv(s, "\"false\"")],
             "STRING.String" => [KorePattern::Dv(s, "\"\""), KorePattern::Dv(s, "\"a\"")],
             _ => [],

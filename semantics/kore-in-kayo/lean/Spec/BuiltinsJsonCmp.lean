@@ -26,17 +26,6 @@ def __kayo_cmp_JwOut (x y : JwOut) : Ordering :=
 instance : KayoCmp JwOut := ⟨__kayo_cmp_JwOut⟩
 instance : BEq JwOut := ⟨fun x y => __kayo_cmp_JwOut x y == .eq⟩
 instance : KayoKeyOrd JwOut := ⟨fun x y => __kayo_cmp_JwOut x y == .lt⟩
-def __kayo_tag_Ruled : Ruled → Nat
-  | .Value => 0
-  | .Nothing => 1
-  | .Silent => 2
-def __kayo_cmp_Ruled (x y : Ruled) : Ordering :=
-  compare (__kayo_tag_Ruled x) (__kayo_tag_Ruled y)
-instance : KayoCmp Ruled := ⟨__kayo_cmp_Ruled⟩
-def __kayo_cmp_Ruled.beq (x y : Ruled) : Bool := __kayo_tag_Ruled x == __kayo_tag_Ruled y
-theorem __kayo_cmp_Ruled.beq_eq (x y : Ruled) : __kayo_cmp_Ruled.beq x y = (__kayo_cmp_Ruled x y == .eq) := Std.compare_beq_eq_beq.symm
-instance : BEq Ruled := ⟨__kayo_cmp_Ruled.beq⟩
-instance : KayoKeyOrd Ruled := ⟨fun x y => __kayo_cmp_Ruled x y == .lt⟩
 def __kayo_tag_Scan : Scan → Nat
   | .Rest _ => 0
   | .Reject => 1
