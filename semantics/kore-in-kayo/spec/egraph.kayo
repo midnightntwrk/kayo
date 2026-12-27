@@ -1,8 +1,8 @@
 import ast::{KoreApp, KoreElemVar, KorePattern, KoreSort};
-import theory::{Theory, ctors_rigid, direct_children, head_key, pat_nodes, sort_key, var_key};
+import theory::{Theory, ctors_rigid, direct_children, head_key, sort_key, var_key};
 import signature::{SymInfo};
 import overload::{args_of, plain_result};
-import values::{apart, has_kore_sort, linked_cast, pat_cmp, same_value, sorts_below};
+import values::{apart, has_kore_sort, linked_cast, pat_cmp, same_value, sorts_below, sorts_cmp, str_cmp, then};
 
 pub enum ENode {
     App(Str, List<KoreSort>, List<Int>),
@@ -100,20 +100,81 @@ pub fn eg_add_pat(xs: List<KorePattern>, x: KorePattern) -> List<KorePattern> {
     }
 }
 
-pub partial fn eg_free_vars(bound: List<Str>, skip: Str, p: KorePattern, acc: List<KoreElemVar>) -> List<KoreElemVar> {
-    match p {
-        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => {
-            let v = KoreElemVar::ElemVar(n, s);
-            if (skip != "" && Str::starts_with(n, skip)) || eg_has_str(bound, var_key(n, s)) || List::fold(acc, false, |b, w| b || w == v) {
-                acc
-            } else {
-                List::push(acc, v)
-            }
+partial fn eg_free_vars_go(skip: Str, todo: List<(List<Str>, KorePattern)>, acc: List<KoreElemVar>) -> List<KoreElemVar> {
+    match todo {
+        [] => acc,
+        [(bound, p), rest @ ..] => match p {
+            KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => {
+                let v = KoreElemVar::ElemVar(n, s);
+                if (skip != "" && Str::starts_with(n, skip)) || eg_has_str(bound, var_key(n, s)) || List::fold(acc, false, |b, w| b || w == v) {
+                    eg_free_vars_go(skip, rest, acc)
+                } else {
+                    eg_free_vars_go(skip, rest, List::push(acc, v))
+                }
+            },
+            KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars_go(skip, List::concat([(List::push(bound, var_key(n, s)), x)], rest), acc),
+            KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars_go(skip, List::concat([(List::push(bound, var_key(n, s)), x)], rest), acc),
+            _ => {
+                let kids = direct_children(p);
+                if kids == [] {
+                    eg_free_vars_go(skip, rest, acc)
+                } else {
+                    eg_free_vars_go(skip, List::concat(List::map(kids, |x| (bound, x)), rest), acc)
+                }
+            },
         },
-        KorePattern::Exists(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars(List::push(bound, var_key(n, s)), skip, x, acc),
-        KorePattern::Forall(_, KoreElemVar::ElemVar(n, s), x) => eg_free_vars(List::push(bound, var_key(n, s)), skip, x, acc),
-        _ => List::fold(direct_children(p), acc, |a, x| eg_free_vars(bound, skip, x, a)),
     }
+}
+
+pub fn eg_free_vars(bound: List<Str>, skip: Str, p: KorePattern, acc: List<KoreElemVar>) -> List<KoreElemVar> {
+    eg_free_vars_go(skip, [(bound, p)], acc)
+}
+
+partial fn eg_pat_nodes_go(todo: List<KorePattern>, acc: Int) -> Int {
+    match todo {
+        [] => acc,
+        [p, rest @ ..] => match p {
+            KorePattern::App(KoreApp::App(_, _, ps)) => eg_pat_nodes_go(List::concat(ps, rest), acc + 1),
+            _ => eg_pat_nodes_go(rest, acc + 1),
+        },
+    }
+}
+
+fn eg_pat_nodes(p: KorePattern) -> Int {
+    eg_pat_nodes_go([p], 0)
+}
+
+partial fn eg_pat_cmp_go(todo: List<(List<KorePattern>, List<KorePattern>)>) -> Int {
+    match todo {
+        [] => 0,
+        [(xs, ys), rest @ ..] => match (xs, ys) {
+            ([], []) => eg_pat_cmp_go(rest),
+            ([], _) => 0 - 1,
+            (_, []) => 1,
+            ([a, ar @ ..], [b, br @ ..]) => match (a, b) {
+                (KorePattern::App(KoreApp::App(f, ss, ka)), KorePattern::App(KoreApp::App(g, ts, kb))) => {
+                    let c = then(str_cmp(f, g), sorts_cmp(ss, ts));
+                    if c != 0 {
+                        c
+                    } else {
+                        eg_pat_cmp_go(List::concat([(ka, kb), (ar, br)], rest))
+                    }
+                },
+                _ => {
+                    let c = pat_cmp(a, b);
+                    if c != 0 {
+                        c
+                    } else {
+                        eg_pat_cmp_go(List::concat([(ar, br)], rest))
+                    }
+                },
+            },
+        },
+    }
+}
+
+fn eg_pat_cmp(a: KorePattern, b: KorePattern) -> Int {
+    eg_pat_cmp_go([([a], [b])])
 }
 
 pub fn eg_empty() -> EGraph {
@@ -379,10 +440,15 @@ fn eg_canon_node(eg: EGraph, n: ENode) -> ENode {
 }
 
 fn eg_insert_node(pol: SemPolicy, eg: EGraph, node: ENode, orig: KorePattern) -> (EGraph, Int) {
+    let is_cc = pol.mode == EgMode::CcOnly;
     match Map::get(eg.hashcons, node) {
         Option::Some(existing) => {
             let r = eg_find(eg, existing);
-            (new EGraph { ..eg, pat_ids: Map::insert(eg.pat_ids, orig, r) }, r)
+            if is_cc {
+                (eg, r)
+            } else {
+                (new EGraph { ..eg, pat_ids: Map::insert(eg.pat_ids, orig, r) }, r)
+            }
         },
         Option::None => {
             let id = eg.next_id;
@@ -423,7 +489,11 @@ fn eg_insert_node(pol: SemPolicy, eg: EGraph, node: ENode, orig: KorePattern) ->
                 _ => false,
             };
             let ci = new ClassInfo {
-                nodes: [new EgEntry { node: node, pat: orig, one: node_one, uncovered: uncov }],
+                nodes: if is_cc {
+                    []
+                } else {
+                    [new EgEntry { node: node, pat: orig, one: node_one, uncovered: uncov }]
+                },
                 parents: [],
                 rep: orig,
                 nonempty: live,
@@ -437,7 +507,11 @@ fn eg_insert_node(pol: SemPolicy, eg: EGraph, node: ENode, orig: KorePattern) ->
                 parent: Map::insert(eg.parent, id, id),
                 classes: Map::insert(eg.classes, id, ci),
                 hashcons: Map::insert(eg.hashcons, node, id),
-                pat_ids: Map::insert(eg.pat_ids, orig, id),
+                pat_ids: if is_cc {
+                    eg.pat_ids
+                } else {
+                    Map::insert(eg.pat_ids, orig, id)
+                },
                 unsat: eg.unsat || (live && emp),
             };
             let eg2 = match node {
@@ -468,29 +542,43 @@ partial fn eg_intern_go(pol: SemPolicy, eg: EGraph, stack: List<InternFrame>, va
         match stack {
             [] => (eg, List::get_or(vals, 0, 0)),
             [frame, rest @ ..] => match frame {
-                InternFrame::Visit(p) => match Map::get(eg.pat_ids, p) {
-                    Option::Some(id) => eg_intern_go(pol, eg, rest, List::concat([eg_find(eg, id)], vals), fuel - 1),
-                    Option::None => match p {
-                        KorePattern::App(KoreApp::App(f, ss, [x])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::BuildApp(f, ss, 1, p)], rest), vals, fuel - 1),
-                        KorePattern::App(KoreApp::App(f, ss, [x, y])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::Visit(y), InternFrame::BuildApp(f, ss, 2, p)], rest), vals, fuel - 1),
-                        KorePattern::App(KoreApp::App(f, ss, [a, b, c, more @ ..])) => {
-                            let ps = List::concat([a, b, c], more);
-                            let pushes = List::push(List::map(ps, |x| InternFrame::Visit(x)), InternFrame::BuildApp(f, ss, U64::to_int(List::len(ps)), p));
-                            eg_intern_go(pol, eg, List::concat(pushes, rest), vals, fuel - 1)
-                        },
-                        _ => {
-                            let leaf = match p {
-                                KorePattern::App(KoreApp::App(f, ss, _)) => ENode::App(f, ss, []),
-                                KorePattern::Dv(s, v) => ENode::Dv(s, v),
-                                KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => ENode::Var(n, s),
-                                KorePattern::Bottom(s) => ENode::Bottom(s),
-                                KorePattern::Top(s) => ENode::Top(s),
-                                _ => ENode::Opaque(p),
+                InternFrame::Visit(p) => {
+                    let hit = if pol.mode == EgMode::CcOnly {
+                        Option::None
+                    } else {
+                        Map::get(eg.pat_ids, p)
+                    };
+                    match hit {
+                        Option::Some(id) => eg_intern_go(pol, eg, rest, List::concat([eg_find(eg, id)], vals), fuel - 1),
+                        Option::None => {
+                            let tag = if pol.mode == EgMode::CcOnly {
+                                KorePattern::StrLit("")
+                            } else {
+                                p
                             };
-                            let (eg2, id) = eg_insert_node(pol, eg, leaf, p);
-                            eg_intern_go(pol, eg2, rest, List::concat([id], vals), fuel - 1)
+                            match p {
+                                KorePattern::App(KoreApp::App(f, ss, [x])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::BuildApp(f, ss, 1, tag)], rest), vals, fuel - 1),
+                                KorePattern::App(KoreApp::App(f, ss, [x, y])) => eg_intern_go(pol, eg, List::concat([InternFrame::Visit(x), InternFrame::Visit(y), InternFrame::BuildApp(f, ss, 2, tag)], rest), vals, fuel - 1),
+                                KorePattern::App(KoreApp::App(f, ss, [a, b, c, more @ ..])) => {
+                                    let ps = List::concat([a, b, c], more);
+                                    let pushes = List::push(List::map(ps, |x| InternFrame::Visit(x)), InternFrame::BuildApp(f, ss, U64::to_int(List::len(ps)), tag));
+                                    eg_intern_go(pol, eg, List::concat(pushes, rest), vals, fuel - 1)
+                                },
+                                _ => {
+                                    let leaf = match p {
+                                        KorePattern::App(KoreApp::App(f, ss, _)) => ENode::App(f, ss, []),
+                                        KorePattern::Dv(s, v) => ENode::Dv(s, v),
+                                        KorePattern::ElemVar(KoreElemVar::ElemVar(n, s)) => ENode::Var(n, s),
+                                        KorePattern::Bottom(s) => ENode::Bottom(s),
+                                        KorePattern::Top(s) => ENode::Top(s),
+                                        _ => ENode::Opaque(p),
+                                    };
+                                    let (eg2, id) = eg_insert_node(pol, eg, leaf, tag);
+                                    eg_intern_go(pol, eg2, rest, List::concat([id], vals), fuel - 1)
+                                },
+                            }
                         },
-                    },
+                    }
                 },
                 InternFrame::BuildApp(f, ss, k, orig) => match (k, vals) {
                     (1, [v, vr @ ..]) => {
@@ -515,7 +603,14 @@ partial fn eg_intern_go(pol: SemPolicy, eg: EGraph, stack: List<InternFrame>, va
 pub fn eg_intern(pol: SemPolicy, eg: EGraph, p: KorePattern) -> (EGraph, Int) {
     match Map::get(eg.pat_ids, p) {
         Option::Some(id) => (eg, eg_find(eg, id)),
-        Option::None => eg_intern_go(pol, eg, [InternFrame::Visit(p)], [], 4096),
+        Option::None => {
+            let (eg1, id) = eg_intern_go(pol, eg, [InternFrame::Visit(p)], [], 4096);
+            if pol.mode == EgMode::CcOnly {
+                (new EGraph { ..eg1, pat_ids: Map::insert(eg1.pat_ids, p, id) }, id)
+            } else {
+                (eg1, id)
+            }
+        },
     }
 }
 
@@ -901,26 +996,31 @@ fn eg_union_once(pol: SemPolicy, eg: EGraph, a: Int, b: Int) -> EGraph {
                         }
                     })
                 };
-                let wa = match ck.rep {
-                    KorePattern::Bottom(_) => 0,
-                    KorePattern::Dv(_, _) => 1,
-                    KorePattern::App(_) => 1 + pat_nodes(ck.rep),
-                    _ => 2,
-                };
-                let wb = match cd.rep {
-                    KorePattern::Bottom(_) => 0,
-                    KorePattern::Dv(_, _) => 1,
-                    KorePattern::App(_) => 1 + pat_nodes(cd.rep),
-                    _ => 2,
+                let rep = if pol.mode == EgMode::CcOnly {
+                    ck.rep
+                } else {
+                    let wa = match ck.rep {
+                        KorePattern::Bottom(_) => 0,
+                        KorePattern::Dv(_, _) => 1,
+                        KorePattern::App(_) => 1 + eg_pat_nodes(ck.rep),
+                        _ => 2,
+                    };
+                    let wb = match cd.rep {
+                        KorePattern::Bottom(_) => 0,
+                        KorePattern::Dv(_, _) => 1,
+                        KorePattern::App(_) => 1 + eg_pat_nodes(cd.rep),
+                        _ => 2,
+                    };
+                    if wa < wb || (wa == wb && eg_pat_cmp(ck.rep, cd.rep) < 0) {
+                        ck.rep
+                    } else {
+                        cd.rep
+                    }
                 };
                 let merged = new ClassInfo {
                     nodes: merged_nodes,
                     parents: List::concat(ck.parents, cd.parents),
-                    rep: if wa < wb || (wa == wb && pat_cmp(ck.rep, cd.rep) < 0) {
-                        ck.rep
-                    } else {
-                        cd.rep
-                    },
+                    rep: rep,
                     nonempty: live,
                     one_value: one,
                     empty: emp,

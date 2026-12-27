@@ -48,13 +48,45 @@ pub fn raw_fault(raw: Str) -> Int {
     raw_fault_from(raw, 0, FAULT_NONE)
 }
 
-partial fn pats_fault(ps: List<KorePattern>) -> Int {
-    List::fold(ps, FAULT_NONE, |acc, p| int_max(acc, pat_fault(p)))
+partial fn pat_fault_go(todo: List<KorePattern>, acc: Int) -> Int {
+    if acc == FAULT_NON_ASCII {
+        acc
+    } else {
+        match todo {
+            [] => acc,
+            [p, rest @ ..] => match p {
+                KorePattern::ElemVar(_) => pat_fault_go(rest, acc),
+                KorePattern::SetVar(_) => pat_fault_go(rest, acc),
+                KorePattern::App(KoreApp::App(_, _, ps)) => pat_fault_go(List::concat(ps, rest), acc),
+                KorePattern::StrLit(s) => pat_fault_go(rest, int_max(acc, raw_fault(s))),
+                KorePattern::Top(_) => pat_fault_go(rest, acc),
+                KorePattern::Bottom(_) => pat_fault_go(rest, acc),
+                KorePattern::Not(_, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::And(_, xs) => pat_fault_go(List::concat(xs, rest), acc),
+                KorePattern::Or(_, xs) => pat_fault_go(List::concat(xs, rest), acc),
+                KorePattern::Implies(_, x, y) => pat_fault_go(List::concat([x, y], rest), acc),
+                KorePattern::Iff(_, x, y) => pat_fault_go(List::concat([x, y], rest), acc),
+                KorePattern::Exists(_, _, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Forall(_, _, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Mu(_, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Nu(_, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Ceil(_, _, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Floor(_, _, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Equals(_, _, x, y) => pat_fault_go(List::concat([x, y], rest), acc),
+                KorePattern::In(_, _, x, y) => pat_fault_go(List::concat([x, y], rest), acc),
+                KorePattern::Next(_, x) => pat_fault_go(List::concat([x], rest), acc),
+                KorePattern::Rewrites(_, x, y) => pat_fault_go(List::concat([x, y], rest), acc),
+                KorePattern::Dv(_, v) => pat_fault_go(rest, int_max(acc, raw_fault(v))),
+                KorePattern::LeftAssoc(KoreApp::App(_, _, ps)) => pat_fault_go(List::concat(ps, rest), acc),
+                KorePattern::RightAssoc(KoreApp::App(_, _, ps)) => pat_fault_go(List::concat(ps, rest), acc),
+            },
+        }
+    }
 }
 
-pub partial fn app_fault(a: KoreApp) -> Int {
+pub fn app_fault(a: KoreApp) -> Int {
     match a {
-        KoreApp::App(_, _, ps) => pats_fault(ps),
+        KoreApp::App(_, _, ps) => pat_fault_go(ps, FAULT_NONE),
     }
 }
 
@@ -62,33 +94,8 @@ pub fn attrs_fault(attrs: List<KoreApp>) -> Int {
     List::fold(attrs, FAULT_NONE, |acc, a| int_max(acc, app_fault(a)))
 }
 
-pub partial fn pat_fault(p: KorePattern) -> Int {
-    match p {
-        KorePattern::ElemVar(_) => FAULT_NONE,
-        KorePattern::SetVar(_) => FAULT_NONE,
-        KorePattern::App(a) => app_fault(a),
-        KorePattern::StrLit(s) => raw_fault(s),
-        KorePattern::Top(_) => FAULT_NONE,
-        KorePattern::Bottom(_) => FAULT_NONE,
-        KorePattern::Not(_, x) => pat_fault(x),
-        KorePattern::And(_, xs) => pats_fault(xs),
-        KorePattern::Or(_, xs) => pats_fault(xs),
-        KorePattern::Implies(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
-        KorePattern::Iff(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
-        KorePattern::Exists(_, _, x) => pat_fault(x),
-        KorePattern::Forall(_, _, x) => pat_fault(x),
-        KorePattern::Mu(_, x) => pat_fault(x),
-        KorePattern::Nu(_, x) => pat_fault(x),
-        KorePattern::Ceil(_, _, x) => pat_fault(x),
-        KorePattern::Floor(_, _, x) => pat_fault(x),
-        KorePattern::Equals(_, _, x, y) => int_max(pat_fault(x), pat_fault(y)),
-        KorePattern::In(_, _, x, y) => int_max(pat_fault(x), pat_fault(y)),
-        KorePattern::Next(_, x) => pat_fault(x),
-        KorePattern::Rewrites(_, x, y) => int_max(pat_fault(x), pat_fault(y)),
-        KorePattern::Dv(_, v) => raw_fault(v),
-        KorePattern::LeftAssoc(a) => app_fault(a),
-        KorePattern::RightAssoc(a) => app_fault(a),
-    }
+pub fn pat_fault(p: KorePattern) -> Int {
+    pat_fault_go([p], FAULT_NONE)
 }
 
 pub fn sentence_fault(s: KoreSentence) -> Int {
