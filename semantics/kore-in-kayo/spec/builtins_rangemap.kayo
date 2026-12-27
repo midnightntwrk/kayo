@@ -736,10 +736,7 @@ fn chosen_from(b: Basis, p: KorePattern) -> List<Seg> {
 }
 
 pub fn has_choice(th: Theory, p: KorePattern) -> Bool {
-    th.range_on && {
-        let b = basis(th);
-        one_injection(b) && chosen_from(b, p) != []
-    }
+    th.range_on && chosen_from(basis(th), p) != []
 }
 
 fn outside_segs(b: Basis, xs: List<Seg>, p: KorePattern) -> Option<Bool> {

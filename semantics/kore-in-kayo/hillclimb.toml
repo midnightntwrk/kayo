@@ -3508,7 +3508,7 @@ expect = "ok:nomodel:[kk:t406-ctor-algebraic-attribute, kk:t836-written-facts-no
 id = "unsupported-c6451-n3zero2-overload-form-other-symbol"
 file = "corpus/smoke/unsupported-c6451-n3zero2-overload-form-other-symbol.kore"
 tags = ["core"]
-expect = "ok:unsupported:equated-constructor"
+expect = "ok:finals:[Lbldone{}(\\dv{SortInt{}}(\"0\"))]"
 budget = { call_fuel = 1_000_000 }
 
 [[case]]
