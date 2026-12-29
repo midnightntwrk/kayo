@@ -1554,7 +1554,15 @@ const LEAN_NAMESPACE_CLOSE: &str = "end KayoSpec\n";
 /// Runtime of rule bodies, emitted verbatim into every file that needs it. It adds methods to
 /// prelude types, which Lean finds only in the namespace of the type, so a shard declares it once
 /// beside the prelude.
-const LEAN_RULE_RUNTIME: &str = crate::lang::backend::lean::RULE_MONAD;
+fn lean_rule_runtime() -> &'static str {
+    static NORMALIZED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let raw = crate::lang::backend::lean::RULE_MONAD;
+    if raw.contains('\r') {
+        NORMALIZED.get_or_init(|| raw.replace("\r\n", "\n"))
+    } else {
+        raw
+    }
+}
 
 /// Body of an emitted test file that can join a shard.
 struct LeanCase {
@@ -1575,7 +1583,7 @@ fn lean_case(
         .strip_prefix(prelude)?
         .strip_prefix(LEAN_NAMESPACE_OPEN)?
         .strip_suffix(LEAN_NAMESPACE_CLOSE)?;
-    let (body, uses_rules) = match body.split_once(LEAN_RULE_RUNTIME) {
+    let (body, uses_rules) = match body.split_once(lean_rule_runtime()) {
         Some((before, after)) => (format!("{before}{after}"), true),
         None => (body.to_owned(), false),
     };
@@ -1590,9 +1598,10 @@ fn lean_shard_source(cases: &[&LeanCase]) -> String {
         super::backend::lean::project::options()
     );
     if cases.iter().any(|case| case.uses_rules) {
+        let rule_runtime = lean_rule_runtime();
         let _ = writeln!(
             out,
-            "{LEAN_NAMESPACE_OPEN}{LEAN_RULE_RUNTIME}{LEAN_NAMESPACE_CLOSE}"
+            "{LEAN_NAMESPACE_OPEN}{rule_runtime}{LEAN_NAMESPACE_CLOSE}"
         );
     }
     for (idx, case) in cases.iter().enumerate() {
@@ -1623,8 +1632,9 @@ fn lean_shard(sources: &[&str]) -> Vec<CanonicalOutcome> {
     };
     let shared = SHARED.get_or_init(|| {
         let mut names = lean_declarations(prelude);
+        let rule_runtime = lean_rule_runtime();
         names.extend(lean_declarations(&format!(
-            "{LEAN_NAMESPACE_OPEN}{LEAN_RULE_RUNTIME}"
+            "{LEAN_NAMESPACE_OPEN}{rule_runtime}"
         )));
         names
     });

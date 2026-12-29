@@ -166,29 +166,52 @@ fn emit_lean_manifest_json(
 
 /// The comparison sharder recognizes this block in legacy standalone sources.
 /// New sources include it once in the shared prelude.
-pub(crate) const RULE_MONAD: &str = {
-    const MODULE: &str =
-        include_str!("../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean");
-    const OPEN: &str = "\nnamespace KayoSpec\n\n";
-    let (_, body) = MODULE.split_at(find(MODULE, OPEN) + OPEN.len());
-    body.split_at(find(body, "\nend KayoSpec\n")).0
-};
+pub(crate) const RULE_MONAD: &str = extract_rule_monad(include_str!(
+    "../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean"
+));
 
-/// Offset of the first `needle` in `text`; the build fails when there is none.
-const fn find(text: &str, needle: &str) -> usize {
+/// Extracts the first `namespace KayoSpec` block from `Rule.lean`.
+///
+/// Accepts both LF and CRLF line endings so compilation succeeds even on Windows checkouts
+/// where `core.autocrlf` rewrites `Rule.lean` before `include_str!`.
+const fn extract_rule_monad(module: &str) -> &str {
+    const OPEN_LF: &str = "\nnamespace KayoSpec\n\n";
+    const CLOSE_LF: &str = "\nend KayoSpec\n";
+    const OPEN_CRLF: &str = "\r\nnamespace KayoSpec\r\n\r\n";
+    const CLOSE_CRLF: &str = "\r\nend KayoSpec\r\n";
+
+    let (start, open_len, close) = match find(module, OPEN_LF) {
+        Some(at) => (at, OPEN_LF.len(), CLOSE_LF),
+        None => match find(module, OPEN_CRLF) {
+            Some(at) => (at, OPEN_CRLF.len(), CLOSE_CRLF),
+            None => panic!("marker is missing"),
+        },
+    };
+    let (_, body) = module.split_at(start + open_len);
+    let Some(end) = find(body, close) else {
+        panic!("marker is missing");
+    };
+    body.split_at(end).0
+}
+
+/// Offset of the first `needle` in `text`, or `None` when absent.
+const fn find(text: &str, needle: &str) -> Option<usize> {
     let (text, needle) = (text.as_bytes(), needle.as_bytes());
+    if needle.len() > text.len() {
+        return None;
+    }
     let mut at = 0;
-    loop {
-        assert!(at + needle.len() <= text.len(), "marker is missing");
+    while at + needle.len() <= text.len() {
         let mut i = 0;
         while i < needle.len() && text[at + i] == needle[i] {
             i += 1;
         }
         if i == needle.len() {
-            return at;
+            return Some(at);
         }
         at += 1;
     }
+    None
 }
 
 fn emit_lean_spec_world1(
@@ -2770,5 +2793,15 @@ test t {
             );
         }
         parity(src, "finished:bool(true)");
+    }
+
+    #[test]
+    fn extract_rule_monad_accepts_lf_and_crlf() {
+        let lf = include_str!("../../../../../../lean/kayo-prelude/KayoPrelude/Rule.lean");
+        let crlf = lf.replace('\n', "\r\n");
+        let from_lf = super::extract_rule_monad(lf);
+        let from_crlf = super::extract_rule_monad(&crlf);
+        assert_eq!(from_lf, super::RULE_MONAD);
+        assert_eq!(from_crlf.replace("\r\n", "\n"), from_lf);
     }
 }
